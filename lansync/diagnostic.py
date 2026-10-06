@@ -117,6 +117,8 @@ def run(report):
                 app.local_choice.current(1); app.local_changed(); assert app.remote()=='remote-two'
                 app.client=None; app.peer_info=None; app.clear_remote_options()
                 app.config['projects']={}; app.refresh_projects()
+                assert app.single_file_button.winfo_manager() and app.single_file_button.cget('state')=='normal'
+                assert app.selection_button.cget('state')=='disabled'
                 results.append('Local project switching keeps the selected remote project ID and saved mapping in sync')
                 app.plan_dialog(plan,'布局检查','', '完成',lambda:None)
                 app.detail_dialog.update()

@@ -7,15 +7,16 @@ import time
 import unittest
 from unittest.mock import patch
 from pathlib import Path
-from lansync.core import (scan, build_plan, apply, restore, SyncError, safe_path, digest_file, equivalent,canonical)
+from lansync.core import (scan, scan_file, scan_selected_file, build_plan, apply, restore, SyncError, safe_path, digest_file, equivalent,canonical)
 from lansync.network import (Service, Client, transfer, discovery_identity, discovery_packet,
                              connection_active, CONNECTION_TTL, MAX_PARALLEL_FILES,
                              DEFAULT_PARALLEL_FILES, configured_parallel_files, key_for,
                              register_transfer_stage, cleanup_stale_transfer_stages)
 from lansync.storage import clear_data_directory, clear_backups
 from lansync.favorites import favorite_identifier, is_favorite
-from lansync.project_choices import project_choice_options, project_id_for_choice
+from lansync.project_choices import project_choice_options, project_id_for_choice, project_path_duplicate
 from lansync.core import transfer_stage_dir, transfer_stage_path
+from lansync.gui import migrate_config
 
 class SyncTests(unittest.TestCase):
     def setUp(self):
@@ -115,6 +116,43 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.client.info()['parallel_files'],MAX_PARALLEL_FILES)
         self.assertEqual(configured_parallel_files(0),1)
         self.assertEqual(configured_parallel_files('invalid'),DEFAULT_PARALLEL_FILES)
+    def test_scan_hashes_files_in_parallel_and_preserves_manifest(self):
+        for i in range(8): self.write(self.a,f'files/{i}.txt',f'content {i}')
+        original=digest_file; lock=threading.Lock(); active=[0,0]
+        def delayed(path,cancel=None):
+            with lock:
+                active[0]+=1; active[1]=max(active[1],active[0])
+            try:
+                time.sleep(.02)
+                return original(path,cancel)
+            finally:
+                with lock: active[0]-=1
+        with patch('lansync.core.digest_file',side_effect=delayed):
+            manifest=scan(self.a,workers=4)
+        self.assertGreater(active[1],1)
+        self.assertEqual(len(manifest),9)
+        self.assertEqual(manifest['files/3.txt']['sha256'],hashlib.sha256(b'content 3').hexdigest())
+    def test_standalone_file_transfer_needs_no_registered_project_and_restores_overwrite(self):
+        source=self.write(self.a,'standalone.txt','new contents')
+        destination=self.base/'chosen-location'; destination.mkdir()
+        old=self.write(destination,'standalone.txt','old contents')
+        source_manifest=scan_file(source)
+        self.assertEqual(set(source_manifest),{'standalone.txt'})
+        self.assertEqual(set(scan_selected_file(destination,'standalone.txt')),{'standalone.txt'})
+        self.service.config['projects']={}
+        plan=build_plan(source_manifest,{},['standalone.txt'])
+        response=self.client.call('POST','/jobs',{'kind':'single-file','direction':'push','plan':plan,
+            'filename':'standalone.txt','requester':'测试 A'})
+        job_id=response['id']
+        self.assertEqual(self.client.call('GET',f'/jobs/{job_id}')['state'],'waiting')
+        self.assertFalse(any(p.name=='.lps-transfer-'+job_id for p in destination.iterdir()))
+        self.service.approve(job_id,str(destination))
+        status=self.client.call('GET',f'/jobs/{job_id}')
+        result=transfer(self.client,job_id,plan,'push',source.parent,self.base/'sender-data',status['grant'])
+        self.assertEqual(result['state'],'complete')
+        self.assertEqual((destination/'standalone.txt').read_text('utf-8'),'new contents')
+        restore(self.data/'backups'/job_id/'journal.json')
+        self.assertEqual(old.read_text('utf-8'),'old contents')
     def test_multi_file_transfer_reuses_one_tls_connection(self):
         self.write(self.a,'first.txt','one'); self.write(self.a,'nested/second.txt','two')
         jid,plan=self.request(); self.service.approve(jid)
@@ -326,6 +364,14 @@ class StorageTests(unittest.TestCase):
             self.assertFalse((data/'staging'/jid).exists())
 
 class ProjectChoiceTests(unittest.TestCase):
+    def test_project_duplicate_uses_canonical_path_not_folder_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); first=root/'one'/'DMSFusion'; second=root/'two'/'DMSFusion'
+            first.mkdir(parents=True); second.mkdir(parents=True)
+            projects=[{'id':'one','name':'DMSFusion','path':str(second)}]
+            self.assertFalse(project_path_duplicate(first,projects))
+            self.assertTrue(project_path_duplicate(first,[*projects,{'id':'same','path':str(first)}]))
+
     def test_similar_remote_names_keep_a_stable_id_for_each_display_label(self):
         projects=[{'id':'remote-one','name':' DMSFusion '},{'id':'remote-two','name':'DMSFusion'}]
         labels,ids=project_choice_options(projects)
@@ -344,6 +390,18 @@ class ProjectChoiceTests(unittest.TestCase):
         self.assertEqual(ids,['local-one','local-two'])
         self.assertEqual(len({label.casefold() for label in labels}),2)
         self.assertEqual(project_id_for_choice(labels[1],labels,ids),'local-two')
+
+class ConfigurationTests(unittest.TestCase):
+    def test_old_implicit_parallel_default_is_migrated_but_saved_choice_is_kept(self):
+        old_default={'parallel_files':4}
+        migrate_config(old_default)
+        self.assertEqual(old_default['parallel_files'],16)
+        saved_choice={'parallel_files':4,'parallel_files_custom':True}
+        migrate_config(saved_choice)
+        self.assertEqual(saved_choice['parallel_files'],4)
+        custom_value={'parallel_files':8}
+        migrate_config(custom_value)
+        self.assertEqual(custom_value['parallel_files'],8)
 
 class FavoriteTests(unittest.TestCase):
     def test_favorite_follows_device_id_after_address_change(self):

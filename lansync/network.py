@@ -20,13 +20,14 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, quote
 from .core import (SyncError, canonical, atomic_json, scan, scope, equivalent,
                    validate_plan, safe_path, summary, apply, digest_file,
-                   prepare_backups, transfer_stage_dir, transfer_stage_path, is_link)
+                   prepare_backups, transfer_stage_dir, transfer_stage_path, is_link,
+                   build_plan, scan_selected_file)
 
 PORT = 47831
 DISCOVERY_PORT = 47832
 CHUNK = 1024 * 1024
 MAX_PARALLEL_FILES = 16
-DEFAULT_PARALLEL_FILES = 4
+DEFAULT_PARALLEL_FILES = 16
 PARALLEL_FILE_THRESHOLD = 4
 JSON_LIMIT = 64 * 1024 * 1024
 TERMINAL = {'complete', 'rejected', 'cancelled', 'failed', 'expired'}
@@ -37,7 +38,7 @@ DISCOVERY_REPLY_INTERVAL = 2
 def _same_root(left, right):
     return os.path.normcase(os.path.realpath(Path(left).absolute())) == os.path.normcase(os.path.realpath(Path(right).absolute()))
 
-def register_transfer_stage(data, job_id, root, plan):
+def register_transfer_stage(data, job_id, root, plan, kind='project'):
     """Create a recoverable same-volume staging folder inside the project root."""
     root = Path(root).absolute()
     if not root.is_dir() or is_link(root):
@@ -50,7 +51,7 @@ def register_transfer_stage(data, job_id, root, plan):
         raise SyncError('项目所在磁盘空间不足')
     metadata = Path(data) / 'staging' / job_id
     metadata.mkdir(parents=True, exist_ok=True)
-    atomic_json(metadata / 'external.json', {'job_id': job_id, 'root': str(root)})
+    atomic_json(metadata / 'external.json', {'job_id': job_id, 'root': str(root), 'kind': kind})
     try:
         stage_dir.mkdir()
     except Exception:
@@ -97,6 +98,12 @@ def cleanup_stale_transfer_stages(data, projects):
         if not metadata.is_dir() or not re.fullmatch(r'[0-9a-f]{32}', metadata.name):
             continue
         external_manifest = metadata / 'external.json'
+        record = None
+        if external_manifest.is_file() and not external_manifest.is_symlink():
+            try: record = json.loads(external_manifest.read_text('utf-8'))
+            except (OSError, ValueError): pass
+        if isinstance(record, dict) and record.get('kind') == 'single-file' and isinstance(record.get('root'), str):
+            allowed_roots.append(record['root'])
         cleaned = cleanup_transfer_stage(data, metadata.name, allowed_roots=allowed_roots)
         if external_manifest.exists() and not cleaned:
             # Keep the recovery pointer if the project is no longer registered or cannot be trusted.
@@ -245,7 +252,8 @@ class Service:
                         project = service.project(route.split('/')[2])
                         extra=json.loads(parse_qs(parsed.query).get('excludes',['[]'])[0])
                         rules=merge_rules(project.get('excludes',[]),extra)
-                        self.reply(200, {'manifest': scan(project['path'], rules)})
+                        workers=configured_parallel_files(service.config.get('parallel_files',DEFAULT_PARALLEL_FILES))
+                        self.reply(200, {'manifest': scan(project['path'], rules, workers=workers)})
                     elif route == '/jobs' and self.command == 'POST':
                         value['peer'] = self.client_address[0]
                         self.reply(200, service.request(value))
@@ -321,20 +329,37 @@ class Service:
 
     def request(self, value):
         if value.get('direction') not in ('push','pull'): raise SyncError('方向无效')
-        project = self.project(value['project'])
         plan = value['plan']; validate_plan(plan)
         if not plan['actions']: raise SyncError('无需同步')
-        rules=merge_rules(project.get('excludes',[]),value.get('excludes',[]))
-        current = scope(scan(project['path'], rules), plan['selections'])
-        expected = plan['target'] if value['direction'] == 'push' else plan['source']
-        if not equivalent(current, expected): raise SyncError('对端内容已改变，请重新预览')
+        kind=value.get('kind','project')
+        if kind == 'single-file':
+            if value['direction'] != 'push' or plan['mirror'] or len(plan['selections']) != 1:
+                raise SyncError('单文件请求无效')
+            name=plan['selections'][0]
+            if '/' in name or '\\' in name or set(plan['source']) != {name} or plan['source'][name]['kind'] != 'file' or plan['target']:
+                raise SyncError('单文件清单无效')
+            if len(plan['actions']) != 1 or plan['actions'][0]['op'] != 'copy':
+                raise SyncError('单文件操作无效')
+            project=None; rules=[]; root=None
+        elif kind == 'project':
+            project = self.project(value['project'])
+            rules=merge_rules(project.get('excludes',[]),value.get('excludes',[]))
+            workers=configured_parallel_files(self.config.get('parallel_files',DEFAULT_PARALLEL_FILES))
+            current = scope(scan(project['path'], rules, workers=workers), plan['selections'])
+            expected = plan['target'] if value['direction'] == 'push' else plan['source']
+            if not equivalent(current, expected): raise SyncError('对端内容已改变，请重新预览')
+            root=project['path']
+        else:
+            raise SyncError('请求类型无效')
         with self.lock:
             if sum(j['state'] not in TERMINAL for j in self.jobs.values()) >= 20:
                 raise SyncError('待处理请求过多')
             job_id = uuid.uuid4().hex
-            job = dict(value, id=job_id, state='waiting', created=time.time(), touched=time.time(),
+            job = dict(value, kind=kind, id=job_id, state='waiting', created=time.time(), touched=time.time(),
                        grant='', message='等待对端人工批准', cancel=threading.Event(), applying=False,
-                       busy=0, active_files=set(), lock_owned=False, root=project['path'], excludes=rules)
+                       busy=0, active_files=set(), lock_owned=False, lock_keys=[], root=root, excludes=rules)
+            job['project']=value.get('project') if kind=='project' else None
+            if kind=='single-file': job['filename']=name
             self.jobs[job_id] = job
         self.notify('incoming', job_id)
         return {'id': job_id, 'state': 'waiting'}
@@ -344,15 +369,55 @@ class Service:
             job = self.jobs[job_id]
             return {k: job[k] for k in ('id','state','message','grant','direction','project','created')}
 
-    def approve(self, job_id):
+    def _single_file_locks(self, root, name):
+        target=Path(root).resolve() / name
+        target_key='@path:'+os.path.normcase(os.path.realpath(target))
+        keys=[target_key]
+        for project_id, project in self.config.get('projects',{}).items():
+            try: project_root=Path(project['path']).resolve()
+            except (KeyError, OSError, TypeError): continue
+            if target.is_relative_to(project_root) or project_root.is_relative_to(root):
+                keys.append(project_id)
+        return list(dict.fromkeys(keys))
+
+    def approve(self, job_id, destination=None):
+        job=self.jobs[job_id]
+        single_file=job.get('kind')=='single-file'
+        if single_file:
+            if not isinstance(destination,str) or not destination.strip(): raise SyncError('请选择接收文件夹')
+            chosen=Path(destination).expanduser().absolute()
+            if not chosen.is_dir() or is_link(chosen): raise SyncError('接收文件夹无效')
+            root=chosen.resolve()
+            name=job['filename']
+            lock_keys=self._single_file_locks(root,name)
+            with self.lock:
+                if job['state'] != 'waiting': raise SyncError('请求已失效')
+                if any(key in self.project_locks for key in lock_keys): raise SyncError('目标位置正在同步，请稍后再试')
+                self.project_locks.update(lock_keys)
+                job.update(state='checking',root=str(root),lock_keys=lock_keys,lock_owned=True)
+            try:
+                current=scan_selected_file(root,name)
+                plan=build_plan(job['plan']['source'],current,[name])
+                if not plan['actions']: raise SyncError('目标文件内容相同，无需传输')
+                job['plan']=plan
+                prepare_backups(root,plan,self.data/'backups'/job_id,single_file=True)
+                register_transfer_stage(self.data,job_id,root,plan,kind='single-file')
+                with self.lock:
+                    if job['cancel'].is_set(): raise SyncError('请求已取消')
+                    job.update(state='approved',grant=secrets.token_hex(32),touched=time.time(),message='已批准，等待传输')
+                self.notify('update',job_id)
+            except Exception as e:
+                self.finish(job,'failed',str(e)); raise
+            return
         with self.lock:
             job = self.jobs[job_id]
             if job['state'] != 'waiting': raise SyncError('请求已失效')
             if job['project'] in self.project_locks: raise SyncError('该项目正在同步，请稍后批准')
-            self.project_locks.add(job['project']); job['lock_owned'] = True; job['state'] = 'checking'
+            self.project_locks.add(job['project']); job['lock_keys']=[job['project']]; job['lock_owned'] = True; job['state'] = 'checking'
         try:
             expected = job['plan']['target'] if job['direction'] == 'push' else job['plan']['source']
-            current = scope(scan(job['root'], job['excludes']), job['plan']['selections'])
+            workers=configured_parallel_files(self.config.get('parallel_files',DEFAULT_PARALLEL_FILES))
+            current = scope(scan(job['root'], job['excludes'], workers=workers), job['plan']['selections'])
             if not equivalent(current, expected): raise SyncError('审批期间本地文件已变化，请对端重新预览')
             if job['direction'] == 'push':
                 prepare_backups(job['root'], job['plan'], self.data / 'backups' / job_id, job['excludes'])
@@ -440,7 +505,7 @@ class Service:
             record = apply(job['root'], job['plan'], self.data / 'staging' / job_id,
                            self.data / 'backups' / job_id, job['excludes'], job['cancel'],
                            lambda n,total,p: self.notify('progress', f'写入 {n}/{total} · {p}'),
-                           stage_job_id=job_id, backups_prepared=True)
+                           stage_job_id=job_id, backups_prepared=True, single_file=job.get('kind')=='single-file')
             job['record'] = record; self.finish(job, 'complete', '同步完成，旧版本已保留')
         except Exception as e:
             self.finish(job, 'failed', str(e)); raise
@@ -450,7 +515,7 @@ class Service:
         with self.lock:
             job.update(state=state, message=message, grant='')
             if job['lock_owned']:
-                self.project_locks.discard(job['project']); job['lock_owned'] = False
+                self.project_locks.difference_update(job.get('lock_keys',[]) or ([job['project']] if job.get('project') else [])); job['lock_owned'] = False
         self.notify('update', job['id'])
         if not job['busy']:
             if job['direction'] == 'push':

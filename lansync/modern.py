@@ -310,7 +310,10 @@ class ModernApp(Controller):
         self.scope_text=tk.StringVar(value='整个项目')
         scopebar=ctk.CTkFrame(project,fg_color='transparent'); scopebar.pack(fill='x',padx=20,pady=(0,16))
         self.scope_label=label(scopebar,size=12,color=MUTED,textvariable=self.scope_text); self.scope_label.pack(side='left')
-        button(scopebar,'选择文件',self.open_selection,image=self.icon_image('search',16),width=110,height=32).pack(side='right')
+        self.single_file_button=button(scopebar,'发送单文件',self.send_single_file,image=self.icon_image('send',15),width=118,height=32)
+        self.single_file_button.pack(side='left',padx=(16,0))
+        self.selection_button=button(scopebar,'选择文件',self.open_selection,image=self.icon_image('search',16),width=110,height=32)
+        self.selection_button.pack(side='right')
         self.address=tk.StringVar(value=(self.config.get('peers') or [''])[0])
         # Keep address parsing/controller behavior; the editable field lives in a dialog.
         hidden=ttk.Frame(self.root); self.address_box=ttk.Combobox(hidden,textvariable=self.address)
@@ -451,7 +454,11 @@ class ModernApp(Controller):
         if not self.local_ids:
             self.local_static.configure(text='添加一个项目文件夹')
             self.local_choice.pack_forget()
+            self.scope_text.set('')
+            self.selection_button.configure(state='disabled')
             return
+        self.scope_text.set('整个项目')
+        self.selection_button.configure(state='normal')
         try: _,p=self.local()
         except SyncError: return
         if len(self.local_ids)==1:
@@ -875,10 +882,10 @@ class ModernApp(Controller):
             win.destroy(); execute()
         primary.configure(command=go)
 
-    def submit(self,pid,p,rid,client,plan,direction):
-        if self.peer_info:
+    def submit(self,pid,p,rid,client,plan,direction,source_file=None):
+        if self.peer_info and pid:
             self.config.setdefault('mappings',{}).setdefault(self.peer_info['id'],{})[pid]=rid; self.save()
-        super().submit(pid,p,rid,client,plan,direction)
+        super().submit(pid,p,rid,client,plan,direction,source_file=source_file)
 
     def requests_layout(self):
         self.header(self.requests,'接收','')
@@ -918,9 +925,9 @@ class ModernApp(Controller):
         for j in sorted(jobs,key=lambda j:j['created'],reverse=True)[:20]:
             self.request_tree.insert('','end',iid=j['id'],text=j.get('requester','设备'),values=(j['direction'],j['state'],j['created']))
             card=ctk.CTkFrame(self.request_cards,fg_color=WHITE,corner_radius=14,border_width=1,border_color=LINE); card.pack(fill='x',pady=(0,10))
-            p=self.config['projects'].get(j['project'],{'name':'项目'})
+            p=self.config['projects'].get(j.get('project'),{'name':f'单文件 · {j.get("filename","")}' if j.get('kind')=='single-file' else '项目'})
             label(card,f'{j.get("requester","另一台设备")}  ·  {p["name"]}',16,bold=True).pack(anchor='w',padx=20,pady=(18,6))
-            text='使用对端内容覆盖本机' if j['direction']=='push' else '使用本机内容覆盖对端'
+            text='接收后选择保存文件夹' if j.get('kind')=='single-file' else ('使用对端内容覆盖本机' if j['direction']=='push' else '使用本机内容覆盖对端')
             label(card,f'{text}    ·    {STATES.get(j["state"])}',13,MUTED).pack(anchor='w',padx=20)
             row=ctk.CTkFrame(card,fg_color='transparent'); row.pack(fill='x',padx=20,pady=16)
             button(row,'查看并确认' if j['state']=='waiting' else '查看详情',lambda jid=j['id']:self.review_id(jid),primary=j['state']=='waiting',width=128).pack(side='right')
@@ -1198,12 +1205,12 @@ class ModernApp(Controller):
         try: port=int(raw_port)
         except ValueError: port=None
         if code==self.config['code'] and port==self.config['port']:
-            self.config.update(name=name,parallel_files=parallel_files); self.save()
+            self.config.update(name=name,parallel_files=parallel_files,parallel_files_custom=True); self.save()
             if self.service: self.service.config=self.config
             self.identity_name.configure(text=name); self.local_device_name.configure(text=name)
             self.refresh_devices(); return True
         if not super().apply_settings(): return False
-        self.config['parallel_files']=parallel_files; self.save()
+        self.config['parallel_files']=parallel_files; self.config['parallel_files_custom']=True; self.save()
         if self.service: self.service.config=self.config
         if not self.service: return False
         self.identity_name.configure(text=self.config['name']); self.local_device_name.configure(text=self.config['name']); self.connected_visual()

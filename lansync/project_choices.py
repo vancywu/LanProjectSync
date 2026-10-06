@@ -1,6 +1,18 @@
 """Stable, unique labels for project pickers."""
 from collections import Counter
 from pathlib import Path
+import os
+
+
+def project_path_key(path):
+    """Canonical identity for a project folder, independent of its display name."""
+    return os.path.normcase(os.path.realpath(Path(path).expanduser().absolute()))
+
+
+def project_path_duplicate(path, projects):
+    key=project_path_key(path)
+    return any(isinstance(project,dict) and project.get('path')
+               and project_path_key(project['path'])==key for project in projects)
 
 
 def project_choice_options(projects):

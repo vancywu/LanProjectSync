@@ -1,4 +1,5 @@
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -12,7 +13,8 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox
 import uuid
-from .core import SyncError, atomic_json, scan, build_plan, restore
+from .core import SyncError, atomic_json, scan, scan_file, scan_selected_file, build_plan, restore
+from .project_choices import project_path_duplicate
 from .network import (Service, Client, transfer, PORT, TERMINAL, HEARTBEAT_INTERVAL, CONNECTION_TTL,
                       DEFAULT_PARALLEL_FILES, merge_rules)
 
@@ -30,6 +32,13 @@ def default_config(args):
             'code':secrets.token_hex(12),'port':args.port or PORT,'parallel_files':DEFAULT_PARALLEL_FILES,
             'projects':{},'peers':[]}
 
+def migrate_config(config):
+    # Previous releases persisted the old default (4) even when the user never
+    # changed the setting. Promote that implicit default once; keep marked choices.
+    if config.get('parallel_files') == 4 and config.get('parallel_files_custom') is not True:
+        config['parallel_files'] = DEFAULT_PARALLEL_FILES
+    return config
+
 class Controller:
     """Sync orchestration shared with the active desktop shell."""
     def __init__(self, root, data, args):
@@ -38,6 +47,7 @@ class Controller:
         self.config_path = self.data / 'settings.json'
         self.config = default_config(args)
         if self.config_path.exists(): self.config.update(json.loads(self.config_path.read_text('utf-8')))
+        migrate_config(self.config)
         if args.port: self.config['port'] = args.port
         if args.name: self.config['name'] = args.name
         self.save()
@@ -183,10 +193,12 @@ class Controller:
         candidate = Path(path).resolve()
         if candidate == candidate.parent or candidate == Path.home() or candidate == Path(os.environ.get('WINDIR','C:/Windows')) or self.data.resolve().is_relative_to(candidate) or candidate.is_relative_to(self.data.resolve()):
             messagebox.showerror('不能登记','请选择有效的项目文件夹'); return
+        if project_path_duplicate(candidate,self.config['projects'].values()):
+            messagebox.showinfo('项目已添加','这个文件夹已经添加为项目'); return
         for p in self.config['projects'].values():
             existing = Path(p['path']).resolve()
             if candidate.is_relative_to(existing) or existing.is_relative_to(candidate):
-                messagebox.showerror('目录重叠','项目文件夹不能重复或包含'); return
+                messagebox.showerror('目录重叠','项目文件夹不能互相包含'); return
         name = self.ask_project_name(candidate.name)
         if not name or not name.strip(): return
         self.config['projects'][uuid.uuid4().hex] = {'name':name.strip(),'path':str(candidate),'excludes':[]}
@@ -231,7 +243,29 @@ class Controller:
         def scanned(value):
             self.local_manifest,self.remote_manifest = value; self.scanned_pair = (pid,rid,client); self.scan_exclusions=rules
             self.render_files(); self.progress_text.set(f'本机 {len(value[0])} 项 · 对端 {len(value[1])} 项')
-        self.work('正在检查项目文件…',lambda:(scan(p['path'],rules,self.cancel_event),client.manifest(rid,rules)),scanned)
+        def scan_pair():
+            workers=self.config.get('parallel_files',DEFAULT_PARALLEL_FILES)
+            with ThreadPoolExecutor(max_workers=2,thread_name_prefix='lps-compare') as pool:
+                local=pool.submit(scan,p['path'],rules,self.cancel_event,workers)
+                remote=pool.submit(client.manifest,rid,rules)
+                return local.result(),remote.result()
+        self.work('正在检查项目文件…',scan_pair,scanned)
+
+    def send_single_file(self):
+        if self.busy: return
+        if not self.client or not self.peer_info:
+            self.set_hint('请先连接另一台设备'); return
+        path=filedialog.askopenfilename(parent=self.root,title='选择要发送的文件')
+        if not path: return
+        client=self.client; peer=dict(self.peer_info)
+        def ready(source):
+            name=next(iter(source))
+            plan=build_plan(source,{},[name])
+            detail=f'{Path(path).name} → {peer["name"]}\n对端批准后选择保存文件夹'
+            self.plan_dialog(plan,'发送单文件',detail,'申请对端批准',
+                lambda:self.submit(None,{'name':'单文件','path':str(Path(path).resolve().parent),'excludes':[]},
+                                   None,client,plan,'push',source_file=path))
+        self.work('正在检查文件…',lambda:scan_file(path,self.cancel_event),ready)
 
     def render_files(self):
         if self.local_manifest is None: return
@@ -269,23 +303,32 @@ class Controller:
         snapshot_project=dict(p,excludes=list(self.scan_exclusions))
         self.plan_dialog(plan,'确认同步范围',detail,'申请对端批准',lambda:self.submit(pid,snapshot_project,rid,client,plan,direction))
 
-    def submit(self,pid,p,rid,client,plan,direction):
+    def submit(self,pid,p,rid,client,plan,direction,source_file=None):
         if not self.service: messagebox.showerror('监听未启动','请检查设置中的连接与网络'); return
-        if pid in self.service.project_locks: messagebox.showinfo('项目使用中','该项目正在处理中'); return
+        lock_key=pid or ('@source:'+os.path.normcase(os.path.realpath(source_file)))
+        if lock_key in self.service.project_locks: messagebox.showinfo('项目使用中','该内容正在处理中'); return
         cancel = self.cancel_event
         def run():
-            self.service.project(pid)
+            if pid: self.service.project(pid)
             with self.service.lock:
-                if pid in self.service.project_locks: raise SyncError('该项目正在同步')
-                self.service.project_locks.add(pid)
+                if lock_key in self.service.project_locks: raise SyncError('该内容正在处理中')
+                self.service.project_locks.add(lock_key)
             job_id = None
             try:
                 # Recheck local snapshot before sending the approval request.
                 from .core import equivalent,scope
                 own = plan['source'] if direction=='push' else plan['target']
-                if not equivalent(scope(scan(p['path'],p.get('excludes',[]),cancel),plan['selections']),own):
+                current=scan_file(source_file,cancel) if source_file else scope(scan(p['path'],p.get('excludes',[]),cancel,
+                    self.config.get('parallel_files',DEFAULT_PARALLEL_FILES)),plan['selections'])
+                if not equivalent(current,own):
                     raise SyncError('本地内容已变化，请重新扫描')
-                response = client.call('POST','/jobs',{'project':rid,'direction':direction,'plan':plan,'excludes':p.get('excludes',[]),'requester':self.config['name'],'requester_id':self.config['id']})
+                request={'direction':direction,'plan':plan,'excludes':p.get('excludes',[]),
+                         'requester':self.config['name'],'requester_id':self.config['id']}
+                if source_file:
+                    request.update(kind='single-file',filename=Path(source_file).name)
+                else:
+                    request['project']=rid
+                response = client.call('POST','/jobs',request)
                 job_id = response['id']; self.active_job = (client,job_id)
                 self.events.put(('status','申请已发出，请在对端确认'))
                 deadline = time.monotonic()+610
@@ -301,7 +344,8 @@ class Controller:
                     now=time.monotonic()
                     if values[0]>=values[1] or now-last_progress[0]>=.15:
                         last_progress[0]=now; self.events.put(('progress',*values))
-                result = transfer(client,job_id,plan,direction,p['path'],self.data,state['grant'],p.get('excludes',[]),cancel,
+                source_root=Path(source_file).resolve().parent if source_file else p['path']
+                result = transfer(client,job_id,plan,direction,source_root,self.data,state['grant'],p.get('excludes',[]),cancel,
                                   report_progress,self.config.get('parallel_files',DEFAULT_PARALLEL_FILES))
                 return result
             except Exception:
@@ -310,7 +354,7 @@ class Controller:
                     except Exception: pass
                 raise
             finally:
-                with self.service.lock: self.service.project_locks.discard(pid)
+                with self.service.lock: self.service.project_locks.discard(lock_key)
                 self.active_job = None
         def completed(result):
             self.progress.configure(value=100); self.status.set(result['message']); self.log(result['message']); self.invalidate(); self.refresh_backups()
@@ -337,9 +381,31 @@ class Controller:
         try: j = self.selected_request()
         except SyncError as e: messagebox.showinfo('请求',str(e)); return
         incoming = j['direction']=='push'
-        detail = f'{j.get("requester")} · {j.get("peer", "局域网")}\n项目：{self.service.project(j["project"])["name"]}\n' + ('对端内容将覆盖本机' if incoming else '本机内容将覆盖对端') + f'\n{STATES.get(j["state"])} · {j["message"]}'
+        single_file=j.get('kind')=='single-file'
+        if single_file:
+            item=j['plan']['source'][j['filename']]
+            detail=f'{j.get("requester")} · {j.get("peer", "局域网")}\n单文件：{j["filename"]} · {human(item["size"])}\n先选择保存文件夹，再确认写入范围\n{STATES.get(j["state"])} · {j["message"]}'
+        else:
+            detail = f'{j.get("requester")} · {j.get("peer", "局域网")}\n项目：{self.service.project(j["project"])["name"]}\n' + ('对端内容将覆盖本机' if incoming else '本机内容将覆盖对端') + f'\n{STATES.get(j["state"])} · {j["message"]}'
         if j['state']=='waiting':
-            self.plan_dialog(j['plan'],'审批覆盖申请',detail,'批准本次同步',lambda:self.work('正在校验获批版本…',lambda:self.service.approve(j['id']),lambda _:self.refresh_requests()))
+            def approve():
+                if single_file:
+                    destination=filedialog.askdirectory(parent=self.root,title='选择接收文件夹',mustexist=True)
+                    if not destination: return
+                    name=j['filename']
+                    def prepare():
+                        current=scan_selected_file(destination,name)
+                        return build_plan(j['plan']['source'],current,[name])
+                    def show_destination_plan(plan):
+                        if not plan['actions']:
+                            messagebox.showinfo('无需接收','目标文件内容相同'); return
+                        target_detail=f'{name} → {Path(destination)}\n{j.get("requester", "另一台设备")} · {human(item["size"])}'
+                        self.plan_dialog(plan,'确认接收文件',target_detail,'批准并接收',
+                            lambda:self.work('正在准备接收…',lambda:self.service.approve(j['id'],destination),lambda _:self.refresh_requests()))
+                    self.work('正在检查保存位置…',prepare,show_destination_plan)
+                    return
+                self.work('正在校验获批内容…',lambda:self.service.approve(j['id']),lambda _:self.refresh_requests())
+            self.plan_dialog(j['plan'],'接收单文件',detail,'选择保存位置' if single_file else '批准本次同步',approve)
         else: self.plan_dialog(j['plan'],'请求详情',detail,'关闭',lambda:None)
 
 
