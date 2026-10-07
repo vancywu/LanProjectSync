@@ -2,6 +2,7 @@
 import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import gzip
+import io
 import hashlib
 import hmac
 import http.client
@@ -22,7 +23,7 @@ from urllib.parse import urlsplit, parse_qs, quote
 from .core import (SyncError, canonical, atomic_json, scan, scope, equivalent, ManifestCache,
                    validate_plan, safe_path, summary, apply, digest_file,
                    prepare_backups, transfer_stage_dir, transfer_stage_path, is_link,
-                   build_plan, scan_selected_file)
+                   build_plan, scan_selected_file, scan_selected_directory, relative)
 
 PORT = 47831
 DISCOVERY_PORT = 47832
@@ -30,7 +31,11 @@ CHUNK = 1024 * 1024
 MAX_PARALLEL_FILES = 16
 DEFAULT_PARALLEL_FILES = 16
 PARALLEL_FILE_THRESHOLD = 4
+FILE_TRANSFER_TIMEOUT = 1800
+FILE_TRANSFER_RETRIES = 3
 JSON_LIMIT = 64 * 1024 * 1024
+JOB_WIRE_LIMIT = 256 * 1024 * 1024
+JOB_JSON_LIMIT = 512 * 1024 * 1024
 TERMINAL = {'complete', 'rejected', 'cancelled', 'failed', 'expired'}
 CONNECTION_TTL = 12
 HEARTBEAT_INTERVAL = 4
@@ -103,7 +108,8 @@ def cleanup_stale_transfer_stages(data, projects):
         if external_manifest.is_file() and not external_manifest.is_symlink():
             try: record = json.loads(external_manifest.read_text('utf-8'))
             except (OSError, ValueError): pass
-        if isinstance(record, dict) and record.get('kind') == 'single-file' and isinstance(record.get('root'), str):
+        if (isinstance(record, dict) and record.get('kind') in ('single-file', 'single-directory')
+                and isinstance(record.get('root'), str)):
             allowed_roots.append(record['root'])
         cleaned = cleanup_transfer_stage(data, metadata.name, allowed_roots=allowed_roots)
         if external_manifest.exists() and not cleaned:
@@ -205,22 +211,31 @@ class Service:
                     # Clients may close an idle keep-alive TLS socket between files.
                     pass
             def setup(self):
-                super().setup(); self.connection.settimeout(120)
+                super().setup()
+                self.connection.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
+                self.connection.settimeout(120)
             def do_GET(self): self.handle_api()
             def do_POST(self): self.handle_api()
             def do_PUT(self): self.handle_api()
             def reply(self, status, obj):
                 body = canonical(obj)
-                if len(body) > JSON_LIMIT:
+                large_response = self.headers.get('X-Large-Manifests') == '1' and (
+                    self.path.startswith('/manifest/') or self.path.startswith('/jobs/'))
+                response_limit = JOB_JSON_LIMIT if large_response else JSON_LIMIT
+                wire_limit = JOB_WIRE_LIMIT if large_response else JSON_LIMIT
+                if len(body) > response_limit:
                     status = 413
-                    body = canonical({'error': '项目清单超过 64 MB，请缩小项目或排除部分内容'})
+                    body = canonical({'error': '响应清单过大，请缩小范围'})
                 encoding = None
                 if len(body) >= 4096 and 'gzip' in self.headers.get('Accept-Encoding', '').lower():
                     compressed = gzip.compress(body, compresslevel=1, mtime=0)
                     if len(compressed) < len(body):
                         body = compressed
                         encoding = 'gzip'
-                keep_alive = self.headers.get('Connection', '').lower() != 'close'
+                if len(body) > wire_limit:
+                    status = 413; encoding = None
+                    body = canonical({'error': '响应清单过大，请缩小范围'})
+                keep_alive = not self.close_connection and self.headers.get('Connection', '').lower() != 'close'
                 self.send_response(status)
                 self.send_header('Content-Type', 'application/json; charset=utf-8')
                 if encoding:
@@ -248,19 +263,37 @@ class Service:
                     length = int(self.headers.get('Content-Length', '0'))
                     if length < 0: raise SyncError('无效请求长度')
                     parsed = urlsplit(self.path); route = parsed.path
+                    job_request = self.command == 'POST' and route == '/jobs'
+                    if job_request: self.connection.settimeout(FILE_TRANSFER_TIMEOUT)
+                    if route.startswith('/jobs/') and route.count('/') == 3 and route.endswith('/file'):
+                        # File bodies and responses can take much longer than
+                        # the idle/API timeout on slow disks or large projects.
+                        self.connection.settimeout(FILE_TRANSFER_TIMEOUT)
                     if self.command == 'PUT' and route.endswith('/file'):
                         service.receive(self, route.split('/')[2], parse_qs(parsed.query).get('path', [''])[0], length, sha)
                         return
-                    if length > JSON_LIMIT: raise SyncError('文件清单超过 64 MB，请缩小选择范围')
+                    wire_limit = JOB_WIRE_LIMIT if job_request else JSON_LIMIT
+                    if length > wire_limit:
+                        self.close_connection = True
+                        raise SyncError('申请清单过大，请分批发送')
                     body = self.rfile.read(length)
                     if len(body) != length or hashlib.sha256(body).hexdigest() != sha:
                         raise SyncError('请求校验失败')
+                    encoding = self.headers.get('Content-Encoding', '').lower()
+                    if encoding == 'gzip':
+                        with gzip.GzipFile(fileobj=io.BytesIO(body)) as compressed:
+                            body = compressed.read((JOB_JSON_LIMIT if job_request else JSON_LIMIT) + 1)
+                    elif encoding:
+                        raise SyncError('不支持的请求压缩格式')
+                    if len(body) > (JOB_JSON_LIMIT if job_request else JSON_LIMIT):
+                        raise SyncError('申请清单解压后过大，请分批发送')
                     value = json.loads(body) if body else {}
                     if route == '/info' and self.command == 'GET':
                         service.remember_peer(value, self.client_address[0])
                         self.reply(200, {'version': 1, 'id': service.config['id'], 'name': service.config['name'],
                                          'projects': [{'id': k, 'name': v['name'], 'excludes':v.get('excludes',[])} for k,v in service.config['projects'].items()],
-                                         'parallel_files': configured_parallel_files(service.config.get('parallel_files',DEFAULT_PARALLEL_FILES))})
+                                         'parallel_files': configured_parallel_files(service.config.get('parallel_files',DEFAULT_PARALLEL_FILES)),
+                                         'capabilities': {'idempotent_jobs': True, 'compact_jobs': True}})
                     elif route.startswith('/manifest/') and self.command == 'GET':
                         project = service.project(route.split('/')[2])
                         extra=json.loads(parse_qs(parsed.query).get('excludes',['[]'])[0])
@@ -286,6 +319,7 @@ class Service:
                         else: self.reply(404, {'error': '接口不存在'})
                     else: self.reply(404, {'error': '接口不存在'})
                 except Exception as e:
+                    self.close_connection = True
                     try: self.reply(400, {'error': str(e)})
                     except (OSError, ssl.SSLError): pass
         self.server = ThreadingHTTPServer(('0.0.0.0', config.get('port', PORT) if port is None else port), Handler)
@@ -331,12 +365,12 @@ class Service:
         if notify_peer:
             self.notify('peer-connected', {'id': peer_id, 'name': name.strip(), 'host': host, 'port': port})
 
-    def scan_project(self, root, patterns=(), workers=DEFAULT_PARALLEL_FILES):
+    def scan_project(self, root, patterns=(), workers=DEFAULT_PARALLEL_FILES,cancel=None):
         scan_id=uuid.uuid4().hex
         def report(phase,done,total,path):
             self.notify('scan-progress',{'scan_id':scan_id,'phase':phase,'done':done,'total':total,'path':path})
         try:
-            return scan(root,patterns,workers=workers,cache=self.scan_cache,progress=report)
+            return scan(root,patterns,cancel=cancel,workers=workers,cache=self.scan_cache,progress=report)
         except Exception:
             report('complete',0,0,'')
             raise
@@ -352,7 +386,18 @@ class Service:
 
     def request(self, value):
         if value.get('direction') not in ('push','pull'): raise SyncError('方向无效')
-        plan = value['plan']; validate_plan(plan)
+        request_id=value.get('request_id')
+        if request_id is not None and (not isinstance(request_id,str) or not re.fullmatch(r'[0-9a-f]{32}',request_id)):
+            raise SyncError('申请编号无效')
+        plan = value['plan']
+        if value.get('plan_format') == 'compact-v1':
+            if not isinstance(plan, dict) or set(plan) != {'source','target','selections','mirror'}:
+                raise SyncError('精简清单格式无效')
+            plan = build_plan(plan['source'],plan['target'],plan['selections'],plan['mirror'])
+            value = dict(value,plan=plan)
+        elif value.get('plan_format') is not None:
+            raise SyncError('不支持的申请清单格式')
+        validate_plan(plan)
         if not plan['actions']: raise SyncError('无需同步')
         kind=value.get('kind','project')
         if kind == 'single-file':
@@ -364,26 +409,41 @@ class Service:
             if len(plan['actions']) != 1 or plan['actions'][0]['op'] != 'copy':
                 raise SyncError('单文件操作无效')
             project=None; rules=[]; root=None
+        elif kind == 'single-directory':
+            if value['direction'] != 'push' or plan['mirror'] or len(plan['selections']) != 1:
+                raise SyncError('目录请求无效')
+            name=relative(value.get('directory_name'))
+            if ('/' in name or '\\' in name or plan['selections'] != [name] or plan['target']
+                    or plan['source'].get(name, {}).get('kind') != 'dir'
+                    or any(path != name and not path.startswith(name + '/') for path in plan['source'])):
+                raise SyncError('目录清单无效')
+            project=None; rules=[]; root=None
         elif kind == 'project':
             project = self.project(value['project'])
             rules=merge_rules(project.get('excludes',[]),value.get('excludes',[]))
-            workers=configured_parallel_files(self.config.get('parallel_files',DEFAULT_PARALLEL_FILES))
-            current = scope(self.scan_project(project['path'],rules,workers), plan['selections'])
-            expected = plan['target'] if value['direction'] == 'push' else plan['source']
-            if not equivalent(current, expected): raise SyncError('对端内容已改变，请重新预览')
+            # The receiving side verifies this snapshot when the user approves.
+            # Scanning here keeps the POST /jobs connection open for a full walk,
+            # then approval immediately repeats the same scan after the wait.
             root=project['path']
         else:
             raise SyncError('请求类型无效')
         with self.lock:
+            if request_id:
+                existing=next((job for job in self.jobs.values()
+                               if job.get('request_id')==request_id
+                               and job.get('requester_id')==value.get('requester_id')),None)
+                if existing: return {'id':existing['id'],'state':existing['state']}
             if sum(j['state'] not in TERMINAL for j in self.jobs.values()) >= 20:
                 raise SyncError('待处理请求过多')
             job_id = uuid.uuid4().hex
             job = dict(value, kind=kind, id=job_id, state='waiting', created=time.time(), touched=time.time(),
                        grant='', message='等待对端人工批准', cancel=threading.Event(), applying=False,
                        busy=0, active_files=set(), lock_owned=False, lock_keys=[], root=root, excludes=rules,
-                       apply_progress=None)
+                       apply_progress=None,
+                       copy_names={action['path'] for action in plan['actions'] if action['op']=='copy'})
             job['project']=value.get('project') if kind=='project' else None
             if kind=='single-file': job['filename']=name
+            if kind=='single-directory': job['directory_name']=name
             self.jobs[job_id] = job
         self.notify('incoming', job_id)
         return {'id': job_id, 'state': 'waiting'}
@@ -393,41 +453,55 @@ class Service:
             job = self.jobs[job_id]
             result = {k: job[k] for k in ('id','state','message','grant','direction','project','created')}
             result['apply_progress'] = dict(job['apply_progress']) if job.get('apply_progress') else None
+            if job.get('kind') == 'single-directory' and job['state'] == 'approved':
+                path_filter=job.get('approved_filter')
+                result.update(path_filter if path_filter is not None else {'copy_paths':list(job['copy_names'])})
             return result
 
-    def _single_file_locks(self, root, name):
+    def _standalone_path_locks(self, root, name):
         target=Path(root).resolve() / name
         target_key='@path:'+os.path.normcase(os.path.realpath(target))
         keys=[target_key]
         for project_id, project in self.config.get('projects',{}).items():
             try: project_root=Path(project['path']).resolve()
             except (KeyError, OSError, TypeError): continue
-            if target.is_relative_to(project_root) or project_root.is_relative_to(root):
+            if target.is_relative_to(project_root) or project_root.is_relative_to(target):
                 keys.append(project_id)
         return list(dict.fromkeys(keys))
 
     def approve(self, job_id, destination=None):
         job=self.jobs[job_id]
         single_file=job.get('kind')=='single-file'
-        if single_file:
+        single_directory=job.get('kind')=='single-directory'
+        standalone=single_file or single_directory
+        if standalone:
             if not isinstance(destination,str) or not destination.strip(): raise SyncError('请选择接收文件夹')
             chosen=Path(destination).expanduser().absolute()
             if not chosen.is_dir() or is_link(chosen): raise SyncError('接收文件夹无效')
             root=chosen.resolve()
-            name=job['filename']
-            lock_keys=self._single_file_locks(root,name)
+            name=job['filename'] if single_file else job['directory_name']
+            lock_keys=self._standalone_path_locks(root,name)
             with self.lock:
                 if job['state'] != 'waiting': raise SyncError('请求已失效')
                 if any(key in self.project_locks for key in lock_keys): raise SyncError('目标位置正在同步，请稍后再试')
                 self.project_locks.update(lock_keys)
                 job.update(state='checking',root=str(root),lock_keys=lock_keys,lock_owned=True)
             try:
-                current=scan_selected_file(root,name)
+                current=(scan_selected_file(root,name,job['cancel']) if single_file else
+                         scan_selected_directory(root,name,cancel=job['cancel'],cache=self.scan_cache))
                 plan=build_plan(job['plan']['source'],current,[name])
-                if not plan['actions']: raise SyncError('目标文件内容相同，无需传输')
+                if not plan['actions']: raise SyncError('目标内容相同，无需传输')
                 job['plan']=plan
-                prepare_backups(root,plan,self.data/'backups'/job_id,single_file=True)
-                register_transfer_stage(self.data,job_id,root,plan,kind='single-file')
+                job['copy_names']={action['path'] for action in plan['actions'] if action['op']=='copy'}
+                if job.get('plan_format') == 'compact-v1' and len(job['copy_names']) > 4096:
+                    skipped=[path for path,entry in plan['source'].items()
+                             if entry['kind']=='file' and path not in job['copy_names']]
+                    if len(skipped) < len(job['copy_names']):
+                        job['approved_filter']={'skip_paths':skipped}
+                prepare_backups(root,plan,self.data/'backups'/job_id,
+                                single_file=single_file,scan_cache=self.scan_cache,
+                                single_directory=single_directory,cancel=job['cancel'])
+                register_transfer_stage(self.data,job_id,root,plan,kind=job['kind'])
                 with self.lock:
                     if job['cancel'].is_set(): raise SyncError('请求已取消')
                     job.update(state='approved',grant=secrets.token_hex(32),touched=time.time(),message='已批准，等待传输')
@@ -443,12 +517,12 @@ class Service:
         try:
             expected = job['plan']['target'] if job['direction'] == 'push' else job['plan']['source']
             workers=configured_parallel_files(self.config.get('parallel_files',DEFAULT_PARALLEL_FILES))
-            current = scope(self.scan_project(job['root'],job['excludes'],workers),
+            current = scope(self.scan_project(job['root'],job['excludes'],workers,job['cancel']),
                             job['plan']['selections'])
             if not equivalent(current, expected): raise SyncError('审批期间本地文件已变化，请对端重新预览')
             if job['direction'] == 'push':
                 prepare_backups(job['root'], job['plan'], self.data / 'backups' / job_id,
-                                job['excludes'], scan_cache=self.scan_cache)
+                                job['excludes'], scan_cache=self.scan_cache,cancel=job['cancel'])
                 register_transfer_stage(self.data, job_id, job['root'], job['plan'])
             with self.lock:
                 if job['cancel'].is_set(): raise SyncError('请求已取消')
@@ -481,10 +555,11 @@ class Service:
     def receive(self, handler, job_id, name, length, sha):
         job = self.authorized(job_id, handler.headers.get('X-Grant',''), 'push')
         expected = job['plan']['source'].get(name)
-        if not any(a['op'] == 'copy' and a['path'] == name for a in job['plan']['actions']) or not expected:
+        if name not in job['copy_names'] or not expected:
             raise SyncError('文件不在获批范围内')
         if expected['size'] != length or expected['sha256'] != sha: raise SyncError('文件与获批版本不一致')
         self.begin_io(job,name)
+        temp = None; promoted = False
         try:
             dest = transfer_stage_path(job['root'], name, job_id)
             if shutil.disk_usage(job['root']).free < length + 16 * CHUNK: raise SyncError('项目所在磁盘空间不足')
@@ -497,14 +572,18 @@ class Service:
                     if not block: raise SyncError('传输中断')
                     f.write(block); h.update(block); remaining -= len(block)
             if h.hexdigest() != sha: raise SyncError('文件传输校验失败')
-            os.replace(temp, dest)
+            os.replace(temp, dest); promoted = True
             handler.reply(200, {'ok': True})
-        finally: self.end_io(job,name)
+        finally:
+            if temp and not promoted:
+                try: temp.unlink(missing_ok=True)
+                except OSError: pass
+            self.end_io(job,name)
 
     def send_file(self, handler, job_id, name):
         job = self.authorized(job_id, handler.headers.get('X-Grant',''), 'pull')
         expected = job['plan']['source'].get(name)
-        if not expected or not any(a['op'] == 'copy' and a['path'] == name for a in job['plan']['actions']):
+        if not expected or name not in job['copy_names']:
             raise SyncError('文件不在获批范围内')
         self.begin_io(job,name)
         try:
@@ -535,7 +614,10 @@ class Service:
         def report_progress(phase, done, total, path):
             value={'job_id':job_id,'phase':phase,'done':done,'total':total,'path':path}
             with self.lock: job['apply_progress']=value
-            self.notify('apply-progress',value)
+            now=time.monotonic()
+            if done == total or now-job.get('last_progress_notice',0) >= .1:
+                job['last_progress_notice']=now
+                self.notify('apply-progress',value)
 
         try:
             record = apply(job['root'], job['plan'], self.data / 'staging' / job_id,
@@ -543,7 +625,8 @@ class Service:
                            lambda n,total,p: report_progress('apply',n,total,p),
                            stage_job_id=job_id, backups_prepared=True, single_file=job.get('kind')=='single-file',
                            scan_cache=self.scan_cache,
-                           scan_progress=lambda phase,n,total,p: report_progress(phase,n,total,p))
+                           scan_progress=lambda phase,n,total,p: report_progress(phase,n,total,p),
+                           single_directory=job.get('kind')=='single-directory')
             job['record'] = record; self.finish(job, 'complete', '同步完成，旧版本已保留')
         except Exception as e:
             self.finish(job, 'failed', str(e)); raise
@@ -576,11 +659,23 @@ class Service:
             with self.lock:
                 for job in list(self.jobs.values()):
                     limit = 600 if job['state'] == 'waiting' else 1800
-                    if job['state'] not in TERMINAL and not job['busy'] and not job['applying'] and time.time() - job['touched'] > limit:
+                    if job['state'] not in TERMINAL and job['state'] != 'checking' and not job['busy'] and not job['applying'] and time.time() - job['touched'] > limit:
                         job['cancel'].set(); self.finish(job, 'expired', '审批/传输超时，请重新申请')
                 # Keep a bounded in-memory request history.
                 completed = sorted((j for j in self.jobs.values() if j['state'] in TERMINAL), key=lambda j:j['created'])
-                for j in completed[:-200]: self.jobs.pop(j['id'], None)
+                self._prune_completed(completed)
+
+    def _prune_completed(self, completed):
+        # Keep the latest result even for a huge job, but bound older manifests
+        # by entry count as well as job count
+        entries = 0; kept = 0
+        for job in reversed(completed):
+            plan = job.get('plan', {})
+            weight = sum(len(plan.get(key, {})) for key in ('source','target','actions'))
+            if kept and (kept >= 200 or entries + weight > 500_000):
+                self.jobs.pop(job['id'], None)
+            else:
+                entries += weight; kept += 1
 
     def discovery(self):
         udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -632,6 +727,8 @@ class Client:
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
         self.fingerprint = None
         self.parallel_files=1
+        self.idempotent_jobs=False
+        self.compact_jobs=False
         self._call_lock=threading.RLock(); self._reuse_depth=0; self._session_connection=None
         self._connection_count=0
 
@@ -642,6 +739,8 @@ class Client:
         worker.context=self.context
         worker.fingerprint=self.fingerprint
         worker.parallel_files=self.parallel_files
+        worker.idempotent_jobs=self.idempotent_jobs
+        worker.compact_jobs=self.compact_jobs
         worker._call_lock=threading.RLock(); worker._reuse_depth=0
         worker._session_connection=None; worker._connection_count=0
         return worker
@@ -658,17 +757,49 @@ class Client:
                     if conn: conn.close()
 
     def call(self,*args,**kwargs):
-        with self._call_lock: return self._call_locked(*args,**kwargs)
+        with self._call_lock:
+            try:
+                return self._call_locked(*args,**kwargs)
+            except SyncError as error:
+                method=args[0] if args else kwargs.get('method')
+                route=args[1] if len(args)>1 else kwargs.get('route')
+                obj=args[2] if len(args)>2 else kwargs.get('obj')
+                safe_retry=(self.idempotent_jobs and method=='POST' and route=='/jobs' and isinstance(obj,dict)
+                            and obj.get('request_id')
+                            and isinstance(error.__cause__,(OSError,http.client.HTTPException)))
+                if not safe_retry: raise
+                time.sleep(.2)
+                # request_id makes a retry safe if the peer accepted the first
+                # POST but the acknowledgement was lost.
+                return self._call_locked(*args,**kwargs)
 
     def _call_locked(self, method, route, obj=None, upload=None, download=None, expected=None, grant='', cancel=None, progress=None, timeout=120):
+        job_request = method == 'POST' and route == '/jobs'
+        compressed_request = False
+        if job_request and self.compact_jobs and isinstance(obj,dict) and isinstance(obj.get('plan'),dict):
+            plan=obj['plan']
+            if type(plan.get('mirror')) is not bool or plan != build_plan(
+                    plan['source'],plan['target'],plan['selections'],plan['mirror']):
+                raise SyncError('差异计划不一致')
+            obj = dict(obj,plan_format='compact-v1',
+                       plan={key:obj['plan'][key] for key in ('source','target','selections','mirror')})
         body = canonical(obj) if obj is not None else b''
+        if job_request:
+            if len(body) > (JOB_JSON_LIMIT if self.compact_jobs else JSON_LIMIT):
+                raise SyncError('申请清单过大，请分批发送' if self.compact_jobs else '对端版本不支持大目录申请，请更新两端软件')
+            if self.compact_jobs:
+                body = gzip.compress(body,compresslevel=1,mtime=0)
+                compressed_request = True
+            if len(body) > (JOB_WIRE_LIMIT if self.compact_jobs else JSON_LIMIT):
+                raise SyncError('压缩后的申请清单过大，请分批发送')
         sha = expected['sha256'] if upload else hashlib.sha256(body).hexdigest()
         length = expected['size'] if upload else len(body)
         ts, nonce = str(time.time()), secrets.token_hex(16)
         keep_alive=self._reuse_depth>0
-        headers = {'X-Time':ts, 'X-Nonce':nonce, 'X-Digest':sha, 'Accept-Encoding':'gzip',
+        headers = {'X-Time':ts, 'X-Nonce':nonce, 'X-Digest':sha, 'Accept-Encoding':'gzip', 'X-Large-Manifests':'1',
                    'X-Auth':mac(self.key, f'{method}|{route}|{ts}|{nonce}|{sha}'), 'X-Grant':grant,
                    'Content-Length':str(length), 'Connection':'keep-alive' if keep_alive else 'close'}
+        if compressed_request: headers['Content-Encoding']='gzip'
         if upload and Path(upload).stat().st_size!=length:
             raise SyncError('发送文件大小已变化，请重新扫描')
         if keep_alive:
@@ -700,7 +831,11 @@ class Client:
                         if progress: progress(len(b))
                     if f.read(1): raise SyncError('发送文件已改变，请重新申请')
                 if h.hexdigest() != sha: raise SyncError('发送文件已改变，请重新申请')
-            elif body: conn.send(body)
+            elif body:
+                view=memoryview(body)
+                for offset in range(0,len(body),CHUNK):
+                    if cancel and cancel.is_set(): raise SyncError('操作已取消')
+                    conn.send(view[offset:offset+CHUNK])
             res = conn.getresponse()
             if download and res.status == 200:
                 size = int(res.getheader('Content-Length', '-1'))
@@ -718,8 +853,11 @@ class Client:
                 if response_sha != expected['sha256']: raise SyncError('下载文件 SHA-256 校验失败')
                 value = {'ok': True}
             else:
-                raw = res.read(JSON_LIMIT + 1)
-                if len(raw) > JSON_LIMIT: raise SyncError('响应清单过大')
+                large_response = route.startswith('/manifest/') or route.startswith('/jobs/')
+                response_limit = JOB_JSON_LIMIT if large_response else JSON_LIMIT
+                wire_limit = JOB_WIRE_LIMIT if large_response else JSON_LIMIT
+                raw = res.read(wire_limit + 1)
+                if len(raw) > wire_limit: raise SyncError('响应清单过大')
                 response_sha = hashlib.sha256(raw).hexdigest()
                 value = None
             proof = mac(self.key, f'{nonce}|{res.status}|{response_sha}|{cert}')
@@ -727,9 +865,11 @@ class Client:
                 raise SyncError('对端身份认证失败，请检查配对码')
             if not download or res.status != 200:
                 if res.getheader('Content-Encoding', '').lower() == 'gzip':
-                    try: raw = gzip.decompress(raw)
+                    try:
+                        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as compressed:
+                            raw = compressed.read(response_limit + 1)
                     except (OSError, EOFError) as e: raise SyncError('对端清单压缩数据无效') from e
-                if len(raw) > JSON_LIMIT: raise SyncError('响应清单解压后超过 64 MB')
+                if len(raw) > response_limit: raise SyncError('响应清单解压后过大')
                 try: value = json.loads(raw)
                 except (ValueError, UnicodeDecodeError) as e: raise SyncError('对端清单格式无效') from e
             if res.status != 200: raise SyncError(value.get('error', f'请求失败 {res.status}'))
@@ -740,7 +880,8 @@ class Client:
         except (OSError, http.client.HTTPException) as e:
             if keep_alive and self._session_connection is conn: self._session_connection=None
             conn.close()
-            raise SyncError(f'连接或传输中断：{e}') from e
+            route_label=route.split('?',1)[0]
+            raise SyncError(f'连接或传输中断（{method} {route_label}）：{e}') from e
         finally:
             if not keep_alive or not completed:
                 if keep_alive and self._session_connection is conn: self._session_connection=None
@@ -751,10 +892,44 @@ class Client:
         value=self.call('GET','/info',obj=identity or {})
         remote_limit=value.get('parallel_files',1)
         self.parallel_files=min(MAX_PARALLEL_FILES,remote_limit) if type(remote_limit) is int and remote_limit>=1 else 1
+        capabilities=value.get('capabilities',{})
+        self.idempotent_jobs=isinstance(capabilities,dict) and capabilities.get('idempotent_jobs') is True
+        self.compact_jobs=isinstance(capabilities,dict) and capabilities.get('compact_jobs') is True
         return value
     def manifest(self, project, excludes=None):
         query='?excludes='+quote(canonical(excludes).decode('utf-8'),safe='') if excludes else ''
         return self.call('GET', '/manifest/' + project + query, timeout=1800)['manifest']
+
+class _AdaptiveTransferLimit:
+    """Reduce file-level pressure after a connection fault, then recover gradually."""
+    def __init__(self, limit):
+        self.maximum=max(1,limit); self.limit=self.maximum
+        self.active=0; self.successes=0; self.condition=threading.Condition()
+
+    def acquire(self, cancel=None):
+        with self.condition:
+            while self.active >= self.limit:
+                if cancel and cancel.is_set(): raise SyncError('操作已取消')
+                self.condition.wait(.1)
+            if cancel and cancel.is_set(): raise SyncError('操作已取消')
+            self.active+=1
+
+    def release(self):
+        with self.condition:
+            self.active=max(0,self.active-1)
+            self.condition.notify_all()
+
+    def connection_error(self):
+        with self.condition:
+            self.limit=max(1,self.limit-1); self.successes=0
+            self.condition.notify_all()
+
+    def success(self):
+        with self.condition:
+            self.successes+=1
+            if self.limit < self.maximum and self.successes >= max(2,self.limit//2):
+                self.limit+=1; self.successes=0
+                self.condition.notify_all()
 
 def transfer(client, job_id, plan, direction, root, data, grant, exclusions=(), cancel=None, progress=None,
              parallel_files=MAX_PARALLEL_FILES, scan_cache=None):
@@ -769,33 +944,67 @@ def _transfer(client, job_id, plan, direction, root, data, grant, exclusions=(),
     def tick(n, path):
         nonlocal done
         with progress_lock:
-            done += n
+            done = max(0, min(total, done + n))
             if progress: progress(done, total, path, done / max(.01, time.monotonic() - started))
     stage = Path(data) / 'staging' / job_id
     backup_folder = Path(data) / 'backups' / job_id
     try:
         if direction == 'pull':
             stage.mkdir(parents=True, exist_ok=True)
-            prepare_backups(root, plan, backup_folder, exclusions, scan_cache=scan_cache,
+            prepare_backups(root, plan, backup_folder, exclusions, scan_cache=scan_cache,cancel=cancel,
                             scan_progress=lambda phase,n,total,p: progress(n,total,p,0,phase) if progress else None)
             register_transfer_stage(data, job_id, root, plan)
         actions=[a for a in plan['actions'] if a['op']=='copy']
+        local_limit=configured_parallel_files(local_parallel_files)
+        workers=min(local_limit,client.parallel_files,len(actions)) if len(actions)>=PARALLEL_FILE_THRESHOLD else 1
+        transfer_limit=_AdaptiveTransferLimit(workers)
+        def retryable_file_error(error):
+            if isinstance(error.__cause__, (OSError, http.client.HTTPException)):
+                return True
+            message = str(error)
+            return '传输中断' in message or '该文件正在传输' in message
+
         def send_file(current_client,a):
             if cancel and cancel.is_set(): raise SyncError('操作已取消')
             path = a['path']; route = f'/jobs/{job_id}/file?path={quote(path, safe="")}'
-            kwargs = {'expected': a['after'], 'grant':grant, 'cancel':cancel, 'progress':lambda n,p=path:tick(n,p), 'timeout':1800}
-            if direction == 'push': current_client.call('PUT', route, upload=safe_path(root, path), **kwargs)
-            else: current_client.call('GET', route, download=transfer_stage_path(root, path, job_id), **kwargs)
+            method = 'PUT' if direction == 'push' else 'GET'
+            kwargs = {'expected': a['after'], 'grant':grant, 'cancel':cancel, 'timeout':FILE_TRANSFER_TIMEOUT}
+            if direction == 'push': kwargs['upload'] = safe_path(root, path)
+            else: kwargs['download'] = transfer_stage_path(root, path, job_id)
+            for attempt in range(FILE_TRANSFER_RETRIES + 1):
+                attempt_bytes = [0]
+                def report_bytes(count, p=path):
+                    attempt_bytes[0] += count
+                    tick(count, p)
+                try:
+                    transfer_limit.acquire(cancel)
+                    try: current_client.call(method, route, progress=report_bytes, **kwargs)
+                    finally: transfer_limit.release()
+                    transfer_limit.success()
+                    return
+                except SyncError as error:
+                    if cancel and cancel.is_set(): raise
+                    if (attempt >= FILE_TRANSFER_RETRIES or not retryable_file_error(error)
+                            or (cancel and cancel.is_set())):
+                        raise SyncError(f'文件“{path}”传输失败：{error}') from error
+                    if isinstance(error.__cause__, (OSError, http.client.HTTPException)) or '传输中断' in str(error):
+                        transfer_limit.connection_error()
+                    # Progress from a partial attempt must not be counted again
+                    # when the same file is retried.
+                    if attempt_bytes[0]: tick(-attempt_bytes[0], path)
+                    time.sleep(min(2.0, .25 * (2 ** attempt)) + secrets.randbelow(250) / 1000)
         if len(actions)>=PARALLEL_FILE_THRESHOLD:
-            local_limit=configured_parallel_files(local_parallel_files)
-            workers=min(local_limit,client.parallel_files,len(actions))
-            shards=[actions[i::workers] for i in range(workers)]
-            def send_shard(shard):
+            action_iterator=iter(actions); action_lock=threading.Lock()
+            def send_available():
                 worker=client.worker_copy()
                 with worker.reuse_connection():
-                    for action in shard: send_file(worker,action)
+                    while True:
+                        with action_lock:
+                            action=next(action_iterator,None)
+                        if action is None: return
+                        send_file(worker,action)
             with ThreadPoolExecutor(max_workers=workers,thread_name_prefix='lansync-file') as pool:
-                futures=[pool.submit(send_shard,shard) for shard in shards]
+                futures=[pool.submit(send_available) for _ in range(workers)]
                 try:
                     for future in as_completed(futures): future.result()
                 except Exception:

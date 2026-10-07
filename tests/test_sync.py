@@ -3,23 +3,122 @@ import hashlib
 import hmac
 import gzip
 import os
+import queue
 import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from pathlib import Path
-from lansync.core import (scan, scan_file, scan_selected_file, build_plan, apply, restore, SyncError, safe_path,
-                          digest_file, equivalent, canonical, ManifestCache)
+from lansync.core import (scan, scan_file, scan_directory, scan_selected_file, scan_selected_directory,
+                          build_plan, apply, restore, SyncError, safe_path,
+                          digest_file, equivalent, canonical, ManifestCache, validate_plan, read_journal)
 from lansync.network import (Service, Client, transfer, discovery_identity, discovery_packet,
                              connection_active, CONNECTION_TTL, MAX_PARALLEL_FILES,
-                             DEFAULT_PARALLEL_FILES, configured_parallel_files, key_for,
+                             DEFAULT_PARALLEL_FILES, FILE_TRANSFER_TIMEOUT, configured_parallel_files, key_for,
                              register_transfer_stage, cleanup_stale_transfer_stages)
 from lansync.storage import clear_data_directory, clear_backups
 from lansync.favorites import favorite_identifier, is_favorite
 from lansync.project_choices import project_choice_options, project_id_for_choice, project_path_duplicate
 from lansync.core import transfer_stage_dir, transfer_stage_path
-from lansync.gui import migrate_config
+from lansync.gui import Controller, migrate_config, approved_transfer_plan
+
+class PlanHelperTests(unittest.TestCase):
+    def test_approved_transfer_plan_filters_without_mutating_original(self):
+        plan={'source':{'a.txt':{'kind':'file'}},'target':{},'selections':[''],
+              'actions':[{'op':'copy','path':'a.txt'}, {'op':'copy','path':'b.txt'},
+                         {'op':'mkdir','path':'empty'}]}
+        filtered=approved_transfer_plan(plan,['a.txt'])
+        self.assertEqual([action['path'] for action in filtered['actions']],['a.txt','empty'])
+        self.assertEqual([action['path'] for action in plan['actions']],['a.txt','b.txt','empty'])
+        self.assertIsNot(filtered,plan)
+        self.assertIs(approved_transfer_plan(plan,None),plan)
+        skipped=approved_transfer_plan(plan,None,['b.txt'])
+        self.assertEqual([action['path'] for action in skipped['actions']],['a.txt','empty'])
+
+    def test_submit_standalone_directory_after_peer_approval(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp); folder=base/'Bundle'; folder.mkdir()
+            (folder/'keep.txt').write_text('keep',encoding='utf-8')
+            (folder/'skip.txt').write_text('skip',encoding='utf-8')
+            manifest=scan_directory(folder)
+            plan=build_plan(manifest,{},['Bundle'])
+
+            class FakeClient:
+                def __init__(self): self.request=None
+                def call(self,method,path,data=None,**kwargs):
+                    if method=='POST':
+                        self.request=data
+                        self.request_timeout=kwargs.get('timeout')
+                        return {'id':'job'}
+                    return {'state':'approved','copy_paths':['Bundle/keep.txt'],'grant':'grant'}
+
+            class NeverCancel:
+                def is_set(self): return False
+                def wait(self,timeout): return False
+
+            controller=Controller.__new__(Controller)
+            controller.service=SimpleNamespace(lock=threading.Lock(),project_locks=set())
+            controller.cancel_event=NeverCancel()
+            controller.config={'id':'sender','name':'Sender','parallel_files':2,'projects':{}}
+            controller.data=base/'data'; controller.data.mkdir()
+            controller.scan_cache=None; controller.events=queue.Queue(); controller.active_job=None
+            results=[]
+            controller.work=lambda title,run,completed: results.append(run())
+            client=FakeClient()
+            with patch('lansync.gui.scan_directory',side_effect=AssertionError('submit must not rescan')) as rescan:
+                with patch('lansync.gui.transfer',return_value={'message':'sent'}) as transfer_mock:
+                    controller.submit(None,{'name':'Bundle','path':str(base),'excludes':[]},None,
+                                      client,plan,'push',source_directory=str(folder))
+                rescan.assert_not_called()
+
+            self.assertEqual(len(results),1)
+            self.assertEqual(client.request['kind'],'single-directory')
+            self.assertEqual(client.request_timeout,1800)
+            self.assertEqual(len(client.request['plan']['actions']),len(plan['actions']))
+            sent_plan=transfer_mock.call_args.args[2]
+            self.assertEqual([action['path'] for action in sent_plan['actions'] if action['op']=='copy'],
+                             ['Bundle/keep.txt'])
+
+    def test_submit_project_reuses_reviewed_manifest_without_rescanning(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp); project=base/'project'; project.mkdir(); data=base/'data'; data.mkdir()
+            plan={'source':{'a.txt':{'kind':'file','size':4,'sha256':'a'*64,'mtime_ns':0}},
+                  'target':{},'selections':[''],'mirror':False,
+                  'actions':[{'op':'copy','path':'a.txt','before':None,
+                              'after':{'kind':'file','size':4,'sha256':'a'*64,'mtime_ns':0}}]}
+
+            class FakeClient:
+                def __init__(self): self.request=None
+                def call(self,method,path,data=None,**kwargs):
+                    if method=='POST':
+                        self.request=data
+                        self.request_timeout=kwargs.get('timeout')
+                        return {'id':'job'}
+                    return {'state':'approved','grant':'grant'}
+
+            class NeverCancel:
+                def is_set(self): return False
+                def wait(self,timeout): return False
+
+            controller=Controller.__new__(Controller)
+            controller.service=SimpleNamespace(lock=threading.Lock(),project_locks=set(),project=lambda _: {})
+            controller.cancel_event=NeverCancel()
+            controller.config={'id':'sender','name':'Sender','parallel_files':2,'projects':{}}
+            controller.data=data; controller.scan_cache=None; controller.events=queue.Queue(); controller.active_job=None
+            controller.work=lambda title,run,completed: run()
+            client=FakeClient()
+            with patch('lansync.gui.scan',side_effect=AssertionError('submit must not rescan')) as scan_again:
+                with patch('lansync.gui.scan_file',side_effect=AssertionError('submit must not rescan')):
+                    with patch('lansync.gui.scan_directory',side_effect=AssertionError('submit must not rescan')):
+                        with patch('lansync.gui.transfer',return_value={'message':'sent'}):
+                            controller.submit('project',{'name':'Project','path':str(project),'excludes':[]},
+                                              'remote',client,plan,'push')
+                scan_again.assert_not_called()
+            self.assertEqual(client.request_timeout,1800)
+            self.assertRegex(client.request['request_id'],r'^[0-9a-f]{32}$')
+            self.assertEqual(client.request['plan'],plan)
 
 class SyncTests(unittest.TestCase):
     def setUp(self):
@@ -29,7 +128,9 @@ class SyncTests(unittest.TestCase):
         self.service = Service(self.data,{'id':'b','name':'测试 B','code':'0123456789abcdef01234567',
                                'projects':{'project':{'name':'项目','path':str(self.b),'excludes':[]}}},port=0,discovery=False)
         self.client = Client('127.0.0.1',self.service.port,'0123456789abcdef01234567')
-        self.assertEqual(self.client.info()['parallel_files'],DEFAULT_PARALLEL_FILES)
+        info=self.client.info()
+        self.assertEqual(info['parallel_files'],DEFAULT_PARALLEL_FILES)
+        self.assertTrue(self.client.idempotent_jobs)
     def tearDown(self):
         self.service.close(); self.temp.cleanup()
     def write(self,root,path,text):
@@ -40,6 +141,7 @@ class SyncTests(unittest.TestCase):
         plan = build_plan(source,target,select or [''],mirror)
         r = self.client.call('POST','/jobs',{'project':'project','direction':direction,'plan':plan,'requester':'测试 A'})
         return r['id'],plan
+
     def sync(self,jid,plan,direction='push',cancel=None):
         self.service.approve(jid); status = self.client.call('GET',f'/jobs/{jid}')
         return transfer(self.client,jid,plan,direction,self.a,self.base/'adata',status['grant'],cancel=cancel)
@@ -109,10 +211,71 @@ class SyncTests(unittest.TestCase):
         self.assertIsNone(self.client._session_connection)
     def test_large_remote_manifest_uses_authenticated_gzip_response(self):
         for i in range(100): self.write(self.b,f'group-{i//10}/item-{i:03}.txt',f'content {i}')
-        with patch('lansync.network.gzip.compress',wraps=gzip.compress) as compress:
+        with patch('lansync.network.JSON_LIMIT',4096), patch('lansync.network.gzip.compress',wraps=gzip.compress) as compress:
             manifest=self.client.manifest('project')
         self.assertEqual(sum(entry['kind']=='file' for entry in manifest.values()),100)
         compress.assert_called_once()
+    def test_large_manifest_response_rejects_excessive_decompressed_data(self):
+        for i in range(30): self.write(self.b,f'item-{i}.txt',str(i))
+        with patch('lansync.network.JOB_JSON_LIMIT',4096):
+            with self.assertRaisesRegex(SyncError,'响应清单过大'):
+                self.client.manifest('project')
+    def test_completed_history_keeps_latest_large_job_with_bounded_older_manifests(self):
+        class LargeList:
+            def __len__(self): return 600_000
+        jobs=[{'id':str(i),'plan':{'source':LargeList()},'created':i,'state':'complete'} for i in range(3)]
+        self.service.jobs.update({job['id']:job for job in jobs})
+        self.service._prune_completed(jobs)
+        self.assertNotIn('0',self.service.jobs)
+        self.assertNotIn('1',self.service.jobs)
+        self.assertIn('2',self.service.jobs)
+    def test_directory_job_uses_compact_gzip_beyond_the_legacy_request_limit(self):
+        source={'data':{'kind':'dir'}}
+        for index in range(400):
+            source[f'data/group-{index:04}/result-{index:04}.bin']={
+                'kind':'file','size':index,'sha256':hashlib.sha256(str(index).encode()).hexdigest(),'mtime_ns':0}
+        plan=build_plan(source,{},['data'])
+        request={'kind':'single-directory','directory_name':'data','direction':'push','plan':plan}
+        self.assertGreater(len(canonical(request)),4096)
+        original=self.service.request; received=[]
+        def capture(value):
+            received.append(value)
+            return original(value)
+        with patch('lansync.network.JSON_LIMIT',4096), patch.object(self.service,'request',side_effect=capture):
+            result=self.client.call('POST','/jobs',request,timeout=1800)
+        self.assertEqual(received[0]['plan_format'],'compact-v1')
+        self.assertNotIn('actions',received[0]['plan'])
+        self.assertEqual(self.service.jobs[result['id']]['plan'],plan)
+        self.assertIn('actions',request['plan'])
+    def test_large_job_to_old_peer_fails_before_opening_a_connection(self):
+        self.client.compact_jobs=False
+        with patch('lansync.network.JSON_LIMIT',32):
+            with patch('lansync.network.http.client.HTTPSConnection') as connection:
+                with self.assertRaisesRegex(SyncError,'更新两端软件'):
+                    self.client.call('POST','/jobs',{'plan':{'padding':'x'*200}})
+                connection.assert_not_called()
+    def test_large_directory_approval_returns_only_skipped_paths(self):
+        source={'data':{'kind':'dir'}}
+        for index in range(5000):
+            source[f'data/{index}.bin']={'kind':'file','size':0,'sha256':'a'*64,'mtime_ns':0}
+        plan=build_plan(source,{},['data'])
+        result=self.client.call('POST','/jobs',{'kind':'single-directory','directory_name':'data',
+                               'direction':'push','plan':plan})
+        with patch('lansync.network.prepare_backups'), patch('lansync.network.register_transfer_stage'):
+            self.service.approve(result['id'],str(self.b))
+        status=self.client.call('GET',f'/jobs/{result["id"]}')
+        self.assertEqual(status['skip_paths'],[])
+        self.assertNotIn('copy_paths',status)
+        self.assertEqual(len(self.service.jobs[result['id']]['copy_names']),5000)
+    def test_empty_target_plan_skips_parent_path_objects_and_accepts_large_manifests(self):
+        class LargeManifest(dict):
+            def __len__(self): return 1_448_745
+        source={'data':{'kind':'dir'},'data/nested/item.bin':{
+            'kind':'file','size':1,'sha256':'a'*64,'mtime_ns':0}}
+        with patch('lansync.core.PurePosixPath',side_effect=AssertionError('empty target needs no parent walk')):
+            plan=build_plan(source,{},[''])
+        plan['source']=LargeManifest(plan['source'])
+        validate_plan(plan)
     def test_scan_reports_directory_and_file_progress(self):
         for i in range(3): self.write(self.a,f'group/item-{i}.txt',f'value {i}')
         reports=[]
@@ -202,6 +365,62 @@ class SyncTests(unittest.TestCase):
         self.assertEqual((destination/'standalone.txt').read_text('utf-8'),'new contents')
         restore(self.data/'backups'/job_id/'journal.json')
         self.assertEqual(old.read_text('utf-8'),'old contents')
+    def test_standalone_directory_transfer_rechecks_only_selected_target_and_preserves_extras(self):
+        source=self.a/'Bundle'; source.mkdir()
+        (source/'nested').mkdir(); (source/'empty').mkdir()
+        self.write(source,'same.txt','same'); self.write(source,'nested/replace.txt','new'); self.write(source,'nested/new.txt','added')
+        destination=self.base/'chosen-location'; destination.mkdir()
+        target=destination/'Bundle'; target.mkdir(); (target/'nested').mkdir()
+        self.write(target,'same.txt','same'); self.write(target,'nested/replace.txt','old')
+        self.write(target,'keep.txt','receiver-only'); self.write(destination,'sibling/untouched.txt','outside selected folder')
+        source_manifest=scan_directory(source)
+        self.assertEqual(source_manifest['Bundle']['kind'],'dir')
+        self.assertIn('Bundle/empty',source_manifest)
+        self.assertTrue((target/'keep.txt').is_file())
+        self.service.config['projects']={}
+        plan=build_plan(source_manifest,{},['Bundle'])
+        response=self.client.call('POST','/jobs',{'kind':'single-directory','direction':'push','plan':plan,
+            'directory_name':'Bundle','requester':'测试 A'})
+        job_id=response['id']
+        self.assertEqual(self.client.call('GET',f'/jobs/{job_id}')['state'],'waiting')
+        self.service.approve(job_id,str(destination))
+        status=self.client.call('GET',f'/jobs/{job_id}')
+        allowed=set(status['copy_paths'])
+        approved_plan=dict(plan)
+        approved_plan['actions']=[action for action in plan['actions']
+                                  if action['op']!='copy' or action['path'] in allowed]
+        self.assertNotIn('Bundle/same.txt',[action['path'] for action in approved_plan['actions']])
+        self.assertNotIn('Bundle/keep.txt',[action['path'] for action in approved_plan['actions']])
+        result=transfer(self.client,job_id,approved_plan,'push',source.parent,self.base/'sender-data',status['grant'])
+        self.assertEqual(result['state'],'complete')
+        self.assertEqual((target/'nested/replace.txt').read_text('utf-8'),'new')
+        self.assertEqual((target/'nested/new.txt').read_text('utf-8'),'added')
+        self.assertTrue((target/'empty').is_dir())
+        self.assertEqual((target/'keep.txt').read_text('utf-8'),'receiver-only')
+        self.assertEqual((destination/'sibling/untouched.txt').read_text('utf-8'),'outside selected folder')
+        restore(self.data/'backups'/job_id/'journal.json')
+        self.assertEqual((target/'nested/replace.txt').read_text('utf-8'),'old')
+        self.assertFalse((target/'nested/new.txt').exists())
+        self.assertFalse((target/'empty').exists())
+        self.assertEqual((target/'keep.txt').read_text('utf-8'),'receiver-only')
+    def test_selected_directory_scan_never_walks_siblings_or_missing_counterpart(self):
+        destination=self.base/'target-root'; destination.mkdir()
+        chosen=destination/'chosen'; chosen.mkdir(); self.write(chosen,'nested/file.txt','selected')
+        self.write(destination,'sibling/large.bin','unrelated')
+        with patch('lansync.core.scan',wraps=scan) as walker:
+            manifest=scan_selected_directory(destination,'chosen')
+        self.assertIn('chosen/nested/file.txt',manifest)
+        self.assertEqual(walker.call_count,1)
+        self.assertEqual(Path(walker.call_args.args[0]),chosen)
+        with patch('lansync.core.scan',wraps=scan) as walker:
+            self.assertEqual(scan_selected_directory(destination,'missing'),{})
+        walker.assert_not_called()
+    def test_standalone_directory_request_rejects_path_escape(self):
+        source=self.a/'Bundle'; source.mkdir(); self.write(source,'item.txt','value')
+        plan=build_plan(scan_directory(source),{},['Bundle'])
+        with self.assertRaises(SyncError):
+            self.client.call('POST','/jobs',{'kind':'single-directory','direction':'push','plan':plan,
+                'directory_name':'../outside','requester':'测试 A'})
     def test_multi_file_transfer_reuses_one_tls_connection(self):
         self.write(self.a,'first.txt','one'); self.write(self.a,'nested/second.txt','two')
         jid,plan=self.request(); self.service.approve(jid)
@@ -211,6 +430,75 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(result['state'],'complete')
         self.assertEqual(self.client._connection_count-before,1)
         self.assertEqual((self.b/'nested/second.txt').read_text('utf-8'),'two')
+    def test_file_routes_raise_server_socket_timeout_for_both_directions(self):
+        received=[]; sent=[]
+        original_receive=Service.receive; original_send=Service.send_file
+        def check_receive(service,handler,*args):
+            received.append(handler.connection.gettimeout())
+            return original_receive(service,handler,*args)
+        def check_send(service,handler,*args):
+            sent.append(handler.connection.gettimeout())
+            return original_send(service,handler,*args)
+        source=self.write(self.a,'upload.bin','upload')
+        jid,plan=self.request(); self.service.approve(jid); grant=self.service.status(jid)['grant']
+        with patch.object(Service,'receive',new=check_receive):
+            self.client.call('PUT',f'/jobs/{jid}/file?path=upload.bin',upload=source,
+                             expected=plan['source']['upload.bin'],grant=grant,timeout=FILE_TRANSFER_TIMEOUT)
+        self.client.call('POST',f'/jobs/{jid}/commit',grant=grant)
+        self.write(self.b,'download.bin','download')
+        jid,plan=self.request('pull'); self.service.approve(jid); grant=self.service.status(jid)['grant']
+        action=next(item for item in plan['actions'] if item['op']=='copy')
+        with patch.object(Service,'send_file',new=check_send):
+            self.client.call('GET',f'/jobs/{jid}/file?path=download.bin',
+                             download=self.base/'downloaded.bin',expected=action['after'],
+                             grant=grant,timeout=FILE_TRANSFER_TIMEOUT)
+        self.assertEqual(received,[FILE_TRANSFER_TIMEOUT])
+        self.assertEqual(sent,[FILE_TRANSFER_TIMEOUT])
+    def test_large_parallel_transfer_retries_a_mid_file_disconnect(self):
+        chunk=(b'LAN project sync transfer recovery\n' * 40000)
+        for direction in ('push','pull'):
+            source=self.a if direction=='push' else self.b
+            for index in range(5):
+                (source/f'{direction}-{index}.bin').write_bytes(chunk)
+            jid,plan=self.request(direction); self.service.approve(jid)
+            grant=self.client.call('GET',f'/jobs/{jid}')['grant']
+            original_call=Client.call; interrupted=[False]; gate=threading.Lock(); reports=[]
+            method='PUT' if direction=='push' else 'GET'
+            def interrupt_one_file(client,call_method,route,*args,**kwargs):
+                should_interrupt=False
+                if call_method==method and route.startswith(f'/jobs/{jid}/file?'):
+                    with gate:
+                        if not interrupted[0]:
+                            interrupted[0]=True; should_interrupt=True
+                if should_interrupt:
+                    self.assertEqual(kwargs.get('timeout'),FILE_TRANSFER_TIMEOUT)
+                    report=kwargs.get('progress')
+                    def report_then_disconnect(count):
+                        if report: report(count)
+                        raise SyncError('模拟的大文件连接中断') from ConnectionResetError(10053,'connection aborted')
+                    kwargs['progress']=report_then_disconnect
+                return original_call(client,call_method,route,*args,**kwargs)
+            with patch.object(Client,'call',new=interrupt_one_file):
+                result=transfer(self.client,jid,plan,direction,self.a,self.base/'adata',grant,
+                                parallel_files=3,progress=lambda *event:reports.append(event))
+            self.assertTrue(interrupted[0])
+            self.assertEqual(result['state'],'complete')
+            self.assertTrue(equivalent(scan(self.a),scan(self.b)))
+            byte_events=[event for event in reports if len(event)==4]
+            self.assertTrue(byte_events)
+            self.assertLessEqual(max(event[0] for event in byte_events),byte_events[0][1])
+            self.assertEqual(byte_events[-1][0],byte_events[-1][1])
+    def test_interrupted_receive_removes_partial_staging_file(self):
+        source=self.write(self.a,'partial.bin','payload')
+        jid,plan=self.request(); self.service.approve(jid)
+        grant=self.service.status(jid)['grant']; staged=transfer_stage_path(self.b,'partial.bin',jid)
+        class InterruptedBody:
+            def read(self,size): return b''
+        handler=SimpleNamespace(headers={'X-Grant':grant},rfile=InterruptedBody(),reply=lambda *args:None)
+        with self.assertRaisesRegex(SyncError,'传输中断'):
+            self.service.receive(handler,jid,'partial.bin',source.stat().st_size,plan['source']['partial.bin']['sha256'])
+        self.assertFalse(staged.with_name(staged.name+'.partial').exists())
+        self.assertEqual(self.service.jobs[jid]['busy'],0)
     def test_push_streams_to_project_volume_then_atomically_promotes_without_copy(self):
         self.write(self.a,'nested/result.bin','new file bytes')
         old=self.write(self.b,'nested/result.bin','old file bytes')
@@ -279,6 +567,46 @@ class SyncTests(unittest.TestCase):
         self.write(self.b,'a.txt','审批前已改')
         with self.assertRaises(SyncError): self.service.approve(jid)
         self.assertEqual((self.b/'a.txt').read_text('utf-8'),'审批前已改')
+    def test_project_request_defers_target_rescan_until_approval(self):
+        self.write(self.a,'a.txt','本机版本'); self.write(self.b,'a.txt','对端版本')
+        local=scan(self.a); remote=self.client.manifest('project')
+        plan=build_plan(local,remote,[''])
+        request={'project':'project','direction':'push','plan':plan,'requester':'测试 A'}
+        with patch.object(self.service,'scan_project',wraps=self.service.scan_project) as scan_target:
+            response=self.client.call('POST','/jobs',request,timeout=1800)
+            self.assertEqual(scan_target.call_count,0)
+            self.write(self.b,'a.txt','审批前已改')
+            with self.assertRaises(SyncError): self.service.approve(response['id'])
+            self.assertEqual(scan_target.call_count,1)
+        self.assertEqual((self.b/'a.txt').read_text('utf-8'),'审批前已改')
+    def test_job_submission_request_id_is_idempotent(self):
+        self.write(self.a,'a.txt','本机版本'); self.write(self.b,'a.txt','对端版本')
+        local=scan(self.a); remote=self.client.manifest('project')
+        plan=build_plan(local,remote,[''])
+        request={'project':'project','direction':'push','plan':plan,'requester':'测试 A',
+                 'requester_id':'sender','request_id':'a'*32}
+        first=self.client.call('POST','/jobs',request)
+        second=self.client.call('POST','/jobs',request)
+        self.assertEqual(first['id'],second['id'])
+        self.assertEqual(sum(job.get('request_id')=='a'*32 for job in self.service.jobs.values()),1)
+    def test_job_submission_retries_transient_connection_abort_once(self):
+        attempts=[]
+        def fail_once(*args,**kwargs):
+            attempts.append(1)
+            if len(attempts)==1:
+                try: raise ConnectionAbortedError(10053,'connection aborted')
+                except OSError as cause: raise SyncError('连接或传输中断') from cause
+            return {'id':'accepted-on-retry'}
+        with patch.object(self.client,'_call_locked',side_effect=fail_once):
+            result=self.client.call('POST','/jobs',{'request_id':'b'*32})
+        self.assertEqual(result['id'],'accepted-on-retry')
+        self.assertEqual(len(attempts),2)
+        self.client.idempotent_jobs=False
+        attempts.clear()
+        with patch.object(self.client,'_call_locked',side_effect=fail_once):
+            with self.assertRaises(SyncError):
+                self.client.call('POST','/jobs',{'request_id':'b'*32})
+        self.assertEqual(len(attempts),1)
     def test_change_after_approval_prevents_commit(self):
         self.write(self.a,'a.txt','新'); self.write(self.b,'a.txt','旧'); jid,plan = self.request()
         self.service.approve(jid); grant = self.service.status(jid)['grant']; self.write(self.b,'a.txt','批准后改')
@@ -299,6 +627,54 @@ class SyncTests(unittest.TestCase):
             apply(self.b,plan,self.a,self.data/'backup',cancel=cancel,progress=lambda *args:cancel.set())
         self.assertTrue(equivalent(before,scan(self.b)))
         self.assertEqual(json.loads((self.data/'backup/journal.json').read_text('utf-8'))['state'],'rolled_back')
+    def test_apply_journal_writes_stay_bounded_and_legacy_restore_still_works(self):
+        for index in range(40): self.write(self.a,f'items/{index}.txt',str(index))
+        plan=build_plan(scan(self.a),scan(self.b),[''])
+        import lansync.core as core
+        original=core.atomic_json; states=[]
+        def count_writes(path,value):
+            if Path(path).name=='journal.json': states.append(value['state'])
+            return original(path,value)
+        with patch('lansync.core.atomic_json',side_effect=count_writes):
+            record=Path(apply(self.b,plan,self.a,self.data/'bounded'))
+        self.assertEqual(states,['applying','complete'])
+        header=json.loads(record.read_text('utf-8'))
+        self.assertEqual(header['applied_count'],len(plan['actions']))
+        self.assertNotIn('plan',header)
+        legacy=read_journal(record); legacy.pop('format')
+        core.atomic_json(record,legacy)
+        (record.parent/'operations.jsonl').unlink(); (record.parent/'plan.json').unlink()
+        restore(record)
+        self.assertEqual(scan(self.b),{})
+    def test_crash_recovery_replays_intents_and_ignores_incomplete_last_record(self):
+        self.write(self.a,'one.txt','new one'); self.write(self.a,'two.txt','new two')
+        self.write(self.b,'one.txt','old one'); before=scan(self.b)
+        plan=build_plan(scan(self.a),before,['']); folder=self.data/'crashed'
+        def crash(done,total,path): raise SystemExit('simulated process termination')
+        with self.assertRaises(SystemExit): apply(self.b,plan,self.a,folder,progress=crash)
+        record=folder/'journal.json'
+        with open(folder/'operations.jsonl','ab') as stream: stream.write(b'{"action":')
+        self.assertEqual(len(read_journal(record)['applied']),1)
+        restore(record)
+        self.assertTrue(equivalent(before,scan(self.b)))
+    def test_corrupt_journal_plan_cannot_modify_destination(self):
+        self.write(self.a,'one.txt','new one'); plan=build_plan(scan(self.a),{},[''])
+        record=Path(apply(self.b,plan,self.a,self.data/'corrupted'))
+        before=scan(self.b); (record.parent/'plan.json').write_bytes(b'{}')
+        with self.assertRaisesRegex(SyncError,'恢复计划损坏'): restore(record)
+        self.assertTrue(equivalent(before,scan(self.b)))
+    def test_cancelled_approval_releases_project_lock_and_preserves_target(self):
+        self.write(self.a,'one.txt','new one'); before=scan(self.b)
+        jid,_=self.request(); self.service.jobs[jid]['cancel'].set()
+        with self.assertRaises(SyncError): self.service.approve(jid)
+        self.assertNotIn('project',self.service.project_locks)
+        self.assertTrue(equivalent(before,scan(self.b)))
+    def test_metadata_and_parent_path_conflicts_are_rejected(self):
+        manifest={'data':{'kind':'file','size':1,'sha256':'a'*64,'mtime_ns':0},
+                  'data/item.txt':{'kind':'file','size':1,'sha256':'b'*64,'mtime_ns':0}}
+        with self.assertRaisesRegex(SyncError,'父路径类型冲突'): validate_plan(build_plan(manifest,{},['']))
+        item={'kind':'file','size':True,'sha256':'a'*64,'mtime_ns':0}
+        with self.assertRaisesRegex(SyncError,'元数据'): validate_plan(build_plan({'item.txt':item},{},['']))
     def test_restore_refuses_later_edits(self):
         self.write(self.a,'a.txt','新'); self.write(self.b,'a.txt','旧'); jid,plan = self.request(); self.sync(jid,plan)
         self.write(self.b,'a.txt','后续工作')

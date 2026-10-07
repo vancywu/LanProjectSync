@@ -218,12 +218,13 @@ class ModernApp(Controller):
         self.content=ctk.CTkFrame(self.root,corner_radius=0,fg_color=BG)
         self.content.grid(row=0,column=1,sticky='nsew'); self.content.grid_rowconfigure(0,weight=1); self.content.grid_columnconfigure(0,weight=1)
         self.workspace=ctk.CTkScrollableFrame(self.content,corner_radius=0,fg_color=BG)
+        self.send_page=ctk.CTkScrollableFrame(self.content,corner_radius=0,fg_color=BG)
         self.requests=ctk.CTkScrollableFrame(self.content,corner_radius=0,fg_color=BG)
         self.backups=ctk.CTkFrame(self.content,corner_radius=0,fg_color=BG)
         self.settings=ctk.CTkScrollableFrame(self.content,corner_radius=0,fg_color=BG)
-        self.pages=(self.workspace,self.requests,self.backups,self.settings); self.nav_buttons={}
-        nav_icons=('folder-sync','inbox','history','settings-2')
-        for page,title,kind in zip(self.pages,('同步','接收','历史','设置'),nav_icons):
+        self.pages=(self.workspace,self.send_page,self.requests,self.backups,self.settings); self.nav_buttons={}
+        nav_icons=('folder-sync','send','inbox','history','settings-2')
+        for page,title,kind in zip(self.pages,('同步','发送','接收','历史','设置'),nav_icons):
             b=button(rail,title,lambda p=page:self.show_page(p),image=self.icon_image(kind,19),anchor='w',width=156,height=42)
             b.pack(padx=16,pady=4); self.nav_buttons[page]=b
         footer=ctk.CTkFrame(rail,fg_color='transparent'); footer.pack(side='bottom',fill='x',padx=22,pady=24)
@@ -234,7 +235,7 @@ class ModernApp(Controller):
         self.local_device_name=label(footer,self.config['name'],12,color=MUTED,wraplength=144,justify='left'); self.local_device_name.pack(anchor='w',pady=(10,0))
         self.tabs=Navigation(self)
         self.status=tk.StringVar(value='选择项目和设备，即可开始同步')
-        self.workspace_layout(); self.requests_layout(); self.backups_layout(); self.settings_layout()
+        self.workspace_layout(); self.send_layout(); self.requests_layout(); self.backups_layout(); self.settings_layout()
         self.show_page(self.workspace)
 
     def show_page(self,page):
@@ -310,8 +311,6 @@ class ModernApp(Controller):
         self.scope_text=tk.StringVar(value='整个项目')
         scopebar=ctk.CTkFrame(project,fg_color='transparent'); scopebar.pack(fill='x',padx=20,pady=(0,16))
         self.scope_label=label(scopebar,size=12,color=MUTED,textvariable=self.scope_text); self.scope_label.pack(side='left')
-        self.single_file_button=button(scopebar,'发送单文件',self.send_single_file,image=self.icon_image('send',15),width=118,height=32)
-        self.single_file_button.pack(side='left',padx=(16,0))
         self.selection_button=button(scopebar,'选择文件',self.open_selection,image=self.icon_image('search',16),width=110,height=32)
         self.selection_button.pack(side='right')
         self.address=tk.StringVar(value=(self.config.get('peers') or [''])[0])
@@ -352,6 +351,42 @@ class ModernApp(Controller):
         label(self.progress_box,size=12,textvariable=self.status,wraplength=640,justify='left').pack(anchor='w',padx=18,pady=(0,12))
         button(self.progress_box,'取消',self.cancel_current,width=80,height=30).pack(anchor='e',padx=18,pady=(0,14))
         self.refresh_devices()
+
+    def send_layout(self):
+        self.header(self.send_page,'发送','')
+        target=self.card(self.send_page)
+        row=ctk.CTkFrame(target,fg_color='transparent'); row.pack(fill='x',padx=20,pady=16)
+        self.icon(row,'device').pack(side='left',padx=(0,14))
+        details=ctk.CTkFrame(row,fg_color='transparent'); details.pack(side='left',fill='x',expand=True)
+        label(details,'发送到',11,MUTED).pack(anchor='w',pady=(0,3))
+        self.send_target_text=tk.StringVar(value='尚未连接设备')
+        label(details,size=15,bold=True,textvariable=self.send_target_text).pack(anchor='w')
+        self.send_connect_button=button(row,'连接设备',self.manual_connect,image=self.icon_image('link',15),width=112,height=36)
+        self.send_connect_button.pack(side='right')
+        actions=ctk.CTkFrame(self.send_page,fg_color='transparent')
+        actions.pack(fill='x',padx=30,pady=(10,0))
+        actions.grid_columnconfigure((0,1),weight=1,uniform='send-actions')
+        self.send_file_button=self._send_action(actions,0,'发送文件','选择一个文件，对端批准后保存','file-text',self.send_single_file)
+        self.send_directory_button=self._send_action(actions,1,'发送目录','发送整个文件夹及其中的内容','folder-open',self.send_directory)
+        self.refresh_send_state()
+
+    def _send_action(self,parent,column,title,description,icon,command):
+        card=ctk.CTkFrame(parent,fg_color=WHITE,corner_radius=14,border_width=1,border_color=LINE)
+        card.grid(row=0,column=column,sticky='nsew',padx=(0,8) if column==0 else (8,0))
+        self.icon(card,icon).pack(anchor='w',padx=20,pady=(20,12))
+        label(card,title,17,bold=True).pack(anchor='w',padx=20)
+        label(card,description,12,MUTED,wraplength=350,justify='left').pack(anchor='w',padx=20,pady=(6,18))
+        action=button(card,title,command,primary=True,image=self.icon_image('send',15),height=40)
+        action.pack(fill='x',padx=20,pady=(0,20))
+        return action
+
+    def refresh_send_state(self):
+        if not hasattr(self,'send_file_button'): return
+        connected=bool(self.client and self.peer_info)
+        self.send_target_text.set(f'已连接 · {self.peer_info.get("name","另一台设备")}' if connected else '尚未连接设备')
+        state='normal' if connected and not self.busy else 'disabled'
+        self.send_file_button.configure(state=state); self.send_directory_button.configure(state=state)
+        self.send_connect_button.configure(state='disabled' if self.busy else 'normal')
 
     def set_direction(self,value):
         if self.busy: return
@@ -518,6 +553,7 @@ class ModernApp(Controller):
             self.config.setdefault('known_connections',{})[self.address.get()]={'id':self.peer_info['id'],'at':time.time()}
             self.save()
         else: self.target_box.pack_forget(); self.visual_connection=None
+        self.refresh_send_state()
         self.device_signature=None; self.refresh_devices()
 
     def connect(self):
@@ -527,6 +563,7 @@ class ModernApp(Controller):
             self.disconnected_addresses.add(f'{self.connection_target[0]}:{self.connection_target[1]}')
             self.disconnect_active_connection()
         self.client=None; self.peer_info=None; self.clear_remote_options(); self.target_box.pack_forget(); self.visual_connection=None
+        self.refresh_send_state()
         self.scope_paths=None; self.scope_text.set('整个项目')
         self.invalidate()
         super().connect()
@@ -555,6 +592,7 @@ class ModernApp(Controller):
         self.local_choice.configure(state='disabled' if processing else 'readonly')
         self.remote_choice.configure(state='disabled' if processing else 'readonly')
         for item in self.direction_buttons.values(): item.configure(state='disabled' if processing else 'normal')
+        self.refresh_send_state()
         if processing:
             self.progress_box.pack(fill='x',padx=30,pady=(0,16))
             self.next_button.configure(text='正在写入' if remote_apply and not self.busy else '正在处理')
@@ -652,6 +690,7 @@ class ModernApp(Controller):
             self.disconnect_active_connection()
             self.client=None; self.peer_info=None; self.clear_remote_options()
             self.peer_text.set('未连接'); self.target_box.pack_forget(); self.visual_connection=None
+            self.refresh_send_state()
             self.invalidate(); self.device_signature=None; self.refresh_devices()
             self.status.set(f'已断开与{device.get("name","设备")}的连接')
         elif connected:
@@ -755,6 +794,7 @@ class ModernApp(Controller):
         self.disconnect_active_connection(notify_peer=False)
         self.client=None; self.peer_info=None; self.clear_remote_options()
         self.peer_text.set('连接已断开'); self.target_box.pack_forget(); self.visual_connection=None
+        self.refresh_send_state()
         self.invalidate(); self.device_signature=None; self.refresh_devices()
         message=f'与{name}的连接已断开'
         self.status.set(message); self.primary_hint.set(message)
@@ -866,7 +906,7 @@ class ModernApp(Controller):
         checked=tk.BooleanVar(value=False)
         self.detail_checkbox=None
         if s['delete']:
-            self.detail_checkbox=ctk.CTkCheckBox(footer,text=f'确认移除上述 {s["delete"]} 项目标端独有内容',variable=checked,font=(FONT,13),fg_color=TEAL)
+            self.detail_checkbox=ctk.CTkCheckBox(footer,text=f'确认移除 {s["delete"]} 项目标端独有内容',variable=checked,font=(FONT,13),fg_color=TEAL)
             self.detail_checkbox.pack(anchor='w',pady=(0,12))
         row=ctk.CTkFrame(footer,fg_color='transparent'); row.pack(fill='x')
         self.detail_action_buttons=[]
@@ -875,18 +915,34 @@ class ModernApp(Controller):
         primary=button(row,action,None,primary=True,width=170,height=40)
         primary.pack(side='right'); self.detail_action_buttons.append(primary)
         box=ctk.CTkFrame(win,fg_color='transparent'); box.pack(fill='both',expand=True,padx=28)
+        pager=ctk.CTkFrame(box,fg_color='transparent'); pager.pack(side='bottom',fill='x',pady=(8,0))
+        page_text=tk.StringVar(); label(pager,textvariable=page_text,size=12,color=MUTED).pack(side='left')
+        page=[0]; page_size=200; count=len(plan['actions'])
+        previous=button(pager,'上一页',None,width=76,height=30); previous.pack(side='right',padx=(8,0))
+        following=button(pager,'下一页',None,width=76,height=30); following.pack(side='right')
         tree=self.tree(box,('op','size'),('操作','大小'),height=8); tree.column('#0',width=520); tree.column('op',width=130); tree.column('size',width=110)
-        for i,a in enumerate(plan['actions']):
-            tree.insert('','end',text=a['path'],values=({'copy':'覆盖' if a['before'] else '新增','mkdir':'新建文件夹','delete':'删除'}[a['op']],human(a['after']['size']) if a['op']=='copy' else ''))
+        self.detail_tree=tree
+        def show_page(delta=0):
+            page[0]=max(0,min(max(0,(count-1)//page_size),page[0]+delta))
+            first=page[0]*page_size; last=min(first+page_size,count)
+            tree.delete(*tree.get_children())
+            for a in plan['actions'][first:last]:
+                tree.insert('','end',text=a['path'],values=({'copy':'覆盖' if a['before'] else '新增','mkdir':'新建文件夹','delete':'删除'}[a['op']],human(a['after']['size']) if a['op']=='copy' else ''))
+            page_text.set(f'{first+1 if count else 0}–{last} / {count} 项')
+            previous.configure(state='normal' if first else 'disabled')
+            following.configure(state='normal' if last<count else 'disabled')
+        previous.configure(command=lambda:show_page(-1)); following.configure(command=lambda:show_page(1))
+        self.detail_next_page=following; self.detail_previous_page=previous
+        show_page()
         def go():
             if s['delete'] and not checked.get(): messagebox.showinfo('确认删除','请先确认删除清单',parent=win); return
             win.destroy(); execute()
         primary.configure(command=go)
 
-    def submit(self,pid,p,rid,client,plan,direction,source_file=None):
+    def submit(self,pid,p,rid,client,plan,direction,source_file=None,source_directory=None):
         if self.peer_info and pid:
             self.config.setdefault('mappings',{}).setdefault(self.peer_info['id'],{})[pid]=rid; self.save()
-        super().submit(pid,p,rid,client,plan,direction,source_file=source_file)
+        super().submit(pid,p,rid,client,plan,direction,source_file=source_file,source_directory=source_directory)
 
     def requests_layout(self):
         self.header(self.requests,'接收','')
@@ -915,7 +971,7 @@ class ModernApp(Controller):
         count=sum(j['state']=='waiting' for j in pending)
         self.tabs.tab(self.requests,pending=count)
         if count:
-            self.banner_text.set(f'收到 {count} 个同步申请，等待你确认')
+            self.banner_text.set(f'收到 {count} 个接收请求，等待你确认')
             self.request_banner.place(relx=.5,rely=1.0,anchor='s',y=-18,relwidth=.90); self.request_banner.lift()
         else: self.request_banner.place_forget()
         signature=tuple((j['id'],j['state'],j['message']) for j in sorted(jobs,key=lambda j:j['created'],reverse=True)[:20])
@@ -926,9 +982,13 @@ class ModernApp(Controller):
         for j in sorted(jobs,key=lambda j:j['created'],reverse=True)[:20]:
             self.request_tree.insert('','end',iid=j['id'],text=j.get('requester','设备'),values=(j['direction'],j['state'],j['created']))
             card=ctk.CTkFrame(self.request_cards,fg_color=WHITE,corner_radius=14,border_width=1,border_color=LINE); card.pack(fill='x',pady=(0,10))
-            p=self.config['projects'].get(j.get('project'),{'name':f'单文件 · {j.get("filename","")}' if j.get('kind')=='single-file' else '项目'})
+            kind=j.get('kind')
+            fallback={'single-file':f'单文件 · {j.get("filename","")}',
+                      'single-directory':f'目录 · {j.get("directory_name","")}'}.get(kind,'项目')
+            p=self.config['projects'].get(j.get('project'),{'name':fallback})
             label(card,f'{j.get("requester","另一台设备")}  ·  {p["name"]}',16,bold=True).pack(anchor='w',padx=20,pady=(18,6))
-            text='接收后选择保存文件夹' if j.get('kind')=='single-file' else ('使用对端内容覆盖本机' if j['direction']=='push' else '使用本机内容覆盖对端')
+            text=('接收后选择保存位置' if kind in ('single-file','single-directory') else
+                  '使用对端内容覆盖本机' if j['direction']=='push' else '使用本机内容覆盖对端')
             label(card,f'{text}    ·    {STATES.get(j["state"])}',13,MUTED).pack(anchor='w',padx=20)
             row=ctk.CTkFrame(card,fg_color='transparent'); row.pack(fill='x',padx=20,pady=16)
             button(row,'查看并确认' if j['state']=='waiting' else '查看详情',lambda jid=j['id']:self.review_id(jid),primary=j['state']=='waiting',width=128).pack(side='right')
@@ -1113,6 +1173,7 @@ class ModernApp(Controller):
         self.address.set(''); self.peer_text.set('选择一台设备'); self.clear_remote_options()
         self.remote_name.configure(text='')
         self.target_box.pack_forget(); self.visual_connection=None
+        self.refresh_send_state()
         self.name_var.set(self.config['name']); self.code_var.set(self.config['code']); self.port_var.set(str(self.config['port']))
         self.local_device_name.configure(text=self.config['name'])
         if hasattr(self,'identity_name'): self.identity_name.configure(text=self.config['name'])

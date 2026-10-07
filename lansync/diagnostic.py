@@ -43,7 +43,7 @@ def run(report):
             app=App(root,base/'gui-state',argparse.Namespace(name='隔离诊断',port=gui_port,no_discovery=True))
             try:
                 root.update_idletasks()
-                assert len(app.tabs.tabs())==4
+                assert len(app.tabs.tabs())==5
                 assert app._active_page is app.workspace
                 assert len(app.settings_tool_buttons)==4
                 assert hasattr(app,'clear_backups_button')
@@ -130,8 +130,14 @@ def run(report):
                 assert float(app.progress.cget('value'))==25
                 app.remote_apply_jobs.clear(); app.update_work_state(); app.progress.stop()
                 app.client=None; app.peer_info=None; app.clear_remote_options()
+                app.refresh_send_state()
                 app.config['projects']={}; app.refresh_projects()
-                assert app.single_file_button.winfo_manager() and app.single_file_button.cget('state')=='normal'
+                assert app.send_file_button.winfo_manager() and app.send_file_button.cget('state')=='disabled'
+                assert app.send_directory_button.winfo_manager() and app.send_directory_button.cget('state')=='disabled'
+                app.client=object(); app.peer_info={'id':'peer-send','name':'发送目标'}; app.refresh_send_state()
+                assert app.send_target_text.get()=='已连接 · 发送目标'
+                assert app.send_file_button.cget('state')=='normal' and app.send_directory_button.cget('state')=='normal'
+                app.client=None; app.peer_info=None; app.refresh_send_state()
                 assert app.selection_button.cget('state')=='disabled'
                 results.append('Local project switching keeps the selected remote project ID and saved mapping in sync')
                 results.append('Scan and apply progress bars switch between indeterminate and measured progress')
@@ -141,6 +147,18 @@ def run(report):
                 assert len(app.detail_action_buttons)==2
                 assert all(button.winfo_height()>=32 for button in app.detail_action_buttons)
                 app.detail_dialog.destroy(); app.detail_dialog=None
+                sample=next(item for item in plan['actions'] if item['op']=='copy')
+                paginated=dict(plan,actions=[dict(sample,path=f'item-{index:04}.txt') for index in range(450)])
+                app.plan_dialog(paginated,'分页检查','','完成',lambda:None)
+                root.update_idletasks()
+                assert len(app.detail_tree.get_children())==200
+                app.detail_next_page.invoke(); root.update_idletasks()
+                assert app.detail_tree.item(app.detail_tree.get_children()[0],'text')=='item-0200.txt'
+                app.detail_next_page.invoke(); root.update_idletasks()
+                assert len(app.detail_tree.get_children())==50
+                assert app.detail_next_page.cget('state')=='disabled'
+                app.detail_dialog.destroy(); app.detail_dialog=None
+                results.append('Large change previews page through bounded rows')
                 assert root.winfo_reqheight()<=800, f'Layout too tall: {root.winfo_reqheight()}'
                 assert app.service is not None
                 gui_client=Client('127.0.0.1',gui_port,app.config['code'])
