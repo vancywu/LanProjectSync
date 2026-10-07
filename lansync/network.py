@@ -1,6 +1,7 @@
 """Authenticated TLS service, discovery and approval-bound transfers."""
 import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import gzip
 import hashlib
 import hmac
 import http.client
@@ -18,7 +19,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, quote
-from .core import (SyncError, canonical, atomic_json, scan, scope, equivalent,
+from .core import (SyncError, canonical, atomic_json, scan, scope, equivalent, ManifestCache,
                    validate_plan, safe_path, summary, apply, digest_file,
                    prepare_backups, transfer_stage_dir, transfer_stage_path, is_link,
                    build_plan, scan_selected_file)
@@ -183,8 +184,9 @@ def certificate(folder):
     return cert, private, hashlib.sha256(der).hexdigest()
 
 class Service:
-    def __init__(self, data, config, notify=lambda *args: None, port=None, discovery=True):
+    def __init__(self, data, config, notify=lambda *args: None, port=None, discovery=True, scan_cache=None):
         self.data, self.config, self.notify = Path(data), config, notify
+        self.scan_cache = scan_cache or ManifestCache(self.data / 'scan-cache.sqlite3')
         self.key = key_for(config['code'])
         self.jobs, self.project_locks, self.nonces = {}, set(), {}
         self.lock = threading.RLock(); self.stop = threading.Event()
@@ -209,9 +211,20 @@ class Service:
             def do_PUT(self): self.handle_api()
             def reply(self, status, obj):
                 body = canonical(obj)
+                if len(body) > JSON_LIMIT:
+                    status = 413
+                    body = canonical({'error': '项目清单超过 64 MB，请缩小项目或排除部分内容'})
+                encoding = None
+                if len(body) >= 4096 and 'gzip' in self.headers.get('Accept-Encoding', '').lower():
+                    compressed = gzip.compress(body, compresslevel=1, mtime=0)
+                    if len(compressed) < len(body):
+                        body = compressed
+                        encoding = 'gzip'
                 keep_alive = self.headers.get('Connection', '').lower() != 'close'
                 self.send_response(status)
                 self.send_header('Content-Type', 'application/json; charset=utf-8')
+                if encoding:
+                    self.send_header('Content-Encoding', encoding)
                 self.send_header('Content-Length', str(len(body)))
                 nonce = self.headers.get('X-Nonce', '')
                 proof = mac(service.key, f'{nonce}|{status}|{hashlib.sha256(body).hexdigest()}|{service.fingerprint}')
@@ -253,7 +266,8 @@ class Service:
                         extra=json.loads(parse_qs(parsed.query).get('excludes',['[]'])[0])
                         rules=merge_rules(project.get('excludes',[]),extra)
                         workers=configured_parallel_files(service.config.get('parallel_files',DEFAULT_PARALLEL_FILES))
-                        self.reply(200, {'manifest': scan(project['path'], rules, workers=workers)})
+                        self.reply(200, {'manifest': scan(project['path'], rules, workers=workers,
+                                                         cache=service.scan_cache)})
                     elif route == '/jobs' and self.command == 'POST':
                         value['peer'] = self.client_address[0]
                         self.reply(200, service.request(value))
@@ -345,7 +359,7 @@ class Service:
             project = self.project(value['project'])
             rules=merge_rules(project.get('excludes',[]),value.get('excludes',[]))
             workers=configured_parallel_files(self.config.get('parallel_files',DEFAULT_PARALLEL_FILES))
-            current = scope(scan(project['path'], rules, workers=workers), plan['selections'])
+            current = scope(scan(project['path'], rules, workers=workers, cache=self.scan_cache), plan['selections'])
             expected = plan['target'] if value['direction'] == 'push' else plan['source']
             if not equivalent(current, expected): raise SyncError('对端内容已改变，请重新预览')
             root=project['path']
@@ -417,10 +431,12 @@ class Service:
         try:
             expected = job['plan']['target'] if job['direction'] == 'push' else job['plan']['source']
             workers=configured_parallel_files(self.config.get('parallel_files',DEFAULT_PARALLEL_FILES))
-            current = scope(scan(job['root'], job['excludes'], workers=workers), job['plan']['selections'])
+            current = scope(scan(job['root'], job['excludes'], workers=workers, cache=self.scan_cache),
+                            job['plan']['selections'])
             if not equivalent(current, expected): raise SyncError('审批期间本地文件已变化，请对端重新预览')
             if job['direction'] == 'push':
-                prepare_backups(job['root'], job['plan'], self.data / 'backups' / job_id, job['excludes'])
+                prepare_backups(job['root'], job['plan'], self.data / 'backups' / job_id,
+                                job['excludes'], scan_cache=self.scan_cache)
                 register_transfer_stage(self.data, job_id, job['root'], job['plan'])
             with self.lock:
                 if job['cancel'].is_set(): raise SyncError('请求已取消')
@@ -505,7 +521,8 @@ class Service:
             record = apply(job['root'], job['plan'], self.data / 'staging' / job_id,
                            self.data / 'backups' / job_id, job['excludes'], job['cancel'],
                            lambda n,total,p: self.notify('progress', f'写入 {n}/{total} · {p}'),
-                           stage_job_id=job_id, backups_prepared=True, single_file=job.get('kind')=='single-file')
+                           stage_job_id=job_id, backups_prepared=True, single_file=job.get('kind')=='single-file',
+                           scan_cache=self.scan_cache)
             job['record'] = record; self.finish(job, 'complete', '同步完成，旧版本已保留')
         except Exception as e:
             self.finish(job, 'failed', str(e)); raise
@@ -628,7 +645,7 @@ class Client:
         length = expected['size'] if upload else len(body)
         ts, nonce = str(time.time()), secrets.token_hex(16)
         keep_alive=self._reuse_depth>0
-        headers = {'X-Time':ts, 'X-Nonce':nonce, 'X-Digest':sha,
+        headers = {'X-Time':ts, 'X-Nonce':nonce, 'X-Digest':sha, 'Accept-Encoding':'gzip',
                    'X-Auth':mac(self.key, f'{method}|{route}|{ts}|{nonce}|{sha}'), 'X-Grant':grant,
                    'Content-Length':str(length), 'Connection':'keep-alive' if keep_alive else 'close'}
         if upload and Path(upload).stat().st_size!=length:
@@ -648,7 +665,7 @@ class Client:
             cert = hashlib.sha256(conn.sock.getpeercert(binary_form=True)).hexdigest()
             if self.fingerprint and not hmac.compare_digest(self.fingerprint, cert):
                 raise SyncError('对端证书改变，请断开后重新连接并核对设备')
-            conn.putrequest(method, route)
+            conn.putrequest(method, route, skip_accept_encoding=True)
             for k,v in headers.items(): conn.putheader(k,v)
             conn.endheaders()
             if upload:
@@ -683,10 +700,17 @@ class Client:
                 raw = res.read(JSON_LIMIT + 1)
                 if len(raw) > JSON_LIMIT: raise SyncError('响应清单过大')
                 response_sha = hashlib.sha256(raw).hexdigest()
-                value = json.loads(raw)
+                value = None
             proof = mac(self.key, f'{nonce}|{res.status}|{response_sha}|{cert}')
             if not hmac.compare_digest(proof, res.getheader('X-Proof','')):
                 raise SyncError('对端身份认证失败，请检查配对码')
+            if not download or res.status != 200:
+                if res.getheader('Content-Encoding', '').lower() == 'gzip':
+                    try: raw = gzip.decompress(raw)
+                    except (OSError, EOFError) as e: raise SyncError('对端清单压缩数据无效') from e
+                if len(raw) > JSON_LIMIT: raise SyncError('响应清单解压后超过 64 MB')
+                try: value = json.loads(raw)
+                except (ValueError, UnicodeDecodeError) as e: raise SyncError('对端清单格式无效') from e
             if res.status != 200: raise SyncError(value.get('error', f'请求失败 {res.status}'))
             self.fingerprint = cert
             if download: os.replace(temp, dest)
@@ -712,12 +736,13 @@ class Client:
         return self.call('GET', '/manifest/' + project + query, timeout=1800)['manifest']
 
 def transfer(client, job_id, plan, direction, root, data, grant, exclusions=(), cancel=None, progress=None,
-             parallel_files=MAX_PARALLEL_FILES):
+             parallel_files=MAX_PARALLEL_FILES, scan_cache=None):
     with client.reuse_connection():
-        return _transfer(client,job_id,plan,direction,root,data,grant,exclusions,cancel,progress,parallel_files)
+        return _transfer(client,job_id,plan,direction,root,data,grant,exclusions,cancel,progress,
+                         parallel_files,scan_cache)
 
 def _transfer(client, job_id, plan, direction, root, data, grant, exclusions=(), cancel=None, progress=None,
-              local_parallel_files=MAX_PARALLEL_FILES):
+              local_parallel_files=MAX_PARALLEL_FILES, scan_cache=None):
     total = summary(plan)['bytes']; done = 0; started = time.monotonic()
     progress_lock=threading.Lock()
     def tick(n, path):
@@ -730,7 +755,7 @@ def _transfer(client, job_id, plan, direction, root, data, grant, exclusions=(),
     try:
         if direction == 'pull':
             stage.mkdir(parents=True, exist_ok=True)
-            prepare_backups(root, plan, backup_folder, exclusions)
+            prepare_backups(root, plan, backup_folder, exclusions, scan_cache=scan_cache)
             register_transfer_stage(data, job_id, root, plan)
         actions=[a for a in plan['actions'] if a['op']=='copy']
         def send_file(current_client,a):

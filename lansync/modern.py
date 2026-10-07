@@ -328,7 +328,7 @@ class ModernApp(Controller):
         self.target_box=self.card(self.workspace)
         target=ctk.CTkFrame(self.target_box,fg_color='transparent'); target.pack(fill='x',padx=20,pady=12)
         label(target,'另一台设备的项目',13,color=MUTED).pack(side='left',padx=(0,14))
-        self.remote_name=label(target,'',14,bold=True,anchor='w'); self.remote_name.pack(side='left',fill='x',expand=True,anchor='w')
+        self.remote_name=label(target,'',14,bold=True,anchor='w')
         self.remote_choice=Choice(target,state='readonly',values=[]); self.remote_choice.bind('<<ComboboxSelected>>',self.remote_changed)
         self.target_box.pack_forget()
         self.direction=tk.StringVar(value='push'); self.mirror=tk.BooleanVar(value=False)
@@ -478,13 +478,15 @@ class ModernApp(Controller):
             self.selected_remote_id=None
             self.remote_choice.set('')
             self.remote_choice.pack_forget(); self.remote_name.configure(text='对端尚未添加项目')
+            self.remote_name.pack(side='left',fill='x',expand=True,anchor='w')
             return
+        self.remote_name.pack_forget()
         try: pid,p=self.local()
         except SyncError:
             self.selected_remote_id=None
             self.remote_choice.set('')
-            self.remote_name.configure(text='')
-            self.remote_choice.pack(side='left',fill='x',expand=True)
+            if not self.remote_choice.winfo_manager():
+                self.remote_choice.pack(side='left',fill='x',expand=True)
             return
         saved=self.config.get('mappings',{}).get(self.peer_info['id'],{}).get(pid)
         selected=saved if saved in self.remote_choice_ids else None
@@ -502,12 +504,7 @@ class ModernApp(Controller):
                 mappings[pid]=selected; self.save()
         else:
             self.remote_choice.set('')
-        if len(remotes)==1:
-            self.remote_choice.pack_forget()
-            self.remote_name.configure(text=self.remote_choice_labels[0])
-        else:
-            self.remote_name.configure(text='')
-            if not self.remote_choice.winfo_manager(): self.remote_choice.pack(side='left',fill='x',expand=True)
+        if not self.remote_choice.winfo_manager(): self.remote_choice.pack(side='left',fill='x',expand=True)
 
     def connected_visual(self):
         if self.client and self.peer_info:
@@ -1091,6 +1088,7 @@ class ModernApp(Controller):
             try:
                 if old_service: old_service.close()
                 clear_data_directory(self.data)
+                self.scan_cache.clear()
                 config=default_config(self.args)
                 self.events.put(('reset-complete',config))
             except Exception as error:

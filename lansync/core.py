@@ -5,6 +5,8 @@ import json
 import os
 import re
 import shutil
+import sqlite3
+import stat
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -28,6 +30,121 @@ def transfer_stage_path(root, name, job_id):
 
 DEFAULT_SCAN_WORKERS = 16
 MAX_SCAN_WORKERS = 16
+SCAN_HASH_BATCH_MAX = 64
+SCAN_CACHE_PRUNE_EVERY = 32
+
+
+def _file_metadata(info):
+    return (info.st_size, getattr(info, 'st_mtime_ns', int(info.st_mtime * 1_000_000_000)),
+            getattr(info, 'st_dev', 0), getattr(info, 'st_ino', 0))
+
+
+def _is_link_stat(info):
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & 0x400)
+
+
+class ManifestCache:
+    """Persistent per-file SHA-256 cache, invalidated by filesystem metadata changes."""
+    def __init__(self, path):
+        self.path = Path(path)
+        self._lock = threading.RLock()
+        self._entries = {}
+        self._loaded = set()
+        self._schema_ready = False
+        self._disabled = False
+
+    @staticmethod
+    def _root_key(root):
+        return os.path.normcase(os.path.realpath(os.fspath(root)))
+
+    def _connect(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.path, timeout=10)
+        connection.execute('PRAGMA busy_timeout=10000')
+        if not self._schema_ready:
+            connection.execute('PRAGMA journal_mode=WAL')
+            connection.executescript('''
+                CREATE TABLE IF NOT EXISTS file_hashes (
+                    root TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
+                    mtime_ns INTEGER NOT NULL, device TEXT NOT NULL, inode TEXT NOT NULL,
+                    digest TEXT NOT NULL, PRIMARY KEY (root, path)
+                ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS scan_state (
+                    root TEXT PRIMARY KEY, scan_count INTEGER NOT NULL
+                ) WITHOUT ROWID;
+            ''')
+            self._schema_ready = True
+        return connection
+
+    def snapshot(self, root):
+        root_key = self._root_key(root)
+        with self._lock:
+            if root_key not in self._loaded:
+                entries = {}
+                if not self._disabled:
+                    try:
+                        connection = self._connect()
+                        try:
+                            entries = {row[0]: (int(row[1]), int(row[2]), int(row[3]), int(row[4]), row[5])
+                                       for row in connection.execute(
+                                    'SELECT path,size,mtime_ns,device,inode,digest FROM file_hashes WHERE root=?',
+                                    (root_key,))}
+                        finally:
+                            connection.close()
+                    except (OSError, sqlite3.Error):
+                        self._disabled = True
+                self._entries[root_key] = entries
+                self._loaded.add(root_key)
+            return root_key, dict(self._entries.get(root_key, {}))
+
+    def update(self, root_key, entries, seen_paths):
+        """Persist only newly hashed files; prune deleted paths periodically."""
+        with self._lock:
+            current = self._entries.setdefault(root_key, {})
+            current.update((name, tuple(value)) for name, value in entries)
+            if self._disabled:
+                return
+            connection = None
+            try:
+                connection = self._connect()
+                with connection:
+                    connection.execute('BEGIN IMMEDIATE')
+                    if entries:
+                        connection.executemany(
+                            'INSERT INTO file_hashes(root,path,size,mtime_ns,device,inode,digest) '
+                            'VALUES(?,?,?,?,?,?,?) ON CONFLICT(root,path) DO UPDATE SET '
+                            'size=excluded.size,mtime_ns=excluded.mtime_ns,device=excluded.device,'
+                            'inode=excluded.inode,digest=excluded.digest',
+                            [(root_key, name, value[0], value[1], str(value[2]), str(value[3]), value[4])
+                             for name, value in entries])
+                    connection.execute(
+                        'INSERT INTO scan_state(root,scan_count) VALUES(?,1) '
+                        'ON CONFLICT(root) DO UPDATE SET scan_count=scan_count+1', (root_key,))
+                    scan_count = connection.execute(
+                        'SELECT scan_count FROM scan_state WHERE root=?', (root_key,)).fetchone()[0]
+                    if scan_count % SCAN_CACHE_PRUNE_EVERY == 0:
+                        connection.execute('CREATE TEMP TABLE IF NOT EXISTS current_scan_paths '
+                                           '(path TEXT PRIMARY KEY) WITHOUT ROWID')
+                        connection.execute('DELETE FROM current_scan_paths')
+                        connection.executemany('INSERT OR IGNORE INTO current_scan_paths(path) VALUES(?)',
+                                               ((name,) for name in seen_paths))
+                        connection.execute('DELETE FROM file_hashes WHERE root=? AND path NOT IN '
+                                           '(SELECT path FROM current_scan_paths)', (root_key,))
+                        seen = set(seen_paths)
+                        self._entries[root_key] = {name: value for name, value in current.items() if name in seen}
+            except (OSError, sqlite3.Error):
+                # A cache failure must cost time, never prevent a correct full scan.
+                self._disabled = True
+            finally:
+                if connection is not None:
+                    connection.close()
+
+    def clear(self):
+        with self._lock:
+            self._entries.clear()
+            self._loaded.clear()
+            self._schema_ready = False
+            self._disabled = False
 
 def digest_file(path, cancel=None):
     h = hashlib.sha256()
@@ -80,7 +197,7 @@ def relative(name):
     return p.as_posix()
 
 def is_link(path):
-    return path.is_symlink() or bool(getattr(path.lstat(), 'st_file_attributes', 0) & 0x400)
+    return _is_link_stat(path.lstat())
 
 def safe_path(root, name):
     name = relative(name)
@@ -99,7 +216,7 @@ def safe_path(root, name):
 def excluded(name, patterns):
     return any(fnmatch.fnmatchcase(name, p) or any(fnmatch.fnmatchcase(x, p) for x in name.split('/')) for p in patterns)
 
-def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS):
+def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS, cache=None):
     root = Path(root).absolute()
     if not root.is_dir() or is_link(root):
         raise SyncError('项目目录不存在，或是目录联接/符号链接')
@@ -107,8 +224,11 @@ def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS):
     result = {}
     folded = set()
     files_to_hash = []
+    cached_files = []
+    cache_updates = []
+    cache_seen = []
+    cached_root, cached_entries = cache.snapshot(root) if cache else (None, {})
     for base, dirs, files in os.walk(root, followlinks=False):
-        dirs.sort(); files.sort()
         directory_names = set(dirs)
         keep = []
         for name in dirs + files:
@@ -120,7 +240,8 @@ def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS):
                 continue
             if excluded(rel, patterns):
                 continue
-            if is_link(path):
+            info = path.lstat()
+            if _is_link_stat(info):
                 raise SyncError(f'项目含链接/目录联接，请排除后重试：{rel}')
             if rel.casefold() in folded:
                 raise SyncError(f'文件名大小写冲突：{rel}')
@@ -128,26 +249,54 @@ def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS):
             if name in directory_names:
                 keep.append(name); result[rel] = {'kind': 'dir'}
             else:
-                files_to_hash.append((path, rel))
+                if not stat.S_ISREG(info.st_mode):
+                    raise SyncError(f'不支持的文件类型：{rel}')
+                metadata = _file_metadata(info)
+                cache_seen.append(rel)
+                previous = cached_entries.get(rel)
+                if previous and previous[:4] == metadata:
+                    result[rel] = {'kind': 'file', 'size': metadata[0], 'sha256': previous[4], 'mtime_ns': metadata[1]}
+                    cached_files.append((path, rel, metadata))
+                else:
+                    files_to_hash.append((path, rel, metadata))
         dirs[:] = keep
 
     def hash_one(item):
-        path, rel = item
+        path, rel, metadata = item
         if cancel and cancel.is_set():
             raise SyncError('操作已取消')
-        before = path.stat()
-        sha = digest_file(path, cancel)
-        after = path.stat()
-        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        before = path.lstat()
+        if _is_link_stat(before) or not stat.S_ISREG(before.st_mode) or _file_metadata(before) != metadata:
             raise SyncError(f'扫描期间文件发生变化：{rel}')
-        return rel, {'kind': 'file', 'size': after.st_size, 'sha256': sha, 'mtime_ns': after.st_mtime_ns}
+        sha = digest_file(path, cancel)
+        after = path.lstat()
+        if _is_link_stat(after) or _file_metadata(after) != metadata:
+            raise SyncError(f'扫描期间文件发生变化：{rel}')
+        return rel, {'kind': 'file', 'size': metadata[0], 'sha256': sha, 'mtime_ns': metadata[1]}, (*metadata, sha)
+
+    def hash_batch(batch):
+        return [hash_one(item) for item in batch]
+
+    # Re-stat cached entries at the end of traversal so a file changed mid-scan
+    # cannot leave an older digest in the preview manifest.
+    for path, rel, metadata in cached_files:
+        if cancel and cancel.is_set():
+            raise SyncError('操作已取消')
+        info = path.lstat()
+        if _is_link_stat(info) or not stat.S_ISREG(info.st_mode):
+            raise SyncError(f'扫描期间文件类型发生变化：{rel}')
+        current_metadata = _file_metadata(info)
+        if current_metadata != metadata:
+            files_to_hash.append((path, rel, current_metadata))
 
     if files_to_hash:
-        iterator = iter(files_to_hash)
+        batch_size = max(1, min(SCAN_HASH_BATCH_MAX, len(files_to_hash) // (workers * 8)))
+        batches = (files_to_hash[i:i + batch_size] for i in range(0, len(files_to_hash), batch_size))
+        iterator = iter(batches)
         with ThreadPoolExecutor(max_workers=min(workers, len(files_to_hash)), thread_name_prefix='lps-scan') as pool:
             pending = set()
-            for _ in range(min(len(files_to_hash), workers * 4)):
-                pending.add(pool.submit(hash_one, next(iterator)))
+            for _ in range(min((len(files_to_hash) + batch_size - 1) // batch_size, workers * 4)):
+                pending.add(pool.submit(hash_batch, next(iterator)))
             while pending:
                 if cancel and cancel.is_set():
                     for future in pending: future.cancel()
@@ -155,14 +304,17 @@ def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS):
                 done, pending = wait(pending, timeout=.1 if cancel else None, return_when=FIRST_COMPLETED)
                 try:
                     for future in done:
-                        rel, entry = future.result()
-                        result[rel] = entry
+                        for rel, entry, cache_entry in future.result():
+                            result[rel] = entry
+                            cache_updates.append((rel, cache_entry))
                         try: item = next(iterator)
                         except StopIteration: continue
-                        pending.add(pool.submit(hash_one, item))
+                        pending.add(pool.submit(hash_batch, item))
                 except Exception:
                     for future in pending: future.cancel()
                     raise
+    if cache:
+        cache.update(cached_root, cache_updates, cache_seen)
     return result
 
 def scan_selected_file(root, name, cancel=None):
@@ -251,21 +403,21 @@ def validate_plan(plan):
             if entry['kind'] == 'file' and (not isinstance(entry['size'], int) or entry['size'] < 0 or len(entry['sha256']) != 64):
                 raise SyncError('无效文件元数据')
 
-def verify_target(root, plan, patterns=(), single_file=False):
+def verify_target(root, plan, patterns=(), single_file=False, scan_cache=None):
     if single_file:
         if len(plan['selections']) != 1:
             raise SyncError('单文件请求路径无效')
         current = scan_selected_file(root, plan['selections'][0])
     else:
-        current = scope(scan(root, patterns), plan['selections'])
+        current = scope(scan(root, patterns, cache=scan_cache), plan['selections'])
     if not equivalent(current, plan['target']):
         raise SyncError('目标文件已在预览/审批后变化，请重新扫描并申请')
 
-def prepare_backups(root, plan, folder, patterns=(), single_file=False):
+def prepare_backups(root, plan, folder, patterns=(), single_file=False, scan_cache=None):
     """Save old target files before transfer so commit does not copy them afterwards."""
     root, folder = Path(root), Path(folder)
     validate_plan(plan)
-    verify_target(root, plan, patterns, single_file)
+    verify_target(root, plan, patterns, single_file, scan_cache)
     required = sum(a['before']['size'] for a in plan['actions']
                    if a['before'] and a['before']['kind'] == 'file')
     folder.mkdir(parents=True, exist_ok=True)
@@ -280,7 +432,7 @@ def prepare_backups(root, plan, folder, patterns=(), single_file=False):
                 shutil.copy2(safe_path(root, a['path']), old)
                 if digest_file(old) != a['before']['sha256']:
                     raise SyncError('备份期间文件发生变化，请重试')
-        verify_target(root, plan, patterns, single_file)
+        verify_target(root, plan, patterns, single_file, scan_cache)
     except Exception:
         shutil.rmtree(folder, ignore_errors=True)
         raise
@@ -317,10 +469,10 @@ def _restore(root, journal, folder):
             except OSError: pass
 
 def apply(root, plan, stage, folder, patterns=(), cancel=None, progress=None,
-          stage_job_id=None, backups_prepared=False, single_file=False):
+          stage_job_id=None, backups_prepared=False, single_file=False, scan_cache=None):
     root, stage, folder = Path(root), Path(stage), Path(folder)
     validate_plan(plan)
-    verify_target(root, plan, patterns, single_file)
+    verify_target(root, plan, patterns, single_file, scan_cache)
     for a in plan['actions']:
         if a['op'] == 'copy':
             f = transfer_stage_path(root, a['path'], stage_job_id) if stage_job_id else stage / a['path']
@@ -329,8 +481,8 @@ def apply(root, plan, stage, folder, patterns=(), cancel=None, progress=None,
     if backups_prepared:
         _verify_backups(plan, folder)
     else:
-        prepare_backups(root, plan, folder, patterns, single_file)
-    verify_target(root, plan, patterns, single_file)
+        prepare_backups(root, plan, folder, patterns, single_file, scan_cache)
+    verify_target(root, plan, patterns, single_file, scan_cache)
     journal = {'root': str(root.absolute()), 'plan': plan, 'applied': [], 'created_parents': [], 'state': 'applying', 'time': time.time()}
     record = folder / 'journal.json'
     atomic_json(record, journal)

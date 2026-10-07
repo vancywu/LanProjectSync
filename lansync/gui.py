@@ -13,7 +13,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox
 import uuid
-from .core import SyncError, atomic_json, scan, scan_file, scan_selected_file, build_plan, restore
+from .core import SyncError, atomic_json, scan, scan_file, scan_selected_file, build_plan, restore, ManifestCache
 from .project_choices import project_path_duplicate
 from .network import (Service, Client, transfer, PORT, TERMINAL, HEARTBEAT_INTERVAL, CONNECTION_TTL,
                       DEFAULT_PARALLEL_FILES, merge_rules)
@@ -44,6 +44,7 @@ class Controller:
     def __init__(self, root, data, args):
         self.root, self.data, self.args = root, Path(data), args
         self.data.mkdir(parents=True, exist_ok=True)
+        self.scan_cache = ManifestCache(self.data / 'scan-cache.sqlite3')
         self.config_path = self.data / 'settings.json'
         self.config = default_config(args)
         if self.config_path.exists(): self.config.update(json.loads(self.config_path.read_text('utf-8')))
@@ -105,7 +106,8 @@ class Controller:
 
     def start_service(self):
         try:
-            self.service = Service(self.data,self.config,lambda kind,value:self.events.put(('network',kind,value)),discovery=not self.args.no_discovery)
+            self.service = Service(self.data,self.config,lambda kind,value:self.events.put(('network',kind,value)),
+                                   discovery=not self.args.no_discovery,scan_cache=self.scan_cache)
             self.service_text.set(f'{self.config["name"]} · 监听中 :{self.service.port}')
             try: ips = sorted(set(socket.gethostbyname_ex(socket.gethostname())[2]))
             except OSError: ips = []
@@ -246,7 +248,7 @@ class Controller:
         def scan_pair():
             workers=self.config.get('parallel_files',DEFAULT_PARALLEL_FILES)
             with ThreadPoolExecutor(max_workers=2,thread_name_prefix='lps-compare') as pool:
-                local=pool.submit(scan,p['path'],rules,self.cancel_event,workers)
+                local=pool.submit(scan,p['path'],rules,self.cancel_event,workers,self.scan_cache)
                 remote=pool.submit(client.manifest,rid,rules)
                 return local.result(),remote.result()
         self.work('正在检查项目文件…',scan_pair,scanned)
@@ -319,7 +321,7 @@ class Controller:
                 from .core import equivalent,scope
                 own = plan['source'] if direction=='push' else plan['target']
                 current=scan_file(source_file,cancel) if source_file else scope(scan(p['path'],p.get('excludes',[]),cancel,
-                    self.config.get('parallel_files',DEFAULT_PARALLEL_FILES)),plan['selections'])
+                    self.config.get('parallel_files',DEFAULT_PARALLEL_FILES),self.scan_cache),plan['selections'])
                 if not equivalent(current,own):
                     raise SyncError('本地内容已变化，请重新扫描')
                 request={'direction':direction,'plan':plan,'excludes':p.get('excludes',[]),
@@ -346,7 +348,8 @@ class Controller:
                         last_progress[0]=now; self.events.put(('progress',*values))
                 source_root=Path(source_file).resolve().parent if source_file else p['path']
                 result = transfer(client,job_id,plan,direction,source_root,self.data,state['grant'],p.get('excludes',[]),cancel,
-                                  report_progress,self.config.get('parallel_files',DEFAULT_PARALLEL_FILES))
+                                  report_progress,self.config.get('parallel_files',DEFAULT_PARALLEL_FILES),
+                                  scan_cache=self.scan_cache)
                 return result
             except Exception:
                 if job_id:

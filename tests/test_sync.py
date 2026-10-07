@@ -1,13 +1,16 @@
 import json
 import hashlib
 import hmac
+import gzip
+import os
 import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
 from pathlib import Path
-from lansync.core import (scan, scan_file, scan_selected_file, build_plan, apply, restore, SyncError, safe_path, digest_file, equivalent,canonical)
+from lansync.core import (scan, scan_file, scan_selected_file, build_plan, apply, restore, SyncError, safe_path,
+                          digest_file, equivalent, canonical, ManifestCache)
 from lansync.network import (Service, Client, transfer, discovery_identity, discovery_packet,
                              connection_active, CONNECTION_TTL, MAX_PARALLEL_FILES,
                              DEFAULT_PARALLEL_FILES, configured_parallel_files, key_for,
@@ -104,6 +107,12 @@ class SyncTests(unittest.TestCase):
             self.assertEqual(self.client.info()['id'],'b')
         self.assertEqual(self.client._connection_count-before,1)
         self.assertIsNone(self.client._session_connection)
+    def test_large_remote_manifest_uses_authenticated_gzip_response(self):
+        for i in range(100): self.write(self.b,f'group-{i//10}/item-{i:03}.txt',f'content {i}')
+        with patch('lansync.network.gzip.compress',wraps=gzip.compress) as compress:
+            manifest=self.client.manifest('project')
+        self.assertEqual(sum(entry['kind']=='file' for entry in manifest.values()),100)
+        compress.assert_called_once()
     def test_peer_without_parallel_capability_falls_back_to_one_worker(self):
         legacy=Client('127.0.0.1',1,'0123456789abcdef01234567')
         legacy.call=lambda *args,**kwargs:{'id':'legacy'}
@@ -132,6 +141,24 @@ class SyncTests(unittest.TestCase):
         self.assertGreater(active[1],1)
         self.assertEqual(len(manifest),9)
         self.assertEqual(manifest['files/3.txt']['sha256'],hashlib.sha256(b'content 3').hexdigest())
+    def test_persistent_manifest_cache_skips_unchanged_hashes_and_rehashes_changed_files(self):
+        first=self.write(self.a,'first.txt','abc')
+        self.write(self.a,'nested/second.txt','unchanged')
+        cache_path=self.data/'scan-cache.sqlite3'
+        original=digest_file
+        with patch('lansync.core.digest_file',wraps=original) as digest:
+            initial=scan(self.a,cache=ManifestCache(cache_path))
+            self.assertEqual(digest.call_count,2)
+            repeated=scan(self.a,cache=ManifestCache(cache_path))
+            self.assertEqual(digest.call_count,2)
+            self.assertEqual(initial,repeated)
+            before=first.stat()
+            first.write_text('xyz',encoding='utf-8')
+            os.utime(first,ns=(before.st_atime_ns,before.st_mtime_ns+2_000_000_000))
+            changed=scan(self.a,cache=ManifestCache(cache_path))
+            self.assertEqual(digest.call_count,3)
+        self.assertNotEqual(initial['first.txt']['sha256'],changed['first.txt']['sha256'])
+        self.assertEqual(changed['nested/second.txt']['sha256'],initial['nested/second.txt']['sha256'])
     def test_standalone_file_transfer_needs_no_registered_project_and_restores_overwrite(self):
         source=self.write(self.a,'standalone.txt','new contents')
         destination=self.base/'chosen-location'; destination.mkdir()

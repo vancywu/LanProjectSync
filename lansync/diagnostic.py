@@ -115,6 +115,10 @@ def run(report):
                 assert app.config['mappings']['peer-test']['local-two']=='remote-two'
                 app.local_choice.current(0); app.local_changed(); assert app.remote()=='remote-two'
                 app.local_choice.current(1); app.local_changed(); assert app.remote()=='remote-two'
+                app.peer_info={'id':'peer-single','projects':[{'id':'remote-only','name':'Only Project'}]}
+                app.choose_mapping()
+                assert app.remote_choice.winfo_manager()
+                assert app.remote_choice.get()=='Only Project' and app.remote()=='remote-only'
                 app.client=None; app.peer_info=None; app.clear_remote_options()
                 app.config['projects']={}; app.refresh_projects()
                 assert app.single_file_button.winfo_manager() and app.single_file_button.cget('state')=='normal'
