@@ -266,8 +266,7 @@ class Service:
                         extra=json.loads(parse_qs(parsed.query).get('excludes',['[]'])[0])
                         rules=merge_rules(project.get('excludes',[]),extra)
                         workers=configured_parallel_files(service.config.get('parallel_files',DEFAULT_PARALLEL_FILES))
-                        self.reply(200, {'manifest': scan(project['path'], rules, workers=workers,
-                                                         cache=service.scan_cache)})
+                        self.reply(200, {'manifest': service.scan_project(project['path'],rules,workers)})
                     elif route == '/jobs' and self.command == 'POST':
                         value['peer'] = self.client_address[0]
                         self.reply(200, service.request(value))
@@ -332,6 +331,16 @@ class Service:
         if notify_peer:
             self.notify('peer-connected', {'id': peer_id, 'name': name.strip(), 'host': host, 'port': port})
 
+    def scan_project(self, root, patterns=(), workers=DEFAULT_PARALLEL_FILES):
+        scan_id=uuid.uuid4().hex
+        def report(phase,done,total,path):
+            self.notify('scan-progress',{'scan_id':scan_id,'phase':phase,'done':done,'total':total,'path':path})
+        try:
+            return scan(root,patterns,workers=workers,cache=self.scan_cache,progress=report)
+        except Exception:
+            report('complete',0,0,'')
+            raise
+
     def project(self, project_id):
         project = self.config['projects'].get(project_id)
         if not project: raise SyncError('对端尚未登记该项目')
@@ -359,7 +368,7 @@ class Service:
             project = self.project(value['project'])
             rules=merge_rules(project.get('excludes',[]),value.get('excludes',[]))
             workers=configured_parallel_files(self.config.get('parallel_files',DEFAULT_PARALLEL_FILES))
-            current = scope(scan(project['path'], rules, workers=workers, cache=self.scan_cache), plan['selections'])
+            current = scope(self.scan_project(project['path'],rules,workers), plan['selections'])
             expected = plan['target'] if value['direction'] == 'push' else plan['source']
             if not equivalent(current, expected): raise SyncError('对端内容已改变，请重新预览')
             root=project['path']
@@ -371,7 +380,8 @@ class Service:
             job_id = uuid.uuid4().hex
             job = dict(value, kind=kind, id=job_id, state='waiting', created=time.time(), touched=time.time(),
                        grant='', message='等待对端人工批准', cancel=threading.Event(), applying=False,
-                       busy=0, active_files=set(), lock_owned=False, lock_keys=[], root=root, excludes=rules)
+                       busy=0, active_files=set(), lock_owned=False, lock_keys=[], root=root, excludes=rules,
+                       apply_progress=None)
             job['project']=value.get('project') if kind=='project' else None
             if kind=='single-file': job['filename']=name
             self.jobs[job_id] = job
@@ -381,7 +391,9 @@ class Service:
     def status(self, job_id):
         with self.lock:
             job = self.jobs[job_id]
-            return {k: job[k] for k in ('id','state','message','grant','direction','project','created')}
+            result = {k: job[k] for k in ('id','state','message','grant','direction','project','created')}
+            result['apply_progress'] = dict(job['apply_progress']) if job.get('apply_progress') else None
+            return result
 
     def _single_file_locks(self, root, name):
         target=Path(root).resolve() / name
@@ -431,7 +443,7 @@ class Service:
         try:
             expected = job['plan']['target'] if job['direction'] == 'push' else job['plan']['source']
             workers=configured_parallel_files(self.config.get('parallel_files',DEFAULT_PARALLEL_FILES))
-            current = scope(scan(job['root'], job['excludes'], workers=workers, cache=self.scan_cache),
+            current = scope(self.scan_project(job['root'],job['excludes'],workers),
                             job['plan']['selections'])
             if not equivalent(current, expected): raise SyncError('审批期间本地文件已变化，请对端重新预览')
             if job['direction'] == 'push':
@@ -517,12 +529,21 @@ class Service:
         with self.lock:
             if job['busy'] or job['applying']: raise SyncError('文件仍在传输')
             job['applying'] = True; job['state'] = 'applying'; job['message'] = '正在完成文件校验和写入'
+            job['apply_progress'] = {'job_id':job_id,'phase':'apply-wait','done':0,
+                                     'total':len(job['plan']['actions']),'path':''}
+
+        def report_progress(phase, done, total, path):
+            value={'job_id':job_id,'phase':phase,'done':done,'total':total,'path':path}
+            with self.lock: job['apply_progress']=value
+            self.notify('apply-progress',value)
+
         try:
             record = apply(job['root'], job['plan'], self.data / 'staging' / job_id,
                            self.data / 'backups' / job_id, job['excludes'], job['cancel'],
-                           lambda n,total,p: self.notify('progress', f'写入 {n}/{total} · {p}'),
+                           lambda n,total,p: report_progress('apply',n,total,p),
                            stage_job_id=job_id, backups_prepared=True, single_file=job.get('kind')=='single-file',
-                           scan_cache=self.scan_cache)
+                           scan_cache=self.scan_cache,
+                           scan_progress=lambda phase,n,total,p: report_progress(phase,n,total,p))
             job['record'] = record; self.finish(job, 'complete', '同步完成，旧版本已保留')
         except Exception as e:
             self.finish(job, 'failed', str(e)); raise
@@ -755,7 +776,8 @@ def _transfer(client, job_id, plan, direction, root, data, grant, exclusions=(),
     try:
         if direction == 'pull':
             stage.mkdir(parents=True, exist_ok=True)
-            prepare_backups(root, plan, backup_folder, exclusions, scan_cache=scan_cache)
+            prepare_backups(root, plan, backup_folder, exclusions, scan_cache=scan_cache,
+                            scan_progress=lambda phase,n,total,p: progress(n,total,p,0,phase) if progress else None)
             register_transfer_stage(data, job_id, root, plan)
         actions=[a for a in plan['actions'] if a['op']=='copy']
         def send_file(current_client,a):
@@ -785,7 +807,37 @@ def _transfer(client, job_id, plan, direction, root, data, grant, exclusions=(),
         if cancel and cancel.is_set(): raise SyncError('操作已取消')
         if direction == 'push':
             try:
-                return client.call('POST', f'/jobs/{job_id}/commit', grant=grant, timeout=3600)
+                if not progress:
+                    return client.call('POST', f'/jobs/{job_id}/commit', grant=grant, timeout=3600)
+                commit_client=client.worker_copy(); monitor=client.worker_copy()
+                with ThreadPoolExecutor(max_workers=1,thread_name_prefix='lps-commit') as pool:
+                    committing=pool.submit(commit_client.call,'POST',f'/jobs/{job_id}/commit',grant=grant,timeout=3600)
+                    cancel_sent=False
+                    with monitor.reuse_connection():
+                        while not committing.done():
+                            if cancel and cancel.is_set() and not cancel_sent:
+                                cancel_sent=True
+                                try: monitor.call('POST',f'/jobs/{job_id}/cancel',timeout=5)
+                                except Exception: pass
+                            try:
+                                state=monitor.call('GET',f'/jobs/{job_id}',timeout=10)
+                            except Exception:
+                                state=None
+                            if state:
+                                current=state.get('apply_progress')
+                                if current:
+                                    progress(current['done'],current['total'],current.get('path',''),0,
+                                             current.get('phase','apply'))
+                                elif state['state']=='applying':
+                                    progress(0,0,'',0,'apply-wait')
+                                if state['state'] in TERMINAL:
+                                    break
+                            if not committing.done(): time.sleep(.2)
+                    result=committing.result()
+                    final=result.get('apply_progress')
+                    if final:
+                        progress(final['done'],final['total'],final.get('path',''),0,final.get('phase','apply'))
+                    return result
             except Exception:
                 try:
                     state = client.call('GET',f'/jobs/{job_id}',timeout=10)
@@ -794,8 +846,9 @@ def _transfer(client, job_id, plan, direction, root, data, grant, exclusions=(),
                 raise SyncError('未收到完成确认，请在对端查看最终状态后再决定是否重试')
         else:
             apply(root, plan, stage, Path(data) / 'backups' / job_id, exclusions, cancel,
-                  lambda n,total,p: progress(done,summary(plan)['bytes'], f'写入 {n}/{total} · {p}', 0) if progress else None,
-                  stage_job_id=job_id, backups_prepared=True)
+                  lambda n,total,p: progress(n,total,p,0,'apply') if progress else None,
+                  stage_job_id=job_id, backups_prepared=True,
+                  scan_progress=lambda phase,n,total,p: progress(n,total,p,0,phase) if progress else None)
             # A lost acknowledgement must not undo a successful local commit.
             try: client.call('POST', f'/jobs/{job_id}/finish', grant=grant)
             except Exception: return {'state':'complete', 'message':'本地已完成；对端完成回执未送达'}

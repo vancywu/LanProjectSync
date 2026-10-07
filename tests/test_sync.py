@@ -113,6 +113,16 @@ class SyncTests(unittest.TestCase):
             manifest=self.client.manifest('project')
         self.assertEqual(sum(entry['kind']=='file' for entry in manifest.values()),100)
         compress.assert_called_once()
+    def test_scan_reports_directory_and_file_progress(self):
+        for i in range(3): self.write(self.a,f'group/item-{i}.txt',f'value {i}')
+        reports=[]
+        manifest=scan(self.a,progress=lambda *event:reports.append(event))
+        self.assertEqual(len(manifest),4)
+        self.assertEqual(reports[0][0],'walk')
+        file_reports=[event for event in reports if event[0]=='files']
+        self.assertEqual(file_reports[0][1:3],(0,3))
+        self.assertEqual(file_reports[-1][1:3],(3,3))
+        self.assertEqual(reports[-1][0],'complete')
     def test_peer_without_parallel_capability_falls_back_to_one_worker(self):
         legacy=Client('127.0.0.1',1,'0123456789abcdef01234567')
         legacy.call=lambda *args,**kwargs:{'id':'legacy'}
@@ -141,6 +151,18 @@ class SyncTests(unittest.TestCase):
         self.assertGreater(active[1],1)
         self.assertEqual(len(manifest),9)
         self.assertEqual(manifest['files/3.txt']['sha256'],hashlib.sha256(b'content 3').hexdigest())
+    def test_sender_receives_progress_while_peer_applies_changes(self):
+        self.write(self.a,'apply/one.txt','new contents')
+        job_id,plan=self.request()
+        self.service.approve(job_id)
+        grant=self.client.call('GET',f'/jobs/{job_id}')['grant']
+        progress=[]
+        result=transfer(self.client,job_id,plan,'push',self.a,self.base/'sender-data',grant,
+                        progress=lambda *event:progress.append(event))
+        apply_events=[event for event in progress if len(event)>4 and event[4]=='apply']
+        self.assertTrue(apply_events)
+        self.assertEqual(apply_events[-1][0:2],(len(plan['actions']),len(plan['actions'])))
+        self.assertEqual(result['state'],'complete')
     def test_persistent_manifest_cache_skips_unchanged_hashes_and_rehashes_changed_files(self):
         first=self.write(self.a,'first.txt','abc')
         self.write(self.a,'nested/second.txt','unchanged')

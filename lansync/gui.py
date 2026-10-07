@@ -56,6 +56,7 @@ class Controller:
         self.connection_session=None; self.connection_target=None; self.connection_last_seen=0
         self.connection_ping_running=False; self.connection_ping_failures=0
         self.busy = False; self.cancel_event = threading.Event(); self.active_job = None
+        self._progress_mode = 'determinate'; self.remote_apply_jobs = {}; self.remote_scan_jobs = {}
         self.local_manifest = self.remote_manifest = None; self.scanned_pair = None; self.scan_exclusions = []
         self.local_ids = []; self.remote_ids = []
         self.setup_logger()
@@ -129,6 +130,45 @@ class Controller:
             except Exception as e: self.events.put(('error',str(e),label))
         threading.Thread(target=run,daemon=True).start(); return True
 
+    def update_progress(self, phase, done=0, total=0, path='', speed=0):
+        if not hasattr(self, 'progress'):
+            return
+        if phase in ('walk', 'peer-wait', 'apply-wait'):
+            if self._progress_mode != 'indeterminate':
+                self.progress.stop(); self.progress.configure(mode='indeterminate'); self.progress.start(12)
+                self._progress_mode = 'indeterminate'
+            if phase == 'walk':
+                self.progress_text.set(f'正在扫描目录 · 已检查 {done} 项' + (f' · {path}' if path else ''))
+            elif phase == 'peer-wait':
+                self.progress_text.set('本机扫描完成 · 正在获取对端清单')
+            else:
+                self.progress_text.set('正在等待对端应用文件')
+            return
+        if self._progress_mode != 'determinate':
+            self.progress.stop(); self.progress.configure(mode='determinate'); self._progress_mode = 'determinate'
+        self.progress.configure(value=100 * done / max(1, total))
+        if phase == 'files':
+            self.progress_text.set(f'正在检查文件 {done}/{total}' + (f' · {path}' if path else ''))
+        elif phase == 'apply':
+            self.progress_text.set(f'正在应用文件 {done}/{total}' + (f' · {path}' if path else ''))
+            self.status.set('正在应用变更')
+        elif phase == 'complete':
+            self.progress.configure(value=100)
+            self.progress_text.set('差异检查完成')
+        elif phase == 'transfer':
+            self.progress_text.set(f'{human(done)} / {human(total)}   ·   {human(speed)}/s   ·   {path}')
+        else:
+            self.progress_text.set(f'正在检查 {done}/{total}' + (f' · {path}' if path else ''))
+
+    def update_peer_apply_progress(self, progress):
+        if self.busy:
+            return
+        box = getattr(self, 'progress_box', None)
+        if box and not box.winfo_manager():
+            box.pack(fill='x', padx=30, pady=(0, 16))
+        self.update_progress(progress.get('phase', 'apply'), progress.get('done', 0),
+                             progress.get('total', 0), progress.get('path', ''))
+
     def pump(self):
         try:
             while True:
@@ -137,12 +177,14 @@ class Controller:
                     self.busy = False; self.status.set('操作完成')
                     if event[1]: event[1](event[2])
                 elif kind == 'error':
-                    self.busy = False; self.progress.stop(); self.active_job = None
+                    self.busy = False; self.progress.stop(); self.progress.configure(mode='determinate',value=0)
+                    self._progress_mode = 'determinate'; self.active_job = None
                     self.status.set(event[1]); self.log(event[2] + '：' + event[1]); messagebox.showerror('操作未完成',event[1])
+                elif kind == 'scan-progress':
+                    self.update_progress(event[1], event[2], event[3], event[4])
                 elif kind == 'progress':
-                    done,total,path,speed = event[1:]
-                    self.progress.configure(value=100*done/max(1,total))
-                    self.progress_text.set(f'{human(done)} / {human(total)}   ·   {human(speed)}/s   ·   {path}')
+                    done,total,path,speed = event[1:5]
+                    self.update_progress(event[5] if len(event)>5 else 'transfer',done,total,path,speed)
                 elif kind == 'status': self.status.set(event[1])
                 elif kind == 'network':
                     action,value = event[1:]
@@ -152,6 +194,26 @@ class Controller:
                         self.refresh_requests(); self.refresh_backups()
                         if self.service and value in self.service.jobs:
                             j = self.service.jobs[value]; self.log(f'{STATES.get(j["state"])} · {j["message"]}')
+                            if j['state'] in TERMINAL and value in self.remote_apply_jobs:
+                                self.remote_apply_jobs.pop(value, None)
+                                if not self.remote_apply_jobs and not self.busy and not self.active_job:
+                                    box = getattr(self, 'progress_box', None)
+                                    if box and box.winfo_manager(): box.pack_forget()
+                    elif action == 'apply-progress':
+                        self.remote_apply_jobs[value['job_id']] = value
+                        self.update_peer_apply_progress(value)
+                        if hasattr(self, 'update_work_state'): self.update_work_state()
+                    elif action == 'scan-progress':
+                        if value['phase']=='complete': self.remote_scan_jobs.pop(value['scan_id'],None)
+                        else: self.remote_scan_jobs[value['scan_id']]=value
+                        if not self.busy and value['phase']!='complete':
+                            box=getattr(self,'progress_box',None)
+                            if box and not box.winfo_manager(): box.pack(fill='x',padx=30,pady=(0,16))
+                            self.update_progress(value['phase'],value['done'],value['total'],value.get('path',''))
+                        elif not self.remote_scan_jobs and not self.remote_apply_jobs and not self.busy and not self.active_job:
+                            box=getattr(self,'progress_box',None)
+                            if box and box.winfo_manager(): box.pack_forget()
+                        if hasattr(self, 'update_work_state'): self.update_work_state()
                     elif action == 'device': self.refresh_devices()
                     elif action == 'peer-connected':
                         handler=getattr(self,'peer_connected',None)
@@ -247,10 +309,17 @@ class Controller:
             self.render_files(); self.progress_text.set(f'本机 {len(value[0])} 项 · 对端 {len(value[1])} 项')
         def scan_pair():
             workers=self.config.get('parallel_files',DEFAULT_PARALLEL_FILES)
+            self.events.put(('scan-progress','walk',0,0,''))
+            def local_progress(phase,done,total,path):
+                self.events.put(('scan-progress',phase,done,total,path))
             with ThreadPoolExecutor(max_workers=2,thread_name_prefix='lps-compare') as pool:
-                local=pool.submit(scan,p['path'],rules,self.cancel_event,workers,self.scan_cache)
+                local=pool.submit(scan,p['path'],rules,self.cancel_event,workers,self.scan_cache,local_progress)
                 remote=pool.submit(client.manifest,rid,rules)
-                return local.result(),remote.result()
+                local_result=local.result()
+                if not remote.done(): self.events.put(('scan-progress','peer-wait',0,0,''))
+                remote_result=remote.result()
+                self.events.put(('scan-progress','complete',1,1,''))
+                return local_result,remote_result
         self.work('正在检查项目文件…',scan_pair,scanned)
 
     def send_single_file(self):
@@ -320,8 +389,9 @@ class Controller:
                 # Recheck local snapshot before sending the approval request.
                 from .core import equivalent,scope
                 own = plan['source'] if direction=='push' else plan['target']
+                scan_progress=lambda phase,done,total,path:self.events.put(('scan-progress',phase,done,total,path))
                 current=scan_file(source_file,cancel) if source_file else scope(scan(p['path'],p.get('excludes',[]),cancel,
-                    self.config.get('parallel_files',DEFAULT_PARALLEL_FILES),self.scan_cache),plan['selections'])
+                    self.config.get('parallel_files',DEFAULT_PARALLEL_FILES),self.scan_cache,scan_progress),plan['selections'])
                 if not equivalent(current,own):
                     raise SyncError('本地内容已变化，请重新扫描')
                 request={'direction':direction,'plan':plan,'excludes':p.get('excludes',[]),
@@ -330,7 +400,9 @@ class Controller:
                     request.update(kind='single-file',filename=Path(source_file).name)
                 else:
                     request['project']=rid
+                self.events.put(('scan-progress','peer-wait',0,0,''))
                 response = client.call('POST','/jobs',request)
+                self.events.put(('scan-progress','complete',1,1,''))
                 job_id = response['id']; self.active_job = (client,job_id)
                 self.events.put(('status','申请已发出，请在对端确认'))
                 deadline = time.monotonic()+610
@@ -344,7 +416,8 @@ class Controller:
                 last_progress=[0.0]
                 def report_progress(*values):
                     now=time.monotonic()
-                    if values[0]>=values[1] or now-last_progress[0]>=.15:
+                    phase=values[4] if len(values)>4 else 'transfer'
+                    if phase!='transfer' or values[0]>=values[1] or now-last_progress[0]>=.15:
                         last_progress[0]=now; self.events.put(('progress',*values))
                 source_root=Path(source_file).resolve().parent if source_file else p['path']
                 result = transfer(client,job_id,plan,direction,source_root,self.data,state['grant'],p.get('excludes',[]),cancel,

@@ -119,11 +119,22 @@ def run(report):
                 app.choose_mapping()
                 assert app.remote_choice.winfo_manager()
                 assert app.remote_choice.get()=='Only Project' and app.remote()=='remote-only'
+                app.update_progress('walk',12,0,'folder')
+                assert app._progress_mode=='indeterminate'
+                app.update_progress('files',3,6,'item.txt')
+                assert str(app.progress.cget('mode'))=='determinate'
+                assert float(app.progress.cget('value'))==50
+                app.remote_apply_jobs['diag']={'job_id':'diag','phase':'apply','done':1,'total':4,'path':'item.txt'}
+                app.update_peer_apply_progress(app.remote_apply_jobs['diag']); app.update_work_state()
+                assert app.progress_box.winfo_manager() and app.next_button.cget('state')=='disabled'
+                assert float(app.progress.cget('value'))==25
+                app.remote_apply_jobs.clear(); app.update_work_state(); app.progress.stop()
                 app.client=None; app.peer_info=None; app.clear_remote_options()
                 app.config['projects']={}; app.refresh_projects()
                 assert app.single_file_button.winfo_manager() and app.single_file_button.cget('state')=='normal'
                 assert app.selection_button.cget('state')=='disabled'
                 results.append('Local project switching keeps the selected remote project ID and saved mapping in sync')
+                results.append('Scan and apply progress bars switch between indeterminate and measured progress')
                 app.plan_dialog(plan,'布局检查','', '完成',lambda:None)
                 app.detail_dialog.update()
                 assert app.detail_checkbox is not None

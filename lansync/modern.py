@@ -545,18 +545,22 @@ class ModernApp(Controller):
 
     def update_work_state(self):
         if not hasattr(self,'next_button'): return
-        signature=(self.busy,bool(self.active_job))
+        remote_apply=bool(self.remote_apply_jobs)
+        remote_scan=bool(self.remote_scan_jobs)
+        processing=self.busy or bool(self.active_job) or remote_apply or remote_scan
+        signature=(self.busy,bool(self.active_job),remote_apply,remote_scan)
         if signature==self._work_state_signature: return
         self._work_state_signature=signature
-        self.next_button.configure(state='disabled' if self.busy else 'normal')
-        self.local_choice.configure(state='disabled' if self.busy else 'readonly')
-        self.remote_choice.configure(state='disabled' if self.busy else 'readonly')
-        for item in self.direction_buttons.values(): item.configure(state='disabled' if self.busy else 'normal')
-        if self.busy:
-            self.progress_box.pack(fill='x',padx=30,pady=(0,16)); self.next_button.configure(text='正在处理')
+        self.next_button.configure(state='disabled' if processing else 'normal')
+        self.local_choice.configure(state='disabled' if processing else 'readonly')
+        self.remote_choice.configure(state='disabled' if processing else 'readonly')
+        for item in self.direction_buttons.values(): item.configure(state='disabled' if processing else 'normal')
+        if processing:
+            self.progress_box.pack(fill='x',padx=30,pady=(0,16))
+            self.next_button.configure(text='正在写入' if remote_apply and not self.busy else '正在处理')
         else:
             self.next_button.configure(text='检查并同步')
-            if not self.active_job: self.progress_box.pack_forget()
+            self.progress_box.pack_forget()
 
     def pump(self):
         super().pump(); self.update_work_state()

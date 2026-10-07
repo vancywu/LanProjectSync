@@ -216,7 +216,7 @@ def safe_path(root, name):
 def excluded(name, patterns):
     return any(fnmatch.fnmatchcase(name, p) or any(fnmatch.fnmatchcase(x, p) for x in name.split('/')) for p in patterns)
 
-def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS, cache=None):
+def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS, cache=None, progress=None):
     root = Path(root).absolute()
     if not root.is_dir() or is_link(root):
         raise SyncError('项目目录不存在，或是目录联接/符号链接')
@@ -228,12 +228,17 @@ def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS, cache=Non
     cache_updates = []
     cache_seen = []
     cached_root, cached_entries = cache.snapshot(root) if cache else (None, {})
+    walked = 0
+    last_walk_report = 0.0
+    if progress:
+        progress('walk', 0, 0, '')
     for base, dirs, files in os.walk(root, followlinks=False):
         directory_names = set(dirs)
         keep = []
         for name in dirs + files:
             if cancel and cancel.is_set():
                 raise SyncError('操作已取消')
+            walked += 1
             path = Path(base) / name
             rel = relative(path.relative_to(root).as_posix())
             if base == str(root) and _TRANSFER_DIR.fullmatch(name):
@@ -259,7 +264,30 @@ def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS, cache=Non
                     cached_files.append((path, rel, metadata))
                 else:
                     files_to_hash.append((path, rel, metadata))
+            now = time.monotonic()
+            if progress and (walked == 1 or walked % 128 == 0 or now - last_walk_report >= .15):
+                progress('walk', walked, 0, rel)
+                last_walk_report = now
         dirs[:] = keep
+
+    total_files = len(cache_seen)
+    if progress:
+        progress('files', 0, total_files, '')
+    completed_files = 0
+    progress_lock = threading.Lock()
+    last_file_report = 0.0
+
+    def mark_file(name):
+        nonlocal completed_files, last_file_report
+        if not progress:
+            return
+        with progress_lock:
+            completed_files += 1
+            now = time.monotonic()
+            if (completed_files == total_files or completed_files == 1
+                    or now - last_file_report >= .15):
+                progress('files', completed_files, total_files, name)
+                last_file_report = now
 
     def hash_one(item):
         path, rel, metadata = item
@@ -275,7 +303,12 @@ def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS, cache=Non
         return rel, {'kind': 'file', 'size': metadata[0], 'sha256': sha, 'mtime_ns': metadata[1]}, (*metadata, sha)
 
     def hash_batch(batch):
-        return [hash_one(item) for item in batch]
+        results = []
+        for item in batch:
+            hashed = hash_one(item)
+            results.append(hashed)
+            mark_file(hashed[0])
+        return results
 
     # Re-stat cached entries at the end of traversal so a file changed mid-scan
     # cannot leave an older digest in the preview manifest.
@@ -288,6 +321,8 @@ def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS, cache=Non
         current_metadata = _file_metadata(info)
         if current_metadata != metadata:
             files_to_hash.append((path, rel, current_metadata))
+        else:
+            mark_file(rel)
 
     if files_to_hash:
         batch_size = max(1, min(SCAN_HASH_BATCH_MAX, len(files_to_hash) // (workers * 8)))
@@ -315,6 +350,8 @@ def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS, cache=Non
                     raise
     if cache:
         cache.update(cached_root, cache_updates, cache_seen)
+    if progress:
+        progress('complete', total_files, total_files, '')
     return result
 
 def scan_selected_file(root, name, cancel=None):
@@ -403,21 +440,21 @@ def validate_plan(plan):
             if entry['kind'] == 'file' and (not isinstance(entry['size'], int) or entry['size'] < 0 or len(entry['sha256']) != 64):
                 raise SyncError('无效文件元数据')
 
-def verify_target(root, plan, patterns=(), single_file=False, scan_cache=None):
+def verify_target(root, plan, patterns=(), single_file=False, scan_cache=None, scan_progress=None):
     if single_file:
         if len(plan['selections']) != 1:
             raise SyncError('单文件请求路径无效')
         current = scan_selected_file(root, plan['selections'][0])
     else:
-        current = scope(scan(root, patterns, cache=scan_cache), plan['selections'])
+        current = scope(scan(root, patterns, cache=scan_cache, progress=scan_progress), plan['selections'])
     if not equivalent(current, plan['target']):
         raise SyncError('目标文件已在预览/审批后变化，请重新扫描并申请')
 
-def prepare_backups(root, plan, folder, patterns=(), single_file=False, scan_cache=None):
+def prepare_backups(root, plan, folder, patterns=(), single_file=False, scan_cache=None, scan_progress=None):
     """Save old target files before transfer so commit does not copy them afterwards."""
     root, folder = Path(root), Path(folder)
     validate_plan(plan)
-    verify_target(root, plan, patterns, single_file, scan_cache)
+    verify_target(root, plan, patterns, single_file, scan_cache, scan_progress)
     required = sum(a['before']['size'] for a in plan['actions']
                    if a['before'] and a['before']['kind'] == 'file')
     folder.mkdir(parents=True, exist_ok=True)
@@ -432,7 +469,7 @@ def prepare_backups(root, plan, folder, patterns=(), single_file=False, scan_cac
                 shutil.copy2(safe_path(root, a['path']), old)
                 if digest_file(old) != a['before']['sha256']:
                     raise SyncError('备份期间文件发生变化，请重试')
-        verify_target(root, plan, patterns, single_file, scan_cache)
+        verify_target(root, plan, patterns, single_file, scan_cache, scan_progress)
     except Exception:
         shutil.rmtree(folder, ignore_errors=True)
         raise
@@ -469,10 +506,10 @@ def _restore(root, journal, folder):
             except OSError: pass
 
 def apply(root, plan, stage, folder, patterns=(), cancel=None, progress=None,
-          stage_job_id=None, backups_prepared=False, single_file=False, scan_cache=None):
+          stage_job_id=None, backups_prepared=False, single_file=False, scan_cache=None, scan_progress=None):
     root, stage, folder = Path(root), Path(stage), Path(folder)
     validate_plan(plan)
-    verify_target(root, plan, patterns, single_file, scan_cache)
+    verify_target(root, plan, patterns, single_file, scan_cache, scan_progress)
     for a in plan['actions']:
         if a['op'] == 'copy':
             f = transfer_stage_path(root, a['path'], stage_job_id) if stage_job_id else stage / a['path']
@@ -481,8 +518,8 @@ def apply(root, plan, stage, folder, patterns=(), cancel=None, progress=None,
     if backups_prepared:
         _verify_backups(plan, folder)
     else:
-        prepare_backups(root, plan, folder, patterns, single_file, scan_cache)
-    verify_target(root, plan, patterns, single_file, scan_cache)
+        prepare_backups(root, plan, folder, patterns, single_file, scan_cache, scan_progress)
+    verify_target(root, plan, patterns, single_file, scan_cache, scan_progress)
     journal = {'root': str(root.absolute()), 'plan': plan, 'applied': [], 'created_parents': [], 'state': 'applying', 'time': time.time()}
     record = folder / 'journal.json'
     atomic_json(record, journal)
