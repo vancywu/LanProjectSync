@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>邻同步</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <aside>
+      <div class="brand"><img src="/icons/folder-sync.svg" alt="" />邻同步</div>
+      <nav>
+        <button data-page="send">
+          <img src="/icons/send.svg" alt="" />发送</button
+        ><button data-page="sync">
+          <img src="/icons/folder-sync.svg" alt="" />同步</button
+        ><button data-page="receive">
+          <img src="/icons/inbox.svg" alt="" />接收<span
+            id="badge"
+          ></span></button
+        ><button data-page="history">
+          <img src="/icons/history.svg" alt="" />历史</button
+        ><button data-page="settings">
+          <img src="/icons/settings-2.svg" alt="" />设置
+        </button>
+      </nav>
+      <div class="identity">
+        <i></i><span id="device-name">本机</span><small>浏览器客户端</small>
+      </div>
+    </aside>
+    <main>
+      <header>
+        <h1 id="page-title">发送</h1>
+        <div id="connection"></div>
+      </header>
+      <section id="send" class="page">
+        <div class="card send-actions">
+          <button class="send-tile" id="send-file">
+            <img src="/icons/file-text.svg" alt="" /><strong
+              >发送文件</strong
+            ></button
+          ><button class="send-tile" id="send-folder">
+            <img src="/icons/folder-open.svg" alt="" /><strong
+              >发送文件夹</strong
+            >
+          </button>
+        </div>
+        <div id="devices-send"></div>
+      </section>
+      <section id="sync" class="page" hidden>
+        <div class="card">
+          <div class="card-head">
+            <h2>项目</h2>
+            <button class="soft" id="add-project">
+              <img src="/icons/folder-plus.svg" alt="" />添加项目
+            </button>
+          </div>
+          <label for="local-project">本机项目</label
+          ><select id="local-project"></select
+          ><label for="remote-project">另一台设备的项目</label
+          ><select id="remote-project"></select>
+          <div class="options">
+            <div class="segments">
+              <button id="push" class="active">发送到另一台</button
+              ><button id="pull">从另一台取回</button>
+            </div>
+            <label class="check"
+              ><input id="mirror" type="checkbox" />移除目标端多余内容</label
+            >
+          </div>
+          <button class="primary wide" id="scan">检查并同步</button>
+        </div>
+        <div id="devices-sync"></div>
+      </section>
+      <section id="receive" class="page" hidden>
+        <div id="requests"></div>
+      </section>
+      <section id="history" class="page" hidden>
+        <div class="card">
+          <h2>传输记录</h2>
+          <div id="history-jobs"></div>
+        </div>
+        <div class="card">
+          <h2>可恢复备份</h2>
+          <div id="backups"></div>
+        </div>
+      </section>
+      <section id="settings" class="page" hidden>
+        <div class="card">
+          <h2>本机设备</h2>
+          <label for="setting-name">设备名称</label
+          ><input id="setting-name" maxlength="80" /><label for="setting-code"
+            >配对码</label
+          >
+          <div class="input-row">
+            <input
+              id="setting-code"
+              type="password"
+              minlength="16"
+              maxlength="128"
+            /><button id="show-code" class="soft">显示</button
+            ><button id="copy-code" class="soft">复制</button>
+          </div>
+          <label for="parallel">并发传输文件数</label
+          ><select id="parallel"></select
+          ><button id="save-settings" class="primary">保存设置</button>
+        </div>
+        <div class="card">
+          <h2>我的项目</h2>
+          <div id="settings-projects"></div>
+        </div>
+        <div class="card">
+          <h2>清理备份</h2>
+          <div class="input-row">
+            <select id="backup-project"></select
+            ><button id="clear-backups" class="soft">
+              <img src="/icons/trash-2.svg" alt="" />清理
+            </button>
+          </div>
+        </div>
+        <div class="card">
+          <h2>后台服务</h2>
+          <button id="stop-web" class="soft">关闭网页版</button>
+        </div>
+        <div class="card">
+          <h2>日志</h2>
+          <pre id="logs"></pre>
+        </div>
+      </section>
+      <div id="task" class="card progress-card" hidden>
+        <div class="card-head">
+          <strong id="task-message"></strong
+          ><button id="cancel" class="soft">取消</button>
+        </div>
+        <progress id="progress" max="100" value="0"></progress>
+        <div id="progress-detail"></div>
+      </div>
+    </main>
+    <div id="toast" role="status" hidden></div>
+    <dialog id="preview">
+      <div class="dialog-head">
+        <h2>确认传输</h2>
+        <button class="icon" data-close="preview" aria-label="关闭">
+          <img src="/icons/x.svg" alt="" />
+        </button>
+      </div>
+      <p id="summary"></p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>选择</th>
+              <th>路径</th>
+              <th>操作</th>
+              <th>大小</th>
+            </tr>
+          </thead>
+          <tbody id="changes"></tbody>
+        </table>
+      </div>
+      <div class="pagination">
+        <button id="previous-page" class="soft">上一页</button
+        ><span id="page-index"></span
+        ><button id="next-page" class="soft">下一页</button>
+      </div>
+      <div id="scope-controls">
+        <span id="selected-count">勾选文件或文件夹</span
+        ><button class="soft" id="filter-scope">使用所选范围</button>
+      </div>
+      <label id="confirm-delete" class="check"
+        ><input id="delete-ok" type="checkbox" />确认移除目标端多余内容</label
+      >
+      <footer>
+        <button class="soft" data-close="preview">取消</button
+        ><button id="request" class="primary">申请对端批准</button>
+      </footer>
+    </dialog>
+    <dialog id="manual">
+      <div class="dialog-head">
+        <h2>连接设备</h2>
+        <button class="icon" data-close="manual" aria-label="关闭">
+          <img src="/icons/x.svg" alt="" />
+        </button>
+      </div>
+      <label for="address">另一台设备的 IP 地址</label
+      ><input id="address" placeholder="192.168.1.20:47831" />
+      <footer>
+        <button class="soft" data-close="manual">取消</button
+        ><button class="primary" id="connect">连接</button>
+      </footer>
+    </dialog>
+    <dialog id="confirm">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-description"></p>
+      <footer>
+        <button class="soft" data-close="confirm">取消</button
+        ><button class="primary" id="confirm-action">确认</button>
+      </footer>
+    </dialog>
+    <dialog id="incoming-detail">
+      <div class="dialog-head">
+        <h2 id="incoming-title">请求详情</h2>
+        <button class="icon" data-close="incoming-detail" aria-label="关闭">
+          <img src="/icons/x.svg" alt="" />
+        </button>
+      </div>
+      <div class="table-wrap">
+        <table class="incoming-table">
+          <thead>
+            <tr>
+              <th>路径</th>
+              <th>操作</th>
+              <th>大小</th>
+            </tr>
+          </thead>
+          <tbody id="incoming-changes"></tbody>
+        </table>
+      </div>
+      <div class="pagination">
+        <button id="incoming-previous" class="soft">上一页</button
+        ><span id="incoming-index"></span
+        ><button id="incoming-next" class="soft">下一页</button>
+      </div>
+      <footer>
+        <button class="soft" data-close="incoming-detail">关闭</button>
+      </footer>
+    </dialog>
+  </body>
+</html>

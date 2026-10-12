@@ -15,6 +15,17 @@ from pathlib import Path, PurePosixPath
 class SyncError(Exception):
     pass
 
+class ReservedNameError(SyncError):
+    pass
+
+class ScanManifest(dict):
+    def __init__(self, *args, skipped_names=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.skipped_names = list(skipped_names)
+
+_RESERVED_NAMES = {'CON', 'PRN', 'AUX', 'NUL',
+                   *[f'{prefix}{digit}' for prefix in ('COM', 'LPT') for digit in '123456789¹²³']}
+
 _TRANSFER_DIR = re.compile(r'\.lps-transfer-([0-9a-f]{32})\Z')
 
 def transfer_stage_dir(root, job_id):
@@ -37,6 +48,28 @@ SCAN_CACHE_PRUNE_EVERY = 32
 def _file_metadata(info):
     return (info.st_size, getattr(info, 'st_mtime_ns', int(info.st_mtime * 1_000_000_000)),
             getattr(info, 'st_dev', 0), getattr(info, 'st_ino', 0))
+
+
+def staged_identity(info, digest):
+    return (*_file_metadata(info), info.st_ctime_ns, digest)
+
+
+def staged_path_cached(root, job_id, name, parents, create=False):
+    """Resolve each private staging parent once, checking its identity on reuse."""
+    name=relative(name); parent_name,_,filename=name.rpartition('/')
+    entry=parents.get(parent_name)
+    if entry is None:
+        base=transfer_stage_dir(root,job_id)
+        parent=safe_path(base,parent_name) if parent_name else base
+        if create: parent.mkdir(parents=True,exist_ok=True)
+        info=parent.lstat()
+        if _is_link_stat(info) or not stat.S_ISDIR(info.st_mode): raise SyncError('暂存目录无效')
+        entry=(parent,info.st_dev,info.st_ino); parents[parent_name]=entry
+    else:
+        parent=entry[0]; info=parent.lstat()
+        if _is_link_stat(info) or not stat.S_ISDIR(info.st_mode) or (info.st_dev,info.st_ino)!=entry[1:]:
+            raise SyncError('暂存目录已变化，请重新发送')
+    return parent/filename
 
 
 def _is_link_stat(info):
@@ -158,7 +191,7 @@ def digest_file(path, cancel=None):
             h.update(block)
     return h.hexdigest()
 
-def scan_file(path, cancel=None):
+def scan_file(path, cancel=None, metadata_only=False):
     """Create a one-file manifest for standalone file sending."""
     path = Path(path).absolute()
     if not path.is_file() or is_link(path):
@@ -167,7 +200,8 @@ def scan_file(path, cancel=None):
     root = path.parent.resolve()
     path = root / name
     before = path.stat()
-    sha = digest_file(path, cancel)
+    if cancel and cancel.is_set(): raise SyncError('操作已取消')
+    sha = None if metadata_only else digest_file(path, cancel)
     after = path.stat()
     if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
         raise SyncError(f'检查期间文件发生变化：{name}')
@@ -193,14 +227,24 @@ def relative(name):
     if p.is_absolute() or any(x in ('..', '.') for x in name.split('/')) or not name:
         raise SyncError('非法相对路径')
     for part in p.parts:
-        if part.endswith((' ', '.')) or any(c in part for c in '<>"|?*'):
+        if part.endswith((' ', '.')) or any(c in part for c in '<>"|?*') or any(ord(c) < 32 for c in part):
             raise SyncError('Windows 不支持的文件名')
-        if part.split('.')[0].upper() in {'CON','PRN','AUX','NUL',*[f'COM{i}' for i in range(1,10)],*[f'LPT{i}' for i in range(1,10)]}:
-            raise SyncError('保留的设备文件名')
+        if part.split('.')[0].rstrip(' ').upper() in _RESERVED_NAMES:
+            raise ReservedNameError(f'Windows 保留名称：{name}')
     return p.as_posix()
 
 def is_link(path):
     return _is_link_stat(path.lstat())
+
+
+def _comparison_path(path):
+    text=os.fspath(path)
+    if os.name == 'nt':
+        # realpath may retain the extended prefix when a missing directory is
+        # created between its Windows API calls; both spellings name the same path
+        if text.startswith('\\\\?\\UNC\\'): text='\\\\'+text[8:]
+        elif text.startswith('\\\\?\\'): text=text[4:]
+    return Path(text)
 
 def safe_path(root, name):
     name = relative(name)
@@ -212,25 +256,25 @@ def safe_path(root, name):
         cur = cur / part
         if (cur.exists() or cur.is_symlink()) and is_link(cur):
             raise SyncError(f'拒绝访问链接/目录联接：{name}')
-    if not cur.resolve().is_relative_to(root.resolve()):
+    if not _comparison_path(cur.resolve()).is_relative_to(_comparison_path(root.resolve())):
         raise SyncError('路径超出项目目录')
     return cur
 
 def excluded(name, patterns):
     return any(fnmatch.fnmatchcase(name, p) or any(fnmatch.fnmatchcase(x, p) for x in name.split('/')) for p in patterns)
 
-def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS, cache=None, progress=None):
+def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS, cache=None, progress=None, metadata_only=False):
     root = Path(root).absolute()
     if not root.is_dir() or is_link(root):
         raise SyncError('项目目录不存在，或是目录联接/符号链接')
     workers = max(1, min(MAX_SCAN_WORKERS, workers if type(workers) is int else DEFAULT_SCAN_WORKERS))
-    result = {}
+    result = ScanManifest()
     folded = set()
     files_to_hash = []
     cached_files = []
     cache_updates = []
     cache_seen = []
-    cached_root, cached_entries = cache.snapshot(root) if cache else (None, {})
+    cached_root, cached_entries = cache.snapshot(root) if cache and not metadata_only else (None, {})
     walked = 0
     last_walk_report = 0.0
     if progress:
@@ -245,10 +289,15 @@ def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS, cache=Non
                     raise SyncError('操作已取消')
                 walked += 1
                 path = Path(directory_entry.path)
-                rel = relative(prefix+name)
+                rel = prefix+name
                 if not prefix and _TRANSFER_DIR.fullmatch(name):
                     continue
                 if excluded(rel, patterns):
+                    continue
+                try:
+                    rel = relative(rel)
+                except ReservedNameError:
+                    result.skipped_names.append(rel)
                     continue
                 try: info = directory_entry.stat(follow_symlinks=False)
                 except OSError as error: raise SyncError(f'扫描无法读取：{rel}：{error}') from error
@@ -270,11 +319,12 @@ def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS, cache=Non
                             raise SyncError(f'扫描期间文件发生变化：{rel}')
                     metadata = _file_metadata(info)
                     cache_seen.append(rel)
-                    previous = cached_entries.get(rel)
-                    if previous and previous[:4] == metadata:
+                    if metadata_only:
+                        result[rel] = {'kind':'file','size':metadata[0],'sha256':None,'mtime_ns':metadata[1]}
+                    elif (previous := cached_entries.get(rel)) and previous[:4] == metadata:
                         result[rel] = {'kind': 'file', 'size': metadata[0], 'sha256': previous[4], 'mtime_ns': metadata[1]}
                         cached_files.append((path, rel, metadata))
-                    else:
+                    elif not metadata_only:
                         files_to_hash.append((path, rel, metadata))
                 now = time.monotonic()
                 if progress and (walked == 1 or walked % 128 == 0 or now - last_walk_report >= .15):
@@ -358,7 +408,7 @@ def scan(root, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS, cache=Non
                 except Exception:
                     for future in pending: future.cancel()
                     raise
-    if cache:
+    if cache and not metadata_only:
         cache.update(cached_root, cache_updates, cache_seen)
     if progress:
         progress('complete', total_files, total_files, '')
@@ -384,7 +434,7 @@ def scan_selected_file(root, name, cancel=None):
     return {name: {'kind': 'file', 'size': after.st_size, 'sha256': sha, 'mtime_ns': after.st_mtime_ns}}
 
 def scan_selected_directory(root, name, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS,
-                            cache=None, progress=None):
+                            cache=None, progress=None, metadata_only=False):
     """Inspect one named destination path, walking only it when it is a directory."""
     root = Path(root).absolute()
     if not root.is_dir() or is_link(root):
@@ -407,15 +457,16 @@ def scan_selected_directory(root, name, patterns=(), cancel=None, workers=DEFAUL
     prefix = name + '/'
     def report(phase, done, total, child):
         if progress: progress(phase, done, total, prefix + child if child else name)
-    children = scan(path, patterns, cancel, workers, cache, report if progress else None)
-    return {name: {'kind': 'dir'}, **{prefix + child: entry for child, entry in children.items()}}
+    children = scan(path, patterns, cancel, workers, cache, report if progress else None,metadata_only)
+    return ScanManifest({name: {'kind': 'dir'}, **{prefix + child: entry for child, entry in children.items()}},
+                        skipped_names=(prefix + child for child in children.skipped_names))
 
-def scan_directory(path, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS, cache=None, progress=None):
+def scan_directory(path, patterns=(), cancel=None, workers=DEFAULT_SCAN_WORKERS, cache=None, progress=None, metadata_only=False):
     """Build a manifest rooted at a standalone directory, including its empty root."""
     path = Path(path).absolute()
     if not path.is_dir() or is_link(path):
         raise SyncError('所选文件夹不存在，或是目录联接/符号链接')
-    return scan_selected_directory(path.parent, path.name, patterns, cancel, workers, cache, progress)
+    return scan_selected_directory(path.parent, path.name, patterns, cancel, workers, cache, progress,metadata_only)
 
 def scope(manifest, selections):
     if selections == ['']:
@@ -471,7 +522,7 @@ def summary(plan):
             'delete': sum(a['op'] == 'delete' for a in actions),
             'bytes': sum(a['after']['size'] for a in actions if a['op'] == 'copy')}
 
-def validate_plan(plan):
+def validate_plan(plan, allow_deferred=False):
     if not isinstance(plan,dict) or set(plan) != {'source','target','selections','mirror','actions'} or type(plan['mirror']) is not bool:
         raise SyncError('差异计划格式无效')
     for m in (plan['source'], plan['target']):
@@ -484,7 +535,8 @@ def validate_plan(plan):
                 raise SyncError('无效文件类型')
             if entry['kind'] == 'file':
                 if (type(entry.get('size')) is not int or entry['size'] < 0
-                        or not isinstance(entry.get('sha256'),str) or not re.fullmatch('[0-9a-f]{64}',entry['sha256'])
+                        or not (allow_deferred and m is plan['source'] and 'sha256' in entry and entry['sha256'] is None
+                                or isinstance(entry.get('sha256'),str) and re.fullmatch('[0-9a-f]{64}',entry['sha256']))
                         or type(entry.get('mtime_ns')) is not int or not -(2**63) <= entry['mtime_ns'] < 2**63):
                     raise SyncError('无效文件元数据')
             parent=p.rpartition('/')[0]
@@ -511,10 +563,10 @@ def verify_target(root, plan, patterns=(), single_file=False, scan_cache=None, s
         raise SyncError('目标文件已在预览/审批后变化，请重新扫描并申请')
 
 def prepare_backups(root, plan, folder, patterns=(), single_file=False, scan_cache=None, scan_progress=None,
-                    single_directory=False,cancel=None):
+                    single_directory=False,cancel=None,allow_deferred=False):
     """Save old target files before transfer so commit does not copy them afterwards."""
     root, folder = Path(root), Path(folder)
-    validate_plan(plan)
+    validate_plan(plan,allow_deferred=allow_deferred)
     verify_target(root, plan, patterns, single_file, scan_cache, scan_progress, single_directory,cancel)
     required = sum(a['before']['size'] for a in plan['actions']
                    if a['before'] and a['before']['kind'] == 'file')
@@ -523,6 +575,9 @@ def prepare_backups(root, plan, folder, patterns=(), single_file=False, scan_cac
         atomic_json(folder / 'backup.json', {'root': str(root.absolute())})
         if shutil.disk_usage(folder).free < required + 16 * 1024 * 1024:
             raise SyncError('备份空间不足')
+        backup_total=sum(bool(a['before'] and a['before']['kind']=='file') for a in plan['actions'])
+        backup_done=0
+        if scan_progress: scan_progress('backup',0,backup_total,'')
         for a in plan['actions']:
             if cancel and cancel.is_set(): raise SyncError('操作已取消')
             if a['before'] and a['before']['kind'] == 'file':
@@ -531,6 +586,8 @@ def prepare_backups(root, plan, folder, patterns=(), single_file=False, scan_cac
                 shutil.copy2(safe_path(root, a['path']), old)
                 if digest_file(old,cancel) != a['before']['sha256']:
                     raise SyncError('备份期间文件发生变化，请重试')
+                backup_done+=1
+                if scan_progress: scan_progress('backup',backup_done,backup_total,a['path'])
         if required:
             verify_target(root, plan, patterns, single_file, scan_cache, scan_progress, single_directory,cancel)
     except Exception:
@@ -611,22 +668,40 @@ def _restore(root, journal, folder):
 
 def apply(root, plan, stage, folder, patterns=(), cancel=None, progress=None,
           stage_job_id=None, backups_prepared=False, single_file=False, scan_cache=None, scan_progress=None,
-          single_directory=False):
+          single_directory=False, verified_staged=None,fast_directory=False):
     root, stage, folder = Path(root), Path(stage), Path(folder)
+    staged_parents={}
     validate_plan(plan)
     verify_target(root, plan, patterns, single_file, scan_cache, scan_progress, single_directory,cancel)
+    verify_total=sum(a['op']=='copy' for a in plan['actions']); verify_done=0; verify_reported=time.monotonic()
+    if scan_progress: scan_progress('verify',0,verify_total,'')
     for a in plan['actions']:
         if cancel and cancel.is_set(): raise SyncError('操作已取消')
         if a['op'] == 'copy':
-            f = transfer_stage_path(root, a['path'], stage_job_id) if stage_job_id else stage / a['path']
-            if not f.is_file() or f.stat().st_size != a['after']['size'] or digest_file(f,cancel) != a['after']['sha256']:
+            f = (staged_path_cached(root,stage_job_id,a['path'],staged_parents)
+                 if stage_job_id and verified_staged is not None else
+                 transfer_stage_path(root, a['path'], stage_job_id) if stage_job_id else stage / a['path'])
+            info=f.lstat() if f.exists() else None
+            verified=verified_staged.get(a['path']) if verified_staged else None
+            unchanged=info is not None and not _is_link_stat(info) and stat.S_ISREG(info.st_mode) and verified == staged_identity(info,a['after']['sha256'])
+            if (info is None or _is_link_stat(info) or not stat.S_ISREG(info.st_mode)
+                    or info.st_size != a['after']['size']
+                    or not unchanged and digest_file(f,cancel) != a['after']['sha256']):
                 raise SyncError(f'暂存文件校验失败：{a["path"]}')
+            verify_done+=1
+            if scan_progress and (verify_done==verify_total or time.monotonic()-verify_reported>=.1):
+                scan_progress('verify',verify_done,verify_total,a['path']); verify_reported=time.monotonic()
     if backups_prepared:
         _verify_backups(plan, folder,cancel)
     else:
         prepare_backups(root, plan, folder, patterns, single_file, scan_cache, scan_progress, single_directory,cancel)
     verify_target(root, plan, patterns, single_file, scan_cache, scan_progress, single_directory,cancel)
     journal = {'root': str(root.absolute()), 'plan': plan, 'applied': [], 'created_parents': [], 'state': 'applying', 'time': time.time(),'format':2}
+    bulk=bool(fast_directory and single_directory and stage_job_id and not plan['target']
+              and len(plan['selections']) == 1 and '/' not in plan['selections'][0]
+              and plan['source'].get(plan['selections'][0],{}).get('kind') == 'dir'
+              and all(a['before'] is None and a['op'] in ('copy','mkdir') for a in plan['actions']))
+    if bulk: journal['bulk_directory']=plan['selections'][0]
     record = folder / 'journal.json'
     journal['plan_digest']=atomic_json(folder/'plan.json',
                                      {key:plan[key] for key in ('source','target','selections','mirror')})
@@ -636,6 +711,53 @@ def apply(root, plan, stage, folder, patterns=(), cancel=None, progress=None,
     intents=open(folder/'operations.jsonl','ab',buffering=0)
     parent_names=set()
     try:
+        if bulk:
+            name=journal['bulk_directory']; staged_root=transfer_stage_path(root,name,stage_job_id)
+            for a in plan['actions']:
+                if cancel and cancel.is_set(): raise SyncError('操作已取消')
+                staged=(transfer_stage_path(root,a['path'],stage_job_id) if a['op']=='mkdir' else
+                        staged_path_cached(root,stage_job_id,a['path'],staged_parents))
+                if a['op']=='mkdir': staged.mkdir(parents=True,exist_ok=True)
+                else:
+                    info=staged.lstat(); approved=verified_staged.get(a['path']) if verified_staged else None
+                    if approved != staged_identity(info,a['after']['sha256']) and digest_file(staged,cancel)!=a['after']['sha256']:
+                        raise SyncError('暂存文件已变化')
+                    if info.st_mtime_ns != a['after']['mtime_ns']:
+                        os.utime(staged,ns=(a['after']['mtime_ns'],a['after']['mtime_ns']))
+                    if verified_staged is not None:
+                        verified_staged[a['path']]=staged_identity(staged.lstat(),a['after']['sha256'])
+            # Reject unrequested files and links before promoting a whole folder
+            found={name}; pending=[(staged_root,name)]
+            while pending:
+                base,prefix=pending.pop()
+                with os.scandir(base) as listing:
+                    for item in listing:
+                        if cancel and cancel.is_set(): raise SyncError('操作已取消')
+                        key=prefix+'/'+item.name; info=item.stat(follow_symlinks=False)
+                        entry=plan['source'].get(key)
+                        if entry is None or _is_link_stat(info): raise SyncError('暂存目录含未批准内容')
+                        if stat.S_ISDIR(info.st_mode):
+                            if entry['kind']!='dir': raise SyncError('暂存目录类型已变化')
+                            pending.append((Path(item.path),key))
+                        elif not stat.S_ISREG(info.st_mode) or entry['kind']!='file' or info.st_size!=entry['size']:
+                            raise SyncError('暂存文件已变化')
+                        elif (not verified_staged or verified_staged.get(key) != staged_identity(Path(item.path).lstat(),entry['sha256'])):
+                            if digest_file(item.path,cancel)!=entry['sha256']: raise SyncError('暂存文件已变化')
+                        found.add(key)
+            if found != plan['source'].keys(): raise SyncError('暂存目录内容不完整')
+            # One durable intent flush precedes one atomic directory rename
+            with open(folder/'operations.jsonl','wb') as log:
+                for i,a in enumerate(plan['actions']):
+                    if cancel and cancel.is_set(): raise SyncError('操作已取消')
+                    log.write(canonical({'action':i,'parents':[]})+b'\n')
+                log.flush(); os.fsync(log.fileno())
+            verify_target(root,plan,patterns,single_file,scan_cache,scan_progress,single_directory,cancel)
+            if cancel and cancel.is_set(): raise SyncError('操作已取消')
+            os.rename(staged_root,safe_path(root,name))
+            journal['applied']=list(plan['actions'])
+            journal['state']='complete'; _save_journal(record,journal)
+            if progress: progress(len(plan['actions']),len(plan['actions']),name)
+            return str(record)
         for i, a in enumerate(plan['actions']):
             if cancel and cancel.is_set(): raise SyncError('操作已取消，正在恢复旧版本')
             p = safe_path(root, a['path'])
@@ -696,6 +818,12 @@ def restore(record, force=False):
     root = Path(journal['root'])
     if journal['state'] in ('restored', 'rolled_back'):
         raise SyncError('此备份已恢复')
+    if journal.get('bulk_directory') and journal['state'] != 'complete':
+        # Before/after an atomic rename there is no partially applied directory
+        current=scan_selected_directory(root,journal['bulk_directory'])
+        if not current: journal['applied']=[]
+        elif not equivalent(current,journal['plan']['source']):
+            raise SyncError('接收目录已变化，请检查后恢复')
     if journal['state'] == 'complete' and not force:
         current = scan(root)
         known=set(journal['plan']['source']) | set(journal['plan']['target'])

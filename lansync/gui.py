@@ -69,7 +69,7 @@ class Controller:
         self.connection_session=None; self.connection_target=None; self.connection_last_seen=0
         self.connection_ping_running=False; self.connection_ping_failures=0
         self.busy = False; self.cancel_event = threading.Event(); self.active_job = None
-        self._progress_mode = 'determinate'; self.remote_apply_jobs = {}; self.remote_scan_jobs = {}
+        self._progress_mode = 'determinate'; self.remote_apply_jobs = {}; self.remote_scan_jobs = {}; self.remote_stage_jobs = {}; self.progress_relay=None
         self.local_manifest = self.remote_manifest = None; self.scanned_pair = None; self.scan_exclusions = []
         self.local_ids = []; self.remote_ids = []
         self.setup_logger()
@@ -95,6 +95,10 @@ class Controller:
 
     def disconnect_active_connection(self,notify_peer=True):
         client=self.client; session=self.connection_session
+        if hasattr(self,'disconnected_sessions') and self.connection_target:
+            address=f'{self.connection_target[0]}:{self.connection_target[1]}'
+            self.disconnected_sessions[address]=session
+            self.pending_reverse_peer=None
         if client and session and notify_peer:
             identity={'id':self.config['id'],'name':self.config['name'],
                       'port':self.service.port if self.service else self.config['port'],
@@ -139,14 +143,23 @@ class Controller:
         if self.busy: self.status.set('当前任务尚未结束，请稍候'); return False
         self.busy = True; self.status.set(label); self.cancel_event.clear()
         def run():
-            try: self.events.put(('done',callback,fn(),label))
+            try:
+                if self.client and self.service and label in ('正在检查项目文件…','正在读取文件信息…','正在扫描文件夹…','正在申请对端批准…'):
+                    from .progress import ProgressRelay
+                    with ProgressRelay(self.client,self.service,lambda p:self.events.put(('peer-stage',p))) as relay:
+                        self.progress_relay=relay
+                        relay.publish('request' if '申请' in label else 'walk')
+                        try: result=fn()
+                        finally: self.progress_relay=None
+                else: result=fn()
+                self.events.put(('done',callback,result,label))
             except Exception as e: self.events.put(('error',str(e),label))
         threading.Thread(target=run,daemon=True).start(); return True
 
     def update_progress(self, phase, done=0, total=0, path='', speed=0):
         if not hasattr(self, 'progress'):
             return
-        if phase in ('walk', 'peer-wait', 'request', 'apply-wait'):
+        if phase in ('walk', 'peer-wait', 'request', 'approval', 'apply-wait') or (phase=='verify' and not total) or (phase=='backup' and not total):
             if self._progress_mode != 'indeterminate':
                 self.progress.stop(); self.progress.configure(mode='indeterminate'); self.progress.start(12)
                 self._progress_mode = 'indeterminate'
@@ -156,6 +169,9 @@ class Controller:
                 self.progress_text.set('本机扫描完成 · 正在获取对端清单')
             elif phase == 'request':
                 self.progress_text.set('正在提交同步申请')
+            elif phase=='approval': self.progress_text.set('等待对端批准')
+            elif phase=='verify': self.progress_text.set('正在校验文件')
+            elif phase=='backup': self.progress_text.set('正在准备备份')
             else:
                 self.progress_text.set('正在等待对端应用文件')
             return
@@ -164,6 +180,10 @@ class Controller:
         self.progress.configure(value=100 * done / max(1, total))
         if phase == 'files':
             self.progress_text.set(f'正在检查文件 {done}/{total}' + (f' · {path}' if path else ''))
+        elif phase == 'verify':
+            self.progress_text.set(f'正在校验文件 {done}/{total}' + (f' · {path}' if path else ''))
+        elif phase == 'backup':
+            self.progress_text.set(f'正在备份旧文件 {done}/{total}' + (f' · {path}' if path else ''))
         elif phase == 'apply':
             self.progress_text.set(f'正在应用文件 {done}/{total}' + (f' · {path}' if path else ''))
             self.status.set('正在应用变更')
@@ -176,11 +196,9 @@ class Controller:
             self.progress_text.set(f'正在检查 {done}/{total}' + (f' · {path}' if path else ''))
 
     def update_peer_apply_progress(self, progress):
-        if self.busy:
-            return
         box = getattr(self, 'progress_box', None)
         if box and not box.winfo_manager():
-            box.pack(fill='x', padx=30, pady=(0, 16))
+            box.grid(row=1,column=0,sticky='ew',padx=30,pady=(0,16))
         self.update_progress(progress.get('phase', 'apply'), progress.get('done', 0),
                              progress.get('total', 0), progress.get('path', ''))
 
@@ -197,15 +215,29 @@ class Controller:
                     self.busy = False; self.progress.stop(); self.progress.configure(mode='determinate',value=0)
                     self._progress_mode = 'determinate'; self.active_job = None
                     self.status.set(event[1]); self.log(event[2] + '：' + event[1]); messagebox.showerror('操作未完成',event[1])
+                elif kind == 'peer-stage':
+                    p=event[1]
+                    self.update_progress(p['phase'],p.get('done',0),p.get('total',0),p.get('path',''),p.get('speed',0))
                 elif kind == 'scan-progress':
+                    if self.progress_relay: self.progress_relay.publish(event[1],event[2],event[3],event[4])
                     self.update_progress(event[1], event[2], event[3], event[4])
                 elif kind == 'progress':
                     done,total,path,speed = event[1:5]
-                    self.update_progress(event[5] if len(event)>5 else 'transfer',done,total,path,speed)
+                    phase=event[5] if len(event)>5 else 'transfer'
+                    if self.progress_relay: self.progress_relay.publish(phase,done,total,path,speed)
+                    self.update_progress(phase,done,total,path,speed)
                 elif kind == 'status': self.status.set(event[1])
                 elif kind == 'network':
                     action,value = event[1:]
-                    if action == 'incoming':
+                    if action == 'peer-progress':
+                        key=value['task_id']
+                        if value['phase']=='idle': self.remote_stage_jobs.pop(key,None)
+                        else: self.remote_stage_jobs[key]=value
+                        if not self.busy and value['phase']!='idle':
+                            box=getattr(self,'progress_box',None)
+                            if box: box.grid(row=1,column=0,sticky='ew',padx=30,pady=(0,16))
+                            self.update_progress(value['phase'],value['done'],value['total'],value.get('path',''),value.get('speed',0))
+                    elif action == 'incoming':
                         self.refresh_requests(); self.root.bell(); self.tabs.tab(self.requests,pending=1); self.log('收到新的同步申请')
                     elif action == 'update':
                         self.refresh_requests(); self.refresh_backups()
@@ -215,7 +247,7 @@ class Controller:
                                 self.remote_apply_jobs.pop(value, None)
                                 if not self.remote_apply_jobs and not self.busy and not self.active_job:
                                     box = getattr(self, 'progress_box', None)
-                                    if box and box.winfo_manager(): box.pack_forget()
+                                    if box and box.winfo_manager(): box.grid_remove()
                     elif action == 'apply-progress':
                         self.remote_apply_jobs[value['job_id']] = value
                         self.update_peer_apply_progress(value)
@@ -225,17 +257,23 @@ class Controller:
                         else: self.remote_scan_jobs[value['scan_id']]=value
                         if not self.busy and value['phase']!='complete':
                             box=getattr(self,'progress_box',None)
-                            if box and not box.winfo_manager(): box.pack(fill='x',padx=30,pady=(0,16))
+                            if box and not box.winfo_manager(): box.grid(row=1,column=0,sticky='ew',padx=30,pady=(0,16))
                             self.update_progress(value['phase'],value['done'],value['total'],value.get('path',''))
                         elif not self.remote_scan_jobs and not self.remote_apply_jobs and not self.busy and not self.active_job:
                             box=getattr(self,'progress_box',None)
-                            if box and box.winfo_manager(): box.pack_forget()
+                            if box and box.winfo_manager(): box.grid_remove()
                         if hasattr(self, 'update_work_state'): self.update_work_state()
                     elif action == 'device': self.refresh_devices()
                     elif action == 'peer-connected':
                         handler=getattr(self,'peer_connected',None)
                         if handler: handler(value)
                         else: self.status.set(f'{value.get("name","另一台设备")} 已连接到本机')
+                    elif action == 'reverse-connected':
+                        handler=getattr(self,'reverse_connected',None)
+                        if handler: handler(*value)
+                    elif action == 'peer-disconnected':
+                        handler=getattr(self,'peer_disconnected',None)
+                        if handler: handler(value)
                     elif action == 'progress': self.status.set(value)
                     elif action == 'log': self.log(value)
                 elif kind == 'peer-heartbeat':
@@ -247,6 +285,7 @@ class Controller:
                     self.finish_data_reset(None,event[1])
         except queue.Empty: pass
         except Exception as e: self.logger.exception('界面事件处理失败'); self.status.set(str(e))
+        self.remote_stage_jobs={k:v for k,v in self.remote_stage_jobs.items() if time.monotonic()-v['seen']<20}
         self.root.after(100,self.pump)
 
     def periodic(self):
@@ -323,6 +362,9 @@ class Controller:
         except SyncError as e: messagebox.showerror('排除规则',str(e)); return
         def scanned(value):
             self.local_manifest,self.remote_manifest = value; self.scanned_pair = (pid,rid,client); self.scan_exclusions=rules
+            for side, manifest in zip(('本机','对端'),value):
+                for name in getattr(manifest,'skipped_names',[]):
+                    self.log(f'{side}已跳过 Windows 保留名称：{name}')
             self.render_files(); self.progress_text.set(f'本机 {len(value[0])} 项 · 对端 {len(value[1])} 项')
         def scan_pair():
             workers=self.config.get('parallel_files',DEFAULT_PARALLEL_FILES)
@@ -353,7 +395,7 @@ class Controller:
             self.plan_dialog(plan,'发送单文件',detail,'申请对端批准',
                 lambda:self.submit(None,{'name':'单文件','path':str(Path(path).resolve().parent),'excludes':[]},
                                    None,client,plan,'push',source_file=path))
-        self.work('正在检查文件…',lambda:scan_file(path,self.cancel_event),ready)
+        self.work('正在读取文件信息…',lambda:scan_file(path,self.cancel_event,metadata_only=getattr(client,'fast_send',False)),ready)
 
     def send_directory(self):
         if self.busy: return
@@ -363,6 +405,8 @@ class Controller:
         if not path: return
         client=self.client; peer=dict(self.peer_info); folder=Path(path).absolute(); name=folder.name
         def ready(source):
+            for skipped in getattr(source,'skipped_names',[]):
+                self.log(f'已跳过 Windows 保留名称：{skipped}')
             plan=build_plan(source,{},[name])
             files=sum(item['kind']=='file' for item in source.values())
             size=sum(item['size'] for item in source.values() if item['kind']=='file')
@@ -374,7 +418,8 @@ class Controller:
         scan_progress=lambda phase,done,total,child:self.events.put(('scan-progress',phase,done,total,child))
         self.work('正在扫描文件夹…',
                   lambda:scan_directory(folder,cancel=self.cancel_event,workers=workers,
-                                        cache=self.scan_cache,progress=scan_progress),ready)
+                                        cache=self.scan_cache,progress=scan_progress,
+                                        metadata_only=getattr(client,'fast_send',False)),ready)
 
     def render_files(self):
         if self.local_manifest is None: return
@@ -441,9 +486,11 @@ class Controller:
                          'requester':self.config['name'],'requester_id':self.config['id'],
                          'request_id':uuid.uuid4().hex}
                 if source_file:
-                    request.update(kind='single-file',filename=Path(source_file).name)
+                    request.update(kind='single-file',filename=Path(source_file).name,
+                                   fast_send=getattr(client,'fast_send',False))
                 elif source_directory:
-                    request.update(kind='single-directory',directory_name=Path(source_directory).name)
+                    request.update(kind='single-directory',directory_name=Path(source_directory).name,
+                                   fast_send=getattr(client,'fast_send',False))
                 else:
                     request['project']=rid
                 self.events.put(('scan-progress','request',0,0,''))
@@ -451,6 +498,7 @@ class Controller:
                 self.events.put(('scan-progress','complete',1,1,''))
                 job_id = response['id']; self.active_job = (client,job_id)
                 self.events.put(('status','申请已发出，请在对端确认'))
+                self.events.put(('scan-progress','approval',0,0,''))
                 deadline = time.monotonic()+610
                 while time.monotonic()<deadline:
                     if cancel.wait(1): raise SyncError('申请已取消')
@@ -593,13 +641,15 @@ class Controller:
             messagebox.showwarning('发现中断任务','请到“历史”检查并恢复')
 
     def apply_settings(self):
-        if self.busy or (self.service and any(j['state'] not in TERMINAL for j in self.service.jobs.values())):
+        if self.busy or (getattr(self,'browser_model',None) and self.browser_model.busy) or (self.service and (self.service.project_locks or any(j['state'] not in TERMINAL for j in self.service.jobs.values()))):
             messagebox.showinfo('任务处理中','请先处理待处理的同步任务'); return False
         code,name = self.code_var.get().strip(),self.name_var.get().strip()
         try:
             port = int(self.port_var.get()); assert 1024 <= port <= 65535
             if len(code)<16 or len(code)>128 or not name or not 1024<=port<=65535: raise ValueError()
         except ValueError: messagebox.showerror('设置无效','请检查名称、配对码和端口'); return False
+        if getattr(self,'browser_model',None):
+            self.browser_model.idle(); self.browser_model.close()
         self.disconnect_active_connection()
         if self.service: self.service.close(); self.service = None
         self.config.update(code=code,name=name,port=port); self.save(); self.client = None; self.peer_info = None
@@ -607,14 +657,17 @@ class Controller:
         return self.service is not None
 
     def close(self):
-        active = self.busy or (self.service and any(j['state'] not in TERMINAL for j in self.service.jobs.values()))
+        active = self.busy or (getattr(self,'browser_model',None) and self.browser_model.busy) or (self.service and any(j['state'] not in TERMINAL for j in self.service.jobs.values()))
         if active:
             if messagebox.askyesno('任务尚未结束','取消当前任务和待处理申请后关闭？'):
                 self.cancel_current()
+                if getattr(self,'browser_model',None): self.browser_model.command('cancel',{})
                 if self.service:
                     for j in list(self.service.jobs): self.service.cancel(j)
             return
         self.disconnect_active_connection()
+        if getattr(self,'browser_model',None):
+            self.browser_model.close(); self.browser_server.shutdown(); self.browser_server.server_close()
         if self.service: self.service.close()
         self.close_logger()
         self.root.destroy()
@@ -624,10 +677,15 @@ def main():
     parser.add_argument('--data',help='独立数据目录（测试/便携配置）'); parser.add_argument('--port',type=int)
     parser.add_argument('--name'); parser.add_argument('--no-discovery',action='store_true')
     parser.add_argument('--self-test',metavar='REPORT',help='在临时目录执行隔离诊断，结果写入指定 JSON')
+    parser.add_argument('--web',action='store_true',help='使用本机浏览器客户端')
+    parser.add_argument('--web-port',type=int,default=0,help='本机网页端口，默认自动分配')
     args = parser.parse_args()
     if args.self_test:
         from .diagnostic import run
         run(args.self_test); return
+    if args.web:
+        from .web import run
+        run(args); return
     try:
         import ctypes
         ctypes.windll.shcore.SetProcessDpiAwareness(1)

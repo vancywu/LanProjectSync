@@ -4,6 +4,7 @@ import os
 import socket
 import threading
 import time
+import uuid
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -178,7 +179,7 @@ class ModernApp(Controller):
         self.peer_banner_generation=0
         self.next_after_scan=None; self.scope_paths=None; self.detail_dialog=None
         self._icon_cache={}; self._device_cache={}; self._favorite_feedback=''
-        self._active_page=None; self._work_state_signature=None; self.disconnected_addresses=set()
+        self._active_page=None; self._work_state_signature=None; self.disconnected_addresses=set(); self.disconnected_sessions={}
         self.remote_choice_labels=[]; self.remote_choice_ids=[]; self.selected_remote_id=None
         super().__init__(*args,**kw)
         self.root.geometry('1120x800'); self.root.minsize(900,660); self.root.configure(bg=BG)
@@ -344,7 +345,7 @@ class ModernApp(Controller):
         self.primary_hint=tk.StringVar(value='')
         self.primary_hint_label=label(self.workspace,size=12,color=MUTED,textvariable=self.primary_hint,wraplength=680,justify='center')
         self.set_direction('push')
-        self.progress_box=ctk.CTkFrame(self.workspace,fg_color=WHITE,corner_radius=14,border_width=1,border_color=LINE)
+        self.progress_box=ctk.CTkFrame(self.content,fg_color=WHITE,corner_radius=14,border_width=1,border_color=LINE)
         self.progress=ttk.Progressbar(self.progress_box,maximum=100); self.progress.pack(fill='x',padx=18,pady=(18,8))
         self.progress_text=tk.StringVar(value='准备就绪')
         label(self.progress_box,size=12,color=MUTED,textvariable=self.progress_text,wraplength=640,justify='left').pack(anchor='w',padx=18,pady=(0,10))
@@ -583,7 +584,7 @@ class ModernApp(Controller):
     def update_work_state(self):
         if not hasattr(self,'next_button'): return
         remote_apply=bool(self.remote_apply_jobs)
-        remote_scan=bool(self.remote_scan_jobs)
+        remote_scan=bool(self.remote_scan_jobs) or bool(getattr(self,'remote_stage_jobs',{}))
         processing=self.busy or bool(self.active_job) or remote_apply or remote_scan
         signature=(self.busy,bool(self.active_job),remote_apply,remote_scan)
         if signature==self._work_state_signature: return
@@ -594,11 +595,11 @@ class ModernApp(Controller):
         for item in self.direction_buttons.values(): item.configure(state='disabled' if processing else 'normal')
         self.refresh_send_state()
         if processing:
-            self.progress_box.pack(fill='x',padx=30,pady=(0,16))
+            self.progress_box.grid(row=1,column=0,sticky='ew',padx=30,pady=(0,16))
             self.next_button.configure(text='正在写入' if remote_apply and not self.busy else '正在处理')
         else:
             self.next_button.configure(text='检查并同步')
-            self.progress_box.pack_forget()
+            self.progress_box.grid_remove()
 
     def pump(self):
         super().pump(); self.update_work_state()
@@ -613,7 +614,7 @@ class ModernApp(Controller):
                 address=f'{d["host"]}:{d["port"]}'
                 age=now-d.get('seen',0); online=0<=age<CONNECTION_TTL
                 if online or address in known or address in self.disconnected_addresses:
-                    active=connection_active(d,now)
+                    active=connection_active(d,now) and address not in self.disconnected_addresses
                     prior=self.config.get('known_connections',{})
                     had_connection=address in prior or bool(d.get('last_connection_at') or d.get('connected_at')) or address in self.disconnected_addresses
                     if not had_connection and d.get('id'):
@@ -694,13 +695,11 @@ class ModernApp(Controller):
             self.invalidate(); self.device_signature=None; self.refresh_devices()
             self.status.set(f'已断开与{device.get("name","设备")}的连接')
         elif connected:
-            self.status.set(f'与{device.get("name","设备")}的连接正常')
+            self.select_device(addr,device)
         else: self.select_device(addr,device)
 
     def select_device(self,addr,device):
         if self.busy: return
-        if device.get('connection_active') and not (self.client and addr==self.address.get()):
-            self.status.set(f'与{device.get("name","设备")}已连接'); return
         if self.client and self.peer_info and addr==self.address.get() and self.peer_info.get('id')==device.get('id'):
             return
         self.address.set(addr)
@@ -735,6 +734,9 @@ class ModernApp(Controller):
 
     def peer_connected(self,peer):
         address=f'{peer["host"]}:{peer["port"]}'
+        if peer.get('session') and peer['session'] != getattr(self,'disconnected_sessions',{}).get(address):
+            self.disconnected_addresses.discard(address)
+            getattr(self,'disconnected_sessions',{}).pop(address,None)
         self.config['peers']=list(dict.fromkeys([address]+self.config.get('peers',[])))[:12]
         self.config.setdefault('device_names',{})[address]=peer['name']
         self.config.setdefault('device_trust',{})[address]=True
@@ -746,8 +748,55 @@ class ModernApp(Controller):
         self.peer_banner.place(relx=.5,rely=1.0,anchor='s',y=-18,relwidth=.90)
         self.peer_banner.lift()
         self.root.after(5000,lambda:self.hide_peer_banner(generation))
+        self.pending_reverse_peer=dict(peer)
+        self.ensure_reverse_connection()
+
+    def ensure_reverse_connection(self):
+        peer=getattr(self,'pending_reverse_peer',None)
+        if not peer or self.client or self.busy or self.active_job or not self.service or getattr(self,'reverse_probe_running',False): return
+        self.pending_reverse_peer=None; self.reverse_probe_running=True
+        service=self.service; code=self.config['code']
+        session=peer.get('session') or uuid.uuid4().hex
+        def probe():
+            client=Client(peer['host'],peer['port'],code)
+            try:
+                info=client.info(timeout=10)
+                if info.get('id') != peer['id'] or info['id']==self.config['id']: raise SyncError('设备身份不匹配')
+                self.events.put(('network','reverse-connected',(peer,client,info,session,service)))
+            except Exception:
+                self.events.put(('network','reverse-connected',(peer,None,None,session,service)))
+        threading.Thread(target=probe,daemon=True).start()
+
+    def reverse_connected(self,peer,client,info,session,service):
+        self.reverse_probe_running=False
+        if service is not self.service or not client or self.client: return
+        address=f'{peer["host"]}:{peer["port"]}'
+        if address in self.disconnected_addresses: return
+        if self.busy or self.active_job:
+            self.pending_reverse_peer=peer; return
+        with service.lock:
+            record=service.discovered.get(peer['id'],{})
+            if not connection_active(record) or record.get('connection_session') != session: return
+        self.address.set(address); self.client=client; self.peer_info=info
+        self.connection_started_at=time.time()
+        self.connection_session=session; self.connection_target=(peer['host'],peer['port'])
+        self.connection_last_seen=time.monotonic(); self.connection_last_ping=0
+        self.connection_ping_running=False; self.connection_ping_failures=0
+        self.peer_text.set(f'已连接 · {info["name"]}')
+        self.clear_remote_options(); self.invalidate(); self.connected_visual(); self.update_work_state()
+
+    def peer_disconnected(self,peer):
+        if peer.get('at',float('inf')) < getattr(self,'connection_started_at',0): return
+        if self.peer_info and self.peer_info.get('id')==peer.get('id'):
+            with self.service.lock:
+                if connection_active(self.service.discovered.get(peer['id'],{})): return
+            self.connection_last_seen=0
+            self.peer_heartbeat_result(self.connection_session,False)
 
     def remember_connected_peer(self,address,info):
+        self.connection_started_at=time.time()
+        self.disconnected_addresses.discard(address)
+        getattr(self,'disconnected_sessions',{}).pop(address,None)
         self.config.setdefault('known_connections',{})[address]={'id':info['id'],'at':time.time()}
         self.config.setdefault('device_ids',{})[address]=info['id']
         self.save()
@@ -758,6 +807,7 @@ class ModernApp(Controller):
 
     def periodic(self):
         super().periodic()
+        self.ensure_reverse_connection()
         self.maintain_connection()
         if time.time()-getattr(self,'last_probe',0)>10:
             self.last_probe=time.time(); self.probe_saved_devices()
@@ -1014,10 +1064,18 @@ class ModernApp(Controller):
         button(row,'操作记录',self.open_logs,width=100).pack(side='right')
         label(self.backups,'恢复前会检查文件是否改动',12,MUTED).pack(anchor='w',padx=30,pady=(0,26))
 
+    def open_browser(self):
+        if not self.service: messagebox.showinfo('网页版','请先启动监听'); return
+        try:
+            from .web import open_desktop
+            open_desktop(self)
+        except Exception as error: messagebox.showerror('网页版启动失败',str(error))
+
     def settings_layout(self):
         head=ctk.CTkFrame(self.settings,fg_color='transparent'); head.pack(fill='x',padx=30,pady=(30,22))
         label(head,'设置',25,bold=True).pack(side='left')
         button(head,'保存设置',self.apply_settings,primary=True,width=104,height=36).pack(side='right')
+        button(head,'打开网页版',self.open_browser,image=self.icon_image('monitor',16),width=124,height=36).pack(side='right',padx=10)
         self.name_var=tk.StringVar(value=self.config['name']); self.code_var=tk.StringVar(value=self.config['code']); self.port_var=tk.StringVar(value=str(self.config['port']))
         device=self.card(self.settings)
         label(device,'本机设备',16,bold=True).pack(anchor='w',padx=22,pady=(18,12))
@@ -1138,12 +1196,13 @@ class ModernApp(Controller):
         messagebox.showinfo('清理完成',f'已清理 {count} 条备份记录')
 
     def reset_app_data(self):
-        active=self.busy or (self.service and any(j['state'] not in TERMINAL for j in self.service.jobs.values()))
+        active=self.busy or (getattr(self,'browser_model',None) and self.browser_model.busy) or (self.service and (self.service.project_locks or any(j['state'] not in TERMINAL for j in self.service.jobs.values())))
         if active:
             messagebox.showinfo('暂时不能清理','请先完成或取消当前任务'); return
         confirmed=messagebox.askyesno('清空软件数据',
             '清除设置、配对、收藏、日志、历史和备份\n项目文件保留，操作无法撤销')
         if not confirmed: return
+        if getattr(self,'browser_model',None): self.browser_model.close()
         old_service=self.service; self.service=None
         self.disconnect_active_connection()
         self.close_logger()
@@ -1168,7 +1227,7 @@ class ModernApp(Controller):
         self.config=config; self.setup_logger(); self.save()
         self.client=None; self.peer_info=None; self.connection_session=None; self.connection_target=None
         self.connection_last_seen=0; self.connection_ping_running=False; self.connection_ping_failures=0
-        self.disconnected_addresses.clear(); self.device_signature=None; self.request_signature=None
+        self.disconnected_addresses.clear(); self.disconnected_sessions.clear(); self.device_signature=None; self.request_signature=None
         self.local_manifest=self.remote_manifest=None; self.scanned_pair=None; self.scope_paths=None
         self.address.set(''); self.peer_text.set('选择一台设备'); self.clear_remote_options()
         self.remote_name.configure(text='')

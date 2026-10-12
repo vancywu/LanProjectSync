@@ -2,6 +2,7 @@ import json
 import hashlib
 import hmac
 import gzip
+import io
 import os
 import queue
 import tempfile
@@ -142,6 +143,175 @@ class SyncTests(unittest.TestCase):
         r = self.client.call('POST','/jobs',{'project':'project','direction':direction,'plan':plan,'requester':'测试 A'})
         return r['id'],plan
 
+    def fast_directory(self, source, destination):
+        manifest=scan_directory(source,metadata_only=True)
+        plan=build_plan(manifest,{},[source.name])
+        result=self.client.call('POST','/jobs',{'kind':'single-directory','directory_name':source.name,
+                                'direction':'push','plan':plan,'fast_send':True})
+        jid=result['id']; self.service.approve(jid,str(destination))
+        return jid,plan,self.service.status(jid)['grant']
+
+    def test_fast_send_metadata_scan_never_reads_content_or_pollutes_hash_cache(self):
+        self.write(self.a,'Bundle/a.txt','abc'); (self.a/'Bundle/empty').mkdir()
+        cache=ManifestCache(self.base/'metadata-cache.sqlite')
+        reports=[]
+        with patch('lansync.core.digest_file',side_effect=AssertionError('no pre-send content hashing')):
+            manifest=scan_directory(self.a/'Bundle',metadata_only=True,cache=cache,
+                                    progress=lambda *args: reports.append(args))
+            single=scan_file(self.a/'Bundle/a.txt',metadata_only=True)
+        self.assertIsNone(manifest['Bundle/a.txt']['sha256'])
+        self.assertIsNone(single['a.txt']['sha256'])
+        self.assertIn('Bundle/empty',manifest)
+        self.assertFalse(cache.path.exists())
+        self.assertTrue(reports)
+        plan=build_plan(manifest,{},['Bundle'])
+        validate_plan(plan,allow_deferred=True)
+        with self.assertRaises(SyncError): validate_plan(plan)
+
+    def test_fast_directory_batches_mixed_files_and_preserves_backup_restore(self):
+        source=self.a/'Bundle'; source.mkdir(); (source/'empty').mkdir()
+        for i in range(300): self.write(source,f'small/{i:03}.txt',f'content {i}')
+        (source/'large.bin').write_bytes(b'large'*100000)
+        self.write(self.b,'Bundle/small/000.txt','old'); self.write(self.b,'Bundle/keep.txt','keep')
+        jid,plan,grant=self.fast_directory(source,self.b)
+        original=self.service.receive_batch; batches=[]
+        def capture(handler,*args):
+            batches.append(args[1]); return original(handler,*args)
+        with patch.object(self.service,'receive_batch',side_effect=capture):
+            result=transfer(self.client,jid,plan,'push',self.a,self.base/'sender-data',grant,parallel_files=2)
+        self.assertEqual(result['state'],'complete')
+        self.assertGreater(len(batches),1)
+        self.assertLessEqual(len(batches),10)
+        self.assertEqual((self.b/'Bundle/large.bin').read_bytes(),(source/'large.bin').read_bytes())
+        self.assertEqual((self.b/'Bundle/small/299.txt').read_text(),'content 299')
+        self.assertTrue((self.b/'Bundle/empty').is_dir())
+        self.assertEqual((self.b/'Bundle/keep.txt').read_text(),'keep')
+        restore(self.data/'backups'/jid/'journal.json')
+        self.assertEqual((self.b/'Bundle/small/000.txt').read_text(),'old')
+        self.assertFalse((self.b/'Bundle/large.bin').exists())
+
+    def test_fast_single_file_and_zero_bytes_are_checked_during_upload(self):
+        for name,content in [('empty.txt',b''),('large.bin',b'x'*400000)]:
+            path=self.a/name; path.write_bytes(content)
+            plan=build_plan(scan_file(path,metadata_only=True),{},[name])
+            jid=self.client.call('POST','/jobs',{'kind':'single-file','direction':'push','plan':plan,'fast_send':True})['id']
+            self.service.approve(jid,str(self.b)); grant=self.service.status(jid)['grant']
+            result=transfer(self.client,jid,plan,'push',self.a,self.base/'sender-data',grant)
+            self.assertEqual(result['state'],'complete')
+            self.assertEqual((self.b/name).read_bytes(),content)
+
+    def test_fast_send_rejects_source_changed_after_preview(self):
+        source=self.a/'Bundle'; source.mkdir(); path=self.write(source,'a.txt','abc')
+        jid,plan,grant=self.fast_directory(source,self.b)
+        path.write_text('changed')
+        with self.assertRaises(SyncError): transfer(self.client,jid,plan,'push',self.a,self.base/'sender-data',grant)
+        self.assertFalse((self.b/'Bundle').exists())
+
+    def test_deferred_hashes_cannot_be_used_for_project_sync(self):
+        self.write(self.a,'a.txt','abc')
+        plan=build_plan(scan(self.a,metadata_only=True),{},[''])
+        with self.assertRaisesRegex(SyncError,'快速发送请求无效'):
+            self.client.call('POST','/jobs',{'kind':'project','project':'project','direction':'push','plan':plan,'fast_send':True})
+
+    def test_batch_rejects_unapproved_duplicate_truncated_and_escaping_paths(self):
+        source=self.a/'Bundle'; source.mkdir(); self.write(source,'a.txt','abc')
+        jid,plan,grant=self.fast_directory(source,self.b)
+        for names,content in [(['../escape'],b'abc'),(['Bundle/a.txt']*2,b'abcabc'),(['Bundle/a.txt'],b'a')]:
+            header=canonical(names); payload=len(header).to_bytes(4,'big')+header+content
+            with self.assertRaises(SyncError):
+                self.client.call('PUT',f'/jobs/{jid}/batch',payload=payload,grant=grant)
+        self.assertFalse((self.b/'Bundle').exists())
+        self.assertEqual(self.service.jobs[jid]['busy'],0)
+
+    def test_verified_fast_stage_is_not_rehashed_but_tampering_is_rejected(self):
+        path=self.write(self.a,'file.txt','abcdef')
+        plan=build_plan(scan_file(path,metadata_only=True),{},[path.name])
+        jid=self.client.call('POST','/jobs',{'kind':'single-file','direction':'push','plan':plan,'fast_send':True})['id']
+        self.service.approve(jid,str(self.b)); grant=self.service.status(jid)['grant']
+        self.client.call('PUT',f'/jobs/{jid}/file?path=file.txt',upload=path,expected=plan['source']['file.txt'],grant=grant)
+        staged=transfer_stage_path(self.b,'file.txt',jid)
+        original=digest_file
+        def guard(path,*args):
+            if Path(path)==staged: raise AssertionError('verified received file should not be read again')
+            return original(path,*args)
+        with patch('lansync.core.digest_file',side_effect=guard): self.service.commit(jid,grant)
+        self.assertEqual((self.b/'file.txt').read_text(),'abcdef')
+        path=self.write(self.a,'another.txt','123456')
+        plan=build_plan(scan_file(path,metadata_only=True),{},[path.name])
+        jid=self.client.call('POST','/jobs',{'kind':'single-file','direction':'push','plan':plan,'fast_send':True})['id']
+        self.service.approve(jid,str(self.b)); grant=self.service.status(jid)['grant']
+        self.client.call('PUT',f'/jobs/{jid}/file?path=another.txt',upload=path,expected=plan['source']['another.txt'],grant=grant)
+        transfer_stage_path(self.b,'another.txt',jid).write_bytes(b'xxxxxx')
+        with self.assertRaisesRegex(SyncError,'暂存文件校验失败'): self.service.commit(jid,grant)
+        self.assertFalse((self.b/'another.txt').exists())
+
+    def test_batch_retry_after_lost_acknowledgement_has_exact_progress(self):
+        source=self.a/'Bundle'; source.mkdir()
+        for i in range(20): self.write(source,f'{i:02}.txt',str(i))
+        jid,plan,grant=self.fast_directory(source,self.b)
+        original=Client.call; lost=[False]; reports=[]
+        def lose_ack(client,method,route,*args,**kwargs):
+            result=original(client,method,route,*args,**kwargs)
+            if route.endswith('/batch') and not lost[0]:
+                lost[0]=True
+                raise SyncError('连接中断') from ConnectionResetError('lost reply')
+            return result
+        with patch.object(Client,'call',new=lose_ack):
+            result=transfer(self.client,jid,plan,'push',self.a,self.base/'sender-data',grant,progress=lambda *e:reports.append(e))
+        self.assertEqual(result['state'],'complete'); self.assertTrue(lost[0])
+        self.assertEqual(sum(p.stat().st_size for p in (self.b/'Bundle').glob('*.txt')),30)
+        byte_events=[e for e in reports if len(e)==4]
+        self.assertEqual(byte_events[-1][0],30)
+
+    @unittest.skipUnless(os.name=='nt','Windows path prefixes')
+    def test_safe_path_accepts_equivalent_windows_extended_prefix(self):
+        original=Path.resolve
+        def mixed(path,*args,**kwargs):
+            resolved=original(path,*args,**kwargs)
+            return Path('\\\\?\\'+str(resolved)) if path.name=='result.txt' else resolved
+        with patch.object(Path,'resolve',new=mixed):
+            self.assertEqual(safe_path(self.a,'result.txt'),self.a/'result.txt')
+        with self.assertRaises(SyncError): safe_path(self.a,'../outside.txt')
+
+    def test_fast_new_directory_promotes_once_and_restores(self):
+        source=self.a/'Bundle'; source.mkdir();(source/'empty').mkdir()
+        for i in range(40): self.write(source,f'{i:02}.txt',str(i))
+        jid,plan,grant=self.fast_directory(source,self.b)
+        original=os.rename
+        with patch('lansync.core.os.rename',wraps=original) as rename:
+            result=transfer(self.client,jid,plan,'push',self.a,self.base/'sender-data',grant)
+        self.assertEqual(result['state'],'complete'); self.assertEqual(rename.call_count,1)
+        journal=read_journal(self.data/'backups'/jid/'journal.json')
+        self.assertEqual(journal['bulk_directory'],'Bundle')
+        self.assertTrue(equivalent(scan(source),scan(self.b/'Bundle')))
+        restore(self.data/'backups'/jid/'journal.json'); self.assertFalse((self.b/'Bundle').exists())
+
+    def test_fast_bulk_crash_before_and_after_rename_is_recoverable(self):
+        for after in (False,True):
+            source=self.a/('After' if after else 'Before'); source.mkdir();self.write(source,'a.txt','abc')
+            jid,plan,grant=self.fast_directory(source,self.b)
+            name=source.name+'/a.txt';header=canonical([name]);payload=len(header).to_bytes(4,'big')+header+b'abc'
+            self.client.call('PUT',f'/jobs/{jid}/batch',payload=payload,grant=grant)
+            original=os.rename
+            def interrupted(*args,**kwargs):
+                if after: original(*args,**kwargs)
+                raise SystemExit('simulated crash')
+            with patch('lansync.core.os.rename',side_effect=interrupted):
+                with self.assertRaises(SystemExit): self.service.commit(jid,grant)
+            self.assertEqual((self.b/source.name).exists(),after)
+            restore(self.data/'backups'/jid/'journal.json')
+            self.assertFalse((self.b/source.name).exists())
+            self.service.cancel(jid)
+
+    def test_fast_bulk_rejects_unrequested_staged_content(self):
+        source=self.a/'Bundle';source.mkdir();self.write(source,'a.txt','abc')
+        jid,plan,grant=self.fast_directory(source,self.b)
+        header=canonical(['Bundle/a.txt']);payload=len(header).to_bytes(4,'big')+header+b'abc'
+        self.client.call('PUT',f'/jobs/{jid}/batch',payload=payload,grant=grant)
+        transfer_stage_path(self.b,'Bundle/unapproved.txt',jid).write_text('injected')
+        with self.assertRaisesRegex(SyncError,'未批准内容'): self.service.commit(jid,grant)
+        self.assertFalse((self.b/'Bundle').exists())
+
     def sync(self,jid,plan,direction='push',cancel=None):
         self.service.approve(jid); status = self.client.call('GET',f'/jobs/{jid}')
         return transfer(self.client,jid,plan,direction,self.a,self.base/'adata',status['grant'],cancel=cancel)
@@ -185,7 +355,7 @@ class SyncTests(unittest.TestCase):
         with self.service.lock: peer=dict(self.service.discovered['device-a'])
         self.assertEqual((peer['name'],peer['host'],peer['port']),('测试 A','127.0.0.1',49123))
         self.assertTrue(peer['verified'])
-        self.assertIn(('peer-connected',{'id':'device-a','name':'测试 A','host':'127.0.0.1','port':49123}),notices)
+        self.assertIn(('peer-connected',{'id':'device-a','name':'测试 A','host':'127.0.0.1','port':49123,'session':None}),notices)
         self.client.info(identity)
         self.assertEqual(sum(event[0]=='peer-connected' for event in notices),1)
         self.client.info({'id':'device-a','name':'测试 A','port':49123,'announce':False})
@@ -202,6 +372,25 @@ class SyncTests(unittest.TestCase):
         with self.service.lock: peer=dict(self.service.discovered['device-a'])
         self.assertFalse(connection_active(peer))
         self.assertIn('connection_ended_at',peer)
+    def test_fast_reconnect_notifies_and_old_heartbeat_cannot_revive_session(self):
+        notices=[]; self.service.notify=lambda *event:notices.append(event)
+        identity={'id':'device-a','name':'Peer','port':49123,'announce':True,'session':'a'*32,'connected':True}
+        self.service.remember_peer(identity,'127.0.0.1')
+        self.service.remember_peer(dict(identity,announce=False,connected=False),'127.0.0.1')
+        newer=dict(identity,session='b'*32)
+        self.service.remember_peer(newer,'127.0.0.1')
+        self.assertEqual(sum(event[0]=='peer-connected' for event in notices),2)
+        self.service.remember_peer(dict(identity,announce=False),'127.0.0.1')
+        self.assertEqual(self.service.discovered['device-a']['connection_session'],'b'*32)
+        self.service.remember_peer(dict(identity,announce=False,connected=False),'127.0.0.1')
+        self.assertTrue(connection_active(self.service.discovered['device-a']))
+        self.service.remember_peer(newer,'127.0.0.1')
+        self.assertEqual(sum(event[0]=='peer-connected' for event in notices),2)
+    def test_remote_manifest_preserves_skipped_paths(self):
+        from lansync.core import ScanManifest
+        with patch.object(self.service,'scan_project',return_value=ScanManifest({},skipped_names=['NUL'])):
+            manifest=self.client.manifest('project')
+        self.assertEqual(manifest,{}); self.assertEqual(manifest.skipped_names,['NUL'])
     def test_keep_alive_reuses_one_tls_connection(self):
         before=self.client._connection_count
         with self.client.reuse_connection():
@@ -836,5 +1025,100 @@ class FavoriteTests(unittest.TestCase):
         self.assertEqual(favorite_identifier(new,device),'id:peer-stable-id')
         self.assertTrue(is_favorite(['id:peer-stable-id'],new,device))
         self.assertFalse(is_favorite([old],new,device,{}))
+
+class ReservedFilenameTests(unittest.TestCase):
+    def test_reserved_entries_are_skipped_without_stat_or_recursion(self):
+        from lansync.core import ScanManifest, relative
+        from contextlib import nullcontext
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            (root/'keep.txt').write_text('keep',encoding='utf-8')
+            original=os.scandir
+            with original(root) as listing: entries=list(listing)
+            def fail(**kwargs): raise AssertionError('Reserved entry must never be accessed')
+            bad=[SimpleNamespace(name=name,path=str(root/name),stat=fail) for name in ('NUL','CON.txt','COM¹','LPT9.log')]
+            with patch('lansync.core.os.scandir',return_value=nullcontext(iter(entries+bad))):
+                manifest=scan(root)
+            self.assertIsInstance(manifest,ScanManifest)
+            self.assertEqual(list(manifest),['keep.txt'])
+            self.assertEqual(manifest.skipped_names,['NUL','CON.txt','COM¹','LPT9.log'])
+            for name in manifest.skipped_names:
+                with self.assertRaisesRegex(SyncError,name.replace('.',r'\.')): relative(name)
+            with patch('lansync.core.os.scandir',return_value=nullcontext(iter(bad))):
+                excluded_manifest=scan(root,patterns=['NUL','CON.txt','COM¹','LPT9.log'])
+            self.assertEqual(excluded_manifest.skipped_names,[])
+    def test_directory_send_preserves_skipped_relative_paths(self):
+        from lansync.core import ScanManifest
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); (root/'Bundle').mkdir()
+            with patch('lansync.core.scan',return_value=ScanManifest({},skipped_names=['nested/NUL'])):
+                manifest=scan_selected_directory(root,'Bundle')
+            self.assertEqual(manifest.skipped_names,['Bundle/nested/NUL'])
+    def test_successful_manual_reconnect_clears_disconnected_marker(self):
+        from lansync.modern import ModernApp
+        app=SimpleNamespace(disconnected_addresses={'host:1234'},disconnected_sessions={'host:1234':'old'},
+                            config={},save=lambda:None)
+        ModernApp.remember_connected_peer(app,'host:1234',{'id':'peer'})
+        self.assertEqual(app.disconnected_addresses,set())
+        self.assertEqual(app.disconnected_sessions,{})
+
+class ReverseConnectionTests(unittest.TestCase):
+    def setUp(self):
+        from lansync.modern import ModernApp
+        self.app_class=ModernApp
+        class Value:
+            def __init__(self): self.value=''
+            def set(self,value): self.value=value
+        class Widget:
+            def configure(self,**kwargs): self.state=kwargs.get('state')
+        self.peer={'id':'peer','host':'127.0.0.1','port':48000,'session':'s'*32}
+        self.info={'id':'peer','name':'Peer','projects':[]}
+        record={'connection_session':'s'*32,'connection_seen':time.time()}
+        self.service=SimpleNamespace(lock=threading.RLock(),discovered={'peer':record})
+        self.controller=SimpleNamespace(service=self.service,client=None,peer_info=None,busy=False,
+            active_job=None,disconnected_addresses=set(),address=Value(),peer_text=Value(),
+            send_target_text=Value(),send_file_button=Widget(),send_directory_button=Widget(),
+            send_connect_button=Widget(),clear_remote_options=lambda:None,invalidate=lambda:None,
+            update_work_state=lambda:None)
+        self.controller.connected_visual=lambda:self.app_class.refresh_send_state(self.controller)
+    def ready(self):
+        self.app_class.reverse_connected(self.controller,self.peer,object(),self.info,'s'*32,self.service)
+    def test_reverse_connection_enables_both_send_buttons_with_shared_session(self):
+        self.ready()
+        self.assertEqual(self.controller.peer_info,self.info)
+        self.assertEqual(self.controller.connection_session,'s'*32)
+        self.assertEqual(self.controller.send_file_button.state,'normal')
+        self.assertEqual(self.controller.send_directory_button.state,'normal')
+        self.assertEqual(self.controller.send_target_text.value,'已连接 · Peer')
+    def test_busy_or_active_transfer_defers_reverse_connection(self):
+        for key in ('busy','active_job'):
+            setattr(self.controller,key,True); self.ready()
+            self.assertIsNone(self.controller.client)
+            self.assertEqual(self.controller.pending_reverse_peer,self.peer)
+            setattr(self.controller,key,False)
+    def test_reverse_connection_never_replaces_selected_device(self):
+        selected=object();self.controller.client=selected;self.ready()
+        self.assertIs(self.controller.client,selected)
+    def test_stale_or_disconnected_session_cannot_attach(self):
+        self.service.discovered['peer']['connection_session']='old'*10;self.ready()
+        self.assertIsNone(self.controller.client)
+        self.service.discovered['peer']['connection_session']='s'*32
+        self.service.discovered['peer']['connection_seen']=time.time()-CONNECTION_TTL-1
+        self.ready();self.assertIsNone(self.controller.client)
+    def test_settings_restart_and_manual_disconnect_reject_pending_result(self):
+        self.controller.service=object();self.ready();self.assertIsNone(self.controller.client)
+        self.controller.service=self.service;self.controller.disconnected_addresses.add('127.0.0.1:48000')
+        self.ready();self.assertIsNone(self.controller.client)
+    def test_incoming_disconnect_handles_independently_started_session(self):
+        self.controller.peer_info=self.info;self.controller.connection_session='local-session'
+        record=self.service.discovered['peer'];record.pop('connection_session');record.pop('connection_seen')
+        calls=[];self.controller.peer_heartbeat_result=lambda *args:calls.append(args)
+        self.app_class.peer_disconnected(self.controller,{'id':'peer','session':'s'*32})
+        self.assertEqual(calls,[('local-session',False)])
+    def test_delayed_disconnect_does_not_clear_a_new_connection(self):
+        self.controller.peer_info=self.info;self.controller.connection_session='new-session'
+        calls=[];self.controller.peer_heartbeat_result=lambda *args:calls.append(args)
+        self.app_class.peer_disconnected(self.controller,{'id':'peer','session':'old-session'})
+        self.assertEqual(calls,[])
 
 if __name__ == '__main__': unittest.main()

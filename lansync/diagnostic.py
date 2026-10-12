@@ -4,9 +4,11 @@ import tempfile
 import traceback
 import argparse
 import socket
+import time
+import threading
 from pathlib import Path
 import tkinter as tk
-from .core import scan,build_plan,equivalent,restore,SyncError,atomic_json
+from .core import scan,scan_directory,build_plan,equivalent,restore,SyncError,atomic_json
 from .network import Service,Client,transfer
 
 def run(report):
@@ -36,6 +38,18 @@ def run(report):
             assert equivalent(scan(a),scan(b)); results.append('Approved mirror transfer / unicode / empty directory / content hashes passed')
             restore(base/'b-state'/'backups'/jid/'journal.json')
             assert equivalent(before,scan(b)); results.append('Mirror backup and restore passed')
+            bundle=base/'FastBundle';bundle.mkdir();(bundle/'empty').mkdir()
+            for index in range(40): (bundle/f'{index:02}.txt').write_text('fast send',encoding='utf-8')
+            (bundle/'large.bin').write_bytes(b'x'*400000)
+            fast_plan=build_plan(scan_directory(bundle,metadata_only=True),{},[bundle.name])
+            fast_id=client.call('POST','/jobs',{'kind':'single-directory','directory_name':bundle.name,
+                               'direction':'push','plan':fast_plan,'fast_send':True})['id']
+            service.approve(fast_id,str(b))
+            assert transfer(client,fast_id,fast_plan,'push',base,base/'fast-state',service.status(fast_id)['grant'])['state']=='complete'
+            assert equivalent(scan(bundle),scan(b/bundle.name))
+            restore(base/'b-state'/'backups'/fast_id/'journal.json')
+            assert not (b/bundle.name).exists()
+            results.append('Fast standalone sending / small-file batches / atomic folder promotion / restore passed')
             service.close(); service=None
             from .modern import ModernApp as App
             with socket.socket() as sock:
@@ -129,6 +143,13 @@ def run(report):
                 assert app.progress_box.winfo_manager() and app.next_button.cget('state')=='disabled'
                 assert float(app.progress.cget('value'))==25
                 app.remote_apply_jobs.clear(); app.update_work_state(); app.progress.stop()
+                app.update_progress('verify',2,4,'test.bin'); assert float(app.progress.cget('value'))==50
+                app.remote_stage_jobs['progress-check']={'phase':'transfer','seen':time.monotonic()}
+                app.update_work_state(); app.show_page(app.send_page)
+                assert app.progress_box.winfo_manager()=='grid' and app.progress_box.master is app.content
+                app.show_page(app.requests); assert app.progress_box.winfo_manager()=='grid'
+                app.remote_stage_jobs.clear(); app.update_work_state(); app.show_page(app.workspace)
+                results.append('Both send and receive pages share stage progress, including measured verification')
                 app.client=None; app.peer_info=None; app.clear_remote_options()
                 app.refresh_send_state()
                 app.config['projects']={}; app.refresh_projects()
@@ -165,6 +186,84 @@ def run(report):
                 gui_info=gui_client.info()
                 assert gui_info['name']=='隔离诊断' and gui_info['parallel_files']==3
                 results.append('Desktop GUI / sync launch page / exclusive page navigation / layout / service startup passed')
+                from .progress import ProgressRelay
+                relayed=[]
+                with ProgressRelay(gui_client,app.service,relayed.append) as relay:
+                    relay.publish('transfer',8,16,'test.bin',4)
+                    app.service.stage('backup',1,2,'old.bin')
+                    deadline=time.monotonic()+4
+                    while (not app.remote_stage_jobs or not relayed) and time.monotonic()<deadline:
+                        root.update(); time.sleep(.03)
+                    assert app.remote_stage_jobs and relayed[-1]['phase']=='backup'
+                    assert app.progress_box.winfo_manager()=='grid'
+                deadline=time.monotonic()+2
+                while app.remote_stage_jobs and time.monotonic()<deadline:
+                    root.update(); time.sleep(.03)
+                assert not app.remote_stage_jobs
+                results.append('Dedicated TLS progress relay displays both endpoints and clears after completion')
+
+                from .web import BrowserClient, BrowserServer, NativePicker
+                import http.client
+                web_model=BrowserClient(app.data,app.args,picker=NativePicker(root),service=app.service)
+                web_model.desktop=app
+                web_server=BrowserServer(web_model)
+                threading.Thread(target=web_server.serve_forever,daemon=True).start()
+                try:
+                    web_connection=http.client.HTTPConnection('127.0.0.1',web_server.server_port)
+                    web_connection.request('GET','/')
+                    response=web_connection.getresponse()
+                    assert response.status==200 and '邻同步' in response.read().decode('utf-8')
+                    web_connection.request('GET','/api/state',headers={'X-LPS-Token':web_server.token})
+                    response=web_connection.getresponse()
+                    assert response.status==200 and json.loads(response.read())['name']=='隔离诊断'
+                    web_connection.close()
+                    from unittest.mock import patch
+                    with patch('tkinter.filedialog.askdirectory',return_value=str(a)):
+                        web_model.command('add-project',{})
+                        deadline=time.monotonic()+4
+                        while web_model.busy and time.monotonic()<deadline:
+                            root.update(); time.sleep(.03)
+                        root.update()
+                        assert not web_model.error and any(p['path']==str(a.resolve()) for p in app.config['projects'].values())
+                    results.append('Browser native folder picker updates shared desktop projects')
+                    results.append('Bundled browser shell assets and authenticated local API passed')
+                finally:
+                    web_server.shutdown(); web_server.server_close(); web_model.close()
+                reverse_notices=[]
+                reverse_service=Service(base/'reverse-peer',{'id':'reverse-peer','name':'Reverse peer',
+                    'code':app.config['code'],'projects':{}},port=0,discovery=False,
+                    notify=lambda *event:reverse_notices.append(event))
+                try:
+                    session='abcdef0123456789abcdef0123456789'
+                    identity={'id':'reverse-peer','name':'Reverse peer','port':reverse_service.port,
+                              'announce':True,'connected':True,'session':session}
+                    gui_client.info(identity)
+                    deadline=time.monotonic()+6
+                    while not app.client and time.monotonic()<deadline:
+                        root.update(); time.sleep(.03)
+                    assert app.client and app.peer_info['id']=='reverse-peer'
+                    assert app.connection_session==session
+                    assert app.send_file_button.cget('state')=='normal'
+                    assert app.send_directory_button.cget('state')=='normal'
+                    assert app.send_target_text.get()=='已连接 · Reverse peer'
+                    assert app.client.info()['id']=='reverse-peer'
+                    assert not any(event[0]=='peer-connected' for event in reverse_notices)
+                    gui_client.info(dict(identity,announce=False,connected=False))
+                    deadline=time.monotonic()+3
+                    while app.client and time.monotonic()<deadline:
+                        root.update(); time.sleep(.03)
+                    assert app.client is None and app.send_file_button.cget('state')=='disabled'
+                    gui_client.info(dict(identity,session='fedcba9876543210fedcba9876543210'))
+                    deadline=time.monotonic()+6
+                    while not app.client and time.monotonic()<deadline:
+                        root.update(); time.sleep(.03)
+                    assert app.client and app.connection_session=='fedcba9876543210fedcba9876543210'
+                    assert app.send_file_button.cget('state')=='normal'
+                    assert app.send_directory_button.cget('state')=='normal'
+                    assert f'127.0.0.1:{reverse_service.port}' not in app.disconnected_addresses
+                    results.append('Rapid disconnect/reconnect restores both send buttons with the new session')
+                    results.append('Incoming peer connects both send/sync pages without announcement loops and disconnects both pages')
+                finally: reverse_service.close()
             finally:
                 if app.service: app.service.close(); app.service=None
                 app.close_logger()
