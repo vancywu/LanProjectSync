@@ -1,0 +1,78 @@
+package main
+
+import (
+	"context"
+	"embed"
+	"flag"
+	"fmt"
+	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/windows"
+	"os"
+	"os/signal"
+	"path/filepath"
+)
+
+//go:embed all:frontend/dist
+var assets embed.FS
+
+func main() {
+	args := Args{}
+	flag.StringVar(&args.Data, "data", "", "独立数据目录")
+	flag.IntVar(&args.Port, "port", 0, "传输端口")
+	flag.BoolVar(&args.NoDiscovery, "no-discovery", false, "停用广播发现")
+	flag.StringVar(&args.SelfTest, "self-test", "", "隔离自检报告")
+	flag.BoolVar(&args.Web, "web", false, "只启动浏览器服务")
+	flag.BoolVar(&args.Serve, "serve", false, "只启动本机控制服务")
+	flag.BoolVar(&args.Smoke, "ui-test", false, "隔离界面测试")
+	flag.StringVar(&args.Ready, "ready", "", "测试就绪信息")
+	flag.Parse()
+	if args.SelfTest != "" {
+		if e := SelfTest(args.SelfTest); e != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	app, e := NewApp(args)
+	if e != nil {
+		fmt.Fprintln(os.Stderr, e)
+		if !args.Serve {
+			startupMessage()
+		}
+		os.Exit(1)
+		return
+	}
+	if args.Smoke {
+		closePeer, err := SmokeFixture(app)
+		if err != nil {
+			app.shutdown(context.Background())
+			return
+		}
+		defer closePeer()
+	}
+	if args.Serve {
+		if e = app.OpenBrowser(); e != nil {
+			app.shutdown(context.Background())
+			return
+		}
+		fmt.Println(app.control.URL)
+		quit, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		select {
+		case <-quit.Done():
+		case <-app.task.Done():
+		}
+		app.shutdown(context.Background())
+		return
+	}
+	e = wails.Run(&options.App{Title: "邻同步", Width: 1100, Height: 800, MinWidth: 820, MinHeight: 620, AssetServer: &assetserver.Options{Assets: assets}, Windows: &windows.Options{WebviewUserDataPath: filepath.Join(os.TempDir(), "LanProjectSync-WebView", app.cfg.ID)}, BackgroundColour: &options.RGBA{R: 246, G: 248, B: 247, A: 255}, StartHidden: args.Web, OnStartup: func(ctx context.Context) {
+		app.startup(ctx)
+		if args.Web {
+			app.OpenBrowser()
+		}
+	}, OnShutdown: app.shutdown, OnBeforeClose: app.beforeClose, Bind: []interface{}{app}})
+	if e != nil {
+		app.shutdown(context.Background())
+	}
+}

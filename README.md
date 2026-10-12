@@ -1,5 +1,7 @@
 # 邻同步（LanProjectSync）
 
+当前版本使用 Go + Wails + TypeScript/Vue，源码位于 `rewrite`，Windows 客户端内置网页版，不再依赖 Python 运行时
+
 邻同步是一款面向 Windows 的局域网项目文件同步工具，适合在两台设备之间交替使用同一个项目时，同步 Git 未跟踪的测试结果、资源文件和其他项目内容。文件直接在设备之间传输，不经过云端
 
 ## 功能
@@ -11,45 +13,52 @@
 - 可选镜像模式，用接收端审批后删除目标端多出的内容
 - 传输前备份目标端将被覆盖的文件，可在历史页恢复或清理备份
 - 使用 TLS 加密连接，传输后校验文件内容
-- 可在设置中调整小文件的并发传输数
+- 独立发送文件或整个文件夹，接收端选择保存位置，两端无需添加项目
+- 双方实时显示扫描、审批、备份、传输和应用进度
+- 小文件批量传输，默认 16 路并发，可在设置中调整
+- 持久化扫描缓存、传输记录、设备收藏，以及一键恢复初始状态
 
 ## 使用
 
 1. 先按下方说明构建 `LanProjectSync.exe`，再在两台 Windows 设备上运行，并允许软件通过 Windows 防火墙的专用网络
 2. 在两台设备上分别添加要同步的项目文件夹；两端的文件夹路径可以不同
-3. 在同步页选择本机项目，再选择附近设备；设备未出现时可刷新或手动连接
+3. 在同步页选择本机项目，再选择附近设备；设备未出现时可手动连接
 4. 选择“发送到另一台”或“从另一台取回”，并按需选择整个项目或指定文件、文件夹
 5. 点击“检查并同步”，核对变更清单；另一台设备批准后开始传输
 
 镜像模式会删除目标端中所选范围内多出的内容。删除项会列入清单，并且仍需接收端批准
 
-软件设置、设备和同步历史保存在 `%LOCALAPPDATA%\LanProjectSync`。清理备份或重置软件数据不会删除已经同步的项目文件
+软件设置、设备和同步历史保存在 `%LOCALAPPDATA%\LanProjectSync-Go`，首次启动会导入 Python 版设置，并保留旧版备份供恢复。清理备份或重置软件数据不会删除已经同步的项目文件
 
 ## 从源码构建
 
-需要 Windows、Python 3.10 或更高版本，以及 PowerShell
+需要 Windows 10/11、WebView2、Go 1.27 或更高版本、Node.js 22 或更高版本，以及 PowerShell。当前开发设备已经准备好 Go 与 Wails 工具链
+
+构建并验证单文件 EXE：
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+.\build.ps1
 ```
 
-运行源码：
+脚本会构建 Vue 界面和 Go 内核，运行功能检查及 EXE 自检，然后更新上级目录中的 `LanProjectSync.exe`
+
+开发运行：
 
 ```powershell
-python main.py
+.\rewrite\toolchain.ps1
+cd rewrite
+wails dev
 ```
 
-构建单文件 EXE 到当前目录：
+测试：
 
 ```powershell
-PowerShell -ExecutionPolicy Bypass -File .\build.ps1 -Destination .
+.\rewrite\toolchain.ps1
+cd rewrite
+go test ./...
+go vet ./...
 ```
 
-执行测试：
+从设置中打开网页版即可使用同一套发送与同步功能。两台设备需要使用相同配对码，正常的覆盖和移除操作仍需对端批准
 
-```powershell
-python -m unittest discover -s tests -v
-python main.py --self-test .\selftest.json
-```
+EXE、生成文件和开发依赖均不会提交到 Git 仓库。旧 Python 源码暂时保留，用于旧版协议互通测试与回退

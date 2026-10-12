@@ -1,7 +1,42 @@
-param([string]$Python = "python", [string]$Destination = (Join-Path $PSScriptRoot ".."))
-$ErrorActionPreference = "Stop"
-Push-Location $PSScriptRoot
+param([string]$Destination = (Join-Path $PSScriptRoot '..'), [switch]$SkipChecks)
+$ErrorActionPreference = 'Stop'
+$rewriteRoot = Join-Path $PSScriptRoot 'rewrite'
+$privateGo = Join-Path $env:USERPROFILE 'Documents\Codex\.tools\lan-project-sync\go\bin\go.exe'
+if (Test-Path -LiteralPath $privateGo) { . (Join-Path $rewriteRoot 'toolchain.ps1') }
+foreach ($command in @('go','npm.cmd')) {
+    if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "缺少开发工具 $command" }
+}
+if (-not (Get-Command wails -ErrorAction SilentlyContinue)) {
+    & go install github.com/wailsapp/wails/v2/cmd/wails@v2.15.0
+    if ($LASTEXITCODE -ne 0) { throw 'Wails 安装失败' }
+    $goBin = Join-Path (& go env GOPATH) 'bin'
+    $env:Path = "$goBin;$env:Path"
+}
+Add-Type -AssemblyName System.Drawing
+$iconSource = New-Object System.Drawing.Icon((Join-Path $PSScriptRoot 'app.ico'),256,256)
+$iconImage = $iconSource.ToBitmap()
+New-Item -ItemType Directory -Path (Join-Path $rewriteRoot 'build') -Force | Out-Null
+$iconImage.Save((Join-Path $rewriteRoot 'build\appicon.png'),[System.Drawing.Imaging.ImageFormat]::Png)
+$iconImage.Dispose()
+$iconSource.Dispose()
+Push-Location $rewriteRoot
 try {
-    & $Python -m PyInstaller --noconfirm --clean --onefile --windowed --name LanProjectSync --icon (Join-Path $PSScriptRoot "app.ico") --runtime-hook (Join-Path $PSScriptRoot "lansync\pyi_tcl_init.py") --add-data ((Join-Path $PSScriptRoot "app.ico") + ";.") --add-data ((Join-Path $PSScriptRoot "lansync\assets\lucide") + ";lansync\assets\lucide") --distpath $Destination --workpath (Join-Path $env:TEMP "LanProjectSync-build") --specpath (Join-Path $env:TEMP "LanProjectSync-build") --add-data ((Join-Path $PSScriptRoot "lansync\assets\web") + ";lansync\assets\web") --collect-all customtkinter --collect-all PIL --exclude-module numpy --exclude-module pandas --exclude-module matplotlib --hidden-import cryptography.hazmat.bindings._rust main.py
-    if ($LASTEXITCODE -ne 0) { throw "EXE build failed" }
+    & wails build -clean -o LanProjectSync.exe
+    if ($LASTEXITCODE -ne 0) { throw '编译失败' }
+    if (-not $SkipChecks) {
+        & go test ./...
+        if ($LASTEXITCODE -ne 0) { throw '功能测试失败' }
+        & go vet ./...
+        if ($LASTEXITCODE -ne 0) { throw '静态检查失败' }
+        $checkReport = Join-Path $env:TEMP ('LanProjectSync-check-' + [guid]::NewGuid().ToString('N') + '.json')
+        $checkProcess = Start-Process -FilePath (Join-Path $rewriteRoot 'build\bin\LanProjectSync.exe') -ArgumentList @('--self-test',('"'+$checkReport+'"')) -WindowStyle Hidden -Wait -PassThru
+        if ($checkProcess.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $checkReport)) { throw '可执行文件自检失败' }
+        $result = Get-Content -LiteralPath $checkReport -Raw | ConvertFrom-Json
+        if (-not $result.ok) { throw '可执行文件自检失败' }
+        Remove-Item -LiteralPath $checkReport
+    }
+    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+    $target = Join-Path $Destination 'LanProjectSync.exe'
+    Copy-Item -LiteralPath (Join-Path $rewriteRoot 'build\bin\LanProjectSync.exe') -Destination $target -Force
+    Write-Host "已更新 $target"
 } finally { Pop-Location }

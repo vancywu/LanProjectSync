@@ -1,0 +1,69 @@
+package engine
+
+import (
+	"fmt"
+	"golang.org/x/sys/windows"
+	"os"
+	"strings"
+	"unsafe"
+)
+
+func replaceFile(from, to string) error {
+	a, e := windows.UTF16PtrFromString(from)
+	if e != nil {
+		return e
+	}
+	b, e := windows.UTF16PtrFromString(to)
+	if e != nil {
+		return e
+	}
+	return windows.MoveFileEx(a, b, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+}
+func linked(path string, info os.FileInfo) bool {
+	p, e := windows.UTF16PtrFromString(path)
+	if e != nil {
+		return true
+	}
+	attrs, e := windows.GetFileAttributes(p)
+	return e != nil || attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+func identity(path string, info os.FileInfo) string {
+	p, e := windows.UTF16PtrFromString(path)
+	if e != nil {
+		return ""
+	}
+	handle, e := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if e != nil {
+		return ""
+	}
+	defer windows.CloseHandle(handle)
+	var id windows.ByHandleFileInformation
+	if windows.GetFileInformationByHandle(handle, &id) != nil {
+		return ""
+	}
+	var basic struct {
+		Creation, Access, Write, Change int64
+		Attributes                      uint32
+	}
+	if windows.GetFileInformationByHandleEx(handle, 0, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))) != nil || basic.Change == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d|%d|%d|%d", id.VolumeSerialNumber, id.FileIndexHigh, id.FileIndexLow, basic.Change)
+}
+func diskFree(path string) (uint64, error) {
+	p, e := windows.UTF16PtrFromString(path)
+	if e != nil {
+		return 0, e
+	}
+	var free, total, all uint64
+	e = windows.GetDiskFreeSpaceEx(p, &free, &total, &all)
+	return free, e
+}
+
+func objectIdentity(path string, info os.FileInfo) string {
+	value := identity(path, info)
+	if i := strings.LastIndex(value, "|"); i >= 0 {
+		return value[:i]
+	}
+	return value
+}

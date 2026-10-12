@@ -1,0 +1,146 @@
+export type Progress = {
+  phase: string;
+  done: number;
+  total: number;
+  path: string;
+  speed: number;
+};
+export type Project = {
+  id: string;
+  name: string;
+  path: string;
+  excludes: string[];
+};
+export type Peer = {
+  id: string;
+  name: string;
+  address: string;
+  connected: boolean;
+  favorite: boolean;
+  seen: number;
+  verified: boolean;
+};
+export type Metrics = {
+  copy: number;
+  mkdir: number;
+  delete: number;
+  bytes: number;
+};
+export type Preview = {
+  id: string;
+  name: string;
+  kind: string;
+  summary: Metrics;
+  count: number;
+};
+export type Job = {
+  outgoing?: boolean;
+  id: string;
+  name: string;
+  state: string;
+  message: string;
+  kind: string;
+  direction: string;
+  requester: string;
+  summary: Metrics;
+  progress: Progress;
+};
+export type Backup = {
+  id: string;
+  root: string;
+  state: string;
+  time: number;
+  legacy: boolean;
+};
+export type State = {
+  pairing: { id: string; address: string; name: string } | null;
+  name: string;
+  mappings: Record<string, string>;
+  projects: Project[];
+  devices: Peer[];
+  peer: {
+    id: string;
+    name: string;
+    projects: { id: string; name: string; excludes: string[] }[];
+  } | null;
+  busy: boolean;
+  receiving: boolean;
+  message: string;
+  error: string;
+  progress: Progress;
+  preview: Preview | null;
+  jobs: Job[];
+  backups: Backup[];
+  parallel: number;
+  code: string;
+  port: number;
+  logs: string[];
+};
+export type FileRow = {
+  path: string;
+  op: string;
+  size: number;
+  kind: "file" | "dir";
+  count?: number;
+  depth?: number;
+};
+export type Command = { action: string; [key: string]: unknown };
+declare global {
+  interface Window {
+    go?: {
+      main: {
+        App: {
+          State(): Promise<State>;
+          Action(c: Command): Promise<void>;
+          Files(
+            id: string,
+            page: number,
+          ): Promise<{ rows: FileRow[]; total: number }>;
+          OpenBrowser(): Promise<void>;
+        };
+      };
+    };
+    runtime?: {
+      EventsOn(name: string, callback: (state: State) => void): () => void;
+    };
+  }
+}
+const token =
+  location.hash.slice(1) || sessionStorage.getItem("lps-go-token") || "";
+if (token) {
+  sessionStorage.setItem("lps-go-token", token);
+  history.replaceState(null, "", location.pathname);
+}
+async function request<T>(path: string, body?: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method: body ? "POST" : "GET",
+    headers: { "X-LPS-Token": token, "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await response.json();
+  if (!response.ok) throw Error(data.error || "操作失败");
+  return data;
+}
+export async function state(): Promise<State> {
+  return window.go ? window.go.main.App.State() : request<State>("/api/state");
+}
+export async function action(c: Command): Promise<void> {
+  if (window.go) return window.go.main.App.Action(c);
+  await request("/api/action", c);
+}
+export async function files(
+  id: string,
+  page: number,
+): Promise<{ rows: FileRow[]; total: number }> {
+  return window.go
+    ? window.go.main.App.Files(id, page)
+    : request("/api/files?id=" + encodeURIComponent(id) + "&page=" + page);
+}
+export function subscribe(callback: (s: State) => void): () => void {
+  if (window.runtime) return window.runtime.EventsOn("state", callback);
+  const events = new EventSource(
+    "/api/events?token=" + encodeURIComponent(token),
+  );
+  events.onmessage = (e) => callback(JSON.parse(e.data));
+  return () => events.close();
+}

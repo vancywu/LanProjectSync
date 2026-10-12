@@ -8,3 +8,9 @@ build/
 dist/
 *.spec
 LanProjectSync.exe
+
+rewrite/frontend/node_modules/
+rewrite/frontend/wailsjs/
+rewrite/output/
+
+.playwright-cli/

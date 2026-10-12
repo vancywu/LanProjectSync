@@ -1,0 +1,1048 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import * as api from "./api";
+import type {
+  State,
+  Command,
+  FileRow,
+  Preview,
+  Job,
+} from "./api";
+const s = reactive<State>({
+  name: "邻同步",
+  mappings: {},
+  projects: [],
+  devices: [],
+  peer: null,
+  pairing: null,
+  busy: false,
+  receiving: false,
+  message: "准备就绪",
+  error: "",
+  progress: { phase: "idle", done: 0, total: 0, path: "", speed: 0 },
+  preview: null,
+  jobs: [],
+  backups: [],
+  parallel: 16,
+  code: "",
+  port: 47831,
+  logs: [],
+});
+const page = ref("sync"),
+  nav = [
+    ["sync", "同步", "folder-sync"],
+    ["send", "发送", "send"],
+    ["receive", "接收", "inbox"],
+    ["history", "历史", "history"],
+    ["settings", "设置", "settings-2"],
+  ];
+const title = computed(
+  () => nav.find((v) => v[0] === page.value)?.[1] || "邻同步",
+);
+const active = computed(() => s.busy || s.receiving);
+const progressCollapsed = ref(false);
+watch(active, (isActive, wasActive) => {
+  if (isActive && !wasActive) progressCollapsed.value = false;
+});
+const pending = computed(() =>
+  s.jobs.filter((j) => !j.outgoing && j.state === "waiting"),
+);
+const jobs = computed(() =>
+  s.jobs.filter(
+    (j) =>
+      !j.outgoing &&
+      !["complete", "failed", "cancelled", "rejected", "expired"].includes(
+        j.state,
+      ),
+  ),
+);
+const terminal = computed(() =>
+  s.jobs.filter((j) =>
+    ["complete", "failed", "cancelled", "rejected", "expired"].includes(
+      j.state,
+    ),
+  ),
+);
+const local = ref(""),
+  remote = ref(""),
+  direction = ref("push"),
+  mirror = ref(false);
+const ready = computed(
+  () =>
+    !!s.peer &&
+    s.projects.some((p) => p.id === local.value) &&
+    s.peer.projects.some((p) => p.id === remote.value) &&
+    !active.value,
+);
+const modal = ref(""),
+  toast = ref(""),
+  address = ref("");
+let toastTimer: ReturnType<typeof setTimeout>;
+let unsubscribe: () => void = () => {};
+const rowPage = ref(0),
+  rows = ref<FileRow[]>([]),
+  totalRows = ref(0),
+  selection = ref(new Set<string>()),
+  review = ref<Preview | Job | null>(null),
+  deleteOK = ref(false),
+  incoming = ref(false);
+const reviewSummary = computed(
+  () => review.value?.summary || { copy: 0, mkdir: 0, delete: 0, bytes: 0 },
+);
+const confirmText = ref(""),
+  confirmTitle = ref("");
+let confirmAction = () => {};
+const settings = reactive({ name: "", code: "", parallel: 16, port: 47831 });
+const settingsDirty = ref(false),
+  showCode = ref(false),
+  backupProject = ref("");
+const projectEditor = ref(""),
+  projectName = ref(""),
+  rulesText = ref("");
+const loadingRows = ref(false);
+const pairCode = ref(""),
+  revealPairCode = ref(false);
+watch(
+  () => s.pairing?.id,
+  (id) => {
+    pairCode.value = "";
+    revealPairCode.value = false;
+    if (id) modal.value = "pairing";
+    else if (modal.value === "pairing") modal.value = "";
+  },
+);
+function closeModal() {
+  if (modal.value === "pairing") {
+    if (s.busy) return;
+    pairCode.value = "";
+    command({ action: "cancel-pairing" });
+  }
+  modal.value = "";
+}
+function pairConnect() {
+  if (!s.pairing) return;
+  command({
+    action: "pair-connect",
+    id: s.pairing.id,
+    address: s.pairing.address,
+    code: pairCode.value,
+  });
+}
+const phase = computed(
+  () =>
+    (
+      ({
+        connect: "连接设备",
+        pair: "配对设备",
+        walk: "扫描目录",
+        plan: "整理文件清单",
+        "peer-wait": "等待对端检查",
+        files: "检查文件",
+        request: "提交申请",
+        approval: "等待对端批准",
+        backup: "备份旧文件",
+        transfer: "传输与校验",
+        verify: "校验文件",
+        apply: "应用变更",
+        "apply-wait": "等待对端应用",
+        complete: "已完成",
+        idle: "准备就绪",
+      }) as Record<string, string>
+    )[s.progress.phase] || s.message,
+);
+const percent = computed(() =>
+  s.progress.total > 0
+    ? Math.min(100, Math.max(0, (s.progress.done / s.progress.total) * 100))
+    : null,
+);
+function human(n: number) {
+  let i = 0;
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  while (n >= 1024 && i < 4) {
+    n /= 1024;
+    i++;
+  }
+  return n.toFixed(1) + " " + u[i];
+}
+function notify(text: string) {
+  toast.value = text;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (toast.value = ""), 4500);
+}
+async function command(c: Command) {
+  try {
+    await api.action(c);
+  } catch (e) {
+    notify(String(e).replace(/^Error: /, ""));
+  }
+}
+function ask(title: string, text: string, fn: () => void) {
+  confirmTitle.value = title;
+  confirmText.value = text;
+  confirmAction = fn;
+  modal.value = "confirm";
+}
+function confirm() {
+  modal.value = "";
+  confirmAction();
+}
+function match() {
+  const ps = s.peer?.projects || [];
+  const saved = s.mappings?.[local.value];
+  if (saved && ps.some((p) => p.id === saved)) {
+    remote.value = saved;
+    return;
+  }
+  const project = s.projects.find((p) => p.id === local.value);
+  const candidates = ps.filter((p) => p.name === project?.name);
+  remote.value =
+    candidates.length === 1
+      ? candidates[0].id
+      : ps.length === 1
+        ? ps[0].id
+        : "";
+}
+watch(
+  () => s.projects.map((p) => p.id).join(","),
+  () => {
+    if (!s.projects.some((p) => p.id === local.value))
+      local.value = s.projects[0]?.id || "";
+    match();
+  },
+);
+watch(() => s.peer?.id, match);
+watch(
+  () => s.peer?.projects.map((p) => p.id).join(","),
+  () => {
+    if (!s.peer?.projects.some((p) => p.id === remote.value)) match();
+  },
+);
+watch(local, match);
+watch(
+  () => s.preview?.id,
+  async (id) => {
+    if (!id && !incoming.value && modal.value === "review") {
+      modal.value = "";
+      review.value = null;
+    }
+    if (id && s.preview) {
+      review.value = s.preview;
+      incoming.value = false;
+      selection.value = new Set();
+      deleteOK.value = false;
+      rowPage.value = 0;
+      await loadRows();
+      modal.value = "review";
+    }
+  },
+);
+watch(page, () => {
+  if (page.value === "settings" && !settingsDirty.value) {
+    Object.assign(settings, {
+      name: s.name,
+      code: s.code,
+      parallel: s.parallel,
+      port: s.port,
+    });
+  }
+});
+function ingest(value: State) {
+  for (const key of [
+    "projects",
+    "devices",
+    "jobs",
+    "backups",
+    "logs",
+  ] as const) {
+    if (!value[key]) value[key] = [] as never;
+  }
+  Object.assign(s, value);
+  if (!settingsDirty.value)
+    Object.assign(settings, {
+      name: s.name,
+      code: s.code,
+      parallel: s.parallel,
+      port: s.port,
+    });
+}
+onMounted(async () => {
+  try {
+    ingest(await api.state());
+    unsubscribe = api.subscribe(ingest);
+  } catch (e) {
+    notify(String(e));
+  }
+});
+onUnmounted(() => {
+  unsubscribe();
+  clearTimeout(toastTimer);
+});
+async function loadRows() {
+  if (!review.value) return;
+  loadingRows.value = true;
+  try {
+    const result = await api.files(review.value.id, rowPage.value);
+    rows.value = result.rows || [];
+    totalRows.value = result.total;
+  } catch (e) {
+    notify(String(e));
+  } finally {
+    loadingRows.value = false;
+  }
+}
+async function reviewJob(job: Job) {
+  review.value = job;
+  incoming.value = true;
+  rowPage.value = 0;
+  deleteOK.value = false;
+  selection.value = new Set();
+  await loadRows();
+  modal.value = "review";
+}
+function selectedParent(path: string) {
+  let parent = path;
+  while (parent.includes("/")) {
+    parent = parent.slice(0, parent.lastIndexOf("/"));
+    if (selection.value.has(parent)) return parent;
+  }
+  return "";
+}
+function isSelected(path: string) {
+  return selection.value.has(path) || !!selectedParent(path);
+}
+function toggle(path: string, folder = false) {
+  if (selectedParent(path)) return;
+  const copy = new Set(selection.value);
+  if (copy.has(path)) copy.delete(path);
+  else {
+    copy.add(path);
+    if (folder) {
+      for (const selectedPath of copy) {
+        if (selectedPath !== path && selectedPath.startsWith(path + "/"))
+          copy.delete(selectedPath);
+      }
+    }
+  }
+  selection.value = copy;
+}
+function localLabel(p: { name: string; path: string }) {
+  return s.projects.filter((v) => v.name === p.name).length > 1
+    ? p.name + " · " + p.path
+    : p.name;
+}
+function remoteLabel(p: { id: string; name: string }) {
+  const peers = (s.peer?.projects || []).filter((v) => v.name === p.name);
+  return peers.length > 1
+    ? p.name + " · 项目 " + (peers.findIndex((v) => v.id === p.id) + 1)
+    : p.name;
+}
+function prepare() {
+  command({
+    action: "prepare",
+    kind: "project",
+    project: local.value,
+    remote: remote.value,
+    direction: direction.value,
+    mirror: mirror.value,
+  });
+}
+function selected() {
+  modal.value = "";
+  command({
+    action: "prepare",
+    kind: "project",
+    project: local.value,
+    remote: remote.value,
+    direction: direction.value,
+    mirror: mirror.value,
+    selections: [...selection.value],
+    reuse: true,
+  });
+}
+function submit() {
+  const id = review.value?.id;
+  if (!id) return;
+  modal.value = "";
+  command({ action: incoming.value ? "approve" : "send", id });
+}
+function editor(id: string) {
+  const p = s.projects.find((p) => p.id === id);
+  if (!p) return;
+  projectEditor.value = id;
+  projectName.value = p.name;
+  rulesText.value = p.excludes?.join("\n") || "";
+  modal.value = "project";
+}
+function editSave() {
+  modal.value = "";
+  command({
+    action: "project-settings",
+    id: projectEditor.value,
+    name: projectName.value,
+    rules: rulesText.value
+      .split(/\r?\n/)
+      .map((v) => v.trim())
+      .filter(Boolean),
+  });
+}
+function copyCode() {
+  if (!navigator.clipboard?.writeText) {
+    command({ action: "copy-code" });
+    return;
+  }
+  navigator.clipboard.writeText(s.code).then(
+    () => notify("已复制"),
+    () => command({ action: "copy-code" }),
+  );
+}
+function saveSettings() {
+  settingsDirty.value = false;
+  command({ action: "settings", ...settings });
+}
+const actionNames: Record<string, string> = {
+  copy: "写入",
+  mkdir: "新建文件夹",
+  delete: "移除",
+  scope: "文件夹",
+};
+const states: Record<string, string> = {
+  waiting: "待批准",
+  checking: "检查中",
+  approved: "已批准",
+  transferring: "传输中",
+  applying: "应用中",
+  complete: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+  rejected: "已拒绝",
+  expired: "已过期",
+  restored: "已恢复",
+  rolled_back: "已回滚",
+  recovery_required: "需恢复",
+};
+</script>
+<template>
+  <div class="shell">
+    <aside>
+      <div class="brand"><img src="/icons/folder-sync.svg" alt="" />邻同步</div>
+      <nav>
+        <button
+          v-for="item in nav"
+          :key="item[0]"
+          :class="{ selected: page === item[0] }"
+          @click="page = item[0]"
+        >
+          <img :src="'/icons/' + item[2] + '.svg'" alt="" /><span>{{
+            item[1]
+          }}</span
+          ><b v-if="item[0] === 'receive' && pending.length">{{
+            pending.length
+          }}</b>
+        </button>
+      </nav>
+      <div class="identity"><i></i>{{ s.name }}<small>局域网直连</small></div>
+    </aside>
+    <main>
+      <header>
+        <h1>{{ title }}</h1>
+        <span class="connection">{{
+          s.peer ? "已连接 · " + s.peer.name : "尚未连接"
+        }}</span>
+      </header>
+      <section v-show="page === 'sync'">
+        <div class="card">
+          <div class="card-head">
+            <h2>项目</h2>
+            <button
+              :disabled="active"
+              @click="command({ action: 'add-project' })"
+            >
+              <img src="/icons/folder-plus.svg" alt="" />添加项目
+            </button>
+          </div>
+          <label>本机项目</label
+          ><select v-model="local" :disabled="active || !s.projects.length">
+            <option v-if="!s.projects.length" value="">先添加项目</option>
+            <option v-for="p in s.projects" :key="p.id" :value="p.id">
+              {{ localLabel(p) }}
+            </option></select
+          ><label>另一台设备的项目</label
+          ><select
+            v-model="remote"
+            :disabled="active || !s.peer?.projects.length"
+          >
+            <option value="" disabled>
+              {{ s.peer?.projects.length ? "选择对端项目" : "先连接设备" }}
+            </option>
+            <option
+              v-for="p in s.peer?.projects || []"
+              :key="p.id"
+              :value="p.id"
+            >
+              {{ remoteLabel(p) }}
+            </option>
+          </select>
+          <div class="sync-options">
+            <div class="segments">
+              <button
+                :class="{ selected: direction === 'push' }"
+                :disabled="active"
+                @click="direction = 'push'"
+              >
+                发送到另一台</button
+              ><button
+                :class="{ selected: direction === 'pull' }"
+                :disabled="active"
+                @click="direction = 'pull'"
+              >
+                从另一台取回
+              </button>
+            </div>
+            <label class="check"
+              ><input
+                v-model="mirror"
+                type="checkbox"
+                :disabled="active"
+              />移除目标端多余内容</label
+            >
+          </div>
+          <button class="primary wide" :disabled="!ready" @click="prepare">
+            检查并同步
+          </button>
+        </div>
+      </section>
+      <section v-show="page === 'send'">
+        <div class="card send-actions">
+          <button
+            :disabled="!s.peer || active"
+            @click="command({ action: 'prepare', kind: 'file' })"
+          >
+            <img src="/icons/file-text.svg" alt="" /><strong
+              >发送文件</strong
+            ></button
+          ><button
+            :disabled="!s.peer || active"
+            @click="command({ action: 'prepare', kind: 'directory' })"
+          >
+            <img src="/icons/folder-open.svg" alt="" /><strong
+              >发送文件夹</strong
+            >
+          </button>
+        </div>
+      </section>
+      <div v-show="page === 'sync' || page === 'send'">
+        <div class="card-head">
+          <h2>附近设备</h2>
+          <button @click="modal = 'connect'">
+            <img src="/icons/link.svg" alt="" />连接设备
+          </button>
+        </div>
+        <div v-if="!s.devices.length" class="empty">正在寻找设备</div>
+        <article
+          v-for="d in s.devices"
+          :key="d.id || d.address"
+          class="device"
+          :class="{ connected: d.connected }"
+        >
+          <img class="device-icon" src="/icons/laptop-minimal.svg" alt="" />
+          <div class="grow">
+            <strong>{{ d.name }}</strong
+            ><small>{{
+              d.connected
+                ? "已连接"
+                : Date.now() / 1000 - d.seen < 12
+                  ? d.verified
+                    ? "可连接"
+                    : "未配对"
+                  : "暂时离线"
+            }}</small>
+          </div>
+          <button
+            :class="{ primary: d.connected }"
+            :disabled="active"
+            @click="
+              command({
+                action: d.connected ? 'disconnect' : 'connect',
+                address: d.address,
+              })
+            "
+          >
+            {{ d.connected ? "断开" : "连接" }}</button
+          ><button @click="command({ action: 'favorite', address: d.address })">
+            <img src="/icons/star.svg" alt="" />{{
+              d.favorite ? "已收藏" : "收藏"
+            }}
+          </button>
+        </article>
+      </div>
+      <section v-show="page === 'receive'">
+        <div v-if="!jobs.length" class="empty">暂无接收申请</div>
+        <div v-for="j in jobs" :key="j.id" class="card">
+          <div class="card-head">
+            <h2>{{ j.name }} · {{ j.requester }}</h2>
+            <span>{{ states[j.state] }}</span>
+          </div>
+          <p>
+            {{
+              j.kind === "project"
+                ? j.direction === "push"
+                  ? "对端内容将覆盖本机"
+                  : "对端申请取回本机内容"
+                : "对端申请发送" +
+                  (j.kind === "single-file" ? "文件" : "文件夹")
+            }}
+          </p>
+          <p>
+            {{ j.summary.copy }} 个文件 · {{ human(j.summary.bytes)
+            }}<span v-if="j.summary.delete">
+              · 移除 {{ j.summary.delete }} 项</span
+            >
+          </p>
+          <footer>
+            <button
+              @click="
+                command({
+                  action: j.state === 'waiting' ? 'reject' : 'cancel-job',
+                  id: j.id,
+                })
+              "
+            >
+              {{ j.state === "waiting" ? "拒绝" : "取消" }}</button
+            ><button class="primary" @click="reviewJob(j)">
+              查看{{ j.state === "waiting" ? "并确认" : "详情" }}
+            </button>
+          </footer>
+        </div>
+      </section>
+      <section v-show="page === 'history'">
+        <div class="card">
+          <h2>传输记录</h2>
+          <div v-if="!terminal.length" class="empty">暂无记录</div>
+          <div v-for="j in terminal" :key="j.id" class="row">
+            <div class="grow">
+              <strong>{{ j.name }} · {{ states[j.state] }}</strong
+              ><small>{{ j.message }}</small>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <h2>可恢复备份</h2>
+          <div v-if="!s.backups.length" class="empty">暂无备份</div>
+          <div v-for="b in s.backups" :key="b.id" class="row">
+            <div class="grow">
+              <strong>{{ b.root }}</strong
+              ><small
+                >{{ new Date(b.time * 1000).toLocaleString() }} ·
+                {{ states[b.state] || b.state }}
+                {{ b.legacy ? "· 旧版备份" : "" }}</small
+              >
+            </div>
+            <button
+              :disabled="
+                active || ['restored', 'rolled_back'].includes(b.state)
+              "
+              @click="
+                ask('恢复备份', '恢复到本次传输之前的状态', () =>
+                  command({ action: 'restore', id: b.id }),
+                )
+              "
+            >
+              恢复
+            </button>
+          </div>
+        </div>
+      </section>
+      <section v-show="page === 'settings'">
+        <div class="card">
+          <h2>设备设置</h2>
+          <label>设备名称</label
+          ><input v-model="settings.name" @input="settingsDirty = true" /><label
+            >配对码</label
+          >
+          <div class="input-row">
+            <input
+              v-model="settings.code"
+              :type="showCode ? 'text' : 'password'"
+              @input="settingsDirty = true"
+            /><button @click="copyCode">复制</button
+            ><button @click="showCode = !showCode">
+              {{ showCode ? "隐藏" : "显示" }}
+            </button>
+          </div>
+          <div class="settings-grid">
+            <div>
+              <label>并发传输文件数</label
+              ><select
+                v-model="settings.parallel"
+                @change="settingsDirty = true"
+              >
+                <option v-for="n in 16" :key="n" :value="n">{{ n }} 个</option>
+              </select>
+            </div>
+            <div>
+              <label>传输端口</label
+              ><input
+                v-model.number="settings.port"
+                type="number"
+                @input="settingsDirty = true"
+              />
+            </div>
+          </div>
+          <footer>
+            <button class="primary" :disabled="active" @click="saveSettings">
+              保存设置
+            </button>
+          </footer>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>我的项目</h2>
+            <button
+              :disabled="active"
+              @click="command({ action: 'add-project' })"
+            >
+              添加项目
+            </button>
+          </div>
+          <div v-for="p in s.projects" :key="p.id" class="row">
+            <div class="grow">
+              <strong>{{ p.name }}</strong
+              ><small>{{ p.path }}</small>
+            </div>
+            <button :disabled="active" @click="editor(p.id)">管理</button
+            ><button
+              :disabled="active"
+              @click="
+                ask('移除项目', '项目文件会保留', () =>
+                  command({ action: 'remove-project', id: p.id }),
+                )
+              "
+            >
+              移除
+            </button>
+          </div>
+        </div>
+        <div class="card">
+          <h2>备份与软件数据</h2>
+          <div class="input-row">
+            <select v-model="backupProject">
+              <option value="">所有项目</option>
+              <option v-for="p in s.projects" :key="p.id" :value="p.id">
+                {{ localLabel(p) }}
+              </option></select
+            ><button
+              :disabled="active"
+              @click="
+                ask('清理备份', '清理后无法恢复旧版本', () =>
+                  command({ action: 'clear-backups', project: backupProject }),
+                )
+              "
+            >
+              清理备份
+            </button>
+          </div>
+          <footer>
+            <button
+              :disabled="active"
+              @click="command({ action: 'open-browser' })"
+            >
+              <img src="/icons/monitor.svg" alt="" />打开网页版</button
+            ><button
+              class="danger"
+              :disabled="active"
+              @click="
+                ask(
+                  '清空软件数据',
+                  '清除设置和历史，保留项目文件与旧版数据',
+                  () => command({ action: 'reset-data' }),
+                )
+              "
+            >
+              恢复初始状态
+            </button>
+          </footer>
+        </div>
+        <div class="card">
+          <h2>日志</h2>
+          <pre>{{ s.logs.join("\n") }}</pre>
+        </div>
+      </section>
+    </main>
+    <div v-if="active || s.error" class="task-dock">
+      <div v-if="progressCollapsed" class="card task task-collapsed">
+        <strong>{{ s.error || phase }}</strong>
+        <button
+          @click="progressCollapsed = false"
+          aria-expanded="false"
+          aria-label="显示传输进度"
+        >
+          显示进度
+        </button>
+      </div>
+      <div v-else class="card task">
+        <div class="card-head">
+          <strong>{{ s.error || phase }}</strong>
+          <div class="task-actions">
+            <button v-if="s.busy" @click="command({ action: 'cancel' })">
+              取消
+            </button>
+            <button
+              @click="progressCollapsed = true"
+              aria-expanded="true"
+              aria-label="隐藏传输进度"
+            >
+              收起
+            </button>
+          </div>
+        </div>
+        <progress max="100" :value="percent ?? undefined"></progress>
+        <small
+          >{{
+            s.progress.phase === "transfer"
+              ? human(s.progress.done) + " / " + human(s.progress.total)
+              : s.progress.total > 0
+                ? s.progress.done + " / " + s.progress.total
+                : s.progress.done
+                  ? "已检查 " + s.progress.done + " 项"
+                  : ""
+          }}<span v-if="s.progress.speed">
+            · {{ human(s.progress.speed) }}/s</span
+          ></small
+        >
+        <small class="path">{{ s.progress.path }}</small>
+      </div>
+    </div>
+    <div v-if="toast" class="toast" role="status">{{ toast }}</div>
+    <div v-if="modal" class="overlay" @click.self="closeModal">
+      <div class="dialog" role="dialog" aria-modal="true">
+        <template v-if="modal === 'connect'"
+          ><div class="card-head">
+            <h2>连接设备</h2>
+            <button class="icon" @click="modal = ''" aria-label="关闭">
+              <img src="/icons/x.svg" alt="" />
+            </button>
+          </div>
+          <label>另一台设备的 IP 地址</label
+          ><input
+            v-model="address"
+            placeholder="192.168.1.20:47831"
+            @keyup.enter="
+              modal = '';
+              command({ action: 'connect', address });
+            "
+          />
+          <footer>
+            <button @click="modal = ''">取消</button
+            ><button
+              class="primary"
+              @click="
+                modal = '';
+                command({ action: 'connect', address });
+              "
+            >
+              连接
+            </button>
+          </footer></template
+        >
+        <template v-else-if="modal === 'pairing' && s.pairing">
+          <h2>配对设备 · {{ s.pairing.name }}</h2>
+          <label for="pair-code">输入对方设置中的配对码</label>
+          <div class="input-row">
+            <input
+              id="pair-code"
+              v-model="pairCode"
+              :type="revealPairCode ? 'text' : 'password'"
+              autocomplete="off"
+              spellcheck="false"
+              :disabled="s.busy"
+              @keyup.enter="pairConnect"
+            /><button
+              :disabled="s.busy"
+              @click="revealPairCode = !revealPairCode"
+            >
+              {{ revealPairCode ? "隐藏" : "显示" }}
+            </button>
+          </div>
+          <small>配对后将使用相同配对码</small>
+          <p
+            v-if="s.error && s.error !== '配对码不一致，请输入对方设备的配对码'"
+            role="alert"
+          >
+            {{ s.error }}
+          </p>
+          <footer>
+            <button :disabled="s.busy" @click="closeModal">取消</button
+            ><button
+              class="primary"
+              :disabled="s.busy || pairCode.trim().length < 16"
+              @click="pairConnect"
+            >
+              {{ s.busy ? "正在连接" : "配对并连接" }}
+            </button>
+          </footer>
+        </template>
+        <template v-else-if="modal === 'confirm'"
+          ><h2>{{ confirmTitle }}</h2>
+          <p>{{ confirmText }}</p>
+          <footer>
+            <button @click="modal = ''">取消</button
+            ><button class="primary" @click="confirm">确认</button>
+          </footer></template
+        >
+        <template v-else-if="modal === 'project'"
+          ><h2>项目设置</h2>
+          <label>项目名称</label><input v-model="projectName" /><label
+            >排除规则，每行一条</label
+          ><textarea
+            v-model="rulesText"
+            rows="6"
+            placeholder="*.tmp"
+          ></textarea>
+          <footer>
+            <button @click="modal = ''">取消</button
+            ><button class="primary" @click="editSave">保存</button>
+          </footer></template
+        >
+        <template v-else-if="modal === 'review' && review"
+          ><div class="card-head">
+            <h2>
+              {{ review.name }} · {{ incoming ? "请求详情" : "确认传输" }}
+            </h2>
+            <button class="icon" @click="modal = ''" aria-label="关闭">
+              <img src="/icons/x.svg" alt="" />
+            </button>
+          </div>
+          <p>
+            {{ reviewSummary.copy }} 个文件写入 ·
+            {{ reviewSummary.mkdir }} 个文件夹 ·
+            {{ human(reviewSummary.bytes) }}
+            <span v-if="reviewSummary.delete">
+              · 移除 {{ reviewSummary.delete }} 项</span
+            >
+          </p>
+          <p v-if="!incoming && review.kind === 'project'" class="scope-help">
+            勾选文件夹可包含其中全部变更，也可单独选择文件
+          </p>
+          <div class="table-scroll">
+            <table class="scope-table">
+              <colgroup>
+                <col
+                  v-if="!incoming && review.kind === 'project'"
+                  class="scope-select-col"
+                />
+                <col class="scope-path-col" />
+                <col class="scope-action-col" />
+                <col class="scope-size-col" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th
+                    v-if="!incoming && review.kind === 'project'"
+                    class="scope-select-cell"
+                  >
+                    选择
+                  </th>
+                  <th>文件夹 / 文件</th>
+                  <th class="scope-action-cell">操作</th>
+                  <th class="scope-size-cell">大小</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="r in rows" :key="r.path">
+                  <td
+                    v-if="!incoming && review.kind === 'project'"
+                    class="scope-select-cell"
+                  >
+                    <input
+                      type="checkbox"
+                      :checked="isSelected(r.path)"
+                      :disabled="!!selectedParent(r.path)"
+                      @change="toggle(r.path, r.kind === 'dir')"
+                      :aria-label="'选择 ' + r.path"
+                    />
+                  </td>
+                  <td>
+                    <div
+                      class="scope-row"
+                      :class="{ directory: r.kind === 'dir' }"
+                      :style="{ paddingLeft: 8 + ((r.depth || 1) - 1) * 16 + 'px' }"
+                    >
+                      <img
+                        :src="
+                          r.kind === 'dir'
+                            ? '/icons/folder-open.svg'
+                            : '/icons/file-text.svg'
+                        "
+                        alt=""
+                      />
+                      <span :title="r.path">{{ r.path }}</span>
+                      <small v-if="r.kind === 'dir' && r.count">
+                        {{ r.count }} 项变更
+                      </small>
+                    </div>
+                  </td>
+                  <td class="scope-action-cell">
+                    {{ r.op === 'scope' ? '整个文件夹' : actionNames[r.op] }}
+                  </td>
+                  <td class="scope-size-cell">
+                    {{ r.op === "copy" ? human(r.size) : "" }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="pagination">
+            <button
+              :disabled="rowPage === 0 || loadingRows"
+              @click="
+                rowPage--;
+                loadRows();
+              "
+            >
+              上一页</button
+            ><span
+              >{{ rowPage + 1 }} /
+              {{ Math.max(1, Math.ceil(totalRows / 100)) }}</span
+            ><button
+              :disabled="(rowPage + 1) * 100 >= totalRows || loadingRows"
+              @click="
+                rowPage++;
+                loadRows();
+              "
+            >
+              下一页
+            </button>
+          </div>
+          <div v-if="!incoming && review.kind === 'project'" class="row">
+            <span>已勾选 {{ selection.size }} 项</span
+            ><button :disabled="!selection.size" @click="selected">
+              使用所选范围
+            </button>
+          </div>
+          <label v-if="reviewSummary.delete" class="check"
+            ><input
+              v-model="deleteOK"
+              type="checkbox"
+            />确认移除目标端多余内容</label
+          >
+          <footer>
+            <button @click="modal = ''">关闭</button
+            ><button
+              v-if="!incoming || (review as Job).state === 'waiting'"
+              class="primary"
+              :disabled="
+                active ||
+                (!incoming && selection.size > 0) ||
+                (reviewSummary.delete > 0 && !deleteOK) ||
+                totalRows === 0
+              "
+              @click="submit"
+            >
+              {{ incoming ? "批准并接收" : "申请对端批准" }}
+            </button>
+          </footer></template
+        >
+      </div>
+    </div>
+  </div>
+</template>
