@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -36,33 +38,33 @@ func StageDir(root, id string) (string, error) {
 	return Safe(root, ".lps-transfer-"+id)
 }
 func createStage(data, root, id string, p Plan) error {
-	stage, e := StageDir(root, id)
+	if _, e := StageDir(root, id); e != nil {
+		return e
+	}
+	projectFS, e := OpenSafeRoot(root)
 	if e != nil {
 		return e
 	}
+	defer projectFS.Close()
 	free, e := diskFree(root)
 	if e != nil {
 		return e
 	}
 	need := Summary(p).Bytes
-	for _, a := range p.Actions {
-		if a.Before != nil && a.Before.Kind == "file" {
-			need += a.Before.Size
-		}
-	}
-	if uint64(need)+16*Chunk > free {
+	const reserve = uint64(16 * Chunk)
+	if need < 0 || free < reserve || uint64(need) > free-reserve {
 		return fmt.Errorf("磁盘空间不足")
 	}
-	if e = os.Mkdir(stage, 0700); e != nil {
+	if e = projectFS.Mkdir(".lps-transfer-"+id, 0700); e != nil {
 		return e
 	}
 	return AtomicJSON(filepath.Join(data, "staging", id, "external.json"), map[string]string{"root": root, "job_id": id})
 }
 func cleanupStage(data, root, id string) {
-	stage, e := StageDir(root, id)
-	if e == nil {
-		if fi, e := os.Lstat(stage); e == nil && !linked(stage, fi) {
-			os.RemoveAll(stage)
+	if len(id) == 32 && strings.Trim(id, "0123456789abcdef") == "" {
+		if projectFS, e := OpenSafeRoot(root); e == nil {
+			_ = projectFS.RemoveAll(".lps-transfer-" + id)
+			projectFS.Close()
 		}
 	}
 	os.RemoveAll(filepath.Join(data, "staging", id))
@@ -80,25 +82,49 @@ func Backup(ctx context.Context, root string, p Plan, folder string, report Repo
 	if e := os.MkdirAll(folder, 0700); e != nil {
 		return e
 	}
+	backupBytes := uint64(0)
+	for _, action := range p.Actions {
+		if action.Before == nil || action.Before.Kind != "file" {
+			continue
+		}
+		if action.Before.Size < 0 || uint64(action.Before.Size) > ^uint64(0)-backupBytes {
+			return fmt.Errorf("备份大小超出支持范围")
+		}
+		backupBytes += uint64(action.Before.Size)
+	}
+	free, err := diskFree(folder)
+	if err != nil {
+		return err
+	}
+	const reserve = uint64(16 * Chunk)
+	if free < reserve || backupBytes > free-reserve {
+		return fmt.Errorf("备份磁盘空间不足")
+	}
 	if e := AtomicJSON(filepath.Join(folder, "backup.json"), map[string]string{"root": root}); e != nil {
 		return e
 	}
+	projectFS, e := OpenSafeRoot(root)
+	if e != nil {
+		return e
+	}
+	defer projectFS.Close()
+	oldPath := filepath.Join(folder, "old")
+	if e = os.MkdirAll(oldPath, 0700); e != nil {
+		return e
+	}
+	oldFS, e := OpenSafeRoot(oldPath)
+	if e != nil {
+		return e
+	}
+	defer oldFS.Close()
 	for _, a := range p.Actions {
 		if a.Before == nil || a.Before.Kind != "file" {
 			continue
 		}
-		from, e := Safe(root, a.Path)
-		if e != nil {
+		if e = RootCopy(ctx, projectFS, a.Path, oldFS, a.Path); e != nil {
 			return e
 		}
-		to, e := Safe(filepath.Join(folder, "old"), a.Path)
-		if e != nil {
-			return e
-		}
-		if e = CopyFile(ctx, from, to); e != nil {
-			return e
-		}
-		hash, e := Hash(ctx, to)
+		hash, e := RootHash(ctx, oldFS, a.Path)
 		if e != nil || hash != a.Before.Hash() {
 			return fmt.Errorf("备份期间文件发生变化：%s", a.Path)
 		}
@@ -127,38 +153,76 @@ func VerifyTarget(ctx context.Context, root string, p Plan, rules []string, stan
 	return nil
 }
 func Current(ctx context.Context, root, name string) (*Entry, error) {
-	file, e := Safe(root, name)
+	rootFS, e := OpenSafeRoot(root)
 	if e != nil {
 		return nil, e
 	}
-	fi, e := os.Lstat(file)
+	defer rootFS.Close()
+	return CurrentAt(ctx, rootFS, name)
+}
+
+func CurrentAt(ctx context.Context, root *os.Root, name string) (*Entry, error) {
+	local, e := RootSafe(root, name)
+	if e != nil {
+		return nil, e
+	}
+	fi, e := root.Lstat(local)
 	if os.IsNotExist(e) {
 		return nil, nil
 	}
 	if e != nil {
 		return nil, e
 	}
-	if linked(file, fi) {
+	if linked(filepath.Join(root.Name(), local), fi) || fi.Mode()&os.ModeSymlink != 0 {
 		return nil, fmt.Errorf("拒绝访问链接：%s", name)
 	}
 	if fi.IsDir() {
 		return &Entry{Kind: "dir"}, nil
 	}
-	sha, e := Hash(ctx, file)
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("不支持的文件类型：%s", name)
+	}
+	f, e := root.Open(local)
 	if e != nil {
 		return nil, e
 	}
-	return &Entry{Kind: "file", Size: fi.Size(), SHA: HashPtr(sha), MTime: fi.ModTime().UnixNano()}, nil
-}
-func entryIdentity(file string) (string, error) {
-	fi, e := os.Lstat(file)
-	if e != nil {
-		return "", e
+	defer f.Close()
+	opened, e := f.Stat()
+	if e != nil || !opened.Mode().IsRegular() || !os.SameFile(fi, opened) {
+		if e != nil {
+			return nil, e
+		}
+		return nil, fmt.Errorf("文件在检查期间发生变化：%s", name)
 	}
-	if linked(file, fi) || !fi.Mode().IsRegular() {
+	sha, e := hashReader(ctx, f)
+	if e != nil {
+		return nil, e
+	}
+	after, e := root.Lstat(local)
+	if e != nil || !os.SameFile(opened, after) || after.Size() != opened.Size() || after.ModTime() != opened.ModTime() || linked(filepath.Join(root.Name(), local), after) {
+		return nil, fmt.Errorf("文件在检查期间发生变化：%s", name)
+	}
+	return &Entry{Kind: "file", Size: opened.Size(), SHA: HashPtr(sha), MTime: opened.ModTime().UnixNano()}, nil
+}
+
+func rootEntryIdentity(root *os.Root, name string) (string, error) {
+	local, err := RootSafe(root, name)
+	if err != nil {
+		return "", err
+	}
+	f, err := root.Open(local)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		if err != nil {
+			return "", err
+		}
 		return "", fmt.Errorf("暂存文件类型无效")
 	}
-	return fmt.Sprintf("%d|%d|%s", fi.Size(), fi.ModTime().UnixNano(), identity(file, fi)), nil
+	return fmt.Sprintf("%d|%d|%s", fi.Size(), fi.ModTime().UnixNano(), identityFile(f)), nil
 }
 func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, standalone bool, verified map[string]string, cache *Cache, report Reporter) (string, error) {
 	if e := ValidatePlan(p, false); e != nil {
@@ -171,7 +235,23 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 	if e != nil {
 		return "", e
 	}
+	projectFS, e := OpenSafeRoot(root)
+	if e != nil {
+		return "", e
+	}
+	defer projectFS.Close()
+	stageRootName := ".lps-transfer-" + id
+	stageFS, e := projectFS.OpenRoot(stageRootName)
+	if e != nil {
+		return "", e
+	}
+	defer stageFS.Close()
 	folder := filepath.Join(data, "backups", id)
+	oldFS, e := OpenSafeRoot(filepath.Join(folder, "old"))
+	if e != nil {
+		return "", e
+	}
+	defer oldFS.Close()
 	total := int64(Summary(p).Copy)
 	done := int64(0)
 	t := throttle{}
@@ -183,16 +263,15 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 		if a.Op != "copy" {
 			continue
 		}
-		file, e := Safe(stage, a.Path)
-		if e != nil {
+		if _, e := RootSafe(stageFS, a.Path); e != nil {
 			return "", e
 		}
-		stamp, e := entryIdentity(file)
+		stamp, e := rootEntryIdentity(stageFS, a.Path)
 		if e != nil {
 			return "", e
 		}
 		if verified[a.Path] != stamp {
-			sha, e := Hash(ctx, file)
+			sha, e := RootHash(ctx, stageFS, a.Path)
 			if e != nil || sha != a.After.Hash() {
 				return "", fmt.Errorf("暂存文件校验失败：%s", a.Path)
 			}
@@ -204,11 +283,7 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 	}
 	for _, a := range p.Actions {
 		if a.Before != nil && a.Before.Kind == "file" {
-			old, e := Safe(filepath.Join(folder, "old"), a.Path)
-			if e != nil {
-				return "", e
-			}
-			sha, e := Hash(ctx, old)
+			sha, e := RootHash(ctx, oldFS, a.Path)
 			if e != nil || sha != a.Before.Hash() {
 				return "", fmt.Errorf("旧版本备份校验失败")
 			}
@@ -221,11 +296,10 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 	if standalone && len(p.Target) == 0 && p.Source[p.Selections[0]].Kind == "dir" {
 		j.Bulk = p.Selections[0]
 	}
-	if e = AtomicJSON(filepath.Join(folder, "plan.json"), p); e != nil {
+	j.Digest, e = AtomicPlan(ctx, filepath.Join(folder, "plan.json"), p)
+	if e != nil {
 		return "", e
 	}
-	planBytes, _ := json.Marshal(p)
-	j.Digest = Digest(planBytes)
 	record := filepath.Join(folder, "journal.json")
 	if e = AtomicJSON(record, j); e != nil {
 		return "", e
@@ -243,27 +317,31 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 				if e := ContextError(ctx); e != nil {
 					return e
 				}
-				file, e := Safe(stage, a.Path)
-				if e != nil {
-					return e
-				}
 				if a.Op == "mkdir" {
-					if e = os.MkdirAll(file, 0700); e != nil {
+					local, err := RootName(a.Path)
+					if err != nil {
+						return err
+					}
+					if e = stageFS.MkdirAll(local, 0700); e != nil {
 						return e
 					}
 				} else {
-					stamp, e := entryIdentity(file)
+					stamp, e := rootEntryIdentity(stageFS, a.Path)
 					if e != nil {
 						return e
 					}
 					if verified[a.Path] != stamp {
-						sha, e := Hash(ctx, file)
+						sha, e := RootHash(ctx, stageFS, a.Path)
 						if e != nil || sha != a.After.Hash() {
 							return fmt.Errorf("暂存文件已变化")
 						}
 					}
 					stampTime := time.Unix(0, a.After.MTime)
-					if e = os.Chtimes(file, stampTime, stampTime); e != nil {
+					local, err := RootName(a.Path)
+					if err != nil {
+						return err
+					}
+					if e = stageFS.Chtimes(local, stampTime, stampTime); e != nil {
 						return e
 					}
 				}
@@ -284,22 +362,27 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 					return fmt.Errorf("暂存目录与批准内容不一致")
 				}
 			}
-			from, e := Safe(stage, j.Bulk)
+			from, e := RootName(filepath.ToSlash(filepath.Join(stageRootName, filepath.FromSlash(j.Bulk))))
 			if e != nil {
 				return e
 			}
-			to, e := Safe(root, j.Bulk)
+			to, e := RootName(j.Bulk)
 			if e != nil {
 				return e
 			}
-			if _, e = os.Lstat(to); !os.IsNotExist(e) {
+			if _, e = projectFS.Lstat(to); !os.IsNotExist(e) {
 				return fmt.Errorf("接收目录已出现，请重新申请")
 			}
-			stageInfo, e := os.Stat(from)
+			stageInfo, e := projectFS.Stat(from)
 			if e != nil {
 				return e
 			}
-			j.BulkIdentity = objectIdentity(from, stageInfo)
+			stageFile, e := projectFS.Open(from)
+			if e != nil {
+				return e
+			}
+			j.BulkIdentity = objectIdentityFromFile(stageFile, stageInfo)
+			stageFile.Close()
 			if e = AtomicJSON(record, j); e != nil {
 				return e
 			}
@@ -309,82 +392,122 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 			if e = stream.Sync(); e != nil {
 				return e
 			}
-			if e = os.Rename(from, to); e != nil {
+			if e = projectFS.Rename(from, to); e != nil {
 				return e
 			}
 			applied = len(p.Actions)
 			return nil
 		}
-		for i, a := range p.Actions {
-			if e := ContextError(ctx); e != nil {
-				return e
-			}
-			current, e := Current(ctx, root, a.Path)
-			if e != nil {
-				return e
-			}
-			if !Same(current, a.Before) {
-				return fmt.Errorf("应用前文件已变化：%s", a.Path)
-			}
-			to, e := Safe(root, a.Path)
-			if e != nil {
-				return e
-			}
-			parents := []string{}
-			if a.Op == "copy" || a.Op == "mkdir" {
-				for par := path.Dir(a.Path); par != "."; par = path.Dir(par) {
-					file, e := Safe(root, par)
-					if e != nil {
-						return e
-					}
-					if _, e = os.Stat(file); os.IsNotExist(e) {
-						parents = append(parents, par)
+		const journalGroupSize = 128
+		journalWriter := bufio.NewWriterSize(stream, 64*1024)
+		for start := 0; start < len(p.Actions); start += journalGroupSize {
+			end := min(start+journalGroupSize, len(p.Actions))
+			intents := make([]Intent, 0, end-start)
+			toNames := make([]string, 0, end-start)
+			// Persist all intents before mutating this group. If the process exits
+			// mid-group, recovery can safely restore actions that were not reached.
+			for i := start; i < end; i++ {
+				if e := ContextError(ctx); e != nil {
+					return e
+				}
+				a := p.Actions[i]
+				current, currentErr := CurrentAt(ctx, projectFS, a.Path)
+				if currentErr != nil {
+					return currentErr
+				}
+				if !Same(current, a.Before) {
+					return fmt.Errorf("应用前文件已变化：%s", a.Path)
+				}
+				to, nameErr := RootName(a.Path)
+				if nameErr != nil {
+					return nameErr
+				}
+				parents := []string{}
+				if a.Op == "copy" || a.Op == "mkdir" {
+					for parent := path.Dir(a.Path); parent != "."; parent = path.Dir(parent) {
+						local, pathErr := RootName(parent)
+						if pathErr != nil {
+							return pathErr
+						}
+						if _, statErr := projectFS.Stat(local); os.IsNotExist(statErr) {
+							parents = append(parents, parent)
+						} else if statErr != nil {
+							return statErr
+						}
 					}
 				}
+				intents = append(intents, Intent{i, parents})
+				toNames = append(toNames, to)
 			}
-			intent, _ := json.Marshal(Intent{i, parents})
-			if _, e = stream.Write(append(intent, '\n')); e != nil {
+			for _, intent := range intents {
+				line, marshalErr := json.Marshal(intent)
+				if marshalErr != nil {
+					return marshalErr
+				}
+				if _, e = journalWriter.Write(append(line, '\n')); e != nil {
+					return e
+				}
+			}
+			if e = journalWriter.Flush(); e != nil {
 				return e
 			}
 			if e = stream.Sync(); e != nil {
 				return e
 			}
-			switch a.Op {
-			case "mkdir":
-				e = os.MkdirAll(to, 0700)
-			case "copy":
-				from, err := Safe(stage, a.Path)
-				if err != nil {
-					return err
+			for i := start; i < end; i++ {
+				if e := ContextError(ctx); e != nil {
+					return e
 				}
-				if e = os.MkdirAll(filepath.Dir(to), 0700); e == nil {
-					e = replaceFile(from, to)
-				}
-				if e == nil {
-					mt := time.Unix(0, a.After.MTime)
-					e = os.Chtimes(to, mt, mt)
-				}
-			case "delete":
-				if a.Before.Kind == "dir" {
-					children, err := os.ReadDir(to)
-					if err != nil {
-						return err
+				a := p.Actions[i]
+				to := toNames[i-start]
+				switch a.Op {
+				case "mkdir":
+					e = projectFS.MkdirAll(to, 0700)
+				case "copy":
+					if dir := filepath.Dir(to); dir != "." {
+						e = projectFS.MkdirAll(dir, 0700)
 					}
-					if len(children) == 0 {
-						e = os.Remove(to)
+					from := filepath.Join(stageRootName, to)
+					if e == nil {
+						e = projectFS.Rename(from, to)
+					}
+					if e == nil {
+						mt := time.Unix(0, a.After.MTime)
+						e = projectFS.Chtimes(to, mt, mt)
+					}
+				case "delete":
+					if a.Before.Kind == "dir" {
+						dir, err := projectFS.OpenRoot(to)
+						if err != nil {
+							return err
+						}
+						f, err := dir.Open(".")
+						if err != nil {
+							dir.Close()
+							return err
+						}
+						children, err := f.ReadDir(1)
+						f.Close()
+						dir.Close()
+						if err != nil {
+							return err
+						}
+						if len(children) == 0 {
+							e = projectFS.Remove(to)
+						} else {
+							e = nil
+						}
 					} else {
-						e = nil
+						e = projectFS.Remove(to)
 					}
-				} else {
-					e = os.Remove(to)
 				}
-			}
-			if e != nil {
-				return e
-			}
-			applied = i + 1
-			if t.allow(applied == 1 || applied == len(p.Actions)) {
-				Report(report, "apply", int64(applied), int64(len(p.Actions)), a.Path)
+				if e != nil {
+					return e
+				}
+				applied = i + 1
+				if t.allow(applied == 1 || applied == len(p.Actions)) {
+					Report(report, "apply", int64(applied), int64(len(p.Actions)), a.Path)
+				}
 			}
 		}
 		return nil
@@ -420,34 +543,59 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 	if e = json.Unmarshal(raw, &j); e != nil {
 		return record, e
 	}
-	if e = rootValid(j.Root); e != nil {
+	rootFS, e := OpenSafeRoot(j.Root)
+	if e != nil {
 		return record, e
 	}
+	defer rootFS.Close()
 	var p Plan
-	raw, e = os.ReadFile(filepath.Join(folder, "plan.json"))
-	if os.IsNotExist(e) && j.Format < 2 {
+	planPath := filepath.Join(folder, "plan.json")
+	planFile, planOpenErr := os.Open(planPath)
+	var legacyPlan []byte
+	if os.IsNotExist(planOpenErr) && j.Format < 2 {
 		var legacy struct {
 			Plan json.RawMessage `json:"plan"`
 		}
 		if json.Unmarshal(originalJournal, &legacy) == nil && len(legacy.Plan) > 0 {
-			raw = legacy.Plan
-			e = nil
+			legacyPlan = legacy.Plan
+			planOpenErr = nil
 		}
 	}
-	if e != nil {
-		return record, e
+	if planOpenErr != nil {
+		return record, planOpenErr
 	}
-	if j.Digest != "" && Digest(raw) != j.Digest {
-		return record, fmt.Errorf("恢复计划损坏，备份已保留")
-	}
-	if e = json.Unmarshal(raw, &p); e != nil {
-		return record, e
+	if len(legacyPlan) > 0 {
+		if j.Digest != "" && Digest(legacyPlan) != j.Digest {
+			return record, fmt.Errorf("恢复计划损坏，备份已保留")
+		}
+		if e = json.Unmarshal(legacyPlan, &p); e != nil {
+			return record, e
+		}
+	} else {
+		defer planFile.Close()
+		planDigest, hashErr := hashTempFileContext(ctx, planFile)
+		if hashErr != nil {
+			return record, hashErr
+		}
+		if j.Digest != "" && planDigest != j.Digest {
+			return record, fmt.Errorf("恢复计划损坏，备份已保留")
+		}
+		if _, e = planFile.Seek(0, io.SeekStart); e != nil {
+			return record, e
+		}
+		if e = decodeJSONReader(planFile, maxJSONBody, &p); e != nil {
+			return record, e
+		}
 	}
 	if len(p.Actions) == 0 {
 		p, e = BuildPlan(p.Source, p.Target, p.Selections, p.Mirror)
 		if e != nil {
 			return record, e
 		}
+	}
+	oldFS, oldErr := OpenSafeRoot(filepath.Join(folder, "old"))
+	if oldErr == nil {
+		defer oldFS.Close()
 	}
 	store := func() error {
 		if j.Format <= 2 {
@@ -466,102 +614,69 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 	if e = ValidatePlan(p, false); e != nil {
 		return record, e
 	}
-	raw, e = os.ReadFile(filepath.Join(folder, "operations.jsonl"))
-	if os.IsNotExist(e) && j.Format < 2 {
-		var legacy struct {
-			Applied []Action `json:"applied"`
-			Parents []string `json:"created_parents"`
-		}
-		if json.Unmarshal(originalJournal, &legacy) == nil {
-			raw = nil
-			for i, action := range legacy.Applied {
-				index := -2
-				for k, v := range p.Actions {
-					if v.Path == action.Path && v.Op == action.Op {
-						index = k
-						break
-					}
-				}
-				if index < 0 {
-					return record, fmt.Errorf("恢复记录无效")
-				}
-				in := Intent{Action: index}
-				if i == 0 {
-					in.Parents = legacy.Parents
-				}
-				line, _ := json.Marshal(in)
-				raw = append(raw, line...)
-				raw = append(raw, '\n')
-			}
-			e = nil
-		}
-	}
+	ops, e := openOperationIndex(filepath.Join(folder, "operations.jsonl"), p, originalJournal, j.Format, j.Bulk)
 	if e != nil {
 		return record, e
 	}
-	lines := strings.Split(string(raw), "\n")
-	ops := []Intent{}
-	for _, line := range lines[:len(lines)-1] {
-		if line == "" {
-			continue
-		}
-		var in Intent
-		if e = json.Unmarshal([]byte(line), &in); e != nil {
-			return record, e
-		}
-		if in.Action >= len(p.Actions) || in.Action < -1 {
-			return record, fmt.Errorf("恢复记录无效")
-		}
-		for _, parent := range in.Parents {
-			if _, err := Relative(parent); err != nil || in.Action < 0 || !strings.HasPrefix(p.Actions[in.Action].Path, parent+"/") {
-				return record, fmt.Errorf("恢复目录记录无效")
-			}
-		}
-		ops = append(ops, in)
-	}
+	defer ops.Close()
 	if j.Bulk != "" {
-		intended := j.Format <= 2 && len(ops) > 0
-		for _, op := range ops {
-			if op.Action == -1 {
-				intended = true
-			}
-		}
+		intended := j.Format <= 2 && ops.Len() > 0 || ops.bulkIntent
 		if !intended {
 			j.State = "restored"
 			return record, store()
 		}
-		target, e := Safe(j.Root, j.Bulk)
+		target, e := RootName(j.Bulk)
 		if e != nil {
 			return record, e
 		}
-		if fi, statErr := os.Stat(target); statErr == nil {
-			if j.BulkIdentity != "" && objectIdentity(target, fi) != j.BulkIdentity {
+		if fi, statErr := rootFS.Lstat(target); statErr == nil {
+			if fi.Mode()&os.ModeSymlink != 0 || linked(filepath.Join(rootFS.Name(), target), fi) {
+				return record, fmt.Errorf("接收目录包含链接，无法安全恢复")
+			}
+			opened, openErr := rootFS.Open(target)
+			if openErr != nil {
+				return record, openErr
+			}
+			if j.BulkIdentity != "" && objectIdentityFromFile(opened, fi) != j.BulkIdentity {
+				opened.Close()
 				return record, fmt.Errorf("接收目录已被替换，无法安全恢复")
 			}
-			m, warnings, e := Scan(ctx, target, nil, false, 16, nil, nil)
+			opened.Close()
+			dirFS, openErr := rootFS.OpenRoot(target)
+			if openErr != nil {
+				return record, openErr
+			}
+			m, warnings, e := scanAt(ctx, dirFS, j.Bulk, filepath.Join(rootFS.Name(), target), nil, false, 16, nil, nil)
+			dirFS.Close()
 			if e != nil {
 				return record, e
 			}
 			if len(warnings) > 0 {
 				return record, fmt.Errorf("目录含新增保留名称，无法安全恢复")
 			}
-			out := Manifest{j.Bulk: Entry{Kind: "dir"}}
-			for name, v := range m {
-				out[j.Bulk+"/"+name] = v
+			actual := Manifest{j.Bulk: Entry{Kind: "dir"}}
+			for name, entry := range m {
+				actual[name] = entry
 			}
-			if !Equivalent(out, p.Source) && !force {
+			if !Equivalent(actual, p.Source) && !force {
 				return record, fmt.Errorf("目录在传输后已变化，无法安全恢复")
 			}
-			if e = os.RemoveAll(target); e != nil {
+			if e = rootFS.RemoveAll(target); e != nil {
 				return record, e
 			}
+		} else if !os.IsNotExist(statErr) {
+			return record, statErr
 		}
 		j.State = "restored"
 		return record, store()
 	}
-	for _, in := range ops {
+	for i := 0; i < ops.Len(); i++ {
+		in, readErr := ops.At(i)
+		if readErr != nil {
+			return record, readErr
+		}
 		a := p.Actions[in.Action]
-		cur, e := Current(ctx, j.Root, a.Path)
+		cur, e := CurrentAt(ctx, rootFS, a.Path)
 		if e != nil {
 			return record, e
 		}
@@ -569,11 +684,10 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 			return record, fmt.Errorf("文件在同步后已变化：%s", a.Path)
 		}
 		if a.Before != nil && a.Before.Kind == "file" {
-			old, e := Safe(filepath.Join(folder, "old"), a.Path)
-			if e != nil {
-				return record, e
+			if oldErr != nil {
+				return record, oldErr
 			}
-			sha, e := Hash(ctx, old)
+			sha, e := RootHash(ctx, oldFS, a.Path)
 			if e != nil || sha != a.Before.Hash() {
 				return record, fmt.Errorf("恢复备份已损坏：%s", a.Path)
 			}
@@ -583,55 +697,52 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 	if e = store(); e != nil {
 		return record, e
 	}
-	Report(report, "apply", 0, int64(len(ops)), "")
-	for i := len(ops) - 1; i >= 0; i-- {
+	Report(report, "apply", 0, int64(ops.Len()), "")
+	for i := ops.Len() - 1; i >= 0; i-- {
 		if e = ContextError(ctx); e != nil {
 			return record, e
 		}
-		a := p.Actions[ops[i].Action]
-		to, e := Safe(j.Root, a.Path)
+		in, readErr := ops.At(i)
+		if readErr != nil {
+			return record, readErr
+		}
+		a := p.Actions[in.Action]
+		to, e := RootName(a.Path)
 		if e != nil {
 			return record, e
 		}
 		if a.Before == nil {
-			if fi, e := os.Stat(to); e == nil {
-				if fi.IsDir() {
-					e = os.Remove(to)
-				} else {
-					e = os.Remove(to)
-				}
+			if _, e := rootFS.Lstat(to); e == nil {
+				e = rootFS.Remove(to)
 				if e != nil {
 					return record, e
 				}
+			} else if !os.IsNotExist(e) {
+				return record, e
 			}
 		} else if a.Before.Kind == "dir" {
-			if e = os.MkdirAll(to, 0700); e != nil {
+			if e = rootFS.MkdirAll(to, 0700); e != nil {
 				return record, e
 			}
 		} else {
-			old, e := Safe(filepath.Join(folder, "old"), a.Path)
-			if e != nil {
-				return record, e
+			if oldErr != nil {
+				return record, oldErr
 			}
-			tmp := to + ".lps-restore-" + ID()
-			if e = CopyFile(ctx, old, tmp); e != nil {
-				os.Remove(tmp)
-				return record, e
-			}
-			if e = replaceFile(tmp, to); e != nil {
-				os.Remove(tmp)
+			if e = RootCopy(ctx, oldFS, a.Path, rootFS, a.Path); e != nil {
 				return record, e
 			}
 			mt := time.Unix(0, a.Before.MTime)
-			os.Chtimes(to, mt, mt)
-		}
-		for _, par := range ops[i].Parents {
-			file, e := Safe(j.Root, par)
-			if e == nil {
-				os.Remove(file)
+			if e = rootFS.Chtimes(to, mt, mt); e != nil {
+				return record, e
 			}
 		}
-		Report(report, "apply", int64(len(ops)-i), int64(len(ops)), a.Path)
+		for _, par := range in.Parents {
+			file, e := RootName(par)
+			if e == nil {
+				_ = rootFS.Remove(file)
+			}
+		}
+		Report(report, "apply", int64(ops.Len()-i), int64(ops.Len()), a.Path)
 	}
 	j.State = "restored"
 	return record, store()

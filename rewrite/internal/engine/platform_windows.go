@@ -37,6 +37,15 @@ func identity(path string, info os.FileInfo) string {
 		return ""
 	}
 	defer windows.CloseHandle(handle)
+	return identityHandle(handle)
+}
+func identityFile(file *os.File) string {
+	if file == nil {
+		return ""
+	}
+	return identityHandle(windows.Handle(file.Fd()))
+}
+func identityHandle(handle windows.Handle) string {
 	var id windows.ByHandleFileInformation
 	if windows.GetFileInformationByHandle(handle, &id) != nil {
 		return ""
@@ -62,6 +71,12 @@ func diskFree(path string) (uint64, error) {
 
 func objectIdentity(path string, info os.FileInfo) string {
 	value := identity(path, info)
+	return objectIdentityValue(value)
+}
+func objectIdentityFromFile(file *os.File, info os.FileInfo) string {
+	return objectIdentityValue(identityFile(file))
+}
+func objectIdentityValue(value string) string {
 	if i := strings.LastIndex(value, "|"); i >= 0 {
 		return value[:i]
 	}

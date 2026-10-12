@@ -682,6 +682,12 @@ td {
   flex: 0 0 auto;
   gap: 8px;
 }
+.task-hint {
+  align-self: center;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
 .task-collapsed {
   display: flex;
   align-items: center;
@@ -744,6 +750,30 @@ button:disabled {
 }
 footer button {
   min-height: 40px;
+}
+.update-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+}
+.update-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 0;
+  color: var(--ink);
+  font-size: 13px;
+}
+.update-progress {
+  margin: 14px 0 4px;
+}
+.update-progress small {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted);
+}
+.error-text {
+  color: #b44b43;
 }
 header .connection {
   color: var(--teal);

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 	"lanprojectsync/internal/engine"
+	"lanprojectsync/internal/updater"
 	"net"
 	"os"
 	"path"
@@ -54,53 +55,59 @@ type Pairing struct {
 }
 
 type App struct {
-	pairing      *Pairing
-	diskMu       sync.Mutex
-	outgoing     map[string]engine.JobView
-	mu           sync.Mutex
-	ctx          context.Context
-	task         context.Context
-	cancel       context.CancelFunc
-	busy         bool
-	message      string
-	errorText    string
-	data         string
-	legacy       string
-	cfg          engine.Config
-	cache        *engine.Cache
-	service      *engine.Service
-	client       *engine.Client
-	peer         *engine.Info
-	address      string
-	session      string
-	lastSeen     time.Time
-	generation   int
-	progress     engine.Progress
-	preview      *Preview
-	scanKey      string
-	local        engine.Manifest
-	remote       engine.Manifest
-	logs         []string
-	history      []engine.BackupRecord
-	notify       chan struct{}
-	hubMu        sync.Mutex
-	subscribers  map[chan []byte]bool
-	control      *Control
-	stop         context.CancelFunc
-	silent       bool
-	pending      bool
-	args         Args
-	progressSeen time.Time
+	pairing       *Pairing
+	diskMu        sync.Mutex
+	outgoing      map[string]engine.JobView
+	mu            sync.Mutex
+	ctx           context.Context
+	task          context.Context
+	cancel        context.CancelFunc
+	busy          bool
+	message       string
+	errorText     string
+	data          string
+	legacy        string
+	cfg           engine.Config
+	cache         *engine.Cache
+	service       *engine.Service
+	client        *engine.Client
+	transferID    string
+	transferCtl   *engine.TransferControl
+	transferGrant string
+	peer          *engine.Info
+	address       string
+	session       string
+	lastSeen      time.Time
+	generation    int
+	progress      engine.Progress
+	preview       *Preview
+	scanKey       string
+	local         engine.Manifest
+	remote        engine.Manifest
+	logs          []string
+	history       []engine.BackupRecord
+	notify        chan struct{}
+	hubMu         sync.Mutex
+	subscribers   map[chan []byte]bool
+	control       *Control
+	stop          context.CancelFunc
+	silent        bool
+	pending       bool
+	args          Args
+	progressSeen  time.Time
+	updates       *updater.Manager
 }
 type Args struct {
-	Data        string
-	Port        int
-	NoDiscovery bool
-	SelfTest    string
-	Web         bool
-	Serve       bool
-	Smoke       bool
-	Ready       string
+	Data              string
+	Port              int
+	NoDiscovery       bool
+	SelfTest          string
+	Web               bool
+	Serve             bool
+	Smoke             bool
+	Ready             string
+	UpdateHealthFile  string
+	ApplyUpdateHelper string
 }
 
 func NewApp(args Args) (*App, error) {
@@ -144,6 +151,18 @@ func NewApp(args Args) (*App, error) {
 	}
 	s.Legacy = legacy
 	a.service = s
+	a.updates = updater.NewManager(data, appVersion, releaseSequence, updatePublicKey, func() []updater.PeerSource {
+		s.Mu.Lock()
+		peers := make([]engine.Peer, 0, len(s.Peers))
+		for _, peer := range s.Peers {
+			peers = append(peers, peer)
+		}
+		code := a.cfg.Code
+		s.Mu.Unlock()
+		return updater.Sources(peers, code)
+	}, a.changed)
+	s.Updates = a.updates
+	a.updates.Start(ctx)
 	a.history = engine.Backups(data, legacy)
 	a.logs = []string{"Go 同步内核已就绪"}
 	if raw, err := os.ReadFile(filepath.Join(data, "activity.log")); err == nil {
@@ -163,7 +182,13 @@ func NewApp(args Args) (*App, error) {
 	go a.heartbeat(ctx)
 	return a, nil
 }
-func (a *App) startup(ctx context.Context) { a.ctx = ctx; a.changed() }
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	if a.args.UpdateHealthFile != "" {
+		_ = os.WriteFile(a.args.UpdateHealthFile, []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0600)
+	}
+	a.changed()
+}
 func (a *App) changed() {
 	select {
 	case a.notify <- struct{}{}:
@@ -242,7 +267,7 @@ func (a *App) onEngine(kind string, value any) {
 					if j.State == "checking" || j.State == "applying" {
 						blocked = true
 					}
-					if j.State == "checking" || j.State == "approved" || j.State == "transferring" || j.State == "applying" {
+					if j.State == "checking" || j.State == "approved" || j.State == "transferring" || j.State == "applying" || j.State == "paused" {
 						activeJob = true
 					}
 				}
@@ -250,7 +275,7 @@ func (a *App) onEngine(kind string, value any) {
 			} else if kind == "progress" && a.service != nil {
 				a.service.Mu.Lock()
 				for id, j := range a.service.Jobs {
-					if j.State == "checking" || j.State == "approved" || j.State == "transferring" || j.State == "applying" {
+					if j.State == "checking" || j.State == "approved" || j.State == "transferring" || j.State == "applying" || j.State == "paused" {
 						if p.TaskID == id {
 							activeJob = true
 							break
@@ -372,6 +397,15 @@ func (a *App) State() map[string]any {
 	})
 	jobs := append([]engine.JobView{}, a.service.Completed...)
 	for _, job := range a.outgoing {
+		if job.ID == a.transferID && a.transferCtl != nil {
+			job.PausedBy = a.transferCtl.PausedBy()
+			job.CanResume = job.PausedBy == a.cfg.ID
+			if job.PausedBy != "" {
+				job.State = "paused"
+			} else if job.State == "paused" {
+				job.State = "transferring"
+			}
+		}
 		jobs = append(jobs, job)
 	}
 	receiving := false
@@ -386,8 +420,8 @@ func (a *App) State() map[string]any {
 		if j.Req.Kind == "project" {
 			name = a.cfg.Projects[j.Req.Project].Name
 		}
-		jobs = append(jobs, engine.JobView{ID: j.ID, Name: name, State: j.State, Message: j.Message, Kind: j.Req.Kind, Direction: j.Req.Direction, Requester: j.Req.Requester, Created: j.Created, Summary: j.Summary, Progress: j.Progress})
-		if j.State == "checking" || j.State == "approved" || j.State == "transferring" || j.State == "applying" {
+		jobs = append(jobs, engine.JobView{ID: j.ID, Name: name, State: j.State, Message: j.Message, Kind: j.Req.Kind, Direction: j.Req.Direction, Requester: j.Req.Requester, Created: j.Created, Summary: j.Summary, Progress: j.Progress, PausedBy: j.PausedBy, CanResume: j.PausedBy == a.cfg.ID})
+		if j.State == "checking" || j.State == "approved" || j.State == "transferring" || j.State == "applying" || j.State == "paused" {
 			receiving = true
 		}
 	}
@@ -406,7 +440,15 @@ func (a *App) State() map[string]any {
 			mappings[pid] = rid
 		}
 	}
-	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "address": a.address, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "backups": a.history, "parallel": a.cfg.Parallel, "code": a.cfg.Code, "logs": a.logs, "port": a.service.Port(), "version": "Go / Wails", "mappings": mappings, "pairing": a.pairing}
+	var activeJob any
+	if a.transferID != "" {
+		pausedBy := ""
+		if a.transferCtl != nil {
+			pausedBy = a.transferCtl.PausedBy()
+		}
+		activeJob = map[string]any{"id": a.transferID, "paused_by": pausedBy, "can_resume": pausedBy == a.cfg.ID}
+	}
+	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "parallel": a.cfg.Parallel, "code": a.cfg.Code, "logs": a.logs, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing}
 }
 func (a *App) favorite(p engine.Peer) bool {
 	for _, value := range a.cfg.Favorites {
@@ -416,7 +458,24 @@ func (a *App) favorite(p engine.Peer) bool {
 	}
 	return false
 }
-func (a *App) report(p engine.Progress) { a.mu.Lock(); a.progress = p; a.mu.Unlock(); a.changed() }
+func (a *App) report(p engine.Progress) {
+	a.mu.Lock()
+	a.progress = p
+	if a.transferID != "" {
+		if job, ok := a.outgoing[a.transferID]; ok {
+			if p.Phase == "apply" {
+				job.State = "applying"
+				job.Message = "正在应用变更"
+			} else if p.Phase == "transfer" && job.State != "paused" {
+				job.State = "transferring"
+				job.Message = "正在传输"
+			}
+			a.outgoing[a.transferID] = job
+		}
+	}
+	a.mu.Unlock()
+	a.changed()
+}
 func (a *App) background(label string, fn func(context.Context) error) error {
 	a.mu.Lock()
 	if a.busy {
@@ -675,26 +734,67 @@ func (a *App) Pick(kind string) (string, error) {
 }
 
 type Command struct {
-	Action     string   `json:"action"`
-	Address    string   `json:"address"`
-	ID         string   `json:"id"`
-	Kind       string   `json:"kind"`
-	Project    string   `json:"project"`
-	Remote     string   `json:"remote"`
-	Direction  string   `json:"direction"`
-	Mirror     bool     `json:"mirror"`
-	Selections []string `json:"selections"`
-	Reuse      bool     `json:"reuse"`
-	Path       string   `json:"path"`
-	Name       string   `json:"name"`
-	Code       string   `json:"code"`
-	Parallel   int      `json:"parallel"`
-	Port       int      `json:"port"`
-	Rules      []string `json:"rules"`
+	Action       string   `json:"action"`
+	Address      string   `json:"address"`
+	ID           string   `json:"id"`
+	Kind         string   `json:"kind"`
+	Project      string   `json:"project"`
+	Remote       string   `json:"remote"`
+	Direction    string   `json:"direction"`
+	Mirror       bool     `json:"mirror"`
+	Selections   []string `json:"selections"`
+	Reuse        bool     `json:"reuse"`
+	Path         string   `json:"path"`
+	Name         string   `json:"name"`
+	Code         string   `json:"code"`
+	Parallel     int      `json:"parallel"`
+	Port         int      `json:"port"`
+	Rules        []string `json:"rules"`
+	AutoCheck    bool     `json:"auto_check"`
+	AutoDownload bool     `json:"auto_download"`
 }
 
 func (a *App) Action(cmd Command) error {
 	switch cmd.Action {
+	case "check-updates":
+		go func() { _ = a.updates.Check(a.task) }()
+		return nil
+	case "download-update":
+		return a.updates.Download(a.task)
+	case "cancel-update":
+		a.updates.Cancel()
+		return nil
+	case "update-preferences":
+		if err := a.updates.SetPreferences(updater.Preferences{AutoCheck: cmd.AutoCheck, AutoDownload: cmd.AutoDownload}); err != nil {
+			return err
+		}
+		if cmd.AutoCheck {
+			go func() { _ = a.updates.Check(a.task) }()
+		}
+		if cmd.AutoDownload {
+			view := a.updates.View()
+			if view.Available && !view.Downloaded {
+				return a.updates.Download(a.task)
+			}
+		}
+		return nil
+	case "install-update":
+		if err := a.idle(); err != nil {
+			return err
+		}
+		path, sha, err := a.updates.ReadyInfo()
+		if err != nil {
+			return err
+		}
+		if err := updater.LaunchInstall(path, sha, a.data, os.Getpid()); err != nil {
+			return err
+		}
+		if a.ctx != nil {
+			wr.Quit(a.ctx)
+		} else {
+			a.stop()
+		}
+		return nil
 	case "cancel":
 		a.mu.Lock()
 		if a.cancel != nil {
@@ -704,7 +804,7 @@ func (a *App) Action(cmd Command) error {
 		a.service.Mu.Lock()
 		ids := []string{}
 		for id, j := range a.service.Jobs {
-			if j.State == "checking" || j.State == "transferring" || j.State == "applying" || j.State == "approved" {
+			if j.State == "checking" || j.State == "transferring" || j.State == "applying" || j.State == "approved" || j.State == "paused" {
 				ids = append(ids, id)
 			}
 		}
@@ -715,6 +815,63 @@ func (a *App) Action(cmd Command) error {
 		return nil
 	case "reject", "cancel-job":
 		a.service.Cancel(cmd.ID, cmd.Action == "reject")
+		return nil
+	case "pause-job", "resume-job":
+		pause := cmd.Action == "pause-job"
+		if err := a.service.SetPaused(cmd.ID, a.cfg.ID, "", pause); err != nil {
+			return err
+		}
+		return nil
+	case "pause-transfer", "resume-transfer":
+		a.mu.Lock()
+		id, client, control, grant := a.transferID, a.client, a.transferCtl, a.transferGrant
+		a.mu.Unlock()
+		if id == "" || client == nil || control == nil || grant == "" {
+			return fmt.Errorf("当前没有可控制的传输")
+		}
+		pause := cmd.Action == "pause-transfer"
+		route := "/resume"
+		if pause {
+			route = "/pause"
+		}
+		q, cn := context.WithTimeout(context.Background(), 8*time.Second)
+		err := client.Call(q, "POST", "/jobs/"+id+route, nil, nil, grant)
+		cn()
+		if err != nil {
+			return err
+		}
+		if pause {
+			err = control.Pause(a.cfg.ID)
+		} else {
+			err = control.Resume(a.cfg.ID)
+		}
+		if err != nil {
+			return err
+		}
+		a.mu.Lock()
+		if view, ok := a.outgoing[id]; ok {
+			if pause {
+				view.State = "paused"
+				view.PausedBy = a.cfg.ID
+				view.CanResume = true
+			} else {
+				view.State = "transferring"
+				view.PausedBy = ""
+				view.CanResume = false
+			}
+			a.outgoing[id] = view
+		}
+		a.mu.Unlock()
+		a.changed()
+		return nil
+	case "cancel-transfer":
+		a.mu.Lock()
+		cancel := a.cancel
+		a.mu.Unlock()
+		if cancel == nil {
+			return fmt.Errorf("当前没有进行中的传输")
+		}
+		cancel()
 		return nil
 	case "cancel-pairing":
 		a.mu.Lock()
@@ -831,6 +988,10 @@ func (a *App) Action(cmd Command) error {
 		a.service.Mu.Unlock()
 		a.changed()
 		return e
+	case "clear-logs":
+		// Log cleanup is a small local operation and is safe during transfers;
+		// Log and cleanup serialize through diskMu.
+		return a.manage(context.Background(), cmd)
 	case "settings", "remove-project", "project-settings", "clear-backups", "restore", "reset-data":
 		if e := a.idle(); e != nil {
 			return e
@@ -968,6 +1129,25 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 		if a.legacy != "" {
 			return engine.CleanBackups(a.legacy, root)
 		}
+		return nil
+	case "clear-logs":
+		a.diskMu.Lock()
+		for _, base := range []string{a.data, a.legacy} {
+			if base == "" {
+				continue
+			}
+			for _, suffix := range []string{"activity.log", "activity.log.1"} {
+				if err := os.Remove(filepath.Join(base, suffix)); err != nil && !os.IsNotExist(err) {
+					a.diskMu.Unlock()
+					return err
+				}
+			}
+		}
+		a.mu.Lock()
+		a.logs = []string{}
+		a.mu.Unlock()
+		a.diskMu.Unlock()
+		a.changed()
 		return nil
 	case "restore":
 		a.mu.Lock()
@@ -1343,20 +1523,35 @@ func (a *App) submit(ctx context.Context, id string) error {
 		return e
 	}
 	out := engine.JobView{ID: response.ID, Name: p.Name, Kind: req.Kind, Direction: p.Direction, Requester: a.cfg.Name, Created: engine.Now(), Summary: p.Metrics, State: "waiting", Outgoing: true}
+	transferCtl := engine.NewTransferControl()
 	a.mu.Lock()
 	a.outgoing[out.ID] = out
+	a.transferID = out.ID
+	a.transferCtl = transferCtl
+	a.transferGrant = ""
 	a.mu.Unlock()
 	a.changed()
 	failed := true
+	cancelled := false
 	defer func() {
 		a.mu.Lock()
 		out.State = "complete"
 		out.Message = "已完成"
 		if failed {
-			out.State = "failed"
-			out.Message = "传输未完成"
+			if cancelled || ctx.Err() != nil || errors.Is(ctx.Err(), context.Canceled) {
+				out.State = "cancelled"
+				out.Message = "已取消"
+			} else {
+				out.State = "failed"
+				out.Message = "传输未完成"
+			}
 		}
 		a.outgoing[out.ID] = out
+		if a.transferID == out.ID {
+			a.transferID = ""
+			a.transferCtl = nil
+			a.transferGrant = ""
+		}
 		saved := map[string]engine.JobView{}
 		for id, v := range a.outgoing {
 			if engine.Terminal(v.State) {
@@ -1384,7 +1579,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 		if e = p.Client.Call(ctx, "GET", "/jobs/"+response.ID, nil, &state, ""); e != nil {
 			return e
 		}
-		if state.State == "approved" {
+		if state.State == "approved" || state.State == "paused" {
 			break
 		}
 		if engine.Terminal(state.State) {
@@ -1396,9 +1591,17 @@ func (a *App) submit(ctx context.Context, id string) error {
 		case <-time.After(time.Second):
 		}
 	}
-	if state.State != "approved" {
+	if state.State != "approved" && state.State != "paused" {
 		return fmt.Errorf("等待对端批准超时")
 	}
+	out.State = "approved"
+	out.Message = "对方已批准"
+	a.mu.Lock()
+	a.outgoing[out.ID] = out
+	a.transferGrant = state.Grant
+	transferCtl.Observe(state.PausedBy)
+	a.mu.Unlock()
+	a.changed()
 	plan := p.Plan
 	if p.Kind == "directory" && len(state.Skip) > 0 {
 		skipped := map[string]bool{}
@@ -1413,8 +1616,15 @@ func (a *App) submit(ctx context.Context, id string) error {
 		}
 		plan.Actions = actions
 	}
-	result, e := engine.Transfer(ctx, p.Client, response.ID, p.Project.Path, a.data, plan, p.Direction, state.Grant, p.Project.Excludes, a.cfg.Parallel, a.cache, report)
+	out.State = "transferring"
+	out.Message = "正在传输"
+	a.mu.Lock()
+	a.outgoing[out.ID] = out
+	a.mu.Unlock()
+	a.changed()
+	result, e := engine.TransferControlled(ctx, p.Client, response.ID, p.Project.Path, a.data, plan, p.Direction, state.Grant, p.Project.Excludes, a.cfg.Parallel, a.cache, transferCtl, report)
 	if e != nil {
+		cancelled = errors.Is(e, engine.ErrCancelled)
 		return e
 	}
 	failed = false

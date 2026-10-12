@@ -1,4 +1,10 @@
-param([string]$Destination = (Join-Path $PSScriptRoot '..'), [switch]$SkipChecks)
+param(
+    [string]$Destination = (Join-Path $PSScriptRoot '..'),
+    [switch]$SkipChecks,
+    [string]$Version = '0.1.0-dev',
+    [UInt64]$ReleaseSequence = 0,
+    [string]$UpdatePublicKeyPath = ''
+)
 $ErrorActionPreference = 'Stop'
 $rewriteRoot = Join-Path $PSScriptRoot 'rewrite'
 $privateGo = Join-Path $env:USERPROFILE 'Documents\Codex\.tools\lan-project-sync\go\bin\go.exe'
@@ -21,7 +27,14 @@ $iconImage.Dispose()
 $iconSource.Dispose()
 Push-Location $rewriteRoot
 try {
-    & wails build -clean -o LanProjectSync.exe
+    $ldflags = "-X main.appVersion=$Version -X main.releaseSequence=$ReleaseSequence"
+    if ($UpdatePublicKeyPath) {
+        if (-not (Test-Path -LiteralPath $UpdatePublicKeyPath -PathType Leaf)) { throw "找不到更新验签公钥 $UpdatePublicKeyPath" }
+        $keyBytes = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $UpdatePublicKeyPath).Path)
+        $keyValue = [Convert]::ToBase64String($keyBytes)
+        $ldflags += " -X main.updatePublicKey=$keyValue"
+    }
+    & wails build -clean -o LanProjectSync.exe -ldflags $ldflags
     if ($LASTEXITCODE -ne 0) { throw '编译失败' }
     if (-not $SkipChecks) {
         & go test ./...

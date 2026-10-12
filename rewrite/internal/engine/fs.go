@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	bolt "go.etcd.io/bbolt"
 	"io"
@@ -12,19 +11,26 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 )
 
 func Relative(name string) (string, error) {
 	if name == "" || strings.ContainsAny(name, "\\:\x00") || strings.HasPrefix(name, "/") {
 		return "", fmt.Errorf("非法相对路径：%s", name)
 	}
-	for _, part := range strings.Split(name, "/") {
+	parts := strings.Split(name, "/")
+	if len(utf16.Encode([]rune(name))) > 32760 || len(parts) > 512 {
+		return "", fmt.Errorf("路径过长或层级过深")
+	}
+	for _, part := range parts {
 		if part == "" || part == "." || part == ".." || strings.HasSuffix(part, " ") || strings.HasSuffix(part, ".") || strings.ContainsAny(part, "<>\"|?*") {
 			return "", fmt.Errorf("非法文件名：%s", name)
+		}
+		if len(utf16.Encode([]rune(part))) > 255 {
+			return "", fmt.Errorf("文件名过长：%s", name)
 		}
 		for _, ch := range part {
 			if ch < 32 {
@@ -66,6 +72,178 @@ func Safe(root, name string) (string, error) {
 	}
 	return cur, nil
 }
+
+// OpenSafeRoot pins a project directory to an open handle. SameFile verifies
+// that the path was not swapped for a link between the initial check and open.
+func OpenSafeRoot(name string) (*os.Root, error) {
+	abs, err := filepath.Abs(name)
+	if err != nil {
+		return nil, err
+	}
+	before, err := os.Lstat(abs)
+	if err != nil {
+		return nil, err
+	}
+	if !before.IsDir() || linked(abs, before) {
+		return nil, fmt.Errorf("目录不存在或是链接")
+	}
+	root, err := os.OpenRoot(abs)
+	if err != nil {
+		return nil, err
+	}
+	after, err := root.Stat(".")
+	if err != nil || !os.SameFile(before, after) {
+		root.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("目录在打开期间发生变化")
+	}
+	return root, nil
+}
+
+// RootName validates a transfer path and converts it to the local platform's
+// separator form for use with os.Root methods.
+func RootName(name string) (string, error) {
+	if _, err := Relative(name); err != nil {
+		return "", err
+	}
+	return filepath.FromSlash(name), nil
+}
+
+// RootSafe checks existing components while os.Root ensures that a component
+// swapped after this check still cannot escape the pinned directory.
+func RootSafe(root *os.Root, name string) (string, error) {
+	local, err := RootName(name)
+	if err != nil {
+		return "", err
+	}
+	cur := ""
+	for _, part := range strings.Split(name, "/") {
+		if cur == "" {
+			cur = part
+		} else {
+			cur = filepath.Join(cur, part)
+		}
+		info, statErr := root.Lstat(cur)
+		if statErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || linked(filepath.Join(root.Name(), cur), info) {
+				return "", fmt.Errorf("拒绝访问链接：%s", name)
+			}
+			if cur != local && !info.IsDir() {
+				return "", fmt.Errorf("路径中的父项不是目录：%s", name)
+			}
+		} else if !os.IsNotExist(statErr) {
+			return "", statErr
+		}
+	}
+	return local, nil
+}
+
+func RootHash(ctx context.Context, root *os.Root, name string) (string, error) {
+	hash, err := RootHashArray(ctx, root, name)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash[:]), nil
+}
+
+func RootHashArray(ctx context.Context, root *os.Root, name string) ([32]byte, error) {
+	local, err := RootSafe(root, name)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	f, err := root.Open(local)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		if err != nil {
+			return [32]byte{}, err
+		}
+		return [32]byte{}, fmt.Errorf("不是普通文件：%s", name)
+	}
+	return hashReaderArray(ctx, f)
+}
+
+func rootTempName(name string) string {
+	dir := filepath.Dir(name)
+	if dir == "." {
+		return ".lps-partial-" + ID()
+	}
+	return filepath.Join(dir, ".lps-partial-"+ID())
+}
+
+func RootWrite(ctx context.Context, root *os.Root, name string, source io.Reader, mode os.FileMode) error {
+	local, err := RootSafe(root, name)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(local)
+	if dir != "." {
+		if err = root.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+	}
+	tmp := rootTempName(local)
+	out, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, source)
+	syncErr := out.Sync()
+	closeErr := out.Close()
+	if copyErr != nil || syncErr != nil || closeErr != nil {
+		_ = root.Remove(tmp)
+		if copyErr != nil {
+			return copyErr
+		}
+		if syncErr != nil {
+			return syncErr
+		}
+		return closeErr
+	}
+	if err = root.Rename(tmp, local); err != nil {
+		_ = root.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func RootCopy(ctx context.Context, sourceRoot *os.Root, sourceName string, targetRoot *os.Root, targetName string) error {
+	local, err := RootSafe(sourceRoot, sourceName)
+	if err != nil {
+		return err
+	}
+	f, err := sourceRoot.Open(local)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("不是普通文件：%s", sourceName)
+	}
+	return RootWrite(ctx, targetRoot, targetName, &contextReader{ctx: ctx, r: f}, 0600)
+}
+
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r *contextReader) Read(p []byte) (int, error) {
+	if err := ContextError(r.ctx); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}
+
 func rootValid(root string) error {
 	fi, e := os.Lstat(root)
 	if e != nil {
@@ -82,24 +260,38 @@ func Hash(ctx context.Context, file string) (string, error) {
 		return "", e
 	}
 	defer f.Close()
+	return hashReader(ctx, f)
+}
+
+func hashReader(ctx context.Context, f io.Reader) (string, error) {
+	hash, err := hashReaderArray(ctx, f)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash[:]), nil
+}
+
+func hashReaderArray(ctx context.Context, f io.Reader) ([32]byte, error) {
 	h := sha256.New()
 	b := make([]byte, Chunk)
 	for {
-		if e = ContextError(ctx); e != nil {
-			return "", e
+		if err := ContextError(ctx); err != nil {
+			return [32]byte{}, err
 		}
-		n, e := f.Read(b)
+		n, err := f.Read(b)
 		if n > 0 {
 			h.Write(b[:n])
 		}
-		if e == io.EOF {
+		if err == io.EOF {
 			break
 		}
-		if e != nil {
-			return "", e
+		if err != nil {
+			return [32]byte{}, err
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	var result [32]byte
+	copy(result[:], h.Sum(nil))
+	return result, nil
 }
 func Excluded(name string, rules []string) bool {
 	for _, rule := range rules {
@@ -136,6 +328,12 @@ func MergeRules(groups ...[]string) ([]string, error) {
 
 type Cache struct{ db *bolt.DB }
 
+type cacheRecord struct {
+	pathKey [32]byte
+	stamp   string
+	hash    string
+}
+
 func OpenCache(data string) (*Cache, error) {
 	db, e := bolt.Open(filepath.Join(data, "scan-cache.bolt"), 0600, &bolt.Options{Timeout: time.Second})
 	if e != nil {
@@ -148,41 +346,95 @@ func (c *Cache) Close() {
 		c.db.Close()
 	}
 }
-func (c *Cache) get(key string) (string, bool) {
-	if c == nil {
-		return "", false
-	}
-	var v string
-	c.db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket([]byte("hashes"))
-		if b != nil {
-			v = string(b.Get([]byte(key)))
-		}
-		return nil
-	})
-	return v, len(v) == 64
+func cachePathKey(path string) [32]byte {
+	return sha256.Sum256([]byte(strings.ToLower(path)))
 }
-func (c *Cache) put(entries map[string]string) {
+
+type cacheReader struct {
+	mu    sync.RWMutex
+	cache *Cache
+	tx    *bolt.Tx
+}
+
+func (c *Cache) reader() *cacheReader {
 	if c == nil {
+		return nil
+	}
+	tx, err := c.db.Begin(false)
+	if err != nil {
+		return nil
+	}
+	return &cacheReader{cache: c, tx: tx}
+}
+
+func (r *cacheReader) close() {
+	if r == nil {
 		return
 	}
-	c.db.Update(func(tx *bolt.Tx) error {
-		b, e := tx.CreateBucketIfNotExists([]byte("hashes"))
-		if e != nil {
-			return e
+	r.mu.Lock()
+	if r.tx != nil {
+		_ = r.tx.Rollback()
+		r.tx = nil
+	}
+	r.mu.Unlock()
+}
+
+func (r *cacheReader) get(path string, stamp string) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.tx == nil {
+		return "", false
+	}
+	b := r.tx.Bucket([]byte("hashes-v2"))
+	if b == nil {
+		return "", false
+	}
+	key := cachePathKey(path)
+	value := b.Get(key[:])
+	if len(value) < len(stamp)+1+64 || value[len(stamp)] != '\n' || string(value[:len(stamp)]) != stamp {
+		return "", false
+	}
+	hash := string(value[len(stamp)+1:])
+	return hash, len(hash) == 64
+}
+
+// putBatch releases the long-lived read transaction before a bbolt commit.
+// bbolt can need to remap its database file while committing; holding the scan
+// snapshot across a whole directory walk can block this writer once its 2048
+// record batch fills, eventually stalling the scan and hash queues.
+func (r *cacheReader) putBatch(entries []cacheRecord) {
+	if r == nil || r.cache == nil || len(entries) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.tx != nil {
+		_ = r.tx.Rollback()
+		r.tx = nil
+	}
+	r.cache.putBatch(entries)
+	r.tx, _ = r.cache.db.Begin(false)
+}
+
+func (c *Cache) putBatch(entries []cacheRecord) {
+	if c == nil || len(entries) == 0 {
+		return
+	}
+	_ = c.db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucketIfNotExists([]byte("hashes-v2"))
+		if err != nil {
+			return err
 		}
-		for k, v := range entries {
-			prefix := strings.SplitN(k, "|", 2)[0] + "|"
-			cursor := b.Cursor()
-			for old, _ := cursor.Seek([]byte(prefix)); old != nil && strings.HasPrefix(string(old), prefix); old, _ = cursor.Next() {
-				if string(old) != k {
-					if err := cursor.Delete(); err != nil {
-						return err
-					}
-				}
-			}
-			if e = b.Put([]byte(k), []byte(v)); e != nil {
-				return e
+		for _, entry := range entries {
+			value := make([]byte, 0, len(entry.stamp)+1+len(entry.hash))
+			value = append(value, entry.stamp...)
+			value = append(value, '\n')
+			value = append(value, entry.hash...)
+			if err := b.Put(entry.pathKey[:], value); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -190,171 +442,366 @@ func (c *Cache) put(entries map[string]string) {
 }
 
 type scanItem struct {
-	name, file, key string
-	info            os.FileInfo
+	name, local      string
+	cachePath, stamp string
+	info             os.FileInfo
+	identity         string
 }
 
+const maxManifestEntries = 2_000_000
+const maxPlanEntries = 3_000_000
+const maxConcurrentScans = 1
+
+var scanSlots = make(chan struct{}, maxConcurrentScans)
+
 func Scan(ctx context.Context, root string, rules []string, metadata bool, workers int, cache *Cache, report Reporter) (Manifest, []string, error) {
-	root, _ = filepath.Abs(root)
-	if e := rootValid(root); e != nil {
-		return nil, nil, e
+	if ctx == nil {
+		ctx = context.Background()
 	}
+	select {
+	case scanSlots <- struct{}{}:
+		defer func() { <-scanSlots }()
+	case <-ctx.Done():
+		return nil, nil, ErrCancelled
+	}
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	rootFS, err := OpenSafeRoot(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rootFS.Close()
+	return scanAt(ctx, rootFS, "", root, rules, metadata, workers, cache, report)
+}
+
+func rootDirEntries(root *os.Root, name string, visit func(os.DirEntry) error) error {
+	if name == "" {
+		name = "."
+	}
+	linkInfo, err := root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if linkInfo.Mode()&os.ModeSymlink != 0 || linked(filepath.Join(root.Name(), name), linkInfo) {
+		return fmt.Errorf("拒绝扫描链接目录")
+	}
+	before, err := root.Stat(name)
+	if err != nil {
+		return err
+	}
+	if !before.IsDir() {
+		return fmt.Errorf("不是目录")
+	}
+	dir, err := root.OpenRoot(name)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	after, err := dir.Stat(".")
+	if err != nil || !os.SameFile(before, after) {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("目录在扫描期间发生变化")
+	}
+	f, err := dir.Open(".")
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	// ReadDir(-1) materializes every entry in a large flat directory. Keep a
+	// small fixed window so a directory with millions of children stays bounded.
+	for {
+		entries, readErr := f.ReadDir(256)
+		for _, entry := range entries {
+			if err := visit(entry); err != nil {
+				return err
+			}
+		}
+		if readErr == io.EOF {
+			return nil
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
+}
+
+func scanAt(ctx context.Context, rootFS *os.Root, prefix, rootPath string, rules []string, metadata bool, workers int, cache *Cache, report Reporter) (Manifest, []string, error) {
 	manifest := Manifest{}
 	skipped := []string{}
-	items := []scanItem{}
-	folded := map[string]string{}
+	folded := map[string]struct{}{}
 	walked := int64(0)
 	t := throttle{}
-	Report(report, "walk", 0, 0, "")
-	e := filepath.WalkDir(root, func(file string, d os.DirEntry, e error) error {
-		if e != nil {
-			return e
-		}
-		if e = ContextError(ctx); e != nil {
-			return e
-		}
-		if file == root {
-			return nil
-		}
-		rel, e := filepath.Rel(root, file)
-		if e != nil {
-			return e
-		}
-		name := filepath.ToSlash(rel)
-		if Excluded(name, rules) || ownedStageName(name) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if _, e = Relative(name); e != nil {
-			if strings.Contains(e.Error(), "保留名称") {
-				skipped = append(skipped, name)
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			return e
-		}
-		fi, e := d.Info()
-		if e != nil {
-			return e
-		}
-		if linked(file, fi) {
-			return fmt.Errorf("项目含链接，请排除后重试：%s", name)
-		}
-		fold := strings.ToLower(name)
-		if old, ok := folded[fold]; ok && old != name {
-			return fmt.Errorf("文件名大小写冲突：%s", name)
-		}
-		folded[fold] = name
-		walked++
-		if fi.IsDir() {
-			manifest[name] = Entry{Kind: "dir"}
-		} else if fi.Mode().IsRegular() {
-			entry := Entry{Kind: "file", Size: fi.Size(), MTime: fi.ModTime().UnixNano()}
-			fileIdentity := identity(file, fi)
-			key := strings.ToLower(file) + "|" + strconv.FormatInt(entry.Size, 10) + "|" + strconv.FormatInt(entry.MTime, 10) + "|" + fileIdentity
-			if !metadata {
-				if hash, ok := cache.get(key); ok && fileIdentity != "" {
-					entry.SHA = HashPtr(hash)
-				} else {
-					items = append(items, scanItem{name, file, key, fi})
-				}
-			}
-			manifest[name] = entry
-		} else {
-			return fmt.Errorf("不支持的文件类型：%s", name)
-		}
-		if t.allow(false) {
-			Report(report, "walk", walked, 0, name)
-		}
-		return nil
-	})
-	if e != nil {
-		return nil, nil, e
+	if workers < 1 {
+		workers = 16
 	}
-	total := int64(0)
-	for _, v := range manifest {
-		if v.Kind == "file" {
-			total++
-		}
+	workers = min(workers, 16)
+	scanCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var manifestMu sync.Mutex
+	var fileCount, completed int64
+	var failure error
+	work := make(chan scanItem, workers*4)
+	var workersWG sync.WaitGroup
+	cacheRecords := make(chan cacheRecord, workers*4)
+	var cacheWG sync.WaitGroup
+	var cacheRead *cacheReader
+	if !metadata {
+		cacheRead = cache.reader()
 	}
-	completed := total - int64(len(items))
-	Report(report, "files", completed, total, "")
-	if len(items) > 0 {
-		if workers < 1 {
-			workers = 16
-		}
-		if workers > 16 {
-			workers = 16
-		}
-		ctx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		work := make(chan scanItem)
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		hashes := map[string]string{}
-		var failure error
+	// The cache read transaction keeps lookups cheap on million-entry scans.
+	// It is released before the batched writer starts committing results.
+	if cacheRead != nil {
+		defer cacheRead.close()
+	}
+	if !metadata {
 		for i := 0; i < workers; i++ {
-			wg.Add(1)
+			workersWG.Add(1)
 			go func() {
-				defer wg.Done()
+				defer workersWG.Done()
 				for item := range work {
-					sha, e := Hash(ctx, item.file)
-					after, ae := os.Lstat(item.file)
-					if e == nil && (ae != nil || after.Size() != item.info.Size() || after.ModTime() != item.info.ModTime() || linked(item.file, after)) {
-						e = fmt.Errorf("扫描期间文件发生变化：%s", item.name)
+					sha, hashErr := RootHashArray(scanCtx, rootFS, item.local)
+					after, statErr := rootFS.Lstat(filepath.FromSlash(item.local))
+					if hashErr == nil && (statErr != nil || after.Size() != item.info.Size() || after.ModTime() != item.info.ModTime() || linked(filepath.Join(rootFS.Name(), filepath.FromSlash(item.local)), after) || after.Mode()&os.ModeSymlink != 0) {
+						hashErr = fmt.Errorf("扫描期间文件发生变化：%s", item.name)
 					}
-					mu.Lock()
-					if e != nil {
+					if hashErr == nil && item.identity != "" {
+						file, openErr := rootFS.Open(filepath.FromSlash(item.local))
+						if openErr != nil {
+							hashErr = openErr
+						} else {
+							currentInfo, currentErr := file.Stat()
+							currentIdentity := identityFile(file)
+							_ = file.Close()
+							if currentErr != nil || !os.SameFile(after, currentInfo) || currentIdentity != item.identity {
+								hashErr = fmt.Errorf("扫描期间文件发生变化：%s", item.name)
+							}
+						}
+					}
+					manifestMu.Lock()
+					if hashErr != nil {
 						if failure == nil {
-							failure = e
+							failure = hashErr
 							cancel()
 						}
 					} else {
 						v := manifest[item.name]
-						v.SHA = HashPtr(sha)
+						v.SHA = &sha
 						manifest[item.name] = v
-						if identity(item.file, after) != "" {
-							hashes[item.key] = sha
-						}
 						completed++
-						if t.allow(completed == total) {
-							Report(report, "files", completed, total, item.name)
+						if t.allow(false) {
+							Report(report, "files", completed, fileCount, item.name)
 						}
 					}
-					mu.Unlock()
+					manifestMu.Unlock()
+					if hashErr == nil && item.identity != "" && cache != nil {
+						select {
+						case cacheRecords <- cacheRecord{pathKey: cachePathKey(item.cachePath), stamp: item.stamp, hash: hex.EncodeToString(sha[:])}:
+						case <-scanCtx.Done():
+						}
+					}
 				}
 			}()
 		}
-		for _, item := range items {
-			select {
-			case work <- item:
-			case <-ctx.Done():
-				break
-			}
+		if cache != nil {
+			cacheReadForWriter := cacheRead
+			cacheWG.Add(1)
+			go func() {
+				defer cacheWG.Done()
+				batch := make([]cacheRecord, 0, 2048)
+				flush := func(records []cacheRecord) {
+					if cacheReadForWriter != nil {
+						cacheReadForWriter.putBatch(records)
+					} else {
+						cache.putBatch(records)
+					}
+				}
+				for entry := range cacheRecords {
+					batch = append(batch, entry)
+					if len(batch) == cap(batch) {
+						flush(batch)
+						batch = make([]cacheRecord, 0, 2048)
+					}
+				}
+				flush(batch)
+			}()
 		}
-		close(work)
-		wg.Wait()
-		if failure != nil {
-			return nil, nil, failure
-		}
-		cache.put(hashes)
 	}
-	if e = ContextError(ctx); e != nil {
+	finishWorkers := func() {
+		close(work)
+		workersWG.Wait()
+		if cache != nil && !metadata {
+			cacheRead.close()
+			cacheRead = nil
+			close(cacheRecords)
+			cacheWG.Wait()
+		}
+	}
+	Report(report, "walk", 0, 0, "")
+	var walk func(string) error
+	walk = func(dir string) error {
+		return rootDirEntries(rootFS, dir, func(entry os.DirEntry) error {
+			if err := ContextError(scanCtx); err != nil {
+				return err
+			}
+			name := entry.Name()
+			if dir != "" {
+				name = dir + "/" + name
+			}
+			if Excluded(name, rules) || ownedStageName(name) {
+				return nil
+			}
+			if _, err := Relative(name); err != nil {
+				if strings.Contains(err.Error(), "保留名称") {
+					skipped = append(skipped, name)
+					return nil
+				}
+				return err
+			}
+			local := filepath.FromSlash(name)
+			fi, err := rootFS.Lstat(local)
+			if err != nil {
+				return err
+			}
+			full := filepath.Join(rootFS.Name(), local)
+			if linked(full, fi) || fi.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("项目含链接，请排除后重试：%s", name)
+			}
+			fold := strings.ToLower(name)
+			if _, ok := folded[fold]; ok {
+				return fmt.Errorf("文件名大小写冲突：%s", name)
+			}
+			folded[fold] = struct{}{}
+			walked++
+			if walked > maxManifestEntries {
+				return fmt.Errorf("项目内容过多，最多检查 %d 个文件和文件夹", maxManifestEntries)
+			}
+			outputName := name
+			if prefix != "" {
+				outputName = prefix + "/" + name
+			}
+			if fi.IsDir() {
+				manifestMu.Lock()
+				manifest[outputName] = Entry{Kind: "dir"}
+				manifestMu.Unlock()
+				if t.allow(false) {
+					Report(report, "walk", walked, 0, outputName)
+				}
+				if err := walk(name); err != nil {
+					return err
+				}
+				return nil
+			}
+			if !fi.Mode().IsRegular() {
+				return fmt.Errorf("不支持的文件类型：%s", outputName)
+			}
+			f, err := rootFS.Open(local)
+			if err != nil {
+				return err
+			}
+			openInfo, statErr := f.Stat()
+			if statErr != nil || !openInfo.Mode().IsRegular() || !os.SameFile(fi, openInfo) {
+				f.Close()
+				if statErr != nil {
+					return statErr
+				}
+				return fmt.Errorf("扫描期间文件发生变化：%s", outputName)
+			}
+			fileIdentity := identityFile(f)
+			if err := f.Close(); err != nil {
+				return err
+			}
+			entryValue := Entry{Kind: "file", Size: openInfo.Size(), MTime: openInfo.ModTime().UnixNano()}
+			filePath := filepath.Join(rootPath, local)
+			stamp := fmt.Sprintf("%d|%d|%s", entryValue.Size, entryValue.MTime, fileIdentity)
+			var pending *scanItem
+			if !metadata {
+				if hash, ok := cacheRead.get(filePath, stamp); ok && fileIdentity != "" {
+					entryValue.SHA = HashPtr(hash)
+				} else {
+					item := scanItem{name: outputName, local: name, cachePath: filePath, stamp: stamp, info: openInfo, identity: fileIdentity}
+					pending = &item
+				}
+			}
+			manifestMu.Lock()
+			manifest[outputName] = entryValue
+			if entryValue.Kind == "file" {
+				fileCount++
+				if entryValue.SHA != nil {
+					completed++
+				}
+			}
+			manifestMu.Unlock()
+			if pending != nil {
+				select {
+				case work <- *pending:
+				case <-scanCtx.Done():
+					return ContextError(scanCtx)
+				}
+			}
+			if t.allow(false) {
+				Report(report, "walk", walked, 0, outputName)
+			}
+			return nil
+		})
+	}
+	e := walk("")
+	if e != nil {
+		cancel()
+		finishWorkers()
+		manifestMu.Lock()
+		hashFailure := failure
+		manifestMu.Unlock()
+		if hashFailure != nil {
+			return nil, nil, hashFailure
+		}
 		return nil, nil, e
 	}
+	close(work)
+	workersWG.Wait()
+	if cache != nil && !metadata {
+		cacheRead.close()
+		cacheRead = nil
+		close(cacheRecords)
+		cacheWG.Wait()
+	}
+	if failure != nil {
+		return nil, nil, failure
+	}
+	if e = ContextError(scanCtx); e != nil {
+		return nil, nil, e
+	}
+	manifestMu.Lock()
+	total := fileCount
+	done := completed
+	manifestMu.Unlock()
+	Report(report, "files", done, total, "")
 	Report(report, "complete", total, total, "")
 	return manifest, skipped, nil
 }
 func ScanSelected(ctx context.Context, root, name string, rules []string, cache *Cache, report Reporter) (Manifest, error) {
-	file, e := Safe(root, name)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case scanSlots <- struct{}{}:
+		defer func() { <-scanSlots }()
+	case <-ctx.Done():
+		return nil, ErrCancelled
+	}
+	rootFS, e := OpenSafeRoot(root)
 	if e != nil {
 		return nil, e
 	}
-	fi, e := os.Lstat(file)
+	defer rootFS.Close()
+	local, e := RootSafe(rootFS, name)
+	if e != nil {
+		return nil, e
+	}
+	fi, e := rootFS.Lstat(local)
 	if os.IsNotExist(e) {
 		Report(report, "complete", 0, 0, "")
 		return Manifest{}, nil
@@ -362,42 +809,109 @@ func ScanSelected(ctx context.Context, root, name string, rules []string, cache 
 	if e != nil {
 		return nil, e
 	}
-	if linked(file, fi) {
+	if linked(filepath.Join(rootFS.Name(), local), fi) || fi.Mode()&os.ModeSymlink != 0 {
 		return nil, fmt.Errorf("拒绝访问链接")
 	}
 	if !fi.IsDir() {
-		hash, e := Hash(ctx, file)
+		if !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("不支持的文件类型：%s", name)
+		}
+		file, e := rootFS.Open(local)
 		if e != nil {
 			return nil, e
 		}
-		return Manifest{name: Entry{Kind: "file", Size: fi.Size(), SHA: HashPtr(hash), MTime: fi.ModTime().UnixNano()}}, nil
+		opened, e := file.Stat()
+		if e != nil || !opened.Mode().IsRegular() || !os.SameFile(fi, opened) {
+			file.Close()
+			if e != nil {
+				return nil, e
+			}
+			return nil, fmt.Errorf("扫描期间文件发生变化：%s", name)
+		}
+		beforeIdentity := identityFile(file)
+		hash, e := hashReader(ctx, file)
+		file.Close()
+		if e != nil {
+			return nil, e
+		}
+		after, e := rootFS.Lstat(local)
+		if e != nil || linked(filepath.Join(rootFS.Name(), local), after) || after.Mode()&os.ModeSymlink != 0 || !after.Mode().IsRegular() || after.Size() != opened.Size() || after.ModTime() != opened.ModTime() {
+			return nil, fmt.Errorf("扫描期间文件发生变化：%s", name)
+		}
+		if beforeIdentity != "" {
+			current, openErr := rootFS.Open(local)
+			if openErr != nil {
+				return nil, openErr
+			}
+			currentInfo, statErr := current.Stat()
+			currentIdentity := identityFile(current)
+			current.Close()
+			if statErr != nil || !os.SameFile(after, currentInfo) || currentIdentity != beforeIdentity {
+				return nil, fmt.Errorf("扫描期间文件发生变化：%s", name)
+			}
+		}
+		return Manifest{name: Entry{Kind: "file", Size: opened.Size(), SHA: HashPtr(hash), MTime: opened.ModTime().UnixNano()}}, nil
 	}
-	m, _, e := Scan(ctx, file, rules, false, 16, cache, report)
+	subRoot, e := rootFS.OpenRoot(local)
 	if e != nil {
 		return nil, e
 	}
-	out := Manifest{name: Entry{Kind: "dir"}}
-	for p, v := range m {
-		out[name+"/"+p] = v
+	defer subRoot.Close()
+	opened, e := subRoot.Stat(".")
+	if e != nil || !os.SameFile(fi, opened) {
+		return nil, fmt.Errorf("扫描期间目录发生变化：%s", name)
 	}
-	return out, nil
+	m, _, e := scanAt(ctx, subRoot, name, filepath.Join(rootFS.Name(), local), rules, false, 16, cache, report)
+	if e != nil {
+		return nil, e
+	}
+	m[name] = Entry{Kind: "dir"}
+	return m, nil
 }
 func Scope(m Manifest, selections []string) Manifest {
-	out := Manifest{}
 	wanted := map[string]bool{}
 	for _, selection := range selections {
 		wanted[selection] = true
 	}
-	for name, entry := range m {
-		if wanted[""] {
-			out[name] = entry
-			continue
+	// Complete-project manifests are immutable after scanning. Reuse the map
+	// instead of copying millions of entries just to represent the same scope.
+	if wanted[""] {
+		return m
+	}
+	if len(wanted) == 1 {
+		for selection := range wanted {
+			alreadyScoped := true
+			for name := range m {
+				if name != selection && !strings.HasPrefix(name, selection+"/") {
+					alreadyScoped = false
+					break
+				}
+			}
+			if alreadyScoped {
+				return m
+			}
 		}
+	}
+	selected := func(name string) bool {
 		for candidate := name; candidate != "."; candidate = path.Dir(candidate) {
 			if wanted[candidate] {
-				out[name] = entry
-				break
+				return true
 			}
+		}
+		return false
+	}
+	capacity := 0
+	if len(m) > 100_000 {
+		for name := range m {
+			if selected(name) {
+				capacity++
+			}
+		}
+	}
+	out := make(Manifest, capacity)
+	for name, entry := range m {
+		if selected(name) {
+			out[name] = entry
 		}
 	}
 	return out
@@ -407,7 +921,19 @@ func Same(a, b *Entry) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return a.Kind == b.Kind && (a.Kind == "dir" || a.Size == b.Size && a.Hash() == b.Hash())
+	if a.Kind != b.Kind {
+		return false
+	}
+	if a.Kind == "dir" {
+		return true
+	}
+	if a.Size != b.Size {
+		return false
+	}
+	if a.SHA == nil || b.SHA == nil {
+		return a.SHA == nil && b.SHA == nil
+	}
+	return *a.SHA == *b.SHA
 }
 func Equivalent(a, b Manifest) bool {
 	if len(a) != len(b) {
@@ -422,7 +948,10 @@ func Equivalent(a, b Manifest) bool {
 	return true
 }
 func BuildPlan(source, target Manifest, selections []string, mirror bool) (Plan, error) {
-	p := Plan{Source: Scope(source, selections), Target: Scope(target, selections), Selections: selections, Mirror: mirror, Actions: []Action{}}
+	if len(source) > maxManifestEntries || len(target) > maxManifestEntries || len(source)+len(target) > maxPlanEntries || len(selections) > 100_000 {
+		return Plan{}, fmt.Errorf("文件清单过大")
+	}
+	p := Plan{Source: Scope(source, selections), Target: Scope(target, selections), Selections: append([]string(nil), selections...), Mirror: mirror, Actions: []Action{}}
 	if len(selections) == 0 {
 		return p, fmt.Errorf("请选择同步范围")
 	}
@@ -433,8 +962,8 @@ func BuildPlan(source, target Manifest, selections []string, mirror bool) (Plan,
 			}
 		}
 	}
-	names := []string{}
-	folded := map[string]string{}
+	names := make([]string, 0, len(p.Source))
+	folded := make(map[string]string, len(p.Source))
 	for name := range p.Source {
 		names = append(names, name)
 	}
@@ -447,7 +976,9 @@ func BuildPlan(source, target Manifest, selections []string, mirror bool) (Plan,
 			if old, ok := folded[fold]; ok && old != name {
 				return p, fmt.Errorf("两端文件名大小写冲突")
 			}
-			folded[fold] = name
+			if _, ok := folded[fold]; !ok {
+				folded[fold] = name
+			}
 			if entry.Kind != "file" && entry.Kind != "dir" || entry.Size < 0 {
 				return p, fmt.Errorf("文件清单无效")
 			}
@@ -458,6 +989,26 @@ func BuildPlan(source, target Manifest, selections []string, mirror bool) (Plan,
 			}
 		}
 	}
+	actionCapacity := 0
+	deleteCount := 0
+	for name, value := range p.Source {
+		var before *Entry
+		if target, ok := p.Target[name]; ok {
+			before = &target
+		}
+		if !Same(&value, before) {
+			actionCapacity++
+		}
+	}
+	if mirror {
+		for name := range p.Target {
+			if _, ok := p.Source[name]; !ok {
+				actionCapacity++
+				deleteCount++
+			}
+		}
+	}
+	p.Actions = make([]Action, 0, actionCapacity)
 	sort.Strings(names)
 	for _, name := range names {
 		v := p.Source[name]
@@ -477,7 +1028,7 @@ func BuildPlan(source, target Manifest, selections []string, mirror bool) (Plan,
 		}
 	}
 	if mirror {
-		extra := []string{}
+		extra := make([]string, 0, deleteCount)
 		for name := range p.Target {
 			if _, ok := p.Source[name]; !ok {
 				extra = append(extra, name)
@@ -498,41 +1049,138 @@ func BuildPlan(source, target Manifest, selections []string, mirror bool) (Plan,
 	return p, nil
 }
 func ValidatePlan(p Plan, deferred bool) error {
-	if len(p.Source)+len(p.Target) > 5000000 || len(p.Selections) > 100000 {
+	if len(p.Source) > maxManifestEntries || len(p.Target) > maxManifestEntries || len(p.Source)+len(p.Target) > maxPlanEntries || len(p.Actions) > maxPlanEntries || len(p.Selections) > 100_000 {
 		return fmt.Errorf("文件清单过大")
 	}
+	if p.Actions == nil {
+		return fmt.Errorf("差异计划无效")
+	}
+	const maxInt64 = int64(1<<63 - 1)
 	total := int64(0)
+	folded := make(map[string]string, len(p.Source))
 	for _, m := range []Manifest{p.Source, p.Target} {
 		for name, v := range m {
 			if _, e := Relative(name); e != nil {
 				return e
 			}
+			fold := strings.ToLower(name)
+			if old, ok := folded[fold]; ok && old != name {
+				return fmt.Errorf("两端文件名大小写冲突")
+			}
+			if _, ok := folded[fold]; !ok {
+				folded[fold] = name
+			}
+			if v.Kind == "dir" && (v.Size != 0 || v.SHA != nil || v.MTime != 0) {
+				return fmt.Errorf("目录元数据无效")
+			}
 			if v.Kind == "file" {
-				if v.Size < 0 || v.Size > 1<<50 || v.SHA == nil && !deferred || v.SHA != nil && len(v.Hash()) != 64 {
+				if v.Size < 0 || v.Size > 1<<50 || v.SHA == nil && !deferred {
 					return fmt.Errorf("文件元数据无效")
 				}
-				if v.SHA != nil {
-					if _, err := hex.DecodeString(v.Hash()); err != nil {
-						return fmt.Errorf("文件校验值无效")
-					}
+				if v.Size > maxInt64-total {
+					return fmt.Errorf("文件总大小超出支持范围")
 				}
 				total += v.Size
-				if total < 0 {
-					return fmt.Errorf("文件清单过大")
+			}
+			for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
+				if entry, ok := m[parent]; ok && entry.Kind != "dir" {
+					return fmt.Errorf("文件清单含父路径类型冲突")
 				}
 			}
 		}
 	}
-	rebuilt, e := BuildPlan(p.Source, p.Target, p.Selections, p.Mirror)
-	if e != nil {
-		return e
+	if len(p.Selections) == 0 {
+		return fmt.Errorf("请选择同步范围")
 	}
-	a, _ := json.Marshal(rebuilt)
-	b, _ := json.Marshal(p)
-	if string(a) != string(b) {
+	for _, selection := range p.Selections {
+		if selection != "" {
+			if _, err := Relative(selection); err != nil {
+				return err
+			}
+		}
+	}
+	// Verify actions in the deterministic BuildPlan order without constructing
+	// another full action slice, which previously doubled peak memory for huge
+	// approvals.
+	equalEntry := func(actual *Entry, expected *Entry) bool {
+		if actual == nil || expected == nil {
+			return actual == expected
+		}
+		if actual.Kind != expected.Kind || actual.Size != expected.Size || actual.MTime != expected.MTime {
+			return false
+		}
+		if actual.SHA == nil || expected.SHA == nil {
+			return actual.SHA == nil && expected.SHA == nil
+		}
+		return *actual.SHA == *expected.SHA
+	}
+	index := 0
+	previous := ""
+	for _, name := range sortedManifestNames(p.Source) {
+		value := p.Source[name]
+		var before *Entry
+		if target, ok := p.Target[name]; ok {
+			if target.Kind != value.Kind {
+				return fmt.Errorf("文件与文件夹类型冲突：%s", name)
+			}
+			before = &target
+		}
+		if Same(&value, before) {
+			continue
+		}
+		if index >= len(p.Actions) {
+			return fmt.Errorf("差异计划不一致")
+		}
+		action := p.Actions[index]
+		wantOp := "copy"
+		if value.Kind == "dir" {
+			wantOp = "mkdir"
+		}
+		if action.Path != name || action.Op != wantOp || !equalEntry(action.Before, before) || !equalEntry(action.After, &value) || (previous != "" && name <= previous) {
+			return fmt.Errorf("差异计划不一致")
+		}
+		previous = name
+		index++
+	}
+	if p.Mirror {
+		extra := make([]string, 0)
+		for name := range p.Target {
+			if _, ok := p.Source[name]; !ok {
+				extra = append(extra, name)
+			}
+		}
+		sort.Slice(extra, func(i, j int) bool {
+			a, b := strings.Count(extra[i], "/"), strings.Count(extra[j], "/")
+			if a == b {
+				return extra[i] < extra[j]
+			}
+			return a > b
+		})
+		for _, name := range extra {
+			if index >= len(p.Actions) {
+				return fmt.Errorf("差异计划不一致")
+			}
+			before := p.Target[name]
+			action := p.Actions[index]
+			if action.Path != name || action.Op != "delete" || !equalEntry(action.Before, &before) || action.After != nil {
+				return fmt.Errorf("差异计划不一致")
+			}
+			index++
+		}
+	}
+	if index != len(p.Actions) {
 		return fmt.Errorf("差异计划不一致")
 	}
 	return nil
+}
+
+func sortedManifestNames(manifest Manifest) []string {
+	names := make([]string, 0, len(manifest))
+	for name := range manifest {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 func CopyFile(ctx context.Context, from, to string) error {
 	source, e := os.Open(from)

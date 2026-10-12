@@ -9,10 +9,15 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
+	"lanprojectsync/internal/updater"
 	"os"
 	"os/signal"
 	"path/filepath"
 )
+
+var appVersion = "0.1.0-dev"
+var releaseSequence = "0"
+var updatePublicKey = ""
 
 //go:embed all:frontend/dist
 var assets embed.FS
@@ -27,7 +32,16 @@ func main() {
 	flag.BoolVar(&args.Serve, "serve", false, "只启动本机控制服务")
 	flag.BoolVar(&args.Smoke, "ui-test", false, "隔离界面测试")
 	flag.StringVar(&args.Ready, "ready", "", "测试就绪信息")
+	flag.StringVar(&args.UpdateHealthFile, "update-health-file", "", "更新启动确认标记")
+	flag.StringVar(&args.ApplyUpdateHelper, "apply-update-helper", "", "运行更新替换助手")
 	flag.Parse()
+	if args.ApplyUpdateHelper != "" {
+		if e := updater.RunInstallHelper(args.ApplyUpdateHelper); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		return
+	}
 	if args.SelfTest != "" {
 		if e := SelfTest(args.SelfTest); e != nil {
 			os.Exit(1)

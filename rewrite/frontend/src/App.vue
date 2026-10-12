@@ -22,11 +22,28 @@ const s = reactive<State>({
   progress: { phase: "idle", done: 0, total: 0, path: "", speed: 0 },
   preview: null,
   jobs: [],
+  active_job: null,
   backups: [],
   parallel: 16,
   code: "",
   port: 47831,
   logs: [],
+  version: "",
+  update: {
+    current_version: "",
+    latest_version: "",
+    available: false,
+    status: "正在准备",
+    error: "",
+    notes: "",
+    progress: 0,
+    total: 0,
+    downloaded: false,
+    can_install: false,
+    has_key: false,
+    last_checked: 0,
+    preferences: { auto_check: true, auto_download: false },
+  },
 });
 const page = ref("sync"),
   nav = [
@@ -46,6 +63,16 @@ watch(active, (isActive, wasActive) => {
 });
 const pending = computed(() =>
   s.jobs.filter((j) => !j.outgoing && j.state === "waiting"),
+);
+const activeOutgoing = computed(() =>
+  s.active_job ? s.jobs.find((j) => j.id === s.active_job?.id) || null : null,
+);
+const activeIncoming = computed(() =>
+  s.jobs.find(
+    (j) =>
+      !j.outgoing &&
+      ["approved", "transferring", "paused"].includes(j.state),
+  ) || null,
 );
 const jobs = computed(() =>
   s.jobs.filter(
@@ -78,6 +105,8 @@ const modal = ref(""),
   toast = ref(""),
   address = ref("");
 let toastTimer: ReturnType<typeof setTimeout>;
+let seenJobStates: Map<string, string> | null = null;
+let previousError = "";
 let unsubscribe: () => void = () => {};
 const rowPage = ref(0),
   rows = ref<FileRow[]>([]),
@@ -96,6 +125,7 @@ const settings = reactive({ name: "", code: "", parallel: 16, port: 47831 });
 const settingsDirty = ref(false),
   showCode = ref(false),
   backupProject = ref("");
+const updatePreferences = reactive({ autoCheck: true, autoDownload: false });
 const projectEditor = ref(""),
   projectName = ref(""),
   rulesText = ref("");
@@ -163,6 +193,18 @@ function human(n: number) {
     i++;
   }
   return n.toFixed(1) + " " + u[i];
+}
+const updatePercent = computed(() =>
+  s.update.total > 0
+    ? Math.min(100, Math.max(0, (s.update.progress / s.update.total) * 100))
+    : 0,
+);
+function saveUpdatePreferences() {
+  command({
+    action: "update-preferences",
+    auto_check: updatePreferences.autoCheck,
+    auto_download: updatePreferences.autoDownload,
+  });
 }
 function notify(text: string) {
   toast.value = text;
@@ -256,7 +298,44 @@ function ingest(value: State) {
   ] as const) {
     if (!value[key]) value[key] = [] as never;
   }
+  const currentJobs = value.jobs || [];
+  let terminalFailureNotified = false;
+  if (seenJobStates === null) {
+    seenJobStates = new Map(currentJobs.map((job) => [job.id, job.state]));
+    previousError = value.error || "";
+  } else {
+    const nextStates = new Map<string, string>();
+    for (const job of currentJobs) {
+      const previous = seenJobStates.get(job.id);
+      nextStates.set(job.id, job.state);
+      if (!previous && !job.outgoing && job.state === "waiting") {
+        notify(`收到来自${job.requester || "对端设备"}的审批申请：${job.name}`);
+        continue;
+      }
+      if (!previous || previous === job.state) continue;
+      if (job.state === "approved") {
+        notify(job.outgoing ? `对方已批准：${job.name}` : `已批准，开始传输：${job.name}`);
+      } else if (job.state === "complete") {
+        notify(`传输完成：${job.name}`);
+      } else if (job.state === "failed") {
+        notify(`传输失败：${job.message || job.name}`);
+        terminalFailureNotified = true;
+      } else if (job.state === "cancelled") {
+        notify(`传输已取消：${job.name}`);
+      }
+    }
+    seenJobStates = nextStates;
+    const nextError = value.error || "";
+    if (nextError && nextError !== previousError && !terminalFailureNotified)
+      notify(`操作未完成：${nextError}`);
+    previousError = nextError;
+  }
   Object.assign(s, value);
+  if (s.update?.preferences)
+    Object.assign(updatePreferences, {
+      autoCheck: s.update.preferences.auto_check,
+      autoDownload: s.update.preferences.auto_download,
+    });
   if (!settingsDirty.value)
     Object.assign(settings, {
       name: s.name,
@@ -399,6 +478,14 @@ function saveSettings() {
   settingsDirty.value = false;
   command({ action: "settings", ...settings });
 }
+async function clearLogs() {
+  try {
+    await api.action({ action: "clear-logs" });
+    notify("日志已清空");
+  } catch (e) {
+    notify(String(e).replace(/^Error: /, ""));
+  }
+}
 const actionNames: Record<string, string> = {
   copy: "写入",
   mkdir: "新建文件夹",
@@ -410,6 +497,7 @@ const states: Record<string, string> = {
   checking: "检查中",
   approved: "已批准",
   transferring: "传输中",
+  paused: "已暂停",
   applying: "应用中",
   complete: "已完成",
   failed: "失败",
@@ -611,6 +699,22 @@ const states: Record<string, string> = {
             ><button class="primary" @click="reviewJob(j)">
               查看{{ j.state === "waiting" ? "并确认" : "详情" }}
             </button>
+            <button
+              v-if="['approved', 'transferring'].includes(j.state)"
+              @click="command({ action: 'pause-job', id: j.id })"
+            >
+              暂停
+            </button>
+            <button
+              v-if="j.state === 'paused' && j.can_resume"
+              class="primary"
+              @click="command({ action: 'resume-job', id: j.id })"
+            >
+              继续
+            </button>
+            <small v-if="j.state === 'paused' && !j.can_resume">
+              对方暂停，等待对方继续
+            </small>
           </footer>
         </div>
       </section>
@@ -653,6 +757,34 @@ const states: Record<string, string> = {
         </div>
       </section>
       <section v-show="page === 'settings'">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>软件更新</h2>
+              <small>当前版本 {{ s.version || "读取中" }}</small>
+            </div>
+            <span>{{ s.update.status }}</span>
+          </div>
+          <p v-if="s.update.available">
+            发现版本 {{ s.update.latest_version }}
+          </p>
+          <p v-if="s.update.notes">{{ s.update.notes }}</p>
+          <p v-if="s.update.error" class="error-text">{{ s.update.error }}</p>
+          <div v-if="s.update.available && s.update.total > 0" class="update-progress">
+            <progress :value="updatePercent" max="100"></progress>
+            <small>{{ human(s.update.progress) }} / {{ human(s.update.total) }}</small>
+          </div>
+          <div class="update-options">
+            <label><input v-model="updatePreferences.autoCheck" type="checkbox" @change="saveUpdatePreferences" />自动检查</label>
+            <label><input v-model="updatePreferences.autoDownload" type="checkbox" @change="saveUpdatePreferences" />发现后自动下载</label>
+          </div>
+          <footer>
+            <button :disabled="s.update.status.includes('正在检查')" @click="command({ action: 'check-updates' })">检查更新</button>
+            <button v-if="s.update.available && !s.update.can_install" class="primary" :disabled="s.update.status.includes('正在下载')" @click="command({ action: 'download-update' })">{{ s.update.downloaded ? "已下载" : "下载更新" }}</button>
+            <button v-if="s.update.can_install" class="primary" :disabled="active" @click="command({ action: 'install-update' })">安装并重启</button>
+            <button v-if="s.update.status.includes('正在下载') || s.update.status.includes('正在检查')" @click="command({ action: 'cancel-update' })">取消</button>
+          </footer>
+        </div>
         <div class="card">
           <h2>设备设置</h2>
           <label>设备名称</label
@@ -763,7 +895,12 @@ const states: Record<string, string> = {
           </footer>
         </div>
         <div class="card">
-          <h2>日志</h2>
+          <div class="card-head">
+            <h2>日志</h2>
+            <button @click="ask('清空日志', '清除已保存的活动日志', clearLogs)">
+              清空日志
+            </button>
+          </div>
           <pre>{{ s.logs.join("\n") }}</pre>
         </div>
       </section>
@@ -783,7 +920,55 @@ const states: Record<string, string> = {
         <div class="card-head">
           <strong>{{ s.error || phase }}</strong>
           <div class="task-actions">
-            <button v-if="s.busy" @click="command({ action: 'cancel' })">
+            <template v-if="activeOutgoing">
+              <button
+                v-if="['approved', 'transferring'].includes(activeOutgoing.state)"
+                @click="command({ action: 'pause-transfer' })"
+              >
+                暂停
+              </button>
+              <button
+                v-else-if="activeOutgoing.state === 'paused' && s.active_job?.can_resume"
+                class="primary"
+                @click="command({ action: 'resume-transfer' })"
+              >
+                继续
+              </button>
+              <span
+                v-else-if="activeOutgoing.state === 'paused'"
+                class="task-hint"
+                >对方暂停</span
+              >
+              <button @click="command({ action: 'cancel-transfer' })">
+                取消
+              </button>
+            </template>
+            <template v-else-if="activeIncoming">
+              <button
+                v-if="['approved', 'transferring'].includes(activeIncoming.state)"
+                @click="command({ action: 'pause-job', id: activeIncoming.id })"
+              >
+                暂停
+              </button>
+              <button
+                v-else-if="activeIncoming.state === 'paused' && activeIncoming.can_resume"
+                class="primary"
+                @click="command({ action: 'resume-job', id: activeIncoming.id })"
+              >
+                继续
+              </button>
+              <span
+                v-else-if="activeIncoming.state === 'paused'"
+                class="task-hint"
+                >对方暂停</span
+              >
+              <button
+                @click="command({ action: 'cancel-job', id: activeIncoming.id })"
+              >
+                取消
+              </button>
+            </template>
+            <button v-else-if="s.busy" @click="command({ action: 'cancel' })">
               取消
             </button>
             <button

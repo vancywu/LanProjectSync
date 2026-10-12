@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -17,6 +19,7 @@ const DiscoveryPort = 47832
 const Chunk = 1024 * 1024
 
 var ErrCancelled = errors.New("操作已取消")
+var ErrPaused = errors.New("传输已暂停")
 var ErrPairingRequired = errors.New("配对码不一致，请输入对方设备的配对码")
 
 func ID() string {
@@ -28,26 +31,96 @@ func ID() string {
 }
 
 type Entry struct {
-	Kind  string  `json:"kind"`
-	Size  int64   `json:"size"`
-	SHA   *string `json:"sha256"`
-	MTime int64   `json:"mtime_ns"`
+	Kind  string    `json:"kind"`
+	Size  int64     `json:"size"`
+	SHA   *[32]byte `json:"sha256"`
+	MTime int64     `json:"mtime_ns"`
 }
 
 func (e Entry) MarshalJSON() ([]byte, error) {
 	if e.Kind == "dir" {
 		return []byte(`{"kind":"dir"}`), nil
 	}
-	type plain Entry
-	return json.Marshal(plain(e))
+	var sha *string
+	if e.SHA != nil {
+		value := hex.EncodeToString(e.SHA[:])
+		sha = &value
+	}
+	return json.Marshal(struct {
+		Kind  string  `json:"kind"`
+		Size  int64   `json:"size"`
+		SHA   *string `json:"sha256"`
+		MTime int64   `json:"mtime_ns"`
+	}{e.Kind, e.Size, sha, e.MTime})
+}
+
+func (e *Entry) UnmarshalJSON(data []byte) error {
+	var value struct {
+		Kind  string          `json:"kind"`
+		Size  int64           `json:"size"`
+		SHA   json.RawMessage `json:"sha256"`
+		MTime int64           `json:"mtime_ns"`
+	}
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	e.Kind, e.Size, e.MTime = value.Kind, value.Size, value.MTime
+	e.SHA = nil
+	if len(value.SHA) != 0 && string(value.SHA) != "null" {
+		var encoded string
+		if err := json.Unmarshal(value.SHA, &encoded); err != nil {
+			return err
+		}
+		hash, ok := decodeHash(encoded)
+		if !ok {
+			return fmt.Errorf("文件校验值无效")
+		}
+		e.SHA = &hash
+	}
+	return nil
 }
 func (e Entry) Hash() string {
 	if e.SHA == nil {
 		return ""
 	}
-	return *e.SHA
+	return hex.EncodeToString(e.SHA[:])
 }
-func HashPtr(s string) *string { return &s }
+func HashPtr(s string) *[32]byte {
+	hash, ok := decodeHash(s)
+	if !ok {
+		return nil
+	}
+	return &hash
+}
+
+func decodeHash(encoded string) ([32]byte, bool) {
+	var hash [32]byte
+	if len(encoded) != 64 {
+		return hash, false
+	}
+	for i := range hash {
+		hi, okHi := hexNibble(encoded[i*2])
+		lo, okLo := hexNibble(encoded[i*2+1])
+		if !okHi || !okLo {
+			return [32]byte{}, false
+		}
+		hash[i] = hi<<4 | lo
+	}
+	return hash, true
+}
+
+func hexNibble(value byte) (byte, bool) {
+	switch {
+	case value >= '0' && value <= '9':
+		return value - '0', true
+	case value >= 'a' && value <= 'f':
+		return value - 'a' + 10, true
+	case value >= 'A' && value <= 'F':
+		return value - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
 
 type Manifest map[string]Entry
 type Action struct {
@@ -72,11 +145,19 @@ type Metrics struct {
 
 func Summary(p Plan) Metrics {
 	var s Metrics
+	const maxInt64 = int64(1<<63 - 1)
 	for _, a := range p.Actions {
 		switch a.Op {
 		case "copy":
 			s.Copy++
-			s.Bytes += a.After.Size
+			if a.After == nil || a.After.Size <= 0 {
+				continue
+			}
+			if a.After.Size > maxInt64-s.Bytes {
+				s.Bytes = maxInt64
+			} else {
+				s.Bytes += a.After.Size
+			}
 		case "mkdir":
 			s.Mkdir++
 		case "delete":
@@ -138,6 +219,11 @@ func LoadConfig(data, legacy string) (Config, error) {
 	}
 	if c.Mappings == nil {
 		c.Mappings = map[string]map[string]string{}
+	}
+	if code := strings.TrimSpace(c.Code); len(code) < 16 || len(code) > 128 {
+		c.Code = ID()
+	} else {
+		c.Code = code
 	}
 	if c.Parallel < 1 || c.Parallel > 16 {
 		c.Parallel = 16

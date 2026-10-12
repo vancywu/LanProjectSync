@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"lanprojectsync/internal/engine"
+	"mime"
 	"net"
 	"net/http"
 	"strconv"
@@ -38,6 +39,7 @@ func NewControl(app *App) (*Control, error) {
 	c.server = &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
 		if r.Host != strings.TrimPrefix(c.origin, "http://") {
 			http.Error(w, "访问被拒绝", 403)
@@ -49,11 +51,20 @@ func NewControl(app *App) (*Control, error) {
 				token = r.URL.Query().Get("token")
 			}
 			origin := r.Header.Get("Origin")
-			if !hmac.Equal([]byte(token), []byte(c.token)) || (origin != "" && origin != c.origin) {
+			if !hmac.Equal([]byte(token), []byte(c.token)) || (origin != "" && origin != c.origin) || r.URL.Path == "/api/action" && origin != c.origin {
 				http.Error(w, "请从软件重新打开网页版", 403)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			expectedMethod := http.MethodGet
+			if r.URL.Path == "/api/action" {
+				expectedMethod = http.MethodPost
+			}
+			if r.Method != expectedMethod {
+				w.Header().Set("Allow", expectedMethod)
+				http.Error(w, "请求方法无效", http.StatusMethodNotAllowed)
+				return
+			}
 			switch r.URL.Path {
 			case "/api/state":
 				json.NewEncoder(w).Encode(app.State())
@@ -61,12 +72,18 @@ func NewControl(app *App) (*Control, error) {
 				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 				json.NewEncoder(w).Encode(app.Files(r.URL.Query().Get("id"), page))
 			case "/api/action":
-				if r.Method != "POST" {
-					http.Error(w, "请求方法无效", 405)
+				if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
+					http.Error(w, "请求格式无效", http.StatusUnsupportedMediaType)
 					return
 				}
 				var cmd Command
-				if json.NewDecoder(io.LimitReader(r.Body, 2*1024*1024)).Decode(&cmd) != nil {
+				decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*1024*1024))
+				if decoder.Decode(&cmd) != nil {
+					http.Error(w, "请求格式无效", 400)
+					return
+				}
+				var extra any
+				if err := decoder.Decode(&extra); err != io.EOF {
 					http.Error(w, "请求格式无效", 400)
 					return
 				}

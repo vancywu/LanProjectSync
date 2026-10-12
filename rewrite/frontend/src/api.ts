@@ -44,6 +44,8 @@ export type Job = {
   requester: string;
   summary: Metrics;
   progress: Progress;
+  paused_by?: string;
+  can_resume?: boolean;
 };
 export type Backup = {
   id: string;
@@ -52,8 +54,24 @@ export type Backup = {
   time: number;
   legacy: boolean;
 };
+export type UpdateState = {
+  current_version: string;
+  latest_version: string;
+  available: boolean;
+  status: string;
+  error: string;
+  notes: string;
+  progress: number;
+  total: number;
+  downloaded: boolean;
+  can_install: boolean;
+  has_key: boolean;
+  last_checked: number;
+  preferences: { auto_check: boolean; auto_download: boolean };
+};
 export type State = {
   pairing: { id: string; address: string; name: string } | null;
+  active_job: { id: string; paused_by: string; can_resume: boolean } | null;
   name: string;
   mappings: Record<string, string>;
   projects: Project[];
@@ -75,6 +93,8 @@ export type State = {
   code: string;
   port: number;
   logs: string[];
+  version: string;
+  update: UpdateState;
 };
 export type FileRow = {
   path: string;

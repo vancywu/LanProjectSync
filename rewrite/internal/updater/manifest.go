@@ -1,0 +1,211 @@
+package updater
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+)
+
+const (
+	ProductID   = "lan-project-sync"
+	AssetName   = "LanProjectSync.exe"
+	ChunkSize   = int64(1 << 20)
+	MaxAsset    = int64(512 << 20)
+	MaxManifest = 256 << 10
+)
+
+var versionPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$`)
+
+// Manifest is the signed description of one immutable release artifact.
+// Asset URLs are deliberately not trusted from metadata discovery; the release
+// host only supplies a transport URL for the asset named here.
+type Manifest struct {
+	Product   string   `json:"product"`
+	Channel   string   `json:"channel"`
+	Version   string   `json:"version"`
+	Sequence  uint64   `json:"sequence"`
+	Platform  string   `json:"platform"`
+	Arch      string   `json:"arch"`
+	Asset     string   `json:"asset"`
+	Size      int64    `json:"size"`
+	SHA256    string   `json:"sha256"`
+	ChunkSize int64    `json:"chunk_size"`
+	Chunks    []string `json:"chunks"`
+	IssuedAt  int64    `json:"issued_at"`
+	ExpiresAt int64    `json:"expires_at"`
+	Notes     string   `json:"notes,omitempty"`
+}
+
+type signedEnvelope struct {
+	Payload   json.RawMessage `json:"payload"`
+	Signature string          `json:"signature"`
+}
+
+type VerifiedManifest struct {
+	Manifest Manifest
+	Envelope []byte
+	Digest   string
+}
+
+func ParsePublicKey(raw []byte) (ed25519.PublicKey, error) {
+	block, _ := pem.Decode(raw)
+	if block == nil || block.Type != "PUBLIC KEY" {
+		return nil, errors.New("更新验签公钥格式无效")
+	}
+	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("更新验签公钥无效：%w", err)
+	}
+	key, ok := parsed.(ed25519.PublicKey)
+	if !ok || len(key) != ed25519.PublicKeySize {
+		return nil, errors.New("更新验签公钥不是 Ed25519")
+	}
+	return key, nil
+}
+
+func Verify(raw []byte, key ed25519.PublicKey, now time.Time) (VerifiedManifest, error) {
+	var out VerifiedManifest
+	if len(raw) == 0 || len(raw) > MaxManifest {
+		return out, errors.New("更新清单大小无效")
+	}
+	if len(key) != ed25519.PublicKeySize {
+		return out, errors.New("尚未配置更新验签公钥")
+	}
+	var envelope signedEnvelope
+	if err := json.Unmarshal(raw, &envelope); err != nil || len(envelope.Payload) == 0 {
+		return out, errors.New("更新清单格式无效")
+	}
+	sig, err := base64.StdEncoding.DecodeString(envelope.Signature)
+	if err != nil || !ed25519.Verify(key, envelope.Payload, sig) {
+		return out, errors.New("更新清单签名验证失败")
+	}
+	if err := json.Unmarshal(envelope.Payload, &out.Manifest); err != nil {
+		return out, errors.New("更新清单内容无效")
+	}
+	if err := out.Manifest.Validate(now); err != nil {
+		return out, err
+	}
+	out.Envelope = append([]byte(nil), raw...)
+	digest := sha256.Sum256(envelope.Payload)
+	out.Digest = hex.EncodeToString(digest[:])
+	return out, nil
+}
+
+func (m Manifest) Validate(now time.Time) error {
+	if m.Product != ProductID || m.Channel != "stable" {
+		return errors.New("更新产品或发布通道不匹配")
+	}
+	if !versionPattern.MatchString(m.Version) || m.Sequence == 0 {
+		return errors.New("更新版本信息无效")
+	}
+	if m.Platform != runtime.GOOS || m.Arch != runtime.GOARCH {
+		return errors.New("该更新不适用于此设备")
+	}
+	if m.Asset != AssetName || m.Size <= 0 || m.Size > MaxAsset || m.ChunkSize != ChunkSize {
+		return errors.New("更新文件规格无效")
+	}
+	if !validHash(m.SHA256) {
+		return errors.New("更新文件哈希无效")
+	}
+	wantChunks := int((m.Size + m.ChunkSize - 1) / m.ChunkSize)
+	if wantChunks == 0 || wantChunks != len(m.Chunks) || wantChunks > int(MaxAsset/ChunkSize)+1 {
+		return errors.New("更新分块清单无效")
+	}
+	for _, hash := range m.Chunks {
+		if !validHash(hash) {
+			return errors.New("更新分块哈希无效")
+		}
+	}
+	if m.IssuedAt <= 0 || m.ExpiresAt <= m.IssuedAt || m.IssuedAt > now.Add(24*time.Hour).Unix() {
+		return errors.New("更新清单时间无效")
+	}
+	if now.Unix() >= m.ExpiresAt {
+		return errors.New("更新清单已过期")
+	}
+	if len(m.Notes) > 16*1024 {
+		return errors.New("更新说明过长")
+	}
+	return nil
+}
+
+func Sign(m Manifest, key ed25519.PrivateKey) ([]byte, error) {
+	if len(key) != ed25519.PrivateKeySize {
+		return nil, errors.New("更新签名私钥无效")
+	}
+	if err := m.Validate(time.Unix(m.IssuedAt, 0)); err != nil {
+		return nil, err
+	}
+	payload, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	sig := ed25519.Sign(key, payload)
+	return json.Marshal(signedEnvelope{Payload: payload, Signature: base64.StdEncoding.EncodeToString(sig)})
+}
+
+func BuildManifest(assetPath, version string, sequence uint64, notes string, issuedAt, expiresAt time.Time) (Manifest, error) {
+	var m Manifest
+	if !versionPattern.MatchString(version) || sequence == 0 {
+		return m, errors.New("版本号或发布序号无效")
+	}
+	f, err := os.Open(assetPath)
+	if err != nil {
+		return m, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return m, err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > MaxAsset {
+		return m, errors.New("更新文件大小无效")
+	}
+	full := sha256.New()
+	chunks := make([]string, 0, (info.Size()+ChunkSize-1)/ChunkSize)
+	buf := make([]byte, ChunkSize)
+	for {
+		n, readErr := io.ReadFull(f, buf)
+		if n > 0 {
+			part := buf[:n]
+			_, _ = full.Write(part)
+			sum := sha256.Sum256(part)
+			chunks = append(chunks, hex.EncodeToString(sum[:]))
+		}
+		if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
+			break
+		}
+		if readErr != nil {
+			return m, readErr
+		}
+	}
+	m = Manifest{Product: ProductID, Channel: "stable", Version: strings.TrimPrefix(version, "v"), Sequence: sequence, Platform: runtime.GOOS, Arch: runtime.GOARCH, Asset: AssetName, Size: info.Size(), SHA256: hex.EncodeToString(full.Sum(nil)), ChunkSize: ChunkSize, Chunks: chunks, IssuedAt: issuedAt.Unix(), ExpiresAt: expiresAt.Unix(), Notes: notes}
+	return m, m.Validate(issuedAt)
+}
+
+func validHash(value string) bool {
+	if len(value) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func chunkLength(m Manifest, index int) (int64, error) {
+	if index < 0 || index >= len(m.Chunks) {
+		return 0, errors.New("更新分块序号无效")
+	}
+	start := int64(index) * m.ChunkSize
+	return min(m.ChunkSize, m.Size-start), nil
+}

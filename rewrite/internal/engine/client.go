@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -22,6 +23,8 @@ import (
 	"sync"
 	"time"
 )
+
+const resumeLargeThreshold = 32 * 1024 * 1024
 
 type Client struct {
 	Address     string
@@ -39,7 +42,7 @@ func NewClient(address, code string) *Client {
 		address = net.JoinHostPort(address, strconv.Itoa(Port))
 	}
 	c := &Client{Address: address, Key: Key(code)}
-	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}, DisableCompression: true, MaxIdleConns: 32, MaxIdleConnsPerHost: 20, IdleConnTimeout: 120 * time.Second, ResponseHeaderTimeout: 30 * time.Minute}
+	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}, DisableCompression: true, MaxIdleConns: 32, MaxIdleConnsPerHost: 20, IdleConnTimeout: 120 * time.Second}
 	tr.TLSClientConfig.VerifyConnection = func(state tls.ConnectionState) error {
 		c.mu.Lock()
 		pin := c.Fingerprint
@@ -50,7 +53,10 @@ func NewClient(address, code string) *Client {
 		return nil
 	}
 	c.Transport = tr
-	c.HTTP = &http.Client{Transport: tr, Timeout: 30 * time.Minute}
+	// Transfer duration is determined by file size and LAN throughput. A client
+	// wide timeout silently aborts valid multi-hour transfers; operation context
+	// cancellation and transport errors remain the termination mechanisms.
+	c.HTTP = &http.Client{Transport: tr}
 	return c
 }
 func (c *Client) Pin() string { c.mu.Lock(); defer c.mu.Unlock(); return c.Fingerprint }
@@ -69,7 +75,7 @@ func (c *Client) request(ctx context.Context, method, route string, body io.Read
 	req.Header.Set("X-Time", ts)
 	req.Header.Set("X-Nonce", nonce)
 	req.Header.Set("X-Digest", digest)
-	req.Header.Set("X-Auth", MAC(c.Key, method+"|"+route+"|"+ts+"|"+nonce+"|"+digest))
+	req.Header.Set("X-Auth", requestMAC(c.Key, method, route, ts, nonce, digest, grant, encoding))
 	req.Header.Set("X-Large-Manifests", "1")
 	req.Header.Set("Accept-Encoding", "gzip")
 	if grant != "" {
@@ -97,12 +103,15 @@ func (c *Client) request(ctx context.Context, method, route string, body io.Read
 	return res, nonce, nil
 }
 func (c *Client) response(res *http.Response, nonce string, out any) error {
+	if res.Header.Get("Content-Encoding") == "gzip" || res.ContentLength > 32*1024*1024 {
+		return c.responseStream(res, nonce, out)
+	}
 	defer res.Body.Close()
-	raw, e := io.ReadAll(io.LimitReader(res.Body, 256*1024*1024+1))
+	raw, e := io.ReadAll(io.LimitReader(res.Body, maxJSONBody+1))
 	if e != nil {
 		return e
 	}
-	if len(raw) > 256*1024*1024 {
+	if int64(len(raw)) > maxJSONBody {
 		return fmt.Errorf("响应清单过大")
 	}
 	fp := Digest(res.TLS.PeerCertificates[0].Raw)
@@ -124,12 +133,12 @@ func (c *Client) response(res *http.Response, nonce string, out any) error {
 		if e != nil {
 			return e
 		}
-		raw, e = io.ReadAll(io.LimitReader(gz, 512*1024*1024+1))
+		raw, e = io.ReadAll(io.LimitReader(gz, maxJSONBody+1))
 		gz.Close()
 		if e != nil {
 			return e
 		}
-		if len(raw) > 512*1024*1024 {
+		if int64(len(raw)) > maxJSONBody {
 			return fmt.Errorf("响应解压后过大")
 		}
 	}
@@ -148,6 +157,72 @@ func (c *Client) response(res *http.Response, nonce string, out any) error {
 	}
 	return json.Unmarshal(raw, out)
 }
+
+func (c *Client) responseStream(res *http.Response, nonce string, out any) error {
+	defer res.Body.Close()
+	if res.ContentLength > maxJSONBody {
+		return fmt.Errorf("响应清单过大")
+	}
+	wire, err := tempFile("response-wire")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(wire.Name())
+	defer wire.Close()
+	hash := sha256.New()
+	n, err := io.CopyBuffer(io.MultiWriter(wire, hash), io.LimitReader(res.Body, maxJSONBody+1), make([]byte, Chunk))
+	if err != nil {
+		return err
+	}
+	if n > maxJSONBody {
+		return fmt.Errorf("响应清单过大")
+	}
+	fp := Digest(res.TLS.PeerCertificates[0].Raw)
+	proof := MAC(c.Key, nonce+"|"+strconv.Itoa(res.StatusCode)+"|"+hex.EncodeToString(hash.Sum(nil))+"|"+fp)
+	if !hmac.Equal([]byte(proof), []byte(res.Header.Get("X-Proof"))) {
+		if header := res.Header.Get("X-Proof"); res.StatusCode == http.StatusForbidden && len(header) == 64 {
+			if _, decodeErr := hex.DecodeString(header); decodeErr == nil {
+				return ErrPairingRequired
+			}
+		}
+		return fmt.Errorf("对端响应校验失败，请重新连接")
+	}
+	c.mu.Lock()
+	c.Fingerprint = fp
+	c.mu.Unlock()
+	if _, err := wire.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	var reader io.Reader = wire
+	if encoding := res.Header.Get("Content-Encoding"); encoding == "gzip" {
+		gz, gzipErr := gzip.NewReader(wire)
+		if gzipErr != nil {
+			return gzipErr
+		}
+		defer gz.Close()
+		reader = gz
+	} else if encoding != "" {
+		return fmt.Errorf("对端响应压缩格式无效")
+	}
+	var remoteError struct {
+		Error string `json:"error"`
+	}
+	destination := out
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		destination = &remoteError
+	}
+	if err := decodeJSONReader(reader, maxJSONBody, destination); err != nil {
+		return err
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		if remoteError.Error == "" {
+			remoteError.Error = "对端操作失败"
+		}
+		return fmt.Errorf("%s", remoteError.Error)
+	}
+	return nil
+}
+
 func (c *Client) Call(ctx context.Context, method, route string, obj, out any, grant string) error {
 	if obj == nil {
 		obj = map[string]any{}
@@ -162,15 +237,20 @@ func (c *Client) Call(ctx context.Context, method, route string, obj, out any, g
 		if req.RequestID == "" {
 			req.RequestID = ID()
 		}
+		if route == "/jobs" && c.Info.Capabilities["compact_jobs"] {
+			return c.callCompactJob(ctx, method, req, out, grant)
+		}
+		if route == "/jobs" && len(req.Plan.Source)+len(req.Plan.Target) > 500_000 {
+			return fmt.Errorf("对端版本不支持百万级清单，请先更新两端软件")
+		}
 		obj = req
-	}
-	if req, ok := obj.(Request); ok && c.Info.Capabilities["compact_jobs"] {
-		req.PlanFormat = "compact-v1"
-		obj = map[string]any{"direction": req.Direction, "project": req.Project, "kind": req.Kind, "filename": req.Filename, "directory_name": req.Directory, "requester": req.Requester, "requester_id": req.RequesterID, "request_id": req.RequestID, "fast_send": req.Fast, "excludes": req.Excludes, "plan_format": "compact-v1", "plan": map[string]any{"source": req.Plan.Source, "target": req.Plan.Target, "selections": req.Plan.Selections, "mirror": req.Plan.Mirror}}
 	}
 	body, e := json.Marshal(obj)
 	if e != nil {
 		return e
+	}
+	if int64(len(body)) > maxJSONBody {
+		return fmt.Errorf("申请清单过大")
 	}
 	encoding := ""
 	if route == "/jobs" && c.Info.Capabilities["compact_jobs"] {
@@ -181,12 +261,30 @@ func (c *Client) Call(ctx context.Context, method, route string, obj, out any, g
 		body = b.Bytes()
 		encoding = "gzip"
 	}
-	if len(body) > 256*1024*1024 {
+	if int64(len(body)) > maxJSONBody {
 		return fmt.Errorf("申请清单过大")
 	}
 	res, nonce, e := c.request(ctx, method, route, bytes.NewReader(body), int64(len(body)), Digest(body), grant, encoding)
 	if e != nil {
 		return e
+	}
+	return c.response(res, nonce, out)
+}
+
+func (c *Client) callCompactJob(ctx context.Context, method string, req Request, out any, grant string) error {
+	path, length, digest, encoding, cleanup, err := prepareCompactJob(ctx, req)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	body, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	res, nonce, err := c.request(ctx, method, "/jobs", body, length, digest, grant, encoding)
+	_ = body.Close()
+	if err != nil {
+		return err
 	}
 	return c.response(res, nonce, out)
 }
@@ -207,6 +305,64 @@ func (c *Client) Manifest(ctx context.Context, id string, rules []string) (Manif
 	}
 	e := c.Call(ctx, "GET", route, nil, &v, "")
 	return v.Manifest, v.Skipped, e
+}
+
+func (c *Client) UpdateManifest(ctx context.Context) ([]byte, error) {
+	var v struct {
+		Manifest json.RawMessage `json:"manifest"`
+	}
+	if err := c.Call(ctx, http.MethodGet, "/updates/manifest", nil, &v, ""); err != nil {
+		return nil, err
+	}
+	if len(v.Manifest) == 0 || len(v.Manifest) > 256*1024 {
+		return nil, fmt.Errorf("对端更新清单无效")
+	}
+	return append([]byte(nil), v.Manifest...), nil
+}
+
+func (c *Client) UpdateChunk(ctx context.Context, manifest string, index int, expectedLength int64) ([]byte, error) {
+	if len(manifest) != 64 || index < 0 || expectedLength <= 0 || expectedLength > Chunk {
+		return nil, fmt.Errorf("更新分块请求无效")
+	}
+	route := "/updates/chunk?manifest=" + url.QueryEscape(manifest) + "&index=" + strconv.Itoa(index)
+	res, nonce, err := c.request(ctx, http.MethodGet, route, bytes.NewReader(nil), 0, Digest(nil), "", "")
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(res.Body, expectedLength+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > expectedLength {
+		return nil, fmt.Errorf("对端更新分块过大")
+	}
+	fp := Digest(res.TLS.PeerCertificates[0].Raw)
+	proof := MAC(c.Key, nonce+"|"+strconv.Itoa(res.StatusCode)+"|"+Digest(data)+"|"+fp)
+	if !hmac.Equal([]byte(proof), []byte(res.Header.Get("X-Proof"))) {
+		return nil, fmt.Errorf("对端更新分块校验失败")
+	}
+	c.mu.Lock()
+	if c.Fingerprint != "" && c.Fingerprint != fp {
+		c.mu.Unlock()
+		return nil, fmt.Errorf("设备证书已变化，请重新连接")
+	}
+	c.Fingerprint = fp
+	c.mu.Unlock()
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		var v struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(data, &v)
+		if v.Error == "" {
+			v.Error = "对端更新分块暂不可用"
+		}
+		return nil, fmt.Errorf("%s", v.Error)
+	}
+	if int64(len(data)) != expectedLength {
+		return nil, fmt.Errorf("对端更新分块长度不匹配")
+	}
+	return data, nil
 }
 
 type countedReader struct {
@@ -231,16 +387,32 @@ func (r *countedReader) Read(b []byte) (int, error) {
 	}
 	return n, e
 }
-func (c *Client) Upload(ctx context.Context, id, name, file string, expected Entry, grant string, fast bool, tick func(int64)) error {
-	fi, e := os.Lstat(file)
-	if e != nil || fi.Size() != expected.Size || fi.ModTime().UnixNano() != expected.MTime || linked(file, fi) {
-		return fmt.Errorf("文件已变化：%s", name)
+func (c *Client) Upload(ctx context.Context, id, name, rootPath string, expected Entry, grant string, fast bool, tick func(int64)) error {
+	if expected.Size >= resumeLargeThreshold && c.Info.Capabilities["resume_large"] {
+		return c.uploadResumable(ctx, id, name, rootPath, expected, grant, fast, tick)
 	}
-	f, e := os.Open(file)
+	return c.uploadWhole(ctx, id, name, rootPath, expected, grant, fast, tick)
+}
+
+func (c *Client) uploadWhole(ctx context.Context, id, name, rootPath string, expected Entry, grant string, fast bool, tick func(int64)) error {
+	root, e := OpenSafeRoot(rootPath)
+	if e != nil {
+		return e
+	}
+	defer root.Close()
+	local, e := RootSafe(root, name)
+	if e != nil {
+		return e
+	}
+	f, e := root.Open(local)
 	if e != nil {
 		return e
 	}
 	defer f.Close()
+	fi, e := f.Stat()
+	if e != nil || !fi.Mode().IsRegular() || fi.Size() != expected.Size || fi.ModTime().UnixNano() != expected.MTime {
+		return fmt.Errorf("文件已变化：%s", name)
+	}
 	sha := expected.Hash()
 	if fast {
 		sha = strings.Repeat("0", 64)
@@ -260,31 +432,132 @@ func (c *Client) Upload(ctx context.Context, id, name, file string, expected Ent
 	if fast && v.SHA != actual || !fast && actual != expected.Hash() {
 		return fmt.Errorf("上传内容校验失败：%s", name)
 	}
-	after, e := os.Lstat(file)
+	after, e := f.Stat()
 	if e != nil || after.Size() != fi.Size() || after.ModTime() != fi.ModTime() {
 		return fmt.Errorf("发送期间文件发生变化：%s", name)
 	}
 	return nil
 }
+
+func (c *Client) uploadResumable(ctx context.Context, id, name, rootPath string, expected Entry, grant string, fast bool, tick func(int64)) error {
+	root, err := OpenSafeRoot(rootPath)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	local, err := RootSafe(root, name)
+	if err != nil {
+		return err
+	}
+	f, err := root.Open(local)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	initial, err := f.Stat()
+	if err != nil || !initial.Mode().IsRegular() || initial.Size() != expected.Size || initial.ModTime().UnixNano() != expected.MTime {
+		return fmt.Errorf("文件已变化：%s", name)
+	}
+	initialIdentity := identityFile(f)
+	var state struct {
+		Offset   int64  `json:"offset"`
+		Complete bool   `json:"complete"`
+		SHA      string `json:"sha256"`
+	}
+	route := "/jobs/" + id + "/offset?path=" + url.QueryEscape(name)
+	if err = c.Call(ctx, http.MethodGet, route, nil, &state, grant); err != nil {
+		return err
+	}
+	if state.Offset < 0 || state.Offset > expected.Size || state.Offset != expected.Size && state.Offset%resumeChunkBytes != 0 {
+		return fmt.Errorf("对端续传位置无效")
+	}
+	if tick != nil && state.Offset > 0 {
+		tick(state.Offset)
+	}
+	if state.Complete {
+		if state.Offset != expected.Size || !fast && state.SHA != expected.Hash() {
+			return fmt.Errorf("对端已完成文件校验不一致")
+		}
+	} else {
+		for offset := state.Offset; offset < expected.Size; {
+			if err := ContextError(ctx); err != nil {
+				return err
+			}
+			length := min(int64(resumeChunkBytes), expected.Size-offset)
+			chunk := make([]byte, int(length))
+			read, readErr := f.ReadAt(chunk, offset)
+			if readErr != nil && !(readErr == io.EOF && int64(read) == length) {
+				return readErr
+			}
+			if int64(read) != length {
+				return io.ErrUnexpectedEOF
+			}
+			chunkRoute := "/jobs/" + id + "/file?path=" + url.QueryEscape(name) + "&offset=" + strconv.FormatInt(offset, 10) + "&total=" + strconv.FormatInt(expected.Size, 10)
+			res, nonce, requestErr := c.request(ctx, http.MethodPut, chunkRoute, bytes.NewReader(chunk), length, Digest(chunk), grant, "")
+			if requestErr != nil {
+				return requestErr
+			}
+			var ack struct {
+				Offset   int64  `json:"offset"`
+				Complete bool   `json:"complete"`
+				SHA      string `json:"sha256"`
+			}
+			if err = c.response(res, nonce, &ack); err != nil {
+				return err
+			}
+			next := offset + length
+			if ack.Offset != next || ack.Complete != (next == expected.Size) || ack.Complete && !fast && ack.SHA != expected.Hash() {
+				return fmt.Errorf("对端续传响应校验失败")
+			}
+			offset = ack.Offset
+			if tick != nil {
+				tick(length)
+			}
+			if ack.Complete {
+				state = ack
+			}
+		}
+	}
+	after, err := f.Stat()
+	currentPath, pathErr := root.Lstat(local)
+	if err != nil || pathErr != nil || after.Size() != initial.Size() || after.ModTime() != initial.ModTime() || !os.SameFile(initial, currentPath) || initialIdentity != "" && identityFile(f) != initialIdentity {
+		return fmt.Errorf("发送期间文件发生变化：%s", name)
+	}
+	return nil
+}
 func (c *Client) Batch(ctx context.Context, id, root string, actions []Action, grant string, fast bool, tick func(int64)) error {
+	rootFS, e := OpenSafeRoot(root)
+	if e != nil {
+		return e
+	}
+	defer rootFS.Close()
 	names := []string{}
 	content := bytes.Buffer{}
 	size := int64(0)
 	for _, a := range actions {
-		file, e := Safe(root, a.Path)
+		local, e := RootSafe(rootFS, a.Path)
 		if e != nil {
 			return e
 		}
-		fi, e := os.Lstat(file)
-		if e != nil || fi.Size() != a.After.Size || fi.ModTime().UnixNano() != a.After.MTime {
+		f, e := rootFS.Open(local)
+		if e != nil {
+			return e
+		}
+		fi, e := f.Stat()
+		if e != nil || !fi.Mode().IsRegular() || fi.Size() != a.After.Size || fi.ModTime().UnixNano() != a.After.MTime {
+			f.Close()
 			return fmt.Errorf("文件已变化：%s", a.Path)
 		}
-		body, e := os.ReadFile(file)
+		body, e := io.ReadAll(io.LimitReader(f, 256*1024+1))
+		closeErr := f.Close()
 		if e != nil {
 			return e
 		}
-		after, e := os.Lstat(file)
-		if e != nil || after.Size() != fi.Size() || after.ModTime() != fi.ModTime() {
+		if closeErr != nil {
+			return closeErr
+		}
+		after, e := rootFS.Lstat(local)
+		if e != nil || int64(len(body)) != fi.Size() || after.Size() != fi.Size() || after.ModTime() != fi.ModTime() {
 			return fmt.Errorf("读取期间文件变化")
 		}
 		if !fast && Digest(body) != a.After.Hash() {
@@ -317,6 +590,13 @@ func (c *Client) Batch(ctx context.Context, id, root string, actions []Action, g
 	return c.response(res, nonce, nil)
 }
 func (c *Client) Download(ctx context.Context, id, name, stage string, expected Entry, grant string, tick func(int64)) error {
+	if expected.Size >= resumeLargeThreshold && c.Info.Capabilities["resume_large"] {
+		return c.downloadResumable(ctx, id, name, stage, expected, grant, tick)
+	}
+	return c.downloadWhole(ctx, id, name, stage, expected, grant, tick)
+}
+
+func (c *Client) downloadWhole(ctx context.Context, id, name, stage string, expected Entry, grant string, tick func(int64)) error {
 	body := []byte(`{}`)
 	res, nonce, e := c.request(ctx, "GET", "/jobs/"+id+"/file?path="+url.QueryEscape(name), bytes.NewReader(body), 2, Digest(body), grant, "")
 	if e != nil {
@@ -329,16 +609,24 @@ func (c *Client) Download(ctx context.Context, id, name, stage string, expected 
 	if res.ContentLength != expected.Size {
 		return fmt.Errorf("文件大小与审批不一致")
 	}
-	file, e := Safe(stage, name)
+	root, e := OpenSafeRoot(stage)
 	if e != nil {
 		return e
 	}
-	if e = os.MkdirAll(filepath.Dir(file), 0700); e != nil {
+	defer root.Close()
+	local, e := RootSafe(root, name)
+	if e != nil {
 		return e
 	}
-	tmp := file + ".partial"
-	defer os.Remove(tmp)
-	f, e := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	dir := filepath.Dir(local)
+	if dir != "." {
+		if e = root.MkdirAll(dir, 0700); e != nil {
+			return e
+		}
+	}
+	tmp := rootTempName(local)
+	defer root.Remove(tmp)
+	f, e := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if e != nil {
 		return e
 	}
@@ -356,7 +644,137 @@ func (c *Client) Download(ctx context.Context, id, name, stage string, expected 
 	if sha != expected.Hash() || !hmac.Equal([]byte(MAC(c.Key, nonce+"|200|"+sha+"|"+fp)), []byte(res.Header.Get("X-Proof"))) {
 		return fmt.Errorf("下载内容校验失败")
 	}
-	return replaceFile(tmp, file)
+	return root.Rename(tmp, local)
+}
+
+func (c *Client) downloadResumable(ctx context.Context, id, name, stage string, expected Entry, grant string, tick func(int64)) error {
+	root, err := OpenSafeRoot(stage)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	local, err := RootSafe(root, name)
+	if err != nil {
+		return err
+	}
+	if dir := filepath.Dir(local); dir != "." {
+		if err := root.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+	}
+	marker, part, markerName, err := loadResumeMarker(root, id, name, expected)
+	if err != nil {
+		return err
+	}
+	if tick != nil && marker.Offset > 0 {
+		tick(marker.Offset)
+	}
+	if marker.Offset == expected.Size {
+		_, err := finalizeResume(ctx, root, name, expected, false, part, markerName)
+		return err
+	}
+	body := []byte(`{}`)
+	for offset := marker.Offset; offset < expected.Size; {
+		if err := ContextError(ctx); err != nil {
+			return err
+		}
+		length := min(int64(resumeChunkBytes), expected.Size-offset)
+		route := "/jobs/" + id + "/file?path=" + url.QueryEscape(name) + "&offset=" + strconv.FormatInt(offset, 10) + "&total=" + strconv.FormatInt(expected.Size, 10)
+		res, nonce, err := c.request(ctx, http.MethodGet, route, bytes.NewReader(body), int64(len(body)), Digest(body), grant, "")
+		if err != nil {
+			return err
+		}
+		chunk, err := c.responseBytes(res, nonce, length)
+		if err != nil {
+			return err
+		}
+		partPath, err := RootSafe(root, part)
+		if err != nil {
+			return err
+		}
+		file, err := root.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return err
+		}
+		info, err := file.Stat()
+		if err != nil || info.Size() != offset {
+			file.Close()
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("本地续传位置已变化")
+		}
+		if _, err := file.Seek(offset, io.SeekStart); err != nil {
+			file.Close()
+			return err
+		}
+		written, writeErr := file.Write(chunk)
+		if writeErr != nil || int64(written) != length {
+			file.Close()
+			if writeErr != nil {
+				return writeErr
+			}
+			return io.ErrShortWrite
+		}
+		if err := file.Sync(); err != nil {
+			file.Close()
+			return err
+		}
+		if err := file.Close(); err != nil {
+			return err
+		}
+		marker.Offset = offset + length
+		if err := writeResumeMarker(root, markerName, marker); err != nil {
+			return err
+		}
+		offset = marker.Offset
+		if tick != nil {
+			tick(length)
+		}
+	}
+	_, err = finalizeResume(ctx, root, name, expected, false, part, markerName)
+	return err
+}
+
+func (c *Client) responseBytes(res *http.Response, nonce string, expected int64) ([]byte, error) {
+	if res.StatusCode != http.StatusOK {
+		return nil, c.response(res, nonce, nil)
+	}
+	defer res.Body.Close()
+	if res.ContentLength != expected || res.Header.Get("Content-Encoding") != "" {
+		return nil, fmt.Errorf("对端分块长度无效")
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, expected+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) != expected {
+		return nil, io.ErrUnexpectedEOF
+	}
+	fp := Digest(res.TLS.PeerCertificates[0].Raw)
+	proof := MAC(c.Key, nonce+"|200|"+Digest(body)+"|"+fp)
+	if !hmac.Equal([]byte(proof), []byte(res.Header.Get("X-Proof"))) {
+		return nil, fmt.Errorf("下载分块校验失败")
+	}
+	c.mu.Lock()
+	c.Fingerprint = fp
+	c.mu.Unlock()
+	return body, nil
+}
+
+func retryableTransferError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var networkErr net.Error
+	if errors.As(err, &networkErr) {
+		return true
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "连接或传输中断") || strings.Contains(message, "续传分块中断") || strings.Contains(message, "续传位置已变化") || strings.Contains(message, "本地续传位置已变化")
 }
 
 type Status struct {
@@ -364,12 +782,21 @@ type Status struct {
 	State     string   `json:"state"`
 	Message   string   `json:"message"`
 	Grant     string   `json:"grant"`
+	PausedBy  string   `json:"paused_by"`
 	Skip      []string `json:"skip_paths"`
 	CopyPaths []string `json:"copy_paths"`
 	Progress  Progress `json:"apply_progress"`
 }
 
 func Transfer(ctx context.Context, c *Client, id, root, data string, p Plan, direction, grant string, rules []string, workers int, cache *Cache, report Reporter) (Status, error) {
+	return TransferControlled(ctx, c, id, root, data, p, direction, grant, rules, workers, cache, NewTransferControl(), report)
+}
+
+func TransferControlled(ctx context.Context, c *Client, id, root, data string, p Plan, direction, grant string, rules []string, workers int, cache *Cache, control *TransferControl, report Reporter) (Status, error) {
+	if control == nil {
+		control = NewTransferControl()
+	}
+	parentCtx := ctx
 	if direction == "pull" {
 		defer func() {
 			cleanupStage(data, root, id)
@@ -384,12 +811,87 @@ func Transfer(ctx context.Context, c *Client, id, root, data string, p Plan, dir
 		defer cn()
 		c.Call(q, "POST", "/jobs/"+id+"/cancel", nil, nil, "")
 	}
-	fail := func(e error) (Status, error) { cancelRemote(); return Status{}, e }
+	failRemote := func(e error) {
+		message := strings.TrimSpace(e.Error())
+		if len(message) > 512 {
+			message = message[:512]
+		}
+		q, cn := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cn()
+		_ = c.Call(q, "POST", "/jobs/"+id+"/fail", map[string]string{"message": message}, nil, grant)
+	}
+	fail := func(e error) (Status, error) {
+		if parentCtx.Err() != nil {
+			cancelRemote()
+			return Status{}, ErrCancelled
+		}
+		failRemote(e)
+		return Status{}, e
+	}
+	transferCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var remoteMu sync.Mutex
+	var remoteFailure error
+	statusDone := make(chan struct{})
+	go func() {
+		defer close(statusDone)
+		poll := func() bool {
+			q, cn := context.WithTimeout(transferCtx, 3*time.Second)
+			var state Status
+			err := c.Call(q, "GET", "/jobs/"+id, nil, &state, "")
+			cn()
+			if err != nil {
+				return false
+			}
+			control.Observe(state.PausedBy)
+			if report != nil && state.Progress.Phase != "" {
+				report(state.Progress)
+			}
+			if state.State == "failed" || state.State == "cancelled" || state.State == "rejected" || state.State == "expired" {
+				if state.State == "cancelled" {
+					remoteMu.Lock()
+					remoteFailure = ErrCancelled
+					remoteMu.Unlock()
+					cancel()
+					return true
+				}
+				message := state.Message
+				if message == "" {
+					message = "对端已结束传输"
+				}
+				remoteMu.Lock()
+				remoteFailure = fmt.Errorf("%s", message)
+				remoteMu.Unlock()
+				cancel()
+				return true
+			}
+			return false
+		}
+		_ = poll()
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-transferCtx.Done():
+				return
+			case <-ticker.C:
+				if poll() {
+					return
+				}
+			}
+		}
+	}()
+	remoteErr := func() error { remoteMu.Lock(); defer remoteMu.Unlock(); return remoteFailure }
+	stopStatus := func() { cancel(); <-statusDone }
+	defer stopStatus()
 	if direction == "pull" {
-		if e := Backup(ctx, root, p, filepath.Join(data, "backups", id), report); e != nil {
+		if e := control.Wait(transferCtx); e != nil {
 			return fail(e)
 		}
-		if e := VerifyTarget(ctx, root, p, rules, false, cache, report); e != nil {
+		if e := Backup(transferCtx, root, p, filepath.Join(data, "backups", id), report); e != nil {
+			return fail(e)
+		}
+		if e := VerifyTarget(transferCtx, root, p, rules, false, cache, report); e != nil {
 			return fail(e)
 		}
 		if e := createStage(data, root, id, p); e != nil {
@@ -412,12 +914,21 @@ func Transfer(ctx context.Context, c *Client, id, root, data string, p Plan, dir
 	}
 	type unit struct{ actions []Action }
 	units := make(chan unit)
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx = transferCtx
 	if workers < 1 {
 		workers = 16
 	}
 	workers = min(workers, max(1, c.Info.Parallel))
+	for _, action := range p.Actions {
+		if action.Op == "copy" && action.After != nil && action.After.Size >= resumeLargeThreshold && c.Info.Capabilities["resume_large"] {
+			if direction == "pull" {
+				workers = min(workers, 2)
+			} else {
+				workers = min(workers, 4)
+			}
+			break
+		}
+	}
 	wg := sync.WaitGroup{}
 	var failure error
 	for i := 0; i < workers; i++ {
@@ -429,25 +940,31 @@ func Transfer(ctx context.Context, c *Client, id, root, data string, p Plan, dir
 					continue
 				}
 				var e error
-				for attempt := 0; attempt < 3; attempt++ {
+				largeTransfer := len(unit.actions) == 1 && unit.actions[0].Op == "copy" && unit.actions[0].After != nil && unit.actions[0].After.Size >= resumeLargeThreshold && c.Info.Capabilities["resume_large"]
+				attemptLimit := 3
+				if largeTransfer {
+					attemptLimit = 20
+				}
+			retry:
+				for attempt := 0; attempt < attemptLimit; {
+					if e = control.Wait(ctx); e != nil {
+						break retry
+					}
+					attemptCtx, releaseAttempt := control.attemptContext(ctx)
 					attemptBytes := int64(0)
 					progress := func(n int64) { attemptBytes += n; tick(n, unit.actions[len(unit.actions)-1].Path) }
 					if len(unit.actions) > 1 {
-						e = c.Batch(ctx, id, root, unit.actions, grant, c.Info.Capabilities["fast_send"] && unit.actions[0].After.SHA == nil, progress)
+						e = c.Batch(attemptCtx, id, root, unit.actions, grant, c.Info.Capabilities["fast_send"] && unit.actions[0].After.SHA == nil, progress)
 					} else {
 						a := unit.actions[0]
 						if direction == "push" {
-							file, er := Safe(root, a.Path)
-							if er != nil {
-								e = er
-							} else {
-								e = c.Upload(ctx, id, a.Path, file, *a.After, grant, a.After.SHA == nil, progress)
-							}
+							e = c.Upload(attemptCtx, id, a.Path, root, *a.After, grant, a.After.SHA == nil, progress)
 						} else {
 							stage, _ := StageDir(root, id)
-							e = c.Download(ctx, id, a.Path, stage, *a.After, grant, progress)
+							e = c.Download(attemptCtx, id, a.Path, stage, *a.After, grant, progress)
 						}
 					}
+					releaseAttempt()
 					if e == nil {
 						break
 					}
@@ -457,7 +974,38 @@ func Transfer(ctx context.Context, c *Client, id, root, data string, p Plan, dir
 					if ctx.Err() != nil {
 						break
 					}
-					time.Sleep(time.Duration(attempt+1) * 250 * time.Millisecond)
+					if control.PausedBy() != "" {
+						if waitErr := control.Wait(ctx); waitErr != nil {
+							e = waitErr
+							break retry
+						}
+						continue
+					}
+					if errors.Is(e, ErrPaused) || strings.Contains(e.Error(), ErrPaused.Error()) {
+						select {
+						case <-ctx.Done():
+							e = ContextError(ctx)
+							break retry
+						case <-time.After(250 * time.Millisecond):
+						}
+						continue
+					}
+					if !retryableTransferError(e) {
+						break
+					}
+					delay := time.Duration(attempt+1) * 250 * time.Millisecond
+					if largeTransfer {
+						shift := min(attempt, 5)
+						delay = min(30*time.Second, time.Second<<shift)
+					}
+					timer := time.NewTimer(delay)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						break retry
+					case <-timer.C:
+					}
+					attempt++
 				}
 				if e != nil {
 					mu.Lock()
@@ -503,6 +1051,9 @@ func Transfer(ctx context.Context, c *Client, id, root, data string, p Plan, dir
 	flush()
 	close(units)
 	wg.Wait()
+	if e := remoteErr(); e != nil {
+		return Status{}, e
+	}
 	if failure != nil {
 		return fail(failure)
 	}
@@ -511,57 +1062,82 @@ func Transfer(ctx context.Context, c *Client, id, root, data string, p Plan, dir
 	}
 	tick(0, "")
 	if direction == "pull" {
+		if e := control.Wait(ctx); e != nil {
+			return fail(e)
+		}
 		_, e := Apply(ctx, root, data, id, p, rules, false, nil, cache, report)
 		if e != nil {
 			return fail(e)
 		}
-		var result Status
-		e = c.Call(ctx, "POST", "/jobs/"+id+"/finish", nil, &result, grant)
-		if e != nil {
+		if e := remoteErr(); e != nil {
+			return Status{}, e
+		}
+		for {
+			if e = control.Wait(ctx); e != nil {
+				return fail(e)
+			}
+			var result Status
+			e = c.Call(ctx, "POST", "/jobs/"+id+"/finish", nil, &result, grant)
+			if e == nil {
+				break
+			}
+			q, cn := context.WithTimeout(ctx, 5*time.Second)
+			var state Status
+			statusErr := c.Call(q, "GET", "/jobs/"+id, nil, &state, "")
+			cn()
+			if statusErr == nil && state.State == "paused" {
+				control.Observe(state.PausedBy)
+				continue
+			}
+			if statusErr == nil && state.State == "complete" {
+				break
+			}
+			if statusErr == nil && (state.State == "failed" || state.State == "cancelled" || state.State == "rejected" || state.State == "expired") {
+				if state.State == "cancelled" {
+					return Status{}, ErrCancelled
+				}
+				if state.Message != "" {
+					return Status{}, fmt.Errorf("%s", state.Message)
+				}
+				return Status{}, ErrCancelled
+			}
 			return Status{State: "complete", Message: "本机已完成，对端回执未送达"}, nil
 		}
 		return Status{State: "complete", Message: "同步完成，旧版本已保留"}, nil
 	}
-	commitCtx, cn := context.WithCancel(ctx)
-	defer cn()
-	result := make(chan struct {
-		s Status
-		e error
-	}, 1)
-	go func() {
-		var state Status
-		e := c.Call(commitCtx, "POST", "/jobs/"+id+"/commit", nil, &state, grant)
-		result <- struct {
-			s Status
-			e error
-		}{state, e}
-	}()
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
 	for {
-		select {
-		case completed := <-result:
-			if completed.e != nil {
-				q, cn := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cn()
-				var state Status
-				if c.Call(q, "GET", "/jobs/"+id, nil, &state, "") == nil && state.State == "complete" {
-					return state, nil
+		if e := control.Wait(ctx); e != nil {
+			return fail(e)
+		}
+		var result Status
+		e := c.Call(ctx, "POST", "/jobs/"+id+"/commit", nil, &result, grant)
+		if e == nil {
+			return result, nil
+		}
+		q, cn := context.WithTimeout(ctx, 5*time.Second)
+		var state Status
+		statusErr := c.Call(q, "GET", "/jobs/"+id, nil, &state, "")
+		cn()
+		if statusErr == nil {
+			control.Observe(state.PausedBy)
+			switch state.State {
+			case "complete":
+				return state, nil
+			case "paused":
+				continue
+			case "failed", "cancelled", "rejected", "expired":
+				if state.State == "cancelled" {
+					return Status{}, ErrCancelled
 				}
-				return fail(completed.e)
-			}
-			return completed.s, nil
-		case <-ctx.Done():
-			cancelRemote()
-			return Status{}, ErrCancelled
-		case <-ticker.C:
-			q, cn := context.WithTimeout(ctx, 3*time.Second)
-			var state Status
-			e := c.Call(q, "GET", "/jobs/"+id, nil, &state, "")
-			cn()
-			if e == nil && report != nil && state.Progress.Phase != "" {
-				report(state.Progress)
+				if state.Message != "" {
+					return Status{}, fmt.Errorf("%s", state.Message)
+				}
+				return Status{}, ErrCancelled
 			}
 		}
+		if re := remoteErr(); re != nil {
+			return Status{}, re
+		}
+		return fail(e)
 	}
 }

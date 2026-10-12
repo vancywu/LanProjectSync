@@ -2,6 +2,8 @@ package engine
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"golang.org/x/sys/windows"
@@ -11,6 +13,50 @@ import (
 	"syscall"
 	"time"
 )
+
+const (
+	maxDiscoveredPeers = 512
+	maxDiscoveryHosts  = 512
+	discoveryRateLimit = 250 * time.Millisecond
+)
+
+func acceptDiscoveryHost(seen map[string]time.Time, host string, now time.Time) bool {
+	if previous, ok := seen[host]; ok {
+		if now.Sub(previous) < discoveryRateLimit {
+			return false
+		}
+	} else if len(seen) >= maxDiscoveryHosts {
+		for address, previous := range seen {
+			if now.Sub(previous) > time.Minute {
+				delete(seen, address)
+			}
+		}
+		if len(seen) >= maxDiscoveryHosts {
+			return false
+		}
+	}
+	seen[host] = now
+	return true
+}
+
+func makeDiscoveredPeerRoom(peers map[string]Peer, id string) bool {
+	if _, exists := peers[id]; exists || len(peers) < maxDiscoveredPeers {
+		return true
+	}
+	victim := ""
+	oldest := math.Inf(1)
+	for candidateID, peer := range peers {
+		if !peer.Verified && !peer.Connected && peer.Seen < oldest {
+			victim = candidateID
+			oldest = peer.Seen
+		}
+	}
+	if victim == "" {
+		return false
+	}
+	delete(peers, victim)
+	return true
+}
 
 func canonical(v any) []byte {
 	var b bytes.Buffer
@@ -40,6 +86,7 @@ func (s *Service) discovery() {
 	defer udp.Close()
 	last := time.Time{}
 	replies := map[string]time.Time{}
+	lastPacket := map[string]time.Time{}
 	packet := func(reply bool) []byte {
 		s.Mu.Lock()
 		msg := map[string]any{"id": s.Config.ID, "name": s.Config.Name, "port": s.Port(), "time": Now()}
@@ -71,6 +118,7 @@ func (s *Service) discovery() {
 		if e != nil {
 			continue
 		}
+		host := addr.IP.String()
 		var wire struct {
 			Data json.RawMessage `json:"data"`
 			MAC  string          `json:"mac"`
@@ -93,12 +141,33 @@ func (s *Service) discovery() {
 		if e != nil || te != nil || math.IsNaN(stamp) || math.IsInf(stamp, 0) || id == s.Config.ID || id == "" || len(id) > 64 || name == "" || len(name) > 240 || port < 1024 || port > 65535 || stamp < Now()-20 || stamp > Now()+20 {
 			continue
 		}
-		verified := MAC(s.Key, string(canonical(msg))) == wire.MAC
+		if !acceptDiscoveryHost(lastPacket, host, time.Now()) {
+			continue
+		}
+		mac, macErr := hex.DecodeString(wire.MAC)
+		if macErr != nil || len(mac) != 32 {
+			continue
+		}
+		wantMAC, _ := hex.DecodeString(MAC(s.Key, string(canonical(msg))))
+		verified := hmac.Equal(wantMAC, mac)
 		s.Mu.Lock()
 		p := s.Peers[id]
+		if !verified && p.Verified {
+			s.Mu.Unlock()
+			reply, _ := msg["reply"].(bool)
+			if !reply && time.Since(replies[host]) > 2*time.Second {
+				udp.WriteToUDP(packet(true), &net.UDPAddr{IP: addr.IP, Port: DiscoveryPort})
+				replies[host] = time.Now()
+			}
+			continue
+		}
+		if !makeDiscoveredPeerRoom(s.Peers, id) {
+			s.Mu.Unlock()
+			continue
+		}
 		p.ID = id
 		p.Name = name
-		p.Host = addr.IP.String()
+		p.Host = host
 		p.Port = port
 		p.Address = net.JoinHostPort(p.Host, strconv.Itoa(port))
 		p.Seen = Now()
@@ -110,6 +179,13 @@ func (s *Service) discovery() {
 		if !reply && time.Since(replies[p.Host]) > 2*time.Second {
 			udp.WriteToUDP(packet(true), &net.UDPAddr{IP: addr.IP, Port: DiscoveryPort})
 			replies[p.Host] = time.Now()
+		}
+		if len(replies) > maxDiscoveryHosts {
+			for address, sent := range replies {
+				if time.Since(sent) > time.Minute {
+					delete(replies, address)
+				}
+			}
 		}
 	}
 }
