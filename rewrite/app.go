@@ -7,6 +7,7 @@ import (
 	"fmt"
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 	"lanprojectsync/internal/engine"
+	"lanprojectsync/internal/terminal"
 	"lanprojectsync/internal/updater"
 	"net"
 	"os"
@@ -55,47 +56,51 @@ type Pairing struct {
 }
 
 type App struct {
-	pairing       *Pairing
-	diskMu        sync.Mutex
-	outgoing      map[string]engine.JobView
-	mu            sync.Mutex
-	ctx           context.Context
-	task          context.Context
-	cancel        context.CancelFunc
-	busy          bool
-	message       string
-	errorText     string
-	data          string
-	legacy        string
-	cfg           engine.Config
-	cache         *engine.Cache
-	service       *engine.Service
-	client        *engine.Client
-	transferID    string
-	transferCtl   *engine.TransferControl
-	transferGrant string
-	peer          *engine.Info
-	address       string
-	session       string
-	lastSeen      time.Time
-	generation    int
-	progress      engine.Progress
-	preview       *Preview
-	scanKey       string
-	local         engine.Manifest
-	remote        engine.Manifest
-	logs          []string
-	history       []engine.BackupRecord
-	notify        chan struct{}
-	hubMu         sync.Mutex
-	subscribers   map[chan []byte]bool
-	control       *Control
-	stop          context.CancelFunc
-	silent        bool
-	pending       bool
-	args          Args
-	progressSeen  time.Time
-	updates       *updater.Manager
+	pairing            *Pairing
+	diskMu             sync.Mutex
+	outgoing           map[string]engine.JobView
+	mu                 sync.Mutex
+	ctx                context.Context
+	task               context.Context
+	cancel             context.CancelFunc
+	busy               bool
+	message            string
+	errorText          string
+	data               string
+	legacy             string
+	cfg                engine.Config
+	cache              *engine.Cache
+	service            *engine.Service
+	client             *engine.Client
+	transferID         string
+	transferCtl        *engine.TransferControl
+	transferGrant      string
+	peer               *engine.Info
+	address            string
+	session            string
+	lastSeen           time.Time
+	generation         int
+	progress           engine.Progress
+	preview            *Preview
+	scanKey            string
+	local              engine.Manifest
+	remote             engine.Manifest
+	logs               []string
+	history            []engine.BackupRecord
+	notify             chan struct{}
+	hubMu              sync.Mutex
+	subscribers        map[chan []byte]bool
+	control            *Control
+	stop               context.CancelFunc
+	silent             bool
+	pending            bool
+	args               Args
+	progressSeen       time.Time
+	updates            *updater.Manager
+	terminals          *terminal.Manager
+	terminalVault      *terminal.Vault
+	terminalConnMu     sync.Mutex
+	terminalConnection *engine.Client
 }
 type Args struct {
 	Data              string
@@ -151,6 +156,11 @@ func NewApp(args Args) (*App, error) {
 	}
 	s.Legacy = legacy
 	a.service = s
+	if e = a.initTerminals(); e != nil {
+		s.Close()
+		cache.Close()
+		return nil, e
+	}
 	a.updates = updater.NewManager(data, appVersion, releaseSequence, updatePublicKey, func() []updater.PeerSource {
 		s.Mu.Lock()
 		peers := make([]engine.Peer, 0, len(s.Peers))
@@ -448,7 +458,7 @@ func (a *App) State() map[string]any {
 		}
 		activeJob = map[string]any{"id": a.transferID, "paused_by": pausedBy, "can_resume": pausedBy == a.cfg.ID}
 	}
-	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "code": a.cfg.Code, "logs": a.logs, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing}
+	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "code": a.cfg.Code, "logs": a.logs, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local()}
 }
 func (a *App) favorite(p engine.Peer) bool {
 	for _, value := range a.cfg.Favorites {
@@ -781,6 +791,11 @@ func (a *App) Action(cmd Command) error {
 		}
 		return nil
 	case "install-update":
+		for _, session := range a.terminals.Local().Sessions {
+			if session.State == "running" {
+				return fmt.Errorf("请先结束本机托管的终端再安装更新")
+			}
+		}
 		if err := a.idle(); err != nil {
 			return err
 		}
@@ -1074,12 +1089,14 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 					return fmt.Errorf("保存失败，重启软件后重试：%w", recovery)
 				}
 				restored.Legacy = a.legacy
+				restored.SetTerminal(a.terminals)
 				a.mu.Lock()
 				a.service = restored
 				a.mu.Unlock()
 				return fmt.Errorf("端口不可用，已保留原设置：%w", err)
 			}
 			replacement.Legacy = a.legacy
+			replacement.SetTerminal(a.terminals)
 			a.mu.Lock()
 			a.service = replacement
 			a.mu.Unlock()
@@ -1167,6 +1184,7 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 		if e := validDataRoot(a.data); e != nil {
 			return e
 		}
+		a.terminals.Close()
 		a.disconnect(true)
 		a.service.Close()
 		a.cache.Close()
@@ -1207,6 +1225,9 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 		a.preview = nil
 		a.scanKey = ""
 		a.mu.Unlock()
+		if e := a.initTerminals(); e != nil {
+			return e
+		}
 	}
 	a.mu.Lock()
 	a.preview = nil
@@ -1665,10 +1686,21 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		}
 	}
 	a.service.Mu.Unlock()
-	if !busy && len(pending) == 0 {
+	terminalRunning := false
+	for _, session := range a.terminals.Local().Sessions {
+		if session.State == "running" {
+			terminalRunning = true
+			break
+		}
+	}
+	if !busy && len(pending) == 0 && !terminalRunning {
 		return false
 	}
-	choice, err := wr.MessageDialog(ctx, wr.MessageDialogOptions{Type: wr.QuestionDialog, Title: "关闭软件", Message: "取消当前任务并关闭", Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No"})
+	message := "取消当前任务并关闭"
+	if terminalRunning {
+		message = "关闭会停止本机托管的终端和训练"
+	}
+	choice, err := wr.MessageDialog(ctx, wr.MessageDialogOptions{Type: wr.QuestionDialog, Title: "关闭软件", Message: message, Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No"})
 	if err != nil || choice != "Yes" {
 		return true
 	}
@@ -1700,6 +1732,8 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.closeTerminalConnection()
+	a.terminals.Close()
 	a.disconnect(true)
 	a.stop()
 	if a.control != nil {

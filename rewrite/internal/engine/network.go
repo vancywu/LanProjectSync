@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"lanprojectsync/internal/terminal"
 	"math"
 	"math/big"
 	"net"
@@ -138,37 +139,44 @@ type JobView struct {
 	CanResume bool     `json:"can_resume,omitempty"`
 }
 type Service struct {
-	Mu            sync.Mutex
-	Data          string
-	Config        *Config
-	Cache         *Cache
-	Completed     []JobView
-	Jobs          map[string]*Job
-	Locks         map[string]bool
-	Peers         map[string]Peer
-	Closed        map[string]map[string]bool
-	Nonces        map[string]time.Time
-	AuthFailures  map[string]authFailure
-	Key           []byte
-	Fingerprint   string
-	Listener      net.Listener
-	Server        *http.Server
-	Notify        func(string, any)
-	Progress      Progress
-	UDP           *net.UDPConn
-	ctx           context.Context
-	cancel        context.CancelFunc
-	Legacy        string
-	Reconfiguring bool
-	Scanning      int
-	Updates       UpdateProvider
-	JobSlots      chan struct{}
-	BatchSlots    chan struct{}
+	Mu             sync.Mutex
+	Data           string
+	Config         *Config
+	Cache          *Cache
+	Completed      []JobView
+	Jobs           map[string]*Job
+	Locks          map[string]bool
+	Peers          map[string]Peer
+	Closed         map[string]map[string]bool
+	Nonces         map[string]time.Time
+	AuthFailures   map[string]authFailure
+	Key            []byte
+	Fingerprint    string
+	Listener       net.Listener
+	Server         *http.Server
+	Notify         func(string, any)
+	Progress       Progress
+	UDP            *net.UDPConn
+	ctx            context.Context
+	cancel         context.CancelFunc
+	Legacy         string
+	Reconfiguring  bool
+	Scanning       int
+	Updates        UpdateProvider
+	JobSlots       chan struct{}
+	BatchSlots     chan struct{}
+	RemoteTerminal *terminal.Manager
 }
 
 type UpdateProvider interface {
 	UpdateManifest() ([]byte, bool)
 	ReadUpdateChunk(string, int) ([]byte, error)
+}
+
+func (s *Service) SetTerminal(manager *terminal.Manager) {
+	s.Mu.Lock()
+	s.RemoteTerminal = manager
+	s.Mu.Unlock()
 }
 
 type authFailure struct {
@@ -295,7 +303,7 @@ func (s *Service) info() Info {
 		}
 		return ps[i].Name < ps[j].Name
 	})
-	return Info{ID: s.Config.ID, Name: s.Config.Name, Projects: ps, Parallel: s.Config.Parallel, Capabilities: map[string]bool{"compact_jobs": true, "idempotent_jobs": true, "fast_send": true, "batch_files": true, "phase_progress": true, "resume_large": true, "multipath": true, "parallel_chunks": true, "quick_sync": true, "batch_v2": true}, NetworkPaths: availableNetworkPaths()}
+	return Info{ID: s.Config.ID, Name: s.Config.Name, Projects: ps, Parallel: s.Config.Parallel, Capabilities: map[string]bool{"compact_jobs": true, "idempotent_jobs": true, "fast_send": true, "batch_files": true, "phase_progress": true, "resume_large": true, "multipath": true, "parallel_chunks": true, "quick_sync": true, "batch_v2": true, "remote_terminal": s.RemoteTerminal != nil && terminal.Supported()}, NetworkPaths: availableNetworkPaths()}
 }
 func (s *Service) remember(v map[string]any, host string) {
 	id, _ := v["id"].(string)
@@ -598,6 +606,9 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 	if route == "/progress" {
 		limit = 16 * 1024
 	}
+	if route == "/terminal" {
+		limit = 32 * 1024
+	}
 	body, e := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if e != nil || int64(len(body)) > limit || Digest(body) != sha {
 		fail(fmt.Errorf("请求校验失败"))
@@ -622,6 +633,43 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch {
+	case route == "/terminal" && r.Method == http.MethodPost:
+		s.Mu.Lock()
+		manager := s.RemoteTerminal
+		s.Mu.Unlock()
+		if manager == nil {
+			fail(fmt.Errorf("此版本不支持远程终端"))
+			return
+		}
+		var cmd terminal.Command
+		if json.Unmarshal(body, &cmd) != nil {
+			fail(fmt.Errorf("终端请求格式无效"))
+			return
+		}
+		cwd := ""
+		if cmd.Op == "create" {
+			if cmd.Project == "" {
+				cwd, _ = os.UserHomeDir()
+			} else {
+				s.Mu.Lock()
+				project, ok := s.Config.Projects[cmd.Project]
+				s.Mu.Unlock()
+				if !ok {
+					fail(fmt.Errorf("项目不存在"))
+					return
+				}
+				cwd = project.Path
+				if cmd.Name == "" {
+					cmd.Name = project.Name
+				}
+			}
+		}
+		result, err := manager.Remote(r.Context(), cmd, cwd)
+		if err != nil {
+			fail(err)
+			return
+		}
+		s.reply(w, r, 200, result)
 	case route == "/updates/manifest" && r.Method == "GET":
 		if s.Updates == nil {
 			fail(fmt.Errorf("此设备没有可分享的更新"))

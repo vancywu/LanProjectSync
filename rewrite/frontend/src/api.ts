@@ -70,6 +70,7 @@ export type UpdateState = {
   preferences: { auto_check: boolean; auto_download: boolean };
 };
 export type State = {
+	terminal: TerminalLocal;
   pairing: { id: string; address: string; name: string } | null;
   active_job: { id: string; paused_by: string; can_resume: boolean } | null;
   name: string;
@@ -118,6 +119,7 @@ declare global {
             page: number,
           ): Promise<{ rows: FileRow[]; total: number }>;
           OpenBrowser(): Promise<void>;
+		  Terminal(c: TerminalCommand): Promise<TerminalReply>;
         };
       };
     };
@@ -164,4 +166,16 @@ export function subscribe(callback: (s: State) => void): () => void {
   );
   events.onmessage = (e) => callback(JSON.parse(e.data));
   return () => events.close();
+}
+
+export type TerminalSession = {
+ id: string; name: string; project: string; shell: string;
+ state: string; created: number; cols: number; rows: number; exit: number;
+};
+export type TerminalPermission = {id: string; name: string; device: string; state: string; created: number};
+export type TerminalLocal = {supported: boolean; requests: TerminalPermission[]; grants: TerminalPermission[]; sessions: TerminalSession[]};
+export type TerminalCommand = {op: string; id?: string; project?: string; shell?: string; name?: string; data?: string; offset?: number; cols?: number; rows?: number; snapshot?: boolean};
+export type TerminalReply = {state?: string; id?: string; sessions?: TerminalSession[]; data?: string; offset: number; reset?: boolean; cols?: number; rows?: number; exit: number};
+export async function terminal(c: TerminalCommand): Promise<TerminalReply> {
+ return window.go ? window.go.main.App.Terminal(c) : request<TerminalReply>("/api/terminal",c);
 }

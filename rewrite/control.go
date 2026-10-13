@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"lanprojectsync/internal/engine"
+	"lanprojectsync/internal/terminal"
 	"mime"
 	"net"
 	"net/http"
@@ -51,13 +52,13 @@ func NewControl(app *App) (*Control, error) {
 				token = r.URL.Query().Get("token")
 			}
 			origin := r.Header.Get("Origin")
-			if !hmac.Equal([]byte(token), []byte(c.token)) || (origin != "" && origin != c.origin) || r.URL.Path == "/api/action" && origin != c.origin {
+			if !hmac.Equal([]byte(token), []byte(c.token)) || (origin != "" && origin != c.origin) || (r.URL.Path == "/api/action" || r.URL.Path == "/api/terminal") && origin != c.origin {
 				http.Error(w, "请从软件重新打开网页版", 403)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			expectedMethod := http.MethodGet
-			if r.URL.Path == "/api/action" {
+			if r.URL.Path == "/api/action" || r.URL.Path == "/api/terminal" {
 				expectedMethod = http.MethodPost
 			}
 			if r.Method != expectedMethod {
@@ -92,6 +93,29 @@ func NewControl(app *App) (*Control, error) {
 					json.NewEncoder(w).Encode(map[string]string{"error": e.Error()})
 				} else {
 					json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+				}
+			case "/api/terminal":
+				if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
+					http.Error(w, "请求格式无效", http.StatusUnsupportedMediaType)
+					return
+				}
+				var cmd terminal.Command
+				decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024))
+				if decoder.Decode(&cmd) != nil {
+					http.Error(w, "请求格式无效", 400)
+					return
+				}
+				var extra any
+				if err := decoder.Decode(&extra); err != io.EOF {
+					http.Error(w, "请求格式无效", 400)
+					return
+				}
+				result, err := app.Terminal(cmd)
+				if err != nil {
+					w.WriteHeader(400)
+					json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+				} else {
+					json.NewEncoder(w).Encode(result)
 				}
 			case "/api/events":
 				w.Header().Set("Content-Type", "text/event-stream")

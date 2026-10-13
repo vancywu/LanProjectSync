@@ -81,7 +81,17 @@ func newClient(address string, key []byte, localIP net.IP) *Client {
 	return c
 }
 func (c *Client) Pin() string { c.mu.Lock(); defer c.mu.Unlock(); return c.Fingerprint }
-func (c *Client) Close()      { c.Transport.CloseIdleConnections() }
+
+// ControlClient has an independent transport and no transfer-path retries.
+// Non-idempotent terminal input must never be replayed after an ambiguous failure.
+func (c *Client) ControlClient() *Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	control := newClient(c.Address, c.Key, nil)
+	control.Fingerprint = c.Fingerprint
+	return control
+}
+func (c *Client) Close() { c.Transport.CloseIdleConnections() }
 func (c *Client) BindTransferPaths(paths *TransferPaths) {
 	c.mu.Lock()
 	c.paths = paths

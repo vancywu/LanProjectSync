@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import * as api from "./api";
+const TerminalPanel = defineAsyncComponent(() => import('./TerminalPanel.vue'));
 import type {
   State,
   Command,
@@ -9,6 +10,7 @@ import type {
   Job,
 } from "./api";
 const s = reactive<State>({
+	terminal: {supported:false, requests:[], grants:[], sessions:[]},
   name: "邻同步",
   mappings: {},
   projects: [],
@@ -51,12 +53,15 @@ const page = ref("sync"),
     ["sync", "同步", "folder-sync"],
     ["send", "发送", "send"],
     ["receive", "接收", "inbox"],
+	["terminal", "终端", "terminal-square"],
     ["history", "历史", "history"],
     ["settings", "设置", "settings-2"],
   ];
 const title = computed(
   () => nav.find((v) => v[0] === page.value)?.[1] || "邻同步",
 );
+const terminalVisited=ref(false);
+watch(page,value=>{if(value==='terminal')terminalVisited.value=true});
 const active = computed(() => s.busy || s.receiving);
 const progressCollapsed = ref(false);
 watch(active, (isActive, wasActive) => {
@@ -95,6 +100,21 @@ const local = ref(""),
   remote = ref(""),
   direction = ref("push"),
   mirror = ref(false);
+const terminalApproval = ref<api.TerminalPermission | null>(null);
+const seenTerminalRequests = new Set<string>();
+watch(() => s.terminal?.requests || [], requests => {
+ if(terminalApproval.value && !requests.some(r => r.id === terminalApproval.value?.id)) terminalApproval.value = null;
+ for(const request of requests) if(!seenTerminalRequests.has(request.id)) {
+  seenTerminalRequests.add(request.id);
+  notify(`收到来自${request.name}的终端访问申请`);
+  if(!terminalApproval.value) terminalApproval.value=request;
+ }
+}, {deep:true});
+async function decideTerminal(approve:boolean) {
+ if(!terminalApproval.value)return;
+ try {await api.terminal({op:approve?'approve':'reject',id:terminalApproval.value.id});terminalApproval.value=null;notify(approve?'已允许终端访问':'已拒绝终端访问')}
+ catch(e){notify(String(e))}
+}
 const ready = computed(
   () =>
     !!s.peer &&
@@ -529,6 +549,7 @@ const states: Record<string, string> = {
           ><b v-if="item[0] === 'receive' && pending.length">{{
             pending.length
           }}</b>
+		  <b v-if="item[0] === 'terminal' && s.terminal?.requests.length">{{s.terminal.requests.length}}</b>
         </button>
       </nav>
       <div class="identity"><i></i>{{ s.name }}<small>局域网直连</small></div>
@@ -600,6 +621,7 @@ const states: Record<string, string> = {
           <button class="primary wide" :disabled="!ready" @click="prepare">
             检查并同步
           </button>
+		  <button v-if="s.peer" class="wide" @click="page='terminal'">打开远程终端</button>
         </div>
       </section>
       <section v-show="page === 'send'">
@@ -621,6 +643,9 @@ const states: Record<string, string> = {
           </button>
         </div>
       </section>
+	  <section v-show="page === 'terminal'">
+		<TerminalPanel v-if="terminalVisited" :state="s" :visible="page === 'terminal'" :project="remote" @notice="notify" @connect="modal='connect'" />
+	  </section>
       <div v-show="page === 'sync' || page === 'send'">
         <div class="card-head">
           <h2>附近设备</h2>
@@ -896,7 +921,7 @@ const states: Record<string, string> = {
               @click="
                 ask(
                   '清空软件数据',
-                  '清除设置和历史，保留项目文件与旧版数据',
+                  s.terminal?.sessions.some(t=>t.state==='running') ? '会结束本机终端并清除设置和历史，保留项目文件' : '清除设置、终端授权和历史，保留项目文件',
                   () => command({ action: 'reset-data' }),
                 )
               "
@@ -1009,6 +1034,13 @@ const states: Record<string, string> = {
       </div>
     </div>
     <div v-if="toast" class="toast" role="status">{{ toast }}</div>
+	<div v-if="terminalApproval" class="overlay" @click.self="terminalApproval=null">
+	 <div class="dialog" role="dialog" aria-modal="true">
+	  <h2>{{terminalApproval.name}} · 申请终端访问</h2>
+	  <p>允许对方以你的 Windows 用户身份执行命令，授权将被记住</p>
+	  <footer><button @click="decideTerminal(false)">拒绝</button><button class="primary" @click="decideTerminal(true)">允许</button></footer>
+	 </div>
+	</div>
     <div v-if="modal" class="overlay" @click.self="closeModal">
       <div class="dialog" role="dialog" aria-modal="true">
         <template v-if="modal === 'connect'"
