@@ -448,7 +448,7 @@ func (a *App) State() map[string]any {
 		}
 		activeJob = map[string]any{"id": a.transferID, "paused_by": pausedBy, "can_resume": pausedBy == a.cfg.ID}
 	}
-	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "parallel": a.cfg.Parallel, "code": a.cfg.Code, "logs": a.logs, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing}
+	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "code": a.cfg.Code, "logs": a.logs, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing}
 }
 func (a *App) favorite(p engine.Peer) bool {
 	for _, value := range a.cfg.Favorites {
@@ -749,6 +749,7 @@ type Command struct {
 	Name         string   `json:"name"`
 	Code         string   `json:"code"`
 	Parallel     int      `json:"parallel"`
+	FullCheck    bool     `json:"full_check"`
 	Port         int      `json:"port"`
 	Rules        []string `json:"rules"`
 	AutoCheck    bool     `json:"auto_check"`
@@ -1060,6 +1061,7 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 		a.cfg.Name = strings.TrimSpace(cmd.Name)
 		a.cfg.Code = strings.TrimSpace(cmd.Code)
 		a.cfg.Parallel = cmd.Parallel
+		a.cfg.FullCheck = cmd.FullCheck
 		a.cfg.Port = port
 		a.cfg.Custom = true
 		a.service.Mu.Unlock()
@@ -1327,7 +1329,8 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 		project.Excludes = rules
 		p.Project = project
 		p.Name = project.Name
-		key := cmd.Project + "|" + cmd.Remote + "|" + client.Address
+		quick := !a.cfg.FullCheck && client.Info.Capabilities["quick_sync"]
+		key := fmt.Sprintf("%s|%s|%s|%t", cmd.Project, cmd.Remote, client.Address, quick)
 		a.mu.Lock()
 		cached := cmd.Reuse && a.scanKey == key && a.local != nil && a.remote != nil
 		local, remoteM := a.local, a.remote
@@ -1338,14 +1341,14 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 			var le, re error
 			go func() {
 				defer wg.Done()
-				local, warnings, le = engine.Scan(ctx, project.Path, rules, false, a.cfg.Parallel, a.cache, func(p engine.Progress) {
+				local, warnings, le = engine.Scan(ctx, project.Path, rules, quick, a.cfg.Parallel, a.cache, func(p engine.Progress) {
 					if p.Phase == "complete" {
 						p.Phase = "peer-wait"
 					}
 					report(p)
 				})
 			}()
-			go func() { defer wg.Done(); remoteM, _, re = client.Manifest(ctx, cmd.Remote, rules) }()
+			go func() { defer wg.Done(); remoteM, _, re = client.ManifestMode(ctx, cmd.Remote, rules, quick) }()
 			wg.Wait()
 			if le != nil {
 				return le
@@ -1367,7 +1370,8 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 			cmd.Selections = []string{""}
 		}
 	}
-	plan, e := engine.BuildPlan(source, target, cmd.Selections, cmd.Mirror)
+	quickPlan := p.Kind != "file" && p.Kind != "directory" && !a.cfg.FullCheck && client.Info.Capabilities["quick_sync"]
+	plan, e := engine.BuildPlanMode(source, target, cmd.Selections, cmd.Mirror, quickPlan)
 	if e != nil {
 		return e
 	}
@@ -1791,9 +1795,9 @@ func (a *App) pairConnect(ctx context.Context, cmd Command) error {
 	}
 	defer oldService.EndReconfigure()
 	a.service.Mu.Lock()
-	name, parallel, port := a.cfg.Name, a.cfg.Parallel, a.cfg.Port
+	name, parallel, port, fullCheck := a.cfg.Name, a.cfg.Parallel, a.cfg.Port, a.cfg.FullCheck
 	a.service.Mu.Unlock()
-	if err = a.manage(ctx, Command{Action: "settings", Name: name, Code: code, Parallel: parallel, Port: port}); err != nil {
+	if err = a.manage(ctx, Command{Action: "settings", Name: name, Code: code, Parallel: parallel, Port: port, FullCheck: fullCheck}); err != nil {
 		return err
 	}
 	return a.connect(ctx, pending.Address, true, "")

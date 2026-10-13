@@ -271,9 +271,18 @@ func hashReader(ctx context.Context, f io.Reader) (string, error) {
 	return hex.EncodeToString(hash[:]), nil
 }
 
+// Reuse one bounded buffer per active reader instead of allocating a megabyte
+// for each tiny file. The pool may be reclaimed by Go when memory is needed.
+var hashBuffers = sync.Pool{New: func() any {
+	buffer := make([]byte, Chunk)
+	return &buffer
+}}
+
 func hashReaderArray(ctx context.Context, f io.Reader) ([32]byte, error) {
 	h := sha256.New()
-	b := make([]byte, Chunk)
+	buffer := hashBuffers.Get().(*[]byte)
+	defer hashBuffers.Put(buffer)
+	b := *buffer
 	for {
 		if err := ContextError(ctx); err != nil {
 			return [32]byte{}, err
@@ -530,6 +539,9 @@ func rootDirEntries(root *os.Root, name string, visit func(os.DirEntry) error) e
 }
 
 func scanAt(ctx context.Context, rootFS *os.Root, prefix, rootPath string, rules []string, metadata bool, workers int, cache *Cache, report Reporter) (Manifest, []string, error) {
+	if metadata {
+		return scanMetadata(ctx, rootFS, prefix, rules, workers, report)
+	}
 	manifest := Manifest{}
 	skipped := []string{}
 	folded := map[string]struct{}{}
@@ -948,10 +960,26 @@ func Equivalent(a, b Manifest) bool {
 	return true
 }
 func BuildPlan(source, target Manifest, selections []string, mirror bool) (Plan, error) {
+	return BuildPlanMode(source, target, selections, mirror, false)
+}
+
+// Quick plans always use metadata for deciding which paths change. The decision
+// must stay stable when transfer/backup later supplies their actual digests.
+func sameForPlan(a, b *Entry, quick bool) bool {
+	if !quick {
+		return Same(a, b)
+	}
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Kind == b.Kind && (a.Kind == "dir" || a.Size == b.Size && a.MTime == b.MTime)
+}
+
+func BuildPlanMode(source, target Manifest, selections []string, mirror, quick bool) (Plan, error) {
 	if len(source) > maxManifestEntries || len(target) > maxManifestEntries || len(source)+len(target) > maxPlanEntries || len(selections) > 100_000 {
 		return Plan{}, fmt.Errorf("文件清单过大")
 	}
-	p := Plan{Source: Scope(source, selections), Target: Scope(target, selections), Selections: append([]string(nil), selections...), Mirror: mirror, Actions: []Action{}}
+	p := Plan{Quick: quick, Source: Scope(source, selections), Target: Scope(target, selections), Selections: append([]string(nil), selections...), Mirror: mirror, Actions: []Action{}}
 	if len(selections) == 0 {
 		return p, fmt.Errorf("请选择同步范围")
 	}
@@ -996,7 +1024,7 @@ func BuildPlan(source, target Manifest, selections []string, mirror bool) (Plan,
 		if target, ok := p.Target[name]; ok {
 			before = &target
 		}
-		if !Same(&value, before) {
+		if !sameForPlan(&value, before, quick) {
 			actionCapacity++
 		}
 	}
@@ -1019,7 +1047,7 @@ func BuildPlan(source, target Manifest, selections []string, mirror bool) (Plan,
 				return p, fmt.Errorf("文件与文件夹类型冲突：%s", name)
 			}
 		}
-		if !Same(&v, before) {
+		if !sameForPlan(&v, before, quick) {
 			op := "copy"
 			if v.Kind == "dir" {
 				op = "mkdir"
@@ -1049,6 +1077,7 @@ func BuildPlan(source, target Manifest, selections []string, mirror bool) (Plan,
 	return p, nil
 }
 func ValidatePlan(p Plan, deferred bool) error {
+	deferred = deferred || p.Quick
 	if len(p.Source) > maxManifestEntries || len(p.Target) > maxManifestEntries || len(p.Source)+len(p.Target) > maxPlanEntries || len(p.Actions) > maxPlanEntries || len(p.Selections) > 100_000 {
 		return fmt.Errorf("文件清单过大")
 	}
@@ -1125,7 +1154,7 @@ func ValidatePlan(p Plan, deferred bool) error {
 			}
 			before = &target
 		}
-		if Same(&value, before) {
+		if sameForPlan(&value, before, p.Quick) {
 			continue
 		}
 		if index >= len(p.Actions) {

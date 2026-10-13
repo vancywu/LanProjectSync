@@ -5,6 +5,7 @@ import (
 	"golang.org/x/sys/windows"
 	"os"
 	"strings"
+	"syscall"
 	"unsafe"
 )
 
@@ -26,6 +27,16 @@ func linked(path string, info os.FileInfo) bool {
 	}
 	attrs, e := windows.GetFileAttributes(p)
 	return e != nil || attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+// Windows ReadDir already contains attributes, length and modification time in
+// its native enumeration buffer. Use that snapshot during quick discovery; all
+// actual reads/writes still go through rooted path and identity validation.
+func enumeratedLink(path string, info os.FileInfo) bool {
+	if attributes, ok := info.Sys().(*syscall.Win32FileAttributeData); ok {
+		return attributes.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
+	}
+	return linked(path, info)
 }
 func identity(path string, info os.FileInfo) string {
 	p, e := windows.UTF16PtrFromString(path)

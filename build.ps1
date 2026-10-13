@@ -1,7 +1,7 @@
 param(
     [string]$Destination = (Join-Path $PSScriptRoot '..'),
     [switch]$SkipChecks,
-    [string]$Version = '0.1.1-dev',
+    [string]$Version = '0.1.2-dev',
     [UInt64]$ReleaseSequence = 0,
     [string]$UpdatePublicKeyPath = ''
 )

@@ -194,7 +194,7 @@ func (s *Service) resumeOffset(id, grant, name string) (resumeOffsetReply, error
 		return resumeOffsetReply{}, err
 	}
 	if marker.Offset == marker.Size {
-		reply, err := finalizeResume(j.Ctx, root, name, *entry, j.Req.Fast, part, markerName)
+		reply, err := finalizeResume(j.Ctx, root, name, *entry, (j.Req.Fast || j.Req.Plan.Quick), part, markerName)
 		if err != nil {
 			return resumeOffsetReply{}, err
 		}
@@ -299,7 +299,7 @@ func (s *Service) receiveResumeChunk(w http.ResponseWriter, r *http.Request, j *
 	if r.ContentLength != length || len(requestDigest) != 64 {
 		return fmt.Errorf("续传分块长度无效")
 	}
-	if !j.Req.Fast && requestDigest == strings.Repeat("0", 64) {
+	if !(j.Req.Fast || j.Req.Plan.Quick) && requestDigest == strings.Repeat("0", 64) {
 		return fmt.Errorf("续传分块校验无效")
 	}
 	if err := s.reserve(j, []string{name}); err != nil {
@@ -329,7 +329,9 @@ func (s *Service) receiveResumeChunk(w http.ResponseWriter, r *http.Request, j *
 		return err
 	}
 	hasher := sha256.New()
-	written, copyErr := io.CopyN(io.MultiWriter(out, hasher), &contextReader{ctx: j.Ctx, r: r.Body}, length)
+	writer, releaseWriter := bufferedTransferWriter(out)
+	defer releaseWriter()
+	written, copyErr := io.CopyN(io.MultiWriter(writer, hasher), &contextReader{ctx: r.Context(), r: r.Body}, length)
 	if copyErr != nil || written != length {
 		out.Close()
 		if copyErr != nil {
@@ -340,6 +342,10 @@ func (s *Service) receiveResumeChunk(w http.ResponseWriter, r *http.Request, j *
 	if hex.EncodeToString(hasher.Sum(nil)) != requestDigest {
 		out.Close()
 		return fmt.Errorf("续传分块校验失败")
+	}
+	if err := writer.Flush(); err != nil {
+		out.Close()
+		return err
 	}
 	if err := out.Sync(); err != nil {
 		out.Close()
@@ -353,7 +359,7 @@ func (s *Service) receiveResumeChunk(w http.ResponseWriter, r *http.Request, j *
 		return err
 	}
 	if marker.Offset == marker.Size {
-		result, err := finalizeResume(j.Ctx, root, name, *expected, j.Req.Fast, part, markerName)
+		result, err := finalizeResume(j.Ctx, root, name, *expected, (j.Req.Fast || j.Req.Plan.Quick), part, markerName)
 		if err != nil {
 			return err
 		}

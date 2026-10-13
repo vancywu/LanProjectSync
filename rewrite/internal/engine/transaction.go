@@ -121,6 +121,29 @@ func Backup(ctx context.Context, root string, p Plan, folder string, report Repo
 		if a.Before == nil || a.Before.Kind != "file" {
 			continue
 		}
+		if p.Quick {
+			current, err := CurrentMetadataAt(projectFS, a.Path)
+			if err != nil {
+				return err
+			}
+			if !sameForPlan(current, a.Before, true) {
+				return fmt.Errorf("备份前文件已变化：%s", a.Path)
+			}
+			hash, err := copyBackupDigest(ctx, projectFS, oldFS, a.Path, a.Before)
+			if err != nil {
+				return err
+			}
+			if a.Before.SHA != nil && hash != a.Before.Hash() {
+				return fmt.Errorf("备份期间文件发生变化：%s", a.Path)
+			}
+			a.Before.SHA = HashPtr(hash)
+			p.Target[a.Path] = *a.Before
+			done++
+			if t.allow(done == count) {
+				Report(report, "backup", done, count, a.Path)
+			}
+			continue
+		}
 		if e = RootCopy(ctx, projectFS, a.Path, oldFS, a.Path); e != nil {
 			return e
 		}
@@ -136,6 +159,9 @@ func Backup(ctx context.Context, root string, p Plan, folder string, report Repo
 	return nil
 }
 func VerifyTarget(ctx context.Context, root string, p Plan, rules []string, standalone bool, cache *Cache, report Reporter) error {
+	if p.Quick {
+		return verifyPlanPaths(ctx, root, p, report)
+	}
 	var current Manifest
 	var e error
 	if standalone {
@@ -228,6 +254,13 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 	if e := ValidatePlan(p, false); e != nil {
 		return "", e
 	}
+	// Untouched quick-plan entries need no digest. Every path actually written
+	// or backed up must have a real digest before creating a recovery journal.
+	for _, a := range p.Actions {
+		if a.Op == "copy" && (a.After == nil || a.After.SHA == nil) || a.Before != nil && a.Before.Kind == "file" && a.Before.SHA == nil {
+			return "", fmt.Errorf("操作文件缺少校验值：%s", a.Path)
+		}
+	}
 	if e := VerifyTarget(ctx, root, p, rules, standalone, cache, report); e != nil {
 		return "", e
 	}
@@ -293,8 +326,41 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 		return "", e
 	}
 	j := Journal{Format: 3, ID: id, Root: root, State: "applying", Time: Now(), Summary: Summary(p)}
-	if standalone && len(p.Target) == 0 && p.Source[p.Selections[0]].Kind == "dir" {
-		j.Bulk = p.Selections[0]
+	if len(p.Target) == 0 {
+		// A new selected project subtree can be promoted atomically just like a
+		// standalone folder. Its exact content and identity use the same journal
+		// and restoration rules, with no per-file move intents.
+		candidate := ""
+		for name, entry := range p.Source {
+			if entry.Kind != "dir" {
+				continue
+			}
+			if _, hasParent := p.Source[path.Dir(name)]; hasParent {
+				continue
+			}
+			if candidate != "" {
+				candidate = ""
+				break
+			}
+			candidate = name
+		}
+		if candidate != "" {
+			j.Bulk = candidate
+			for child := range p.Source {
+				if child != candidate && !strings.HasPrefix(child, candidate+"/") {
+					j.Bulk = ""
+					break
+				}
+			}
+			// Missing implicit parents require ordinary logged creation so restore
+			// can remove only those parents this operation actually introduced.
+			if parent := path.Dir(candidate); parent != "." {
+				info, err := projectFS.Stat(filepath.FromSlash(parent))
+				if err != nil || !info.IsDir() {
+					j.Bulk = ""
+				}
+			}
+		}
 	}
 	j.Digest, e = AtomicPlan(ctx, filepath.Join(folder, "plan.json"), p)
 	if e != nil {
@@ -349,9 +415,18 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 					Report(report, "apply", int64(i+1), int64(len(p.Actions)), a.Path)
 				}
 			}
-			actual, _, e := Scan(ctx, stage, nil, true, 16, nil, nil)
+			bulkRoot, e := stageFS.OpenRoot(filepath.FromSlash(j.Bulk))
 			if e != nil {
 				return e
+			}
+			children, _, e := scanAt(ctx, bulkRoot, j.Bulk, filepath.Join(stage, filepath.FromSlash(j.Bulk)), nil, true, 16, nil, nil)
+			bulkRoot.Close()
+			if e != nil {
+				return e
+			}
+			actual := Manifest{j.Bulk: Entry{Kind: "dir"}}
+			for name, entry := range children {
+				actual[name] = entry
 			}
 			if len(actual) != len(p.Source) {
 				return fmt.Errorf("暂存目录含未获批内容")
@@ -489,7 +564,7 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 						children, err := f.ReadDir(1)
 						f.Close()
 						dir.Close()
-						if err != nil {
+						if err != nil && err != io.EOF {
 							return err
 						}
 						if len(children) == 0 {
@@ -588,7 +663,7 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 		}
 	}
 	if len(p.Actions) == 0 {
-		p, e = BuildPlan(p.Source, p.Target, p.Selections, p.Mirror)
+		p, e = BuildPlanMode(p.Source, p.Target, p.Selections, p.Mirror, p.Quick)
 		if e != nil {
 			return record, e
 		}

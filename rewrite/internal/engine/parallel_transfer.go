@@ -100,7 +100,7 @@ func parallelWorkerCount(paths *TransferPaths) int {
 	if paths == nil {
 		return 1
 	}
-	return min(8, max(2, paths.Count()*2))
+	return min(max(1, cap(paths.slots)), min(16, max(1, paths.Count()*4)))
 }
 
 func (c *Client) uploadParallelChunks(ctx context.Context, paths *TransferPaths, id, name, rootPath string, expected Entry, grant string, fast bool, tick func(int64)) error {
@@ -158,12 +158,14 @@ func (c *Client) uploadParallelChunks(ctx context.Context, paths *TransferPaths,
 		workerGroup.Add(1)
 		go func() {
 			defer workerGroup.Done()
+			buffer := chunkBuffers.Get().(*[]byte)
+			defer chunkBuffers.Put(buffer)
 			for offset := range offsets {
 				if chunkCtx.Err() != nil {
 					return
 				}
 				length := parallelChunkLength(expected.Size, offset)
-				chunk := make([]byte, int(length))
+				chunk := (*buffer)[:int(length)]
 				n, readErr := file.ReadAt(chunk, offset)
 				if readErr != nil && !(readErr == io.EOF && int64(n) == length) || int64(n) != length {
 					failureMu.Lock()
@@ -275,8 +277,14 @@ func checkTransferSource(root *os.Root, file *os.File, local string, initial os.
 }
 
 func (c *Client) downloadParallelChunks(ctx context.Context, paths *TransferPaths, id, name, stage string, expected Entry, grant string, tick func(int64)) error {
-	if expected.SHA == nil {
-		return fmt.Errorf("并行下载缺少文件校验值")
+	return c.downloadParallelEntry(ctx, paths, id, name, stage, &expected, grant, tick)
+}
+
+func (c *Client) downloadParallelEntry(ctx context.Context, paths *TransferPaths, id, name, stage string, output *Entry, grant string, tick func(int64)) error {
+	expected := *output
+	quick := expected.SHA == nil
+	if quick && !c.Info.Capabilities["quick_sync"] {
+		return fmt.Errorf("对端不支持快速下载")
 	}
 	root, err := OpenSafeRoot(stage)
 	if err != nil {
@@ -292,12 +300,13 @@ func (c *Client) downloadParallelChunks(ctx context.Context, paths *TransferPath
 			return fmt.Errorf("暂存文件已存在且大小不一致：%s", name)
 		}
 		actual, hashErr := RootHash(ctx, root, name)
-		if hashErr != nil || actual != expected.Hash() {
+		if hashErr != nil || !quick && actual != expected.Hash() {
 			if hashErr != nil {
 				return hashErr
 			}
 			return fmt.Errorf("暂存文件校验失败：%s", name)
 		}
+		output.SHA = HashPtr(actual)
 		if tick != nil {
 			tick(expected.Size)
 		}
@@ -315,14 +324,18 @@ func (c *Client) downloadParallelChunks(ctx context.Context, paths *TransferPath
 		}
 	}
 	state := &parallelChunkState{}
+	defer func() { state.mu.Lock(); _ = state.checkpoint(root, true); state.closeFiles(); state.mu.Unlock() }()
 	state.mu.Lock()
 	if err := initializeParallelState(root, state, id, name, expected); err != nil {
 		state.mu.Unlock()
 		return err
 	}
 	if parallelComplete(state) {
-		_, err := finalizeParallelState(ctx, root, state, name, expected, false)
+		actual, err := finalizeParallelState(ctx, root, state, name, expected, quick)
 		resumed := expected.Size
+		if err == nil {
+			output.SHA = HashPtr(actual)
+		}
 		state.mu.Unlock()
 		if err != nil {
 			return err
@@ -332,7 +345,7 @@ func (c *Client) downloadParallelChunks(ctx context.Context, paths *TransferPath
 		}
 		return nil
 	}
-	part := state.part
+	dataFile := state.data
 	done := make(map[int64]bool, len(state.completed))
 	var resumed int64
 	for _, offset := range state.completed {
@@ -349,10 +362,13 @@ func (c *Client) downloadParallelChunks(ctx context.Context, paths *TransferPath
 	var workerGroup sync.WaitGroup
 	var failureMu sync.Mutex
 	var failure error
+	var finalHash string
 	for i := 0; i < parallelWorkerCount(paths); i++ {
 		workerGroup.Add(1)
 		go func() {
 			defer workerGroup.Done()
+			buffer := chunkBuffers.Get().(*[]byte)
+			defer chunkBuffers.Put(buffer)
 			for offset := range offsets {
 				if chunkCtx.Err() != nil {
 					return
@@ -373,7 +389,7 @@ func (c *Client) downloadParallelChunks(ctx context.Context, paths *TransferPath
 					body := []byte(`{}`)
 					response, nonce, requestErr := client.request(chunkCtx, http.MethodGet, route, bytes.NewReader(body), int64(len(body)), Digest(body), grant, "")
 					if requestErr == nil {
-						chunk, requestErr = client.responseBytes(response, nonce, length)
+						chunk, requestErr = client.responseBytesInto(response, nonce, length, (*buffer)[:int(length)])
 					}
 					release(requestErr)
 					chunkErr = requestErr
@@ -400,30 +416,9 @@ func (c *Client) downloadParallelChunks(ctx context.Context, paths *TransferPath
 					failureMu.Unlock()
 					return
 				}
-				partPath, safeErr := RootSafe(root, part)
-				if safeErr != nil {
-					failureMu.Lock()
-					if failure == nil {
-						failure = safeErr
-						cancel()
-					}
-					failureMu.Unlock()
-					return
-				}
-				file, openErr := root.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
-				if openErr == nil {
-					var written int
-					written, openErr = file.WriteAt(chunk, offset)
-					if openErr == nil && int64(written) != length {
-						openErr = io.ErrShortWrite
-					}
-					if openErr == nil {
-						openErr = file.Sync()
-					}
-					closeErr := file.Close()
-					if openErr == nil {
-						openErr = closeErr
-					}
+				written, openErr := dataFile.WriteAt(chunk, offset)
+				if openErr == nil && int64(written) != length {
+					openErr = io.ErrShortWrite
 				}
 				if openErr != nil {
 					failureMu.Lock()
@@ -437,7 +432,7 @@ func (c *Client) downloadParallelChunks(ctx context.Context, paths *TransferPath
 				state.mu.Lock()
 				markerErr := appendParallelOffset(root, state, offset)
 				if markerErr == nil && parallelComplete(state) {
-					_, markerErr = finalizeParallelState(chunkCtx, root, state, name, expected, false)
+					finalHash, markerErr = finalizeParallelState(chunkCtx, root, state, name, expected, quick)
 				}
 				state.mu.Unlock()
 				if markerErr != nil {
@@ -473,6 +468,12 @@ func (c *Client) downloadParallelChunks(ctx context.Context, paths *TransferPath
 	failureMu.Lock()
 	chunkErr := failure
 	failureMu.Unlock()
+	if chunkErr == nil {
+		if finalHash == "" {
+			return fmt.Errorf("并行下载未完成校验")
+		}
+		output.SHA = HashPtr(finalHash)
+	}
 	return chunkErr
 }
 

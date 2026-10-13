@@ -130,6 +130,7 @@ type Action struct {
 	After  *Entry `json:"after"`
 }
 type Plan struct {
+	Quick      bool     `json:"quick,omitempty"`
 	Source     Manifest `json:"source"`
 	Target     Manifest `json:"target"`
 	Selections []string `json:"selections"`
@@ -178,6 +179,7 @@ type Config struct {
 	Code        string                       `json:"code"`
 	Port        int                          `json:"port"`
 	Parallel    int                          `json:"parallel_files"`
+	FullCheck   bool                         `json:"full_check"`
 	Projects    map[string]Project           `json:"projects"`
 	Peers       []string                     `json:"peers"`
 	Favorites   []string                     `json:"favorites"`

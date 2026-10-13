@@ -25,6 +25,7 @@ const s = reactive<State>({
   active_job: null,
   backups: [],
   parallel: 16,
+  full_check: false,
   code: "",
   port: 47831,
   logs: [],
@@ -121,7 +122,7 @@ const reviewSummary = computed(
 const confirmText = ref(""),
   confirmTitle = ref("");
 let confirmAction = () => {};
-const settings = reactive({ name: "", code: "", parallel: 16, port: 47831 });
+const settings = reactive({ name: "", code: "", parallel: 16, full_check: false, port: 47831 });
 const settingsDirty = ref(false),
   showCode = ref(false),
   backupProject = ref("");
@@ -284,6 +285,7 @@ watch(page, () => {
       name: s.name,
       code: s.code,
       parallel: s.parallel,
+      full_check: s.full_check,
       port: s.port,
     });
   }
@@ -341,6 +343,7 @@ function ingest(value: State) {
       name: s.name,
       code: s.code,
       parallel: s.parallel,
+      full_check: s.full_check,
       port: s.port,
     });
 }
@@ -802,6 +805,14 @@ const states: Record<string, string> = {
             </button>
           </div>
           <div class="settings-grid">
+            <div>
+              <label>同步检查方式</label>
+              <select v-model="settings.full_check" @change="settingsDirty = true">
+                <option :value="false">快速检查（推荐）</option>
+                <option :value="true">完整内容校验</option>
+              </select>
+              <small>快速检查比较大小和修改时间，传输仍会校验</small>
+            </div>
             <div>
               <label>并发传输文件数</label
               ><select

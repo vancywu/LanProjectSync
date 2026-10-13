@@ -1496,8 +1496,14 @@ func TestParallelChunkUploadResumesAndCommits(t *testing.T) {
 		t.Fatalf("persist initial chunk: ack=%+v err=%v", ack, err)
 	}
 	service.Mu.Lock()
+	oldState := job.RangeStates["large.bin"]
 	delete(job.RangeStates, "large.bin")
 	service.Mu.Unlock()
+	// Losing process state closes OS handles too. Only checkpointed offsets
+	// should survive; an uncheckpointed chunk is safely retransmitted.
+	oldState.mu.Lock()
+	oldState.closeFiles()
+	oldState.mu.Unlock()
 
 	var progressMu sync.Mutex
 	var progress int64

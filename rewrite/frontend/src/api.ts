@@ -90,6 +90,7 @@ export type State = {
   jobs: Job[];
   backups: Backup[];
   parallel: number;
+  full_check: boolean;
   code: string;
   port: number;
   logs: string[];

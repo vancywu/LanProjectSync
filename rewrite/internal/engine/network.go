@@ -92,29 +92,30 @@ type Request struct {
 	Excludes    []string `json:"excludes"`
 }
 type Job struct {
-	ID          string
-	Req         Request
-	State       string
-	Message     string
-	Grant       string
-	Root        string
-	Created     float64
-	Touched     time.Time
-	Ctx         context.Context
-	Cancel      context.CancelFunc
-	Locks       []string
-	Busy        int
-	Applying    bool
-	Active      map[string]bool
-	Verified    map[string]string
-	Copy        map[string]*Entry
-	RangeStates map[string]*parallelChunkState
-	RangeActive map[string]map[int64]bool
-	Progress    Progress
-	Summary     Metrics
-	Skip        []string
-	PausedBy    string
-	Cancels     map[string]context.CancelFunc
+	ID           string
+	Req          Request
+	State        string
+	Message      string
+	Grant        string
+	Root         string
+	Created      float64
+	Touched      time.Time
+	Ctx          context.Context
+	Cancel       context.CancelFunc
+	Locks        []string
+	Busy         int
+	Applying     bool
+	Active       map[string]bool
+	Verified     map[string]string
+	Copy         map[string]*Entry
+	SourceStamps map[string]string
+	RangeStates  map[string]*parallelChunkState
+	RangeActive  map[string]map[int64]bool
+	Progress     Progress
+	Summary      Metrics
+	Skip         []string
+	PausedBy     string
+	Cancels      map[string]context.CancelFunc
 }
 
 func Terminal(state string) bool {
@@ -162,6 +163,7 @@ type Service struct {
 	Scanning      int
 	Updates       UpdateProvider
 	JobSlots      chan struct{}
+	BatchSlots    chan struct{}
 }
 
 type UpdateProvider interface {
@@ -232,7 +234,7 @@ func NewService(data string, cfg *Config, cache *Cache, port int, discovery bool
 		return nil, fmt.Errorf("监听启动失败，请先关闭旧版：%w", e)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{Data: data, Config: cfg, Cache: cache, Jobs: map[string]*Job{}, Locks: map[string]bool{}, Peers: map[string]Peer{}, Closed: map[string]map[string]bool{}, Nonces: map[string]time.Time{}, Key: Key(cfg.Code), Fingerprint: fp, Notify: notify, ctx: ctx, cancel: cancel, JobSlots: make(chan struct{}, 1)}
+	s := &Service{Data: data, Config: cfg, Cache: cache, Jobs: map[string]*Job{}, Locks: map[string]bool{}, Peers: map[string]Peer{}, Closed: map[string]map[string]bool{}, Nonces: map[string]time.Time{}, Key: Key(cfg.Code), Fingerprint: fp, Notify: notify, ctx: ctx, cancel: cancel, JobSlots: make(chan struct{}, 1), BatchSlots: make(chan struct{}, 4)}
 	if raw, err := os.ReadFile(filepath.Join(data, "incoming.json")); err == nil {
 		json.Unmarshal(raw, &s.Completed)
 	}
@@ -258,6 +260,15 @@ func (s *Service) Close() {
 		s.UDP.Close()
 	}
 	s.Server.Close()
+	s.Mu.Lock()
+	jobs := make([]*Job, 0, len(s.Jobs))
+	for _, job := range s.Jobs {
+		jobs = append(jobs, job)
+	}
+	s.Mu.Unlock()
+	for _, job := range jobs {
+		s.closeJobRanges(job)
+	}
 }
 func (s *Service) emit(kind string, value any) {
 	if s.Notify != nil {
@@ -284,7 +295,7 @@ func (s *Service) info() Info {
 		}
 		return ps[i].Name < ps[j].Name
 	})
-	return Info{ID: s.Config.ID, Name: s.Config.Name, Projects: ps, Parallel: s.Config.Parallel, Capabilities: map[string]bool{"compact_jobs": true, "idempotent_jobs": true, "fast_send": true, "batch_files": true, "phase_progress": true, "resume_large": true, "multipath": true, "parallel_chunks": true}, NetworkPaths: availableNetworkPaths()}
+	return Info{ID: s.Config.ID, Name: s.Config.Name, Projects: ps, Parallel: s.Config.Parallel, Capabilities: map[string]bool{"compact_jobs": true, "idempotent_jobs": true, "fast_send": true, "batch_files": true, "phase_progress": true, "resume_large": true, "multipath": true, "parallel_chunks": true, "quick_sync": true, "batch_v2": true}, NetworkPaths: availableNetworkPaths()}
 }
 func (s *Service) remember(v map[string]any, host string) {
 	id, _ := v["id"].(string)
@@ -705,7 +716,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		s.Scanning++
 		s.Mu.Unlock()
 		defer func() { s.Mu.Lock(); s.Scanning--; s.Mu.Unlock(); s.emit("state", nil) }()
-		m, skipped, e := Scan(r.Context(), project.Path, rules, false, s.Config.Parallel, s.Cache, s.Report)
+		m, skipped, e := Scan(r.Context(), project.Path, rules, r.URL.Query().Get("quick") == "1", s.Config.Parallel, s.Cache, s.Report)
 		if e != nil {
 			fail(e)
 			return
@@ -1009,7 +1020,7 @@ func (s *Service) Request(req Request) (string, error) {
 		return "", fmt.Errorf("待处理传输过多，请先完成或取消现有任务")
 	}
 	if req.PlanFormat == "compact-v1" {
-		p, e := BuildPlan(req.Plan.Source, req.Plan.Target, req.Plan.Selections, req.Plan.Mirror)
+		p, e := BuildPlanMode(req.Plan.Source, req.Plan.Target, req.Plan.Selections, req.Plan.Mirror, req.Plan.Quick)
 		if e != nil {
 			return "", e
 		}
@@ -1022,6 +1033,9 @@ func (s *Service) Request(req Request) (string, error) {
 	}
 	if req.Fast && (req.Kind == "project" || req.Direction != "push") {
 		return "", fmt.Errorf("快速发送请求无效")
+	}
+	if req.Plan.Quick && req.Kind != "project" {
+		return "", fmt.Errorf("快速检查请求无效")
 	}
 	if e := ValidatePlan(req.Plan, req.Fast); e != nil {
 		return "", e
@@ -1311,6 +1325,14 @@ func (s *Service) Approve(id, destination string) error {
 			j.Copy = newCopy
 			j.Summary = Summary(p)
 			s.Mu.Unlock()
+		} else if j.Req.Plan.Quick {
+			// Source files are bound to their metadata and identity on first read;
+			// approval need not open every file of a million-entry source again.
+			if j.Req.Direction == "push" {
+				if e := verifyPlanPaths(j.Ctx, j.Root, j.Req.Plan, report); e != nil {
+					return e
+				}
+			}
 		} else {
 			current, _, e := Scan(j.Ctx, j.Root, j.Req.Excludes, false, s.Config.Parallel, s.Cache, report)
 			if e != nil {
@@ -1485,7 +1507,20 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 		return s.receiveResumeChunk(w, r, j, stageRoot, sha)
 	}
 	if batch {
-		body, e := io.ReadAll(io.LimitReader(r.Body, 9*Chunk+1))
+		select {
+		case s.BatchSlots <- struct{}{}:
+			defer func() { <-s.BatchSlots }()
+		case <-r.Context().Done():
+			return ContextError(r.Context())
+		}
+		maxFiles, maxFileBytes := batchLimits(r.URL.Query().Get("v") == "2")
+		var body []byte
+		if r.ContentLength >= 4 && r.ContentLength <= 9*Chunk {
+			body = make([]byte, int(r.ContentLength))
+			_, e = io.ReadFull(r.Body, body)
+		} else {
+			return fmt.Errorf("批次长度无效")
+		}
 		if e != nil || len(body) < 4 || len(body) > 9*Chunk || Digest(body) != sha {
 			return fmt.Errorf("批次校验失败")
 		}
@@ -1494,7 +1529,7 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 			return fmt.Errorf("批次清单无效")
 		}
 		var names []string
-		if json.Unmarshal(body[4:4+header], &names) != nil || len(names) == 0 || len(names) > 256 {
+		if json.Unmarshal(body[4:4+header], &names) != nil || len(names) == 0 || len(names) > maxFiles {
 			return fmt.Errorf("批次清单无效")
 		}
 		seen := map[string]bool{}
@@ -1502,8 +1537,14 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 		contents := [][]byte{}
 		hashes := []string{}
 		for _, name := range names {
+			s.Mu.Lock()
 			expected := j.Copy[name]
-			if seen[name] || expected == nil || expected.Size > 256*1024 {
+			if expected != nil {
+				copyOfExpected := *expected
+				expected = &copyOfExpected
+			}
+			s.Mu.Unlock()
+			if seen[name] || expected == nil || expected.Size < 0 || expected.Size > maxFileBytes {
 				return fmt.Errorf("文件不在获批范围")
 			}
 			seen[name] = true
@@ -1513,11 +1554,8 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 			}
 			content := body[offset:int(end)]
 			hash := Digest(content)
-			if !j.Req.Fast && hash != expected.Hash() {
+			if !(j.Req.Fast || j.Req.Plan.Quick) && hash != expected.Hash() {
 				return fmt.Errorf("文件校验失败")
-			}
-			if _, e = RootSafe(stageRoot, name); e != nil {
-				return e
 			}
 			contents = append(contents, content)
 			hashes = append(hashes, hash)
@@ -1530,21 +1568,63 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 			return e
 		}
 		defer s.release(j, names)
-		for i, name := range names {
-			if e = ContextError(r.Context()); e != nil {
-				return e
+		// Four batches and at most four writers each bound memory and disk work.
+		// Each file still reaches stable storage before acknowledging its batch.
+		workerCtx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		s.Mu.Lock()
+		limit := max(1, s.Config.Parallel)
+		workers := min(4, max(1, limit/min(4, limit)))
+		s.Mu.Unlock()
+		indices := make(chan int)
+		var wg sync.WaitGroup
+		var failureMu sync.Mutex
+		var failure error
+		for i := 0; i < min(workers, len(names)); i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for index := range indices {
+					if ContextError(workerCtx) != nil {
+						continue
+					}
+					if err := RootWrite(workerCtx, stageRoot, names[index], bytes.NewReader(contents[index]), 0600); err != nil {
+						failureMu.Lock()
+						if failure == nil {
+							failure = err
+							cancel()
+						}
+						failureMu.Unlock()
+						continue
+					}
+					s.received(j, names[index], hashes[index], stageRoot)
+				}
+			}()
+		}
+		for i := range names {
+			select {
+			case indices <- i:
+			case <-workerCtx.Done():
+				break
 			}
-			if e = RootWrite(r.Context(), stageRoot, name, bytes.NewReader(contents[i]), 0600); e != nil {
-				return e
+			if workerCtx.Err() != nil {
+				break
 			}
-			s.received(j, name, hashes[i], stageRoot)
+		}
+		close(indices)
+		wg.Wait()
+		if failure != nil {
+			return failure
+		}
+		if err := ContextError(r.Context()); err != nil {
+			return err
 		}
 		s.reply(w, r, 200, map[string]bool{"ok": true})
 		return nil
 	}
 	name := r.URL.Query().Get("path")
 	expected := j.Copy[name]
-	if expected == nil || r.ContentLength != expected.Size || (!j.Req.Fast && sha != expected.Hash()) || (j.Req.Fast && sha != strings.Repeat("0", 64)) {
+	if expected == nil || r.ContentLength != expected.Size || (!(j.Req.Fast || j.Req.Plan.Quick) && sha != expected.Hash()) || ((j.Req.Fast || j.Req.Plan.Quick) && sha != strings.Repeat("0", 64)) {
 		return fmt.Errorf("文件与获批版本不一致")
 	}
 	local, e := RootSafe(stageRoot, name)
@@ -1568,7 +1648,11 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 	}
 	h := sha256.New()
 	remaining := expected.Size
-	buf := make([]byte, Chunk)
+	buffer := hashBuffers.Get().(*[]byte)
+	defer hashBuffers.Put(buffer)
+	buf := *buffer
+	writer, releaseWriter := bufferedTransferWriter(out)
+	defer releaseWriter()
 	for remaining > 0 {
 		if e = ContextError(r.Context()); e != nil {
 			out.Close()
@@ -1576,7 +1660,7 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 		}
 		n, er := r.Body.Read(buf[:min(int64(len(buf)), remaining)])
 		if n > 0 {
-			if _, e = out.Write(buf[:n]); e != nil {
+			if _, e = writer.Write(buf[:n]); e != nil {
 				out.Close()
 				return e
 			}
@@ -1589,9 +1673,13 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 		}
 	}
 	actual := hex.EncodeToString(h.Sum(nil))
-	if !j.Req.Fast && actual != expected.Hash() {
+	if !(j.Req.Fast || j.Req.Plan.Quick) && actual != expected.Hash() {
 		out.Close()
 		return fmt.Errorf("文件校验失败")
+	}
+	if e = writer.Flush(); e != nil {
+		out.Close()
+		return e
 	}
 	if e = out.Sync(); e != nil {
 		out.Close()
@@ -1661,6 +1749,28 @@ func (s *Service) send(w http.ResponseWriter, r *http.Request, id string) error 
 	if e != nil || !fi.Mode().IsRegular() || fi.Size() != expected.Size {
 		return fmt.Errorf("发送文件已变化")
 	}
+	if j.Req.Plan.Quick {
+		if e := s.checkQuickSource(j, projectRoot, f, name); e != nil {
+			return e
+		}
+		w.Header().Set("X-LPS-Size", strconv.FormatInt(expected.Size, 10))
+		w.Header().Set("Trailer", "X-Proof")
+		w.WriteHeader(http.StatusOK)
+		hash := sha256.New()
+		n, err := io.CopyBuffer(w, io.TeeReader(&contextReader{ctx: r.Context(), r: io.LimitReader(f, expected.Size)}, hash), make([]byte, Chunk))
+		if err != nil {
+			return err
+		}
+		if n != expected.Size {
+			return io.ErrUnexpectedEOF
+		}
+		if err := s.checkQuickSource(j, projectRoot, f, name); err != nil {
+			return err
+		}
+		actual := hex.EncodeToString(hash.Sum(nil))
+		w.Header().Set("X-Proof", MAC(s.Key, r.Header.Get("X-Nonce")+"|200|"+actual+"|"+s.Fingerprint))
+		return nil
+	}
 	w.Header().Set("Content-Length", strconv.FormatInt(expected.Size, 10))
 	w.Header().Set("X-Proof", MAC(s.Key, r.Header.Get("X-Nonce")+"|200|"+expected.Hash()+"|"+s.Fingerprint))
 	w.WriteHeader(200)
@@ -1716,6 +1826,11 @@ func (s *Service) sendResumeChunk(w http.ResponseWriter, r *http.Request, j *Job
 		}
 		return fmt.Errorf("发送文件已变化")
 	}
+	if j.Req.Plan.Quick {
+		if err := s.checkQuickSource(j, projectRoot, file, name); err != nil {
+			return err
+		}
+	}
 	chunk := make([]byte, int(length))
 	n, err := file.ReadAt(chunk, offset)
 	if err != nil && !(err == io.EOF && int64(n) == length) {
@@ -1723,6 +1838,11 @@ func (s *Service) sendResumeChunk(w http.ResponseWriter, r *http.Request, j *Job
 	}
 	if int64(n) != length {
 		return io.ErrUnexpectedEOF
+	}
+	if j.Req.Plan.Quick {
+		if err := s.checkQuickSource(j, projectRoot, file, name); err != nil {
+			return err
+		}
 	}
 	s.replyBytes(w, r, http.StatusOK, chunk)
 	return nil
@@ -1741,7 +1861,7 @@ func (s *Service) Commit(j *Job) error {
 	s.emit("state", nil)
 	report := func(p Progress) { p.TaskID = j.ID; s.Mu.Lock(); j.Progress = p; s.Mu.Unlock(); s.Report(p) }
 	verified := j.Verified
-	if !j.Req.Fast {
+	if !(j.Req.Fast || j.Req.Plan.Quick) {
 		verified = nil
 	}
 	_, e := Apply(j.Ctx, j.Root, s.Data, j.ID, j.Req.Plan, j.Req.Excludes, j.Req.Kind != "project", verified, s.Cache, report)
@@ -1771,10 +1891,14 @@ func (s *Service) Finish(j *Job, state, message string) {
 		if !busy {
 			j.Req.Plan = Plan{}
 			j.Copy = nil
+			j.SourceStamps = nil
 			j.Verified = nil
 			j.Active = nil
 		}
 		s.Mu.Unlock()
+		if !busy {
+			s.closeJobRanges(j)
+		}
 		if !busy && root != "" {
 			cleanupStage(s.Data, root, id)
 			folder := filepath.Join(s.Data, "backups", id)
@@ -1824,12 +1948,16 @@ func (s *Service) Finish(j *Job, state, message string) {
 	if !busy {
 		j.Req.Plan = Plan{}
 		j.Copy = nil
+		j.SourceStamps = nil
 		j.Verified = nil
 		j.Active = nil
 	}
 	s.Mu.Unlock()
 	for _, cancel := range cancels {
 		cancel()
+	}
+	if !busy {
+		s.closeJobRanges(j)
 	}
 	if !busy && j.Root != "" {
 		cleanupStage(s.Data, j.Root, j.ID)

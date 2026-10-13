@@ -99,6 +99,12 @@ func writePlanJSON(ctx context.Context, w io.Writer, plan Plan) error {
 	if err := writeJSONValue(w, plan.Selections); err != nil {
 		return err
 	}
+	if _, err := io.WriteString(w, `,"quick":`); err != nil {
+		return err
+	}
+	if err := writeJSONValue(w, plan.Quick); err != nil {
+		return err
+	}
 	if _, err := io.WriteString(w, `,"mirror":`); err != nil {
 		return err
 	}
@@ -207,6 +213,12 @@ func writeCompactJobRequest(w io.Writer, req Request) error {
 		return err
 	}
 	if err := writeJSONValue(w, req.Plan.Selections); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(w, `,"quick":`); err != nil {
+		return err
+	}
+	if err := writeJSONValue(w, req.Plan.Quick); err != nil {
 		return err
 	}
 	if _, err := io.WriteString(w, `,"mirror":`); err != nil {

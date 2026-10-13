@@ -103,6 +103,14 @@ func (c *Client) request(ctx context.Context, method, route string, body io.Read
 		return nil, "", e
 	}
 	req.ContentLength = length
+	if length == 0 {
+		// A non-nil streaming reader with length zero is treated as unknown
+		// length by net/http, breaking the approval check for empty files.
+		req.Body = http.NoBody
+	} else if _, pooledBytes := body.(*bytes.Reader); pooledBytes {
+		req.Body = &safeRequestBody{reader: req.Body}
+	}
+	defer req.Body.Close()
 	req.Header.Set("X-Time", ts)
 	req.Header.Set("X-Nonce", nonce)
 	req.Header.Set("X-Digest", digest)
@@ -337,8 +345,14 @@ func (c *Client) Connect(ctx context.Context, identity any) (Info, error) {
 	return info, e
 }
 func (c *Client) Manifest(ctx context.Context, id string, rules []string) (Manifest, []string, error) {
+	return c.ManifestMode(ctx, id, rules, false)
+}
+func (c *Client) ManifestMode(ctx context.Context, id string, rules []string, quick bool) (Manifest, []string, error) {
 	query, _ := json.Marshal(rules)
 	route := "/manifest/" + url.PathEscape(id) + "?excludes=" + url.QueryEscape(string(query))
+	if quick {
+		route += "&quick=1"
+	}
 	var v struct {
 		Manifest Manifest `json:"manifest"`
 		Skipped  []string `json:"skipped_names"`
@@ -610,47 +624,65 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 		return e
 	}
 	defer rootFS.Close()
-	names := []string{}
-	content := bytes.Buffer{}
+	maxFiles, maxFileBytes := batchLimits(c.Info.Capabilities["batch_v2"])
+	if len(actions) == 0 || len(actions) > maxFiles {
+		return fmt.Errorf("批次文件数量无效")
+	}
+	names := make([]string, len(actions))
 	size := int64(0)
-	for _, a := range actions {
-		local, e := RootSafe(rootFS, a.Path)
+	for i, action := range actions {
+		if action.After == nil || action.After.Kind != "file" || action.After.Size < 0 || action.After.Size > maxFileBytes || action.After.Size > batchPayloadBytes-size {
+			return fmt.Errorf("批次文件大小无效")
+		}
+		names[i] = action.Path
+		size += action.After.Size
+	}
+	header, e := json.Marshal(names)
+	if e != nil {
+		return e
+	}
+	if len(header) > Chunk {
+		return fmt.Errorf("批次清单过大")
+	}
+	body := make([]byte, 4+len(header)+int(size))
+	binary.BigEndian.PutUint32(body[:4], uint32(len(header)))
+	copy(body[4:], header)
+	offset := 4 + len(header)
+	for _, action := range actions {
+		if err := ContextError(ctx); err != nil {
+			return err
+		}
+		local, e := RootSafe(rootFS, action.Path)
 		if e != nil {
 			return e
 		}
-		f, e := rootFS.Open(local)
+		file, e := rootFS.Open(local)
 		if e != nil {
 			return e
 		}
-		fi, e := f.Stat()
-		if e != nil || !fi.Mode().IsRegular() || fi.Size() != a.After.Size || fi.ModTime().UnixNano() != a.After.MTime {
-			f.Close()
-			return fmt.Errorf("文件已变化：%s", a.Path)
+		initial, e := file.Stat()
+		if e != nil || !initial.Mode().IsRegular() || initial.Size() != action.After.Size || initial.ModTime().UnixNano() != action.After.MTime {
+			file.Close()
+			return fmt.Errorf("文件已变化：%s", action.Path)
 		}
-		body, e := io.ReadAll(io.LimitReader(f, 256*1024+1))
-		closeErr := f.Close()
+		identity := identityFile(file)
+		payload := body[offset : offset+int(action.After.Size)]
+		_, e = io.ReadFull(file, payload)
+		if e == nil {
+			e = checkTransferSource(rootFS, file, local, initial, identity, action.Path)
+		}
+		closeErr := file.Close()
 		if e != nil {
 			return e
 		}
 		if closeErr != nil {
 			return closeErr
 		}
-		after, e := rootFS.Lstat(local)
-		if e != nil || int64(len(body)) != fi.Size() || after.Size() != fi.Size() || after.ModTime() != fi.ModTime() {
-			return fmt.Errorf("读取期间文件变化")
+		if !fast && Digest(payload) != action.After.Hash() {
+			return fmt.Errorf("内容已变化：%s", action.Path)
 		}
-		if !fast && Digest(body) != a.After.Hash() {
-			return fmt.Errorf("内容已变化：%s", a.Path)
-		}
-		names = append(names, a.Path)
-		content.Write(body)
-		size += int64(len(body))
+		offset += len(payload)
 	}
-	header, _ := json.Marshal(names)
-	body := make([]byte, 4+len(header)+content.Len())
-	binary.BigEndian.PutUint32(body[:4], uint32(len(header)))
-	copy(body[4:], header)
-	copy(body[4+len(header):], content.Bytes())
 	wire := int64(0)
 	counted := int64(0)
 	reader := &countedReader{bytes.NewReader(body), ctx, nil, func(n int64) {
@@ -662,19 +694,27 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 			tick(delta)
 		}
 	}}
-	res, nonce, e := c.request(ctx, "PUT", "/jobs/"+id+"/batch", reader, int64(len(body)), Digest(body), grant, "")
+	route := "/jobs/" + id + "/batch"
+	if c.Info.Capabilities["batch_v2"] {
+		route += "?v=2"
+	}
+	res, nonce, e := c.request(ctx, "PUT", route, reader, int64(len(body)), Digest(body), grant, "")
 	if e != nil {
 		return e
 	}
 	return c.response(res, nonce, nil)
 }
 func (c *Client) Download(ctx context.Context, id, name, stage string, expected Entry, grant string, tick func(int64), paths ...*TransferPaths) error {
+	return c.DownloadEntry(ctx, id, name, stage, &expected, grant, tick, paths...)
+}
+
+func (c *Client) DownloadEntry(ctx context.Context, id, name, stage string, expected *Entry, grant string, tick func(int64), paths ...*TransferPaths) error {
 	var pool *TransferPaths
 	if len(paths) > 0 {
 		pool = paths[0]
 	}
-	if pool != nil && expected.Size >= resumeLargeThreshold && expected.SHA != nil && c.Info.Capabilities["parallel_chunks"] {
-		return c.downloadParallelChunks(ctx, pool, id, name, stage, expected, grant, tick)
+	if pool != nil && expected.Size >= resumeLargeThreshold && (expected.SHA != nil || c.Info.Capabilities["quick_sync"]) && c.Info.Capabilities["parallel_chunks"] {
+		return c.downloadParallelEntry(ctx, pool, id, name, stage, expected, grant, tick)
 	}
 	if pool != nil {
 		client, release, err := pool.AcquireBytes(ctx, expected.Size)
@@ -688,14 +728,14 @@ func (c *Client) Download(ctx context.Context, id, name, stage string, expected 
 	return c.download(ctx, id, name, stage, expected, grant, tick)
 }
 
-func (c *Client) download(ctx context.Context, id, name, stage string, expected Entry, grant string, tick func(int64)) error {
+func (c *Client) download(ctx context.Context, id, name, stage string, expected *Entry, grant string, tick func(int64)) error {
 	if expected.Size >= resumeLargeThreshold && c.Info.Capabilities["resume_large"] {
 		return c.downloadResumable(ctx, id, name, stage, expected, grant, tick)
 	}
 	return c.downloadWhole(ctx, id, name, stage, expected, grant, tick)
 }
 
-func (c *Client) downloadWhole(ctx context.Context, id, name, stage string, expected Entry, grant string, tick func(int64)) error {
+func (c *Client) downloadWhole(ctx context.Context, id, name, stage string, expected *Entry, grant string, tick func(int64)) error {
 	body := []byte(`{}`)
 	res, nonce, e := c.request(ctx, "GET", "/jobs/"+id+"/file?path="+url.QueryEscape(name), bytes.NewReader(body), 2, Digest(body), grant, "")
 	if e != nil {
@@ -705,7 +745,8 @@ func (c *Client) downloadWhole(ctx context.Context, id, name, stage string, expe
 		return c.response(res, nonce, nil)
 	}
 	defer res.Body.Close()
-	if res.ContentLength != expected.Size {
+	quick := expected.SHA == nil
+	if !quick && res.ContentLength != expected.Size || quick && (res.Header.Get("X-LPS-Size") != strconv.FormatInt(expected.Size, 10) || res.ContentLength >= 0 && res.ContentLength != expected.Size) {
 		return fmt.Errorf("文件大小与审批不一致")
 	}
 	root, e := OpenSafeRoot(stage)
@@ -730,7 +771,12 @@ func (c *Client) downloadWhole(ctx context.Context, id, name, stage string, expe
 		return e
 	}
 	h := sha256.New()
-	_, e = io.CopyBuffer(f, &countedReader{io.LimitReader(res.Body, expected.Size), ctx, h, tick}, make([]byte, Chunk))
+	// Read through EOF to obtain authenticated trailers and reject extra bytes.
+	n, readErr := io.CopyBuffer(f, &countedReader{io.LimitReader(res.Body, expected.Size+1), ctx, h, tick}, make([]byte, Chunk))
+	e = readErr
+	if e == nil && n != expected.Size {
+		e = io.ErrUnexpectedEOF
+	}
 	if e == nil {
 		e = f.Sync()
 	}
@@ -740,13 +786,21 @@ func (c *Client) downloadWhole(ctx context.Context, id, name, stage string, expe
 	}
 	sha := hex.EncodeToString(h.Sum(nil))
 	fp := Digest(res.TLS.PeerCertificates[0].Raw)
-	if sha != expected.Hash() || !hmac.Equal([]byte(MAC(c.Key, nonce+"|200|"+sha+"|"+fp)), []byte(res.Header.Get("X-Proof"))) {
+	proof := res.Header.Get("X-Proof")
+	if quick {
+		proof = res.Trailer.Get("X-Proof")
+	}
+	if !quick && sha != expected.Hash() || !hmac.Equal([]byte(MAC(c.Key, nonce+"|200|"+sha+"|"+fp)), []byte(proof)) {
 		return fmt.Errorf("下载内容校验失败")
 	}
-	return root.Rename(tmp, local)
+	if err := root.Rename(tmp, local); err != nil {
+		return err
+	}
+	expected.SHA = HashPtr(sha)
+	return nil
 }
 
-func (c *Client) downloadResumable(ctx context.Context, id, name, stage string, expected Entry, grant string, tick func(int64)) error {
+func (c *Client) downloadResumable(ctx context.Context, id, name, stage string, expected *Entry, grant string, tick func(int64)) error {
 	root, err := OpenSafeRoot(stage)
 	if err != nil {
 		return err
@@ -761,7 +815,7 @@ func (c *Client) downloadResumable(ctx context.Context, id, name, stage string, 
 			return err
 		}
 	}
-	marker, part, markerName, err := loadResumeMarker(root, id, name, expected)
+	marker, part, markerName, err := loadResumeMarker(root, id, name, *expected)
 	if err != nil {
 		return err
 	}
@@ -769,7 +823,10 @@ func (c *Client) downloadResumable(ctx context.Context, id, name, stage string, 
 		tick(marker.Offset)
 	}
 	if marker.Offset == expected.Size {
-		_, err := finalizeResume(ctx, root, name, expected, false, part, markerName)
+		reply, err := finalizeResume(ctx, root, name, *expected, expected.SHA == nil, part, markerName)
+		if err == nil {
+			expected.SHA = HashPtr(reply.SHA)
+		}
 		return err
 	}
 	body := []byte(`{}`)
@@ -831,11 +888,18 @@ func (c *Client) downloadResumable(ctx context.Context, id, name, stage string, 
 			tick(length)
 		}
 	}
-	_, err = finalizeResume(ctx, root, name, expected, false, part, markerName)
+	reply, err := finalizeResume(ctx, root, name, *expected, expected.SHA == nil, part, markerName)
+	if err == nil {
+		expected.SHA = HashPtr(reply.SHA)
+	}
 	return err
 }
 
 func (c *Client) responseBytes(res *http.Response, nonce string, expected int64) ([]byte, error) {
+	return c.responseBytesInto(res, nonce, expected, nil)
+}
+
+func (c *Client) responseBytesInto(res *http.Response, nonce string, expected int64, buffer []byte) ([]byte, error) {
 	if res.StatusCode != http.StatusOK {
 		return nil, c.response(res, nonce, nil)
 	}
@@ -843,12 +907,26 @@ func (c *Client) responseBytes(res *http.Response, nonce string, expected int64)
 	if res.ContentLength != expected || res.Header.Get("Content-Encoding") != "" {
 		return nil, fmt.Errorf("对端分块长度无效")
 	}
-	body, err := io.ReadAll(io.LimitReader(res.Body, expected+1))
+	if expected < 0 || expected > 32*Chunk {
+		return nil, fmt.Errorf("对端分块长度无效")
+	}
+	if buffer == nil {
+		buffer = make([]byte, int(expected))
+	}
+	if int64(len(buffer)) != expected {
+		return nil, fmt.Errorf("分块缓冲区长度无效")
+	}
+	body := buffer
+	n, err := io.ReadFull(res.Body, body)
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(body)) != expected {
+	if int64(n) != expected {
 		return nil, io.ErrUnexpectedEOF
+	}
+	var extra [1]byte
+	if n, err := io.ReadFull(res.Body, extra[:]); n != 0 || err != io.EOF {
+		return nil, fmt.Errorf("对端分块含多余数据")
 	}
 	fp := Digest(res.TLS.PeerCertificates[0].Raw)
 	proof := MAC(c.Key, nonce+"|200|"+Digest(body)+"|"+fp)
@@ -931,6 +1009,15 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 	defer cancel()
 	paths, _ := DiscoverTransferPaths(transferCtx, c)
 	if paths != nil {
+		limit := workers
+		if limit < 1 {
+			limit = 16
+		}
+		// A shared budget covers chunks across all files and all interfaces.
+		// Otherwise four large files could each create their own full worker set.
+		paths.mu.Lock()
+		paths.slots = make(chan struct{}, min(16, limit, max(1, c.Info.Parallel)))
+		paths.mu.Unlock()
 		c.BindTransferPaths(paths)
 		defer func() {
 			c.BindTransferPaths(nil)
@@ -1009,6 +1096,7 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 	done := int64(0)
 	started := time.Now()
 	mu := sync.Mutex{}
+	verified := map[string]string{}
 	limit := throttle{}
 	tick := func(n int64, name string) {
 		mu.Lock()
@@ -1077,7 +1165,22 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 							e = c.Upload(attemptCtx, id, a.Path, root, *a.After, grant, a.After.SHA == nil, progress, paths)
 						} else {
 							stage, _ := StageDir(root, id)
-							e = c.Download(attemptCtx, id, a.Path, stage, *a.After, grant, progress, paths)
+							e = c.DownloadEntry(attemptCtx, id, a.Path, stage, a.After, grant, progress, paths)
+							if e == nil {
+								stageRoot, openErr := OpenSafeRoot(stage)
+								if openErr != nil {
+									e = openErr
+								} else {
+									stamp, stampErr := rootEntryIdentity(stageRoot, a.Path)
+									stageRoot.Close()
+									mu.Lock()
+									p.Source[a.Path] = *a.After
+									if stampErr == nil {
+										verified[a.Path] = stamp
+									}
+									mu.Unlock()
+								}
+							}
 						}
 					}
 					releaseAttempt()
@@ -1139,6 +1242,13 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 	}
 	batch := []Action{}
 	batchBytes := int64(0)
+	maxBatchFiles, maxBatchFileBytes := batchLimits(c.Info.Capabilities["batch_v2"])
+	if c.Info.Capabilities["batch_v2"] {
+		// Keep four packets available on modest transfers instead of collapsing
+		// everything into one large packet and underusing receiver disk workers.
+		groups := min(4, max(1, workers))
+		maxBatchFiles = min(maxBatchFiles, max(32, (Summary(p).Copy+groups-1)/groups))
+	}
 	flush := func() {
 		if len(batch) > 0 {
 			select {
@@ -1153,8 +1263,8 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 		if a.Op != "copy" {
 			continue
 		}
-		if direction == "push" && c.Info.Capabilities["batch_files"] && a.After.Size <= 256*1024 {
-			if len(batch) >= 256 || batchBytes+a.After.Size > 8*Chunk {
+		if direction == "push" && c.Info.Capabilities["batch_files"] && a.After.Size <= maxBatchFileBytes {
+			if len(batch) >= maxBatchFiles || batchBytes+a.After.Size > batchPayloadBytes {
 				flush()
 			}
 			batch = append(batch, a)
@@ -1184,7 +1294,7 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 		if e := control.Wait(ctx); e != nil {
 			return fail(e)
 		}
-		_, e := Apply(ctx, root, data, id, p, rules, false, nil, cache, report)
+		_, e := Apply(ctx, root, data, id, p, rules, false, verified, cache, report)
 		if e != nil {
 			return fail(e)
 		}

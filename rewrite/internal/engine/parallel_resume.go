@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -35,15 +36,20 @@ type parallelResumeMarker struct {
 }
 
 type parallelChunkState struct {
-	mu           sync.Mutex
-	initialized  bool
-	finalized    bool
-	marker       parallelResumeMarker
-	completed    []int64
-	completedSet map[int64]struct{}
-	part         string
-	markerName   string
-	journalName  string
+	mu            sync.Mutex
+	initialized   bool
+	finalized     bool
+	marker        parallelResumeMarker
+	completed     []int64
+	completedSet  map[int64]struct{}
+	part          string
+	markerName    string
+	journalName   string
+	data          *os.File
+	pending       []int64
+	checkpointAt  time.Time
+	checkpointErr error
+	finalHash     string
 }
 
 type parallelChunksReply struct {
@@ -185,6 +191,7 @@ func (state *parallelChunkState) sortedOffsets() []int64 {
 
 func (state *parallelChunkState) resetOffsets(root *os.Root) error {
 	state.completed = nil
+	state.pending = nil
 	state.completedSet = make(map[int64]struct{})
 	if err := root.Remove(state.journalName); err != nil && !os.IsNotExist(err) {
 		return err
@@ -193,8 +200,46 @@ func (state *parallelChunkState) resetOffsets(root *os.Root) error {
 }
 
 func appendParallelOffset(root *os.Root, state *parallelChunkState, offset int64) error {
+	if state.checkpointErr != nil {
+		return state.checkpointErr
+	}
 	if state.hasOffset(offset) {
 		return nil
+	}
+	state.addOffset(offset)
+	state.pending = append(state.pending, offset)
+	return state.checkpoint(root, false)
+}
+
+// Only checkpoints are advertised after reopening a transfer. RAM-completed
+// chunks remain usable on a live connection, but never become recovery records
+// before their file data is synced. Bound the volatile window to 64 MiB.
+func (state *parallelChunkState) checkpoint(root *os.Root, force bool) error {
+	if state.checkpointErr != nil {
+		return state.checkpointErr
+	}
+	if len(state.pending) == 0 {
+		return nil
+	}
+	if !force && len(state.pending) < 8 && time.Since(state.checkpointAt) < time.Second && !parallelComplete(state) {
+		return nil
+	}
+	err := state.flushCheckpoint(root)
+	if err != nil {
+		state.checkpointErr = err
+	}
+	return err
+}
+
+func (state *parallelChunkState) flushCheckpoint(root *os.Root) error {
+	if state.data == nil {
+		return fmt.Errorf("续传数据文件已关闭")
+	}
+	if err := state.checkData(root); err != nil {
+		return err
+	}
+	if err := state.data.Sync(); err != nil {
+		return err
 	}
 	local, err := RootSafe(root, state.journalName)
 	if err != nil {
@@ -204,10 +249,12 @@ func appendParallelOffset(root *os.Root, state *parallelChunkState, offset int64
 	if err != nil {
 		return err
 	}
-	var record [8]byte
-	binary.BigEndian.PutUint64(record[:], uint64(offset))
-	written, writeErr := file.Write(record[:])
-	if writeErr == nil && written != len(record) {
+	records := make([]byte, 8*len(state.pending))
+	for i, offset := range state.pending {
+		binary.BigEndian.PutUint64(records[i*8:], uint64(offset))
+	}
+	written, writeErr := file.Write(records)
+	if writeErr == nil && written != len(records) {
 		writeErr = io.ErrShortWrite
 	}
 	if writeErr == nil {
@@ -220,7 +267,34 @@ func appendParallelOffset(root *os.Root, state *parallelChunkState, offset int64
 	if closeErr != nil {
 		return closeErr
 	}
-	state.addOffset(offset)
+	state.pending = state.pending[:0]
+	state.checkpointAt = time.Now()
+	return nil
+}
+
+func (state *parallelChunkState) closeFiles() {
+	if state.data != nil {
+		_ = state.data.Close()
+		state.data = nil
+	}
+}
+
+func (state *parallelChunkState) checkData(root *os.Root) error {
+	if state.data == nil {
+		return fmt.Errorf("续传数据文件已关闭")
+	}
+	local, err := RootSafe(root, state.part)
+	if err != nil {
+		return err
+	}
+	current, err := root.Lstat(local)
+	if err != nil {
+		return err
+	}
+	held, err := state.data.Stat()
+	if err != nil || !os.SameFile(held, current) || held.Size() != state.marker.Size || !held.Mode().IsRegular() {
+		return fmt.Errorf("续传数据文件已变化")
+	}
 	return nil
 }
 
@@ -234,7 +308,7 @@ func writeParallelMarker(root *os.Root, markerName string, marker parallelResume
 
 func initializeParallelState(root *os.Root, state *parallelChunkState, jobID, name string, expected Entry) error {
 	if state.initialized {
-		return nil
+		return state.checkpointErr
 	}
 	if parallelChunkCount(expected.Size) > maxParallelChunks {
 		return fmt.Errorf("文件分块数量超出并行续传限制")
@@ -267,6 +341,12 @@ func initializeParallelState(root *os.Root, state *parallelChunkState, jobID, na
 	if err != nil {
 		return err
 	}
+	keepFile := false
+	defer func() {
+		if !keepFile {
+			_ = file.Close()
+		}
+	}()
 	info, statErr := file.Stat()
 	if statErr != nil || !info.Mode().IsRegular() || info.Size() != expected.Size {
 		if statErr == nil {
@@ -295,9 +375,6 @@ func initializeParallelState(root *os.Root, state *parallelChunkState, jobID, na
 			}
 		}
 	}
-	if err := file.Close(); err != nil {
-		return err
-	}
 	if !exists || !valid {
 		if err := writeParallelMarker(root, markerName, marker); err != nil {
 			return err
@@ -311,6 +388,9 @@ func initializeParallelState(root *os.Root, state *parallelChunkState, jobID, na
 	}
 	state.part, state.markerName = part, markerName
 	state.journalName = journalName
+	state.data = file
+	keepFile = true
+	state.checkpointAt = time.Now()
 	state.initialized = true
 	return nil
 }
@@ -325,16 +405,22 @@ func parallelStateReply(state *parallelChunkState) parallelChunksReply {
 
 func finalizeParallelState(ctx context.Context, root *os.Root, state *parallelChunkState, name string, expected Entry, fast bool) (string, error) {
 	if state.finalized {
-		return expected.Hash(), nil
+		return state.finalHash, nil
 	}
 	if !parallelComplete(state) {
 		return "", fmt.Errorf("并行续传尚未收齐全部分块")
+	}
+	if err := state.checkpoint(root, true); err != nil {
+		return "", err
+	}
+	if err := state.checkData(root); err != nil {
+		return "", err
 	}
 	partPath, err := RootSafe(root, state.part)
 	if err != nil {
 		return "", err
 	}
-	digest, err := hashResumeFile(ctx, root, partPath)
+	digest, err := hashReaderArray(ctx, io.NewSectionReader(state.data, 0, expected.Size))
 	if err != nil {
 		return "", err
 	}
@@ -358,10 +444,15 @@ func finalizeParallelState(ctx context.Context, root *os.Root, state *parallelCh
 	if err != nil {
 		return "", err
 	}
+	if err := state.checkData(root); err != nil {
+		return "", err
+	}
+	state.closeFiles()
 	if err := root.Rename(partPath, local); err != nil {
 		return "", err
 	}
 	state.finalized = true
+	state.finalHash = actual
 	_ = root.Remove(state.markerName)
 	_ = root.Remove(state.journalName)
 	return actual, nil
@@ -413,6 +504,8 @@ func (s *Service) parallelChunkStatus(id, grant, name string) (parallelChunksRep
 		stamp, stampErr := rootEntryIdentity(root, name)
 		if stampErr == nil && stamp == verified {
 			state.finalized = true
+			state.finalHash = entry.Hash()
+			state.closeFiles()
 			return parallelChunksReply{ChunkSize: parallelChunkBytes, Complete: true, SHA: entry.Hash()}, nil
 		}
 	}
@@ -420,7 +513,7 @@ func (s *Service) parallelChunkStatus(id, grant, name string) (parallelChunksRep
 		return parallelChunksReply{}, err
 	}
 	if parallelComplete(state) && !state.finalized {
-		actual, finalizeErr := finalizeParallelState(j.Ctx, root, state, name, *entry, j.Req.Fast)
+		actual, finalizeErr := finalizeParallelState(j.Ctx, root, state, name, *entry, (j.Req.Fast || j.Req.Plan.Quick))
 		if finalizeErr != nil {
 			return parallelChunksReply{}, finalizeErr
 		}
@@ -450,7 +543,7 @@ func (s *Service) receiveParallelChunk(w http.ResponseWriter, r *http.Request, j
 	if r.ContentLength != length || len(requestDigest) != 64 {
 		return fmt.Errorf("并行续传分块长度无效")
 	}
-	if !j.Req.Fast && requestDigest == strings.Repeat("0", 64) {
+	if !(j.Req.Fast || j.Req.Plan.Quick) && requestDigest == strings.Repeat("0", 64) {
 		return fmt.Errorf("并行续传分块校验无效")
 	}
 	if _, err := RootSafe(root, name); err != nil {
@@ -476,7 +569,7 @@ func (s *Service) receiveParallelChunk(w http.ResponseWriter, r *http.Request, j
 		fileComplete := state.finalized
 		if !fileComplete && parallelComplete(state) {
 			var finalizeErr error
-			actual, finalizeErr = finalizeParallelState(j.Ctx, root, state, name, *expected, j.Req.Fast)
+			actual, finalizeErr = finalizeParallelState(j.Ctx, root, state, name, *expected, (j.Req.Fast || j.Req.Plan.Quick))
 			if finalizeErr != nil {
 				state.mu.Unlock()
 				return finalizeErr
@@ -504,34 +597,30 @@ func (s *Service) receiveParallelChunk(w http.ResponseWriter, r *http.Request, j
 		return nil
 	}
 	part := state.part
+	out := state.data
 	state.mu.Unlock()
 
-	partPath, err := RootSafe(root, part)
+	_, err := RootSafe(root, part)
 	if err != nil {
 		return err
 	}
-	out, err := root.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return err
+	if out == nil {
+		return fmt.Errorf("续传数据文件已关闭")
 	}
 	hasher := sha256.New()
-	written, copyErr := io.CopyN(io.NewOffsetWriter(out, offset), io.TeeReader(r.Body, hasher), length)
+	writer, releaseWriter := bufferedTransferWriter(io.NewOffsetWriter(out, offset))
+	defer releaseWriter()
+	written, copyErr := io.CopyN(writer, io.TeeReader(&contextReader{ctx: r.Context(), r: r.Body}, hasher), length)
 	if copyErr != nil || written != length {
-		out.Close()
 		if copyErr != nil {
 			return fmt.Errorf("并行续传分块中断：%w", copyErr)
 		}
 		return io.ErrUnexpectedEOF
 	}
 	if hex.EncodeToString(hasher.Sum(nil)) != requestDigest {
-		out.Close()
 		return fmt.Errorf("并行续传分块校验失败")
 	}
-	if err := out.Sync(); err != nil {
-		out.Close()
-		return err
-	}
-	if err := out.Close(); err != nil {
+	if err := writer.Flush(); err != nil {
 		return err
 	}
 
@@ -543,7 +632,7 @@ func (s *Service) receiveParallelChunk(w http.ResponseWriter, r *http.Request, j
 	fileComplete := parallelComplete(state)
 	actual := ""
 	if fileComplete {
-		actual, err = finalizeParallelState(j.Ctx, root, state, name, *expected, j.Req.Fast)
+		actual, err = finalizeParallelState(j.Ctx, root, state, name, *expected, (j.Req.Fast || j.Req.Plan.Quick))
 	}
 	state.mu.Unlock()
 	if err != nil {
@@ -594,13 +683,25 @@ func (s *Service) sendParallelChunk(w http.ResponseWriter, r *http.Request, j *J
 		}
 		return fmt.Errorf("发送文件已变化")
 	}
-	chunk := make([]byte, int(length))
+	if j.Req.Plan.Quick {
+		if err := s.checkQuickSource(j, projectRoot, file, name); err != nil {
+			return err
+		}
+	}
+	buffer := chunkBuffers.Get().(*[]byte)
+	defer chunkBuffers.Put(buffer)
+	chunk := (*buffer)[:int(length)]
 	n, err := file.ReadAt(chunk, offset)
 	if err != nil && !(err == io.EOF && int64(n) == length) {
 		return err
 	}
 	if int64(n) != length {
 		return io.ErrUnexpectedEOF
+	}
+	if j.Req.Plan.Quick {
+		if err := s.checkQuickSource(j, projectRoot, file, name); err != nil {
+			return err
+		}
 	}
 	s.releaseRange(j, name, offset)
 	released = true
