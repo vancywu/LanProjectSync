@@ -695,6 +695,7 @@ func (a *App) relay(ctx context.Context, client *engine.Client, phase string, sh
 				}
 				return
 			case <-ticker.C:
+				peer.BindTransferPaths(client.CurrentTransferPaths())
 				if !client.Info.Capabilities["phase_progress"] {
 					continue
 				}

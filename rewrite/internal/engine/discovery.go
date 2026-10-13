@@ -9,6 +9,7 @@ import (
 	"golang.org/x/sys/windows"
 	"math"
 	"net"
+	"sort"
 	"strconv"
 	"syscall"
 	"time"
@@ -229,4 +230,54 @@ func discoveryTargets(saved []string) []net.IP {
 		result = append(result, target)
 	}
 	return result
+}
+
+// availableNetworkPaths advertises only usable, non-loopback IPv4 interfaces.
+// The peer still has to probe and authenticate every candidate before it can
+// be used for file data; this list is discovery metadata, not an authorization.
+func availableNetworkPaths() []NetworkPath {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	paths := make([]NetworkPath, 0, len(interfaces))
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addresses, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, address := range addresses {
+			network, ok := address.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip := network.IP.To4()
+			if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() {
+				continue
+			}
+			prefix, bits := network.Mask.Size()
+			if bits != 32 || prefix < 1 || prefix > 32 {
+				continue
+			}
+			paths = append(paths, NetworkPath{
+				InterfaceIndex: iface.Index,
+				InterfaceName:  iface.Name,
+				Address:        ip.String(),
+				Prefix:         fmt.Sprintf("%s/%d", network.IP.Mask(network.Mask).To4(), prefix),
+			})
+		}
+	}
+	sort.Slice(paths, func(i, j int) bool {
+		if paths[i].InterfaceIndex != paths[j].InterfaceIndex {
+			return paths[i].InterfaceIndex < paths[j].InterfaceIndex
+		}
+		return paths[i].Address < paths[j].Address
+	})
+	if len(paths) > maxMultipathInterfaces {
+		paths = paths[:maxMultipathInterfaces]
+	}
+	return paths
 }

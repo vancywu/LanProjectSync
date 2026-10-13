@@ -34,15 +34,36 @@ type Client struct {
 	mu          sync.Mutex
 	Fingerprint string
 	Info        Info
+	localIP     net.IP
+	paths       *TransferPaths
 }
 
 func NewClient(address, code string) *Client {
+	return newClient(address, Key(code), nil)
+}
+
+func newClient(address string, key []byte, localIP net.IP) *Client {
 	address = strings.TrimSpace(address)
 	if !strings.Contains(address, ":") {
 		address = net.JoinHostPort(address, strconv.Itoa(Port))
 	}
-	c := &Client{Address: address, Key: Key(code)}
+	c := &Client{Address: address, Key: append([]byte(nil), key...), localIP: append(net.IP(nil), localIP...)}
 	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}, DisableCompression: true, MaxIdleConns: 32, MaxIdleConnsPerHost: 20, IdleConnTimeout: 120 * time.Second}
+	dialer := &net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}
+	if len(localIP) > 0 {
+		dialer.LocalAddr = &net.TCPAddr{IP: append(net.IP(nil), localIP...)}
+	}
+	tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dialer.DialContext(ctx, network, address)
+		if err == nil {
+			if tcp, ok := conn.LocalAddr().(*net.TCPAddr); ok {
+				c.mu.Lock()
+				c.localIP = append(net.IP(nil), tcp.IP...)
+				c.mu.Unlock()
+			}
+		}
+		return conn, err
+	}
 	tr.TLSClientConfig.VerifyConnection = func(state tls.ConnectionState) error {
 		c.mu.Lock()
 		pin := c.Fingerprint
@@ -61,6 +82,16 @@ func NewClient(address, code string) *Client {
 }
 func (c *Client) Pin() string { c.mu.Lock(); defer c.mu.Unlock(); return c.Fingerprint }
 func (c *Client) Close()      { c.Transport.CloseIdleConnections() }
+func (c *Client) BindTransferPaths(paths *TransferPaths) {
+	c.mu.Lock()
+	c.paths = paths
+	c.mu.Unlock()
+}
+func (c *Client) CurrentTransferPaths() *TransferPaths {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.paths
+}
 func (c *Client) request(ctx context.Context, method, route string, body io.Reader, length int64, digest, grant, encoding string) (*http.Response, string, error) {
 	if c.HTTP == nil {
 		return nil, "", fmt.Errorf("连接未初始化")
@@ -224,6 +255,15 @@ func (c *Client) responseStream(res *http.Response, nonce string, out any) error
 }
 
 func (c *Client) Call(ctx context.Context, method, route string, obj, out any, grant string) error {
+	if paths := c.CurrentTransferPaths(); paths != nil {
+		return useControlPath(ctx, c, paths, func(client *Client) error {
+			return client.callRaw(ctx, method, route, obj, out, grant)
+		})
+	}
+	return c.callRaw(ctx, method, route, obj, out, grant)
+}
+
+func (c *Client) callRaw(ctx context.Context, method, route string, obj, out any, grant string) error {
 	if obj == nil {
 		obj = map[string]any{}
 	}
@@ -387,7 +427,27 @@ func (r *countedReader) Read(b []byte) (int, error) {
 	}
 	return n, e
 }
-func (c *Client) Upload(ctx context.Context, id, name, rootPath string, expected Entry, grant string, fast bool, tick func(int64)) error {
+func (c *Client) Upload(ctx context.Context, id, name, rootPath string, expected Entry, grant string, fast bool, tick func(int64), paths ...*TransferPaths) error {
+	var pool *TransferPaths
+	if len(paths) > 0 {
+		pool = paths[0]
+	}
+	if pool != nil && expected.Size >= resumeLargeThreshold && c.Info.Capabilities["parallel_chunks"] {
+		return c.uploadParallelChunks(ctx, pool, id, name, rootPath, expected, grant, fast, tick)
+	}
+	if pool != nil {
+		client, release, err := pool.AcquireBytes(ctx, expected.Size)
+		if err != nil {
+			return err
+		}
+		err = client.upload(ctx, id, name, rootPath, expected, grant, fast, tick)
+		release(err)
+		return err
+	}
+	return c.upload(ctx, id, name, rootPath, expected, grant, fast, tick)
+}
+
+func (c *Client) upload(ctx context.Context, id, name, rootPath string, expected Entry, grant string, fast bool, tick func(int64)) error {
 	if expected.Size >= resumeLargeThreshold && c.Info.Capabilities["resume_large"] {
 		return c.uploadResumable(ctx, id, name, rootPath, expected, grant, fast, tick)
 	}
@@ -525,7 +585,26 @@ func (c *Client) uploadResumable(ctx context.Context, id, name, rootPath string,
 	}
 	return nil
 }
-func (c *Client) Batch(ctx context.Context, id, root string, actions []Action, grant string, fast bool, tick func(int64)) error {
+func (c *Client) Batch(ctx context.Context, id, root string, actions []Action, grant string, fast bool, tick func(int64), paths ...*TransferPaths) error {
+	if len(paths) > 0 && paths[0] != nil {
+		var size int64
+		for _, action := range actions {
+			if action.After != nil {
+				size += action.After.Size
+			}
+		}
+		client, release, err := paths[0].AcquireBytes(ctx, size)
+		if err != nil {
+			return err
+		}
+		err = client.Batch(ctx, id, root, actions, grant, fast, tick)
+		release(err)
+		return err
+	}
+	return c.batch(ctx, id, root, actions, grant, fast, tick)
+}
+
+func (c *Client) batch(ctx context.Context, id, root string, actions []Action, grant string, fast bool, tick func(int64)) error {
 	rootFS, e := OpenSafeRoot(root)
 	if e != nil {
 		return e
@@ -589,7 +668,27 @@ func (c *Client) Batch(ctx context.Context, id, root string, actions []Action, g
 	}
 	return c.response(res, nonce, nil)
 }
-func (c *Client) Download(ctx context.Context, id, name, stage string, expected Entry, grant string, tick func(int64)) error {
+func (c *Client) Download(ctx context.Context, id, name, stage string, expected Entry, grant string, tick func(int64), paths ...*TransferPaths) error {
+	var pool *TransferPaths
+	if len(paths) > 0 {
+		pool = paths[0]
+	}
+	if pool != nil && expected.Size >= resumeLargeThreshold && expected.SHA != nil && c.Info.Capabilities["parallel_chunks"] {
+		return c.downloadParallelChunks(ctx, pool, id, name, stage, expected, grant, tick)
+	}
+	if pool != nil {
+		client, release, err := pool.AcquireBytes(ctx, expected.Size)
+		if err != nil {
+			return err
+		}
+		err = client.download(ctx, id, name, stage, expected, grant, tick)
+		release(err)
+		return err
+	}
+	return c.download(ctx, id, name, stage, expected, grant, tick)
+}
+
+func (c *Client) download(ctx context.Context, id, name, stage string, expected Entry, grant string, tick func(int64)) error {
 	if expected.Size >= resumeLargeThreshold && c.Info.Capabilities["resume_large"] {
 		return c.downloadResumable(ctx, id, name, stage, expected, grant, tick)
 	}
@@ -830,6 +929,14 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 	}
 	transferCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	paths, _ := DiscoverTransferPaths(transferCtx, c)
+	if paths != nil {
+		c.BindTransferPaths(paths)
+		defer func() {
+			c.BindTransferPaths(nil)
+			paths.Close()
+		}()
+	}
 	var remoteMu sync.Mutex
 	var remoteFailure error
 	statusDone := make(chan struct{})
@@ -929,6 +1036,9 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 			break
 		}
 	}
+	if paths != nil {
+		paths.SetConcurrency(workers)
+	}
 	wg := sync.WaitGroup{}
 	var failure error
 	for i := 0; i < workers; i++ {
@@ -951,25 +1061,34 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 						break retry
 					}
 					attemptCtx, releaseAttempt := control.attemptContext(ctx)
+					var attemptMu sync.Mutex
 					attemptBytes := int64(0)
-					progress := func(n int64) { attemptBytes += n; tick(n, unit.actions[len(unit.actions)-1].Path) }
+					progress := func(n int64) {
+						attemptMu.Lock()
+						attemptBytes += n
+						attemptMu.Unlock()
+						tick(n, unit.actions[len(unit.actions)-1].Path)
+					}
 					if len(unit.actions) > 1 {
-						e = c.Batch(attemptCtx, id, root, unit.actions, grant, c.Info.Capabilities["fast_send"] && unit.actions[0].After.SHA == nil, progress)
+						e = c.Batch(attemptCtx, id, root, unit.actions, grant, c.Info.Capabilities["fast_send"] && unit.actions[0].After.SHA == nil, progress, paths)
 					} else {
 						a := unit.actions[0]
 						if direction == "push" {
-							e = c.Upload(attemptCtx, id, a.Path, root, *a.After, grant, a.After.SHA == nil, progress)
+							e = c.Upload(attemptCtx, id, a.Path, root, *a.After, grant, a.After.SHA == nil, progress, paths)
 						} else {
 							stage, _ := StageDir(root, id)
-							e = c.Download(attemptCtx, id, a.Path, stage, *a.After, grant, progress)
+							e = c.Download(attemptCtx, id, a.Path, stage, *a.After, grant, progress, paths)
 						}
 					}
 					releaseAttempt()
+					attemptMu.Lock()
+					attemptedBytes := attemptBytes
+					attemptMu.Unlock()
 					if e == nil {
 						break
 					}
-					if attemptBytes > 0 {
-						tick(-attemptBytes, unit.actions[0].Path)
+					if attemptedBytes > 0 {
+						tick(-attemptedBytes, unit.actions[0].Path)
 					}
 					if ctx.Err() != nil {
 						break

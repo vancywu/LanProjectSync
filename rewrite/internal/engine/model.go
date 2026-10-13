@@ -308,12 +308,19 @@ type Peer struct {
 	Favorite       bool    `json:"favorite"`
 	ConnectionSeen float64 `json:"connection_seen,omitempty"`
 }
+type NetworkPath struct {
+	InterfaceIndex int    `json:"interface_index"`
+	InterfaceName  string `json:"interface_name"`
+	Address        string `json:"address"`
+	Prefix         string `json:"prefix"`
+}
 type Info struct {
 	ID           string          `json:"id"`
 	Name         string          `json:"name"`
 	Projects     []RemoteProject `json:"projects"`
 	Parallel     int             `json:"parallel_files"`
 	Capabilities map[string]bool `json:"capabilities"`
+	NetworkPaths []NetworkPath   `json:"network_paths,omitempty"`
 }
 type RemoteProject struct {
 	ID       string   `json:"id"`

@@ -11,11 +11,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -1379,4 +1382,281 @@ func TestPairingRejectionNeverAuthenticatesOrPinsPeer(t *testing.T) {
 	if clean.Pin() != "" || info.ID != "" {
 		t.Fatal("invalid proof populated device identity")
 	}
+}
+
+func writeParallelTestFile(t *testing.T, root, name string, size int64) Entry {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Create(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasher := sha256.New()
+	buffer := make([]byte, 1024*1024)
+	for written := int64(0); written < size; {
+		length := min(int64(len(buffer)), size-written)
+		for i := int64(0); i < length; i++ {
+			buffer[i] = byte((written + i) % 239)
+		}
+		if _, err := file.Write(buffer[:length]); err != nil {
+			file.Close()
+			t.Fatal(err)
+		}
+		_, _ = hasher.Write(buffer[:length])
+		written += length
+	}
+	if err := file.Sync(); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var sum [32]byte
+	copy(sum[:], hasher.Sum(nil))
+	return Entry{Kind: "file", Size: info.Size(), SHA: &sum, MTime: info.ModTime().UnixNano()}
+}
+
+func approvedChunkJob(t *testing.T, service *Service, root, direction string, source Manifest) (*Job, string) {
+	t.Helper()
+	plan, err := BuildPlan(source, Manifest{}, []string{"large.bin"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := service.Request(Request{
+		Direction: direction, Project: "project", Kind: "project", Requester: "Chunk test",
+		RequesterID: ID(), RequestID: ID(), Plan: plan, Excludes: []string{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Approve(id, root); err != nil {
+		t.Fatal(err)
+	}
+	service.Mu.Lock()
+	job := service.Jobs[id]
+	grant := job.Grant
+	service.Mu.Unlock()
+	return job, grant
+}
+
+func testTransferPaths(t *testing.T, control *Client, slots int) *TransferPaths {
+	t.Helper()
+	second := newClient(control.Address, control.Key, nil)
+	second.Fingerprint = control.Pin()
+	info, err := second.Connect(context.Background(), nil)
+	if err != nil || info.ID != control.Info.ID {
+		second.Close()
+		t.Fatalf("initialize second test data path: %v", err)
+	}
+	paths := &TransferPaths{
+		control: control, remoteID: info.ID, known: map[string]bool{}, slots: make(chan struct{}, slots),
+		paths: []*transferPath{
+			{client: control, eligible: true, active: true},
+			{client: second, eligible: true, active: true},
+		},
+	}
+	return paths
+}
+
+func TestParallelChunkUploadResumesAndCommits(t *testing.T) {
+	source, target, _, service, client := fixture(t)
+	entry := writeParallelTestFile(t, source, "large.bin", resumeLargeThreshold+Chunk)
+	job, grant := approvedChunkJob(t, service, target, "push", Manifest{"large.bin": entry})
+	paths := testTransferPaths(t, client, 4)
+	defer paths.Close()
+
+	// Persist one chunk, then verify that the parallel sender resumes from the
+	// receiver's acknowledged bitmap rather than retransmitting it.
+	file, err := os.Open(filepath.Join(source, "large.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := make([]byte, parallelChunkBytes)
+	if _, err := file.ReadAt(chunk, 0); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	file.Close()
+	route := "/jobs/" + job.ID + "/file?path=" + url.QueryEscape("large.bin") + "&offset=0&total=" + strconv.FormatInt(entry.Size, 10) + "&range=1"
+	response, nonce, err := client.request(context.Background(), http.MethodPut, route, bytes.NewReader(chunk), int64(len(chunk)), Digest(chunk), grant, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ack parallelChunkAck
+	if err := client.response(response, nonce, &ack); err != nil || !ack.ChunkComplete {
+		t.Fatalf("persist initial chunk: ack=%+v err=%v", ack, err)
+	}
+	service.Mu.Lock()
+	delete(job.RangeStates, "large.bin")
+	service.Mu.Unlock()
+
+	var progressMu sync.Mutex
+	var progress int64
+	if err := client.uploadParallelChunks(context.Background(), paths, job.ID, "large.bin", source, entry, grant, false, func(n int64) {
+		progressMu.Lock()
+		progress += n
+		progressMu.Unlock()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	progressMu.Lock()
+	gotProgress := progress
+	progressMu.Unlock()
+	if gotProgress != entry.Size {
+		t.Fatalf("progress = %d, want %d", gotProgress, entry.Size)
+	}
+	if err := service.Commit(job); err != nil {
+		t.Fatal(err)
+	}
+	actual, err := RootHash(context.Background(), mustOpenRoot(t, target), "large.bin")
+	if err != nil || actual != entry.Hash() {
+		t.Fatalf("committed file hash mismatch: %q %v", actual, err)
+	}
+}
+
+func TestParallelChunkDownloadWritesAndVerifiesOutOfOrderChunks(t *testing.T) {
+	_, source, _, service, client := fixture(t)
+	entry := writeParallelTestFile(t, source, "large.bin", resumeLargeThreshold+Chunk)
+	job, grant := approvedChunkJob(t, service, source, "pull", Manifest{"large.bin": entry})
+	paths := testTransferPaths(t, client, 4)
+	defer paths.Close()
+	stage := t.TempDir()
+	var progressMu sync.Mutex
+	var progress int64
+	if err := client.downloadParallelChunks(context.Background(), paths, job.ID, "large.bin", stage, entry, grant, func(n int64) {
+		progressMu.Lock()
+		progress += n
+		progressMu.Unlock()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := RootHash(context.Background(), mustOpenRoot(t, stage), "large.bin")
+	if err != nil || got != entry.Hash() {
+		t.Fatalf("downloaded file hash mismatch: %q %v", got, err)
+	}
+	progressMu.Lock()
+	gotProgress := progress
+	progressMu.Unlock()
+	if gotProgress != entry.Size {
+		t.Fatalf("progress = %d, want %d", gotProgress, entry.Size)
+	}
+}
+
+func TestControlRequestsAutomaticallyFailOverToAnAvailablePath(t *testing.T) {
+	_, _, _, _, client := fixture(t)
+	failed := newClient("127.0.0.1:1", client.Key, nil)
+	failed.Fingerprint = client.Pin()
+	pool := &TransferPaths{
+		control: client, remoteID: client.Info.ID, known: map[string]bool{}, slots: make(chan struct{}, 2), next: 1,
+		paths: []*transferPath{
+			{client: client, eligible: true, active: true},
+			{client: failed, eligible: true, active: true},
+		},
+	}
+	defer pool.Close()
+	client.BindTransferPaths(pool)
+	defer client.BindTransferPaths(nil)
+	var info Info
+	if err := client.Call(context.Background(), http.MethodGet, "/info", nil, &info, ""); err != nil {
+		t.Fatalf("control request did not fail over: %v", err)
+	}
+	if info.ID != client.Info.ID || pool.Count() != 1 {
+		t.Fatalf("fallback result has wrong identity or path state: id=%q active=%d", info.ID, pool.Count())
+	}
+}
+
+func TestTransferPathInventoryTracksInterfaceChanges(t *testing.T) {
+	control := newClient("10.0.0.2:31415", Key("test"), net.ParseIP("10.0.0.1"))
+	defer control.Close()
+	secondary := newClient("192.168.2.2:31415", Key("test"), net.ParseIP("192.168.2.1"))
+	defer secondary.Close()
+	primaryLocal := NetworkPath{InterfaceIndex: 1, Address: "10.0.0.1", Prefix: "10.0.0.0/24"}
+	primaryRemote := NetworkPath{InterfaceIndex: 2, Address: "10.0.0.2", Prefix: "10.0.0.0/24"}
+	secondaryLocal := NetworkPath{InterfaceIndex: 3, Address: "192.168.2.1", Prefix: "192.168.2.0/24"}
+	secondaryRemote := NetworkPath{InterfaceIndex: 4, Address: "192.168.2.2", Prefix: "192.168.2.0/24"}
+	pool := &TransferPaths{
+		control: control,
+		paths: []*transferPath{
+			{client: control, local: primaryLocal, remote: primaryRemote, eligible: true, active: true},
+			{client: secondary, local: secondaryLocal, remote: secondaryRemote, eligible: true, active: true},
+		},
+		known: map[string]bool{
+			pathKey(primaryLocal, primaryRemote):     true,
+			pathKey(secondaryLocal, secondaryRemote): true,
+		},
+	}
+
+	// Windows can assign new interface indices after an adapter reconnects while
+	// its address remains the same. Keep that route and refresh its identity.
+	primaryLocal.InterfaceIndex = 11
+	primaryRemote.InterfaceIndex = 12
+	secondaryLocal.InterfaceIndex = 13
+	secondaryRemote.InterfaceIndex = 14
+	pool.refreshPathInventory(
+		[]NetworkPath{primaryLocal, secondaryLocal},
+		[]NetworkPath{primaryRemote, secondaryRemote},
+	)
+	if len(pool.paths) != 2 || pool.paths[0].local.InterfaceIndex != 11 || pool.paths[1].remote.InterfaceIndex != 14 {
+		t.Fatalf("interface indices were not refreshed: %+v", pool.paths)
+	}
+	if !pool.known[pathKey(secondaryLocal, secondaryRemote)] {
+		t.Fatal("refreshed route was not re-indexed")
+	}
+
+	pool.refreshPathInventory([]NetworkPath{primaryLocal}, []NetworkPath{primaryRemote})
+	if len(pool.paths) != 1 || pool.paths[0].client != control {
+		t.Fatalf("disappeared route was not retired: %+v", pool.paths)
+	}
+	if len(pool.known) != 1 || !pool.known[pathKey(primaryLocal, primaryRemote)] {
+		t.Fatalf("retired route remained in the known-path index: %+v", pool.known)
+	}
+}
+
+func TestTransferPathSchedulerPrefersHigherMeasuredThroughput(t *testing.T) {
+	control := newClient("127.0.0.1:31415", Key("test"), nil)
+	fast := newClient("10.0.0.2:31415", Key("test"), net.ParseIP("10.0.0.1"))
+	slow := newClient("192.168.2.2:31415", Key("test"), net.ParseIP("192.168.2.1"))
+	defer control.Close()
+	defer fast.Close()
+	defer slow.Close()
+	pool := &TransferPaths{
+		control: control,
+		slots:   make(chan struct{}, 2),
+		next:    1,
+		paths: []*transferPath{
+			{client: fast, active: true, eligible: true, bytesPerSecond: 100 * 1024 * 1024},
+			{client: slow, active: true, eligible: true, bytesPerSecond: 10 * 1024 * 1024},
+		},
+	}
+	client, release, err := pool.AcquireBytes(context.Background(), 8*1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client != fast {
+		release(nil)
+		t.Fatal("scheduler ignored the faster network path")
+	}
+	release(nil)
+	if pool.paths[0].inFlightBytes != 0 {
+		t.Fatalf("route load was not released: %+v", pool.paths[0])
+	}
+}
+
+func mustOpenRoot(t *testing.T, path string) *os.Root {
+	t.Helper()
+	root, err := OpenSafeRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	return root
 }

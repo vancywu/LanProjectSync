@@ -15,7 +15,7 @@ import (
 	"path/filepath"
 )
 
-var appVersion = "0.1.0-dev"
+var appVersion = "0.1.1-dev"
 var releaseSequence = "0"
 var updatePublicKey = ""
 

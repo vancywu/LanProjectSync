@@ -92,27 +92,29 @@ type Request struct {
 	Excludes    []string `json:"excludes"`
 }
 type Job struct {
-	ID       string
-	Req      Request
-	State    string
-	Message  string
-	Grant    string
-	Root     string
-	Created  float64
-	Touched  time.Time
-	Ctx      context.Context
-	Cancel   context.CancelFunc
-	Locks    []string
-	Busy     int
-	Applying bool
-	Active   map[string]bool
-	Verified map[string]string
-	Copy     map[string]*Entry
-	Progress Progress
-	Summary  Metrics
-	Skip     []string
-	PausedBy string
-	Cancels  map[string]context.CancelFunc
+	ID          string
+	Req         Request
+	State       string
+	Message     string
+	Grant       string
+	Root        string
+	Created     float64
+	Touched     time.Time
+	Ctx         context.Context
+	Cancel      context.CancelFunc
+	Locks       []string
+	Busy        int
+	Applying    bool
+	Active      map[string]bool
+	Verified    map[string]string
+	Copy        map[string]*Entry
+	RangeStates map[string]*parallelChunkState
+	RangeActive map[string]map[int64]bool
+	Progress    Progress
+	Summary     Metrics
+	Skip        []string
+	PausedBy    string
+	Cancels     map[string]context.CancelFunc
 }
 
 func Terminal(state string) bool {
@@ -282,7 +284,7 @@ func (s *Service) info() Info {
 		}
 		return ps[i].Name < ps[j].Name
 	})
-	return Info{ID: s.Config.ID, Name: s.Config.Name, Projects: ps, Parallel: s.Config.Parallel, Capabilities: map[string]bool{"compact_jobs": true, "idempotent_jobs": true, "fast_send": true, "batch_files": true, "phase_progress": true, "resume_large": true}}
+	return Info{ID: s.Config.ID, Name: s.Config.Name, Projects: ps, Parallel: s.Config.Parallel, Capabilities: map[string]bool{"compact_jobs": true, "idempotent_jobs": true, "fast_send": true, "batch_files": true, "phase_progress": true, "resume_large": true, "multipath": true, "parallel_chunks": true}, NetworkPaths: availableNetworkPaths()}
 }
 func (s *Service) remember(v map[string]any, host string) {
 	id, _ := v["id"].(string)
@@ -801,6 +803,18 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.reply(w, r, 200, state)
+		case "chunks":
+			if r.Method != http.MethodGet {
+				w.Header().Set("Allow", http.MethodGet)
+				http.Error(w, "请求方法无效", http.StatusMethodNotAllowed)
+				return
+			}
+			state, stateErr := s.parallelChunkStatus(id, r.Header.Get("X-Grant"), r.URL.Query().Get("path"))
+			if stateErr != nil {
+				fail(stateErr)
+				return
+			}
+			s.reply(w, r, 200, state)
 		case "commit":
 			if r.Method != http.MethodPost {
 				w.Header().Set("Allow", http.MethodPost)
@@ -1086,7 +1100,7 @@ func (s *Service) Request(req Request) (string, error) {
 		return "", fmt.Errorf("待处理申请过多")
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	j := &Job{ID: ID(), Req: req, State: "waiting", Message: "等待对端批准", Root: root, Created: Now(), Touched: time.Now(), Ctx: ctx, Cancel: cancel, Active: map[string]bool{}, Cancels: map[string]context.CancelFunc{}, Verified: map[string]string{}, Copy: map[string]*Entry{}, Summary: Summary(req.Plan)}
+	j := &Job{ID: ID(), Req: req, State: "waiting", Message: "等待对端批准", Root: root, Created: Now(), Touched: time.Now(), Ctx: ctx, Cancel: cancel, Active: map[string]bool{}, RangeStates: map[string]*parallelChunkState{}, RangeActive: map[string]map[int64]bool{}, Cancels: map[string]context.CancelFunc{}, Verified: map[string]string{}, Copy: map[string]*Entry{}, Summary: Summary(req.Plan)}
 	for i := range j.Req.Plan.Actions {
 		a := &j.Req.Plan.Actions[i]
 		if a.Op == "copy" {
@@ -1368,6 +1382,9 @@ func (s *Service) reserve(j *Job, names []string) error {
 		if j.Active[name] {
 			return fmt.Errorf("文件正在传输")
 		}
+		if len(j.RangeActive[name]) > 0 {
+			return fmt.Errorf("文件正在传输")
+		}
 	}
 	for _, name := range names {
 		j.Active[name] = true
@@ -1375,6 +1392,63 @@ func (s *Service) reserve(j *Job, names []string) error {
 	j.Busy++
 	j.State = "transferring"
 	return nil
+}
+
+func (s *Service) reserveRange(j *Job, name string, offset int64) error {
+	s.Mu.Lock()
+	defer s.Mu.Unlock()
+	if j.PausedBy != "" {
+		return ErrPaused
+	}
+	if j.Applying || j.Ctx.Err() != nil {
+		return ErrCancelled
+	}
+	if j.Active[name] {
+		return fmt.Errorf("文件正在以单路方式传输")
+	}
+	if j.RangeActive == nil {
+		j.RangeActive = map[string]map[int64]bool{}
+	}
+	if j.RangeActive[name] == nil {
+		j.RangeActive[name] = map[int64]bool{}
+	}
+	if j.RangeActive[name][offset] {
+		return fmt.Errorf("文件分块正在传输")
+	}
+	j.RangeActive[name][offset] = true
+	j.Busy++
+	j.State = "transferring"
+	return nil
+}
+
+func (s *Service) releaseRange(j *Job, name string, offset int64) {
+	s.Mu.Lock()
+	if chunks := j.RangeActive[name]; chunks != nil {
+		delete(chunks, offset)
+		if len(chunks) == 0 {
+			delete(j.RangeActive, name)
+		}
+	}
+	j.Busy--
+	finish := j.Ctx.Err() != nil && j.Busy == 0 && !j.Applying
+	s.Mu.Unlock()
+	if finish {
+		s.Finish(j, "cancelled", "操作已取消")
+	}
+}
+
+func (s *Service) rangeState(j *Job, name string) *parallelChunkState {
+	s.Mu.Lock()
+	defer s.Mu.Unlock()
+	if j.RangeStates == nil {
+		j.RangeStates = map[string]*parallelChunkState{}
+	}
+	state := j.RangeStates[name]
+	if state == nil {
+		state = &parallelChunkState{}
+		j.RangeStates[name] = state
+	}
+	return state
 }
 func (s *Service) release(j *Job, names []string) {
 	s.Mu.Lock()
@@ -1405,6 +1479,9 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 	}
 	defer stageRoot.Close()
 	if !batch && r.URL.Query().Has("offset") {
+		if r.URL.Query().Get("range") == "1" {
+			return s.receiveParallelChunk(w, r, j, stageRoot, sha)
+		}
 		return s.receiveResumeChunk(w, r, j, stageRoot, sha)
 	}
 	if batch {
@@ -1557,6 +1634,9 @@ func (s *Service) send(w http.ResponseWriter, r *http.Request, id string) error 
 		return fmt.Errorf("文件不在获批范围")
 	}
 	if r.URL.Query().Has("offset") {
+		if r.URL.Query().Get("range") == "1" {
+			return s.sendParallelChunk(w, r, j, name, expected)
+		}
 		return s.sendResumeChunk(w, r, j, name, expected)
 	}
 	projectRoot, e := OpenSafeRoot(j.Root)
