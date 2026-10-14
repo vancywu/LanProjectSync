@@ -429,6 +429,7 @@ func (m *Manager) Download(parent context.Context) error {
 }
 
 func (m *Manager) download(ctx context.Context, c *candidate) error {
+	fallbackContext := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if m.partialPath == "" || m.statePath == "" {
@@ -490,6 +491,7 @@ func (m *Manager) download(ctx context.Context, c *candidate) error {
 			}
 		}
 	}()
+waitChunks:
 	for range missing {
 		select {
 		case <-ctx.Done():
@@ -500,11 +502,20 @@ func (m *Manager) download(ctx context.Context, c *candidate) error {
 			if err != nil {
 				cancel()
 				workers.Wait()
+				if errors.Is(err, errRangeIgnored) {
+					if err = m.downloadFull(fallbackContext, c, f); err != nil {
+						return err
+					}
+					break waitChunks
+				}
 				return err
 			}
 		}
 	}
 	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
 		return err
 	}
 	full, err := hashFile(m.partialPath)
@@ -598,7 +609,15 @@ func (m *Manager) downloadChunk(ctx context.Context, c *candidate, f *os.File, i
 	if err := f.Sync(); err != nil {
 		return err
 	}
+	return m.recordChunk(c, index, length)
+}
+
+func (m *Manager) recordChunk(c *candidate, index int, length int64) error {
 	m.mu.Lock()
+	if m.chunkReady[index] {
+		m.mu.Unlock()
+		return nil
+	}
 	m.chunkReady[index] = true
 	ready := append([]bool(nil), m.chunkReady...)
 	statePath := m.statePath
@@ -614,6 +633,75 @@ func (m *Manager) downloadChunk(ctx context.Context, c *candidate, f *os.File, i
 	return nil
 }
 
+var errRangeIgnored = errors.New("更新源返回完整文件")
+
+// A CDN may ignore Range and send HTTP 200. Download once, stream through the
+// signed chunk hashes, and persist verified progress without loading the EXE into RAM.
+func (m *Manager) downloadFull(ctx context.Context, c *candidate, f *os.File) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.assetURL, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("User-Agent", "LanProjectSync-Updater")
+	request.Header.Set("Accept-Encoding", "identity")
+	client := *updateHTTPClient
+	client.Timeout = 0 // Whole EXE duration differs from a single chunk request.
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	manifest := c.verified.Manifest
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("更新文件下载失败（HTTP %d）", response.StatusCode)
+	}
+	if response.ContentLength >= 0 && response.ContentLength != manifest.Size {
+		return errors.New("更新文件长度不匹配，下载地址可能返回了网页")
+	}
+	m.mu.Lock()
+	m.view.Status = "正在下载更新（完整文件模式）"
+	m.mu.Unlock()
+	m.notify()
+	buffer := make([]byte, ChunkSize)
+	for i := range manifest.Chunks {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		length, err := chunkLength(manifest, i)
+		if err != nil {
+			return err
+		}
+		data := buffer[:int(length)]
+		if _, err = io.ReadFull(response.Body, data); err != nil {
+			return fmt.Errorf("更新文件下载中断：%w", err)
+		}
+		if !verifyChunk(data, manifest.Chunks[i]) {
+			return errors.New("更新分块校验失败，下载地址可能返回了网页或错误文件")
+		}
+		m.mu.Lock()
+		ready := m.chunkReady[i]
+		m.mu.Unlock()
+		if !ready {
+			if _, err = f.WriteAt(data, int64(i)*ChunkSize); err != nil {
+				return err
+			}
+			if err = f.Sync(); err != nil {
+				return err
+			}
+			if err = m.recordChunk(c, i, length); err != nil {
+				return err
+			}
+		}
+	}
+	var extra [1]byte
+	if n, err := io.ReadFull(response.Body, extra[:]); n != 0 || err != io.EOF {
+		return errors.New("更新文件长度不匹配")
+	}
+	return nil
+}
+
 func fetchRange(ctx context.Context, assetURL string, offset, length int64) ([]byte, error) {
 	parsed, err := url.Parse(assetURL)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
@@ -625,13 +713,23 @@ func fetchRange(ctx context.Context, assetURL string, offset, length int64) ([]b
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, offset+length-1))
 	req.Header.Set("User-Agent", "LanProjectSync-Updater")
+	req.Header.Set("Accept-Encoding", "identity")
 	res, err := updateHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusOK {
+		return nil, errRangeIgnored
+	}
 	if res.StatusCode != http.StatusPartialContent {
 		return nil, fmt.Errorf("更新源不支持分块续传（HTTP %d）", res.StatusCode)
+	}
+	if header := res.Header.Get("Content-Range"); header != "" {
+		var start, end, total int64
+		if _, err := fmt.Sscanf(header, "bytes %d-%d/%d", &start, &end, &total); err != nil || start != offset || end != offset+length-1 || total <= end {
+			return nil, errors.New("更新分块范围不匹配")
+		}
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, length+1))
 	if err != nil {

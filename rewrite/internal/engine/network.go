@@ -79,6 +79,7 @@ func certificate(data string) (tls.Certificate, string, error) {
 }
 
 type Request struct {
+	AutoToken   string   `json:"auto_approval_token,omitempty"`
 	Direction   string   `json:"direction"`
 	Project     string   `json:"project,omitempty"`
 	Kind        string   `json:"kind,omitempty"`
@@ -93,6 +94,7 @@ type Request struct {
 	Excludes    []string `json:"excludes"`
 }
 type Job struct {
+	AutoApproved bool
 	ID           string
 	Req          Request
 	State        string
@@ -124,19 +126,21 @@ func Terminal(state string) bool {
 }
 
 type JobView struct {
-	Outgoing  bool     `json:"outgoing,omitempty"`
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	State     string   `json:"state"`
-	Message   string   `json:"message"`
-	Kind      string   `json:"kind"`
-	Direction string   `json:"direction"`
-	Requester string   `json:"requester"`
-	Created   float64  `json:"created"`
-	Summary   Metrics  `json:"summary"`
-	Progress  Progress `json:"progress"`
-	PausedBy  string   `json:"paused_by,omitempty"`
-	CanResume bool     `json:"can_resume,omitempty"`
+	CanAuthorize bool     `json:"can_authorize,omitempty"`
+	AutoApproved bool     `json:"auto_approved,omitempty"`
+	Outgoing     bool     `json:"outgoing,omitempty"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	State        string   `json:"state"`
+	Message      string   `json:"message"`
+	Kind         string   `json:"kind"`
+	Direction    string   `json:"direction"`
+	Requester    string   `json:"requester"`
+	Created      float64  `json:"created"`
+	Summary      Metrics  `json:"summary"`
+	Progress     Progress `json:"progress"`
+	PausedBy     string   `json:"paused_by,omitempty"`
+	CanResume    bool     `json:"can_resume,omitempty"`
 }
 type Service struct {
 	Mu             sync.Mutex
@@ -303,7 +307,7 @@ func (s *Service) info() Info {
 		}
 		return ps[i].Name < ps[j].Name
 	})
-	return Info{ID: s.Config.ID, Name: s.Config.Name, Projects: ps, Parallel: s.Config.Parallel, Capabilities: map[string]bool{"compact_jobs": true, "idempotent_jobs": true, "fast_send": true, "batch_files": true, "phase_progress": true, "resume_large": true, "multipath": true, "parallel_chunks": true, "quick_sync": true, "batch_v2": true, "remote_terminal": s.RemoteTerminal != nil && terminal.Supported()}, NetworkPaths: availableNetworkPaths()}
+	return Info{ID: s.Config.ID, Name: s.Config.Name, Projects: ps, Parallel: s.Config.Parallel, Capabilities: map[string]bool{"compact_jobs": true, "idempotent_jobs": true, "fast_send": true, "batch_files": true, "phase_progress": true, "resume_large": true, "multipath": true, "parallel_chunks": true, "quick_sync": true, "batch_v2": true, "auto_approval": true, "remote_terminal": s.RemoteTerminal != nil && terminal.Supported()}, NetworkPaths: availableNetworkPaths()}
 }
 func (s *Service) remember(v map[string]any, host string) {
 	id, _ := v["id"].(string)
@@ -1040,6 +1044,9 @@ func (s *Service) retainedPlanEntriesLocked() int64 {
 }
 
 func (s *Service) Request(req Request) (string, error) {
+	if req.AutoToken != "" && !validApprovalToken(req.AutoToken) {
+		return "", fmt.Errorf("自动批准凭据无效")
+	}
 	if len(req.Requester) > 240 || len(req.RequesterID) > 64 || len(req.RequestID) > 32 || len(req.Project) > 128 || len(req.Kind) > 32 || len(req.Filename) > 1024 || len(req.Directory) > 1024 || len(req.PlanFormat) > 32 || len(req.Excludes) > 256 {
 		return "", fmt.Errorf("申请信息过长")
 	}
@@ -1170,7 +1177,26 @@ func (s *Service) Request(req Request) (string, error) {
 		}
 	}
 	s.Jobs[j.ID] = j
+	automatic := s.autoAuthorizedLocked(req, root)
+	j.AutoApproved = automatic
 	s.Mu.Unlock()
+	if automatic {
+		s.emit("state", nil)
+		go func() {
+			if err := s.approve(j.ID, "", true); err != nil {
+				s.Mu.Lock()
+				waiting := j.State == "waiting"
+				if waiting {
+					j.AutoApproved = false
+				}
+				s.Mu.Unlock()
+				if waiting {
+					s.emit("incoming", j.ID)
+				}
+			}
+		}()
+		return j.ID, nil
+	}
 	s.Report(Progress{Phase: "approval"})
 	s.emit("incoming", j.ID)
 	return j.ID, nil
@@ -1308,11 +1334,18 @@ func (s *Service) PathLocks(root, name string) []string {
 	return keys
 }
 func (s *Service) Approve(id, destination string) error {
+	return s.approve(id, destination, false)
+}
+func (s *Service) approve(id, destination string, automatic bool) error {
 	s.Mu.Lock()
 	j := s.Jobs[id]
 	if j == nil || j.State != "waiting" {
 		s.Mu.Unlock()
 		return fmt.Errorf("申请已失效")
+	}
+	if automatic && !s.autoAuthorizedLocked(j.Req, j.Root) {
+		s.Mu.Unlock()
+		return fmt.Errorf("自动批准授权已失效")
 	}
 	standalone := j.Req.Kind != "project"
 	locks := []string{j.Req.Project}

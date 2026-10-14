@@ -10,6 +10,7 @@ import type {
   Job,
 } from "./api";
 const s = reactive<State>({
+	sync_authorizations: [],
 	terminal: {supported:false, requests:[], grants:[], sessions:[]},
   name: "邻同步",
   mappings: {},
@@ -68,7 +69,7 @@ watch(active, (isActive, wasActive) => {
   if (isActive && !wasActive) progressCollapsed.value = false;
 });
 const pending = computed(() =>
-  s.jobs.filter((j) => !j.outgoing && j.state === "waiting"),
+  s.jobs.filter((j) => !j.outgoing && j.state === "waiting" && !j.auto_approved),
 );
 const activeOutgoing = computed(() =>
   s.active_job ? s.jobs.find((j) => j.id === s.active_job?.id) || null : null,
@@ -136,6 +137,7 @@ const rowPage = ref(0),
   review = ref<Preview | Job | null>(null),
   deleteOK = ref(false),
   incoming = ref(false);
+const authorizeSync=ref(false);
 const reviewSummary = computed(
   () => review.value?.summary || { copy: 0, mkdir: 0, delete: 0, bytes: 0 },
 );
@@ -330,7 +332,7 @@ function ingest(value: State) {
     for (const job of currentJobs) {
       const previous = seenJobStates.get(job.id);
       nextStates.set(job.id, job.state);
-      if (!previous && !job.outgoing && job.state === "waiting") {
+      if (!previous && !job.outgoing && job.state === "waiting" && !job.auto_approved) {
         notify(`收到来自${job.requester || "对端设备"}的审批申请：${job.name}`);
         continue;
       }
@@ -393,6 +395,7 @@ async function loadRows() {
   }
 }
 async function reviewJob(job: Job) {
+	authorizeSync.value=false;
   review.value = job;
   incoming.value = true;
   rowPage.value = 0;
@@ -465,7 +468,7 @@ function submit() {
   const id = review.value?.id;
   if (!id) return;
   modal.value = "";
-  command({ action: incoming.value ? "approve" : "send", id });
+  command({ action: incoming.value ? "approve" : "send", id, authorize_sync: incoming.value && authorizeSync.value });
 }
 function editor(id: string) {
   const p = s.projects.find((p) => p.id === id);
@@ -785,6 +788,13 @@ const states: Record<string, string> = {
         </div>
       </section>
       <section v-show="page === 'settings'">
+		<div class="card" v-if="s.sync_authorizations?.length">
+		 <h2>项目自动批准</h2>
+		 <div v-for="grant in s.sync_authorizations" :key="grant.id" class="card-head">
+		  <div><strong>{{grant.name}}</strong><small class="path">{{grant.project}}</small></div>
+		  <button @click="ask('撤销自动批准','该设备后续同步此项目需手动批准',()=>command({action:'revoke-sync-authorization',id:grant.id}))">撤销授权</button>
+		 </div>
+		</div>
         <div class="card">
           <div class="card-head">
             <div>
@@ -1247,6 +1257,9 @@ const states: Record<string, string> = {
               使用所选范围
             </button>
           </div>
+          <label v-if="incoming && review.kind === 'project' && (review as Job).state === 'waiting' && (review as Job).can_authorize && !(review as Job).auto_approved" class="check">
+			<input v-model="authorizeSync" type="checkbox" />以后自动批准此设备对此项目的同步（含覆盖和移除）
+		  </label>
           <label v-if="reviewSummary.delete" class="check"
             ><input
               v-model="deleteOK"
@@ -1256,7 +1269,7 @@ const states: Record<string, string> = {
           <footer>
             <button @click="modal = ''">关闭</button
             ><button
-              v-if="!incoming || (review as Job).state === 'waiting'"
+              v-if="!incoming || ((review as Job).state === 'waiting' && !(review as Job).auto_approved)"
               class="primary"
               :disabled="
                 active ||

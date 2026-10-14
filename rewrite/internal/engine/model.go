@@ -174,19 +174,20 @@ type Project struct {
 	Excludes []string `json:"excludes"`
 }
 type Config struct {
-	ID          string                       `json:"id"`
-	Name        string                       `json:"name"`
-	Code        string                       `json:"code"`
-	Port        int                          `json:"port"`
-	Parallel    int                          `json:"parallel_files"`
-	FullCheck   bool                         `json:"full_check"`
-	Projects    map[string]Project           `json:"projects"`
-	Peers       []string                     `json:"peers"`
-	Favorites   []string                     `json:"favorites"`
-	DeviceIDs   map[string]string            `json:"device_ids"`
-	DeviceNames map[string]string            `json:"device_names"`
-	Mappings    map[string]map[string]string `json:"mappings"`
-	Custom      bool                         `json:"parallel_files_custom"`
+	SyncAuthorizations map[string]SyncAuthorization `json:"sync_authorizations,omitempty"`
+	ID                 string                       `json:"id"`
+	Name               string                       `json:"name"`
+	Code               string                       `json:"code"`
+	Port               int                          `json:"port"`
+	Parallel           int                          `json:"parallel_files"`
+	FullCheck          bool                         `json:"full_check"`
+	Projects           map[string]Project           `json:"projects"`
+	Peers              []string                     `json:"peers"`
+	Favorites          []string                     `json:"favorites"`
+	DeviceIDs          map[string]string            `json:"device_ids"`
+	DeviceNames        map[string]string            `json:"device_names"`
+	Mappings           map[string]map[string]string `json:"mappings"`
+	Custom             bool                         `json:"parallel_files_custom"`
 }
 
 func LoadConfig(data, legacy string) (Config, error) {

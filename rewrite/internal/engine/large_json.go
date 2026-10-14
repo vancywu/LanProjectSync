@@ -177,6 +177,7 @@ func writeCompactJobRequest(w io.Writer, req Request) error {
 		{"directory_name", req.Directory},
 		{"requester", req.Requester},
 		{"requester_id", req.RequesterID},
+		{"auto_approval_token", req.AutoToken},
 		{"request_id", req.RequestID},
 		{"fast_send", req.Fast},
 		{"excludes", req.Excludes},

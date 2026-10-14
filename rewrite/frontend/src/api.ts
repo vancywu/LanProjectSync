@@ -34,6 +34,8 @@ export type Preview = {
   count: number;
 };
 export type Job = {
+	can_authorize?: boolean;
+	auto_approved?: boolean;
   outgoing?: boolean;
   id: string;
   name: string;
@@ -70,6 +72,7 @@ export type UpdateState = {
   preferences: { auto_check: boolean; auto_download: boolean };
 };
 export type State = {
+	sync_authorizations: {id:string;name:string;project:string}[];
 	terminal: TerminalLocal;
   pairing: { id: string; address: string; name: string } | null;
   active_job: { id: string; paused_by: string; can_resume: boolean } | null;

@@ -430,7 +430,7 @@ func (a *App) State() map[string]any {
 		if j.Req.Kind == "project" {
 			name = a.cfg.Projects[j.Req.Project].Name
 		}
-		jobs = append(jobs, engine.JobView{ID: j.ID, Name: name, State: j.State, Message: j.Message, Kind: j.Req.Kind, Direction: j.Req.Direction, Requester: j.Req.Requester, Created: j.Created, Summary: j.Summary, Progress: j.Progress, PausedBy: j.PausedBy, CanResume: j.PausedBy == a.cfg.ID})
+		jobs = append(jobs, engine.JobView{ID: j.ID, Name: name, State: j.State, Message: j.Message, Kind: j.Req.Kind, Direction: j.Req.Direction, Requester: j.Req.Requester, Created: j.Created, Summary: j.Summary, Progress: j.Progress, PausedBy: j.PausedBy, CanResume: j.PausedBy == a.cfg.ID, CanAuthorize: j.Req.Kind == "project" && len(j.Req.AutoToken) == 64 && j.Req.RequesterID != "", AutoApproved: j.AutoApproved})
 		if j.State == "checking" || j.State == "approved" || j.State == "transferring" || j.State == "applying" || j.State == "paused" {
 			receiving = true
 		}
@@ -458,7 +458,14 @@ func (a *App) State() map[string]any {
 		}
 		activeJob = map[string]any{"id": a.transferID, "paused_by": pausedBy, "can_resume": pausedBy == a.cfg.ID}
 	}
-	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "code": a.cfg.Code, "logs": a.logs, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local()}
+	syncAuthorizations := []map[string]string{}
+	for _, g := range a.cfg.SyncAuthorizations {
+		if p, ok := a.cfg.Projects[g.Project]; ok {
+			syncAuthorizations = append(syncAuthorizations, map[string]string{"id": g.ID, "name": g.Name, "project": p.Name})
+		}
+	}
+	sort.Slice(syncAuthorizations, func(i, j int) bool { return syncAuthorizations[i]["id"] < syncAuthorizations[j]["id"] })
+	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "code": a.cfg.Code, "logs": a.logs, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations}
 }
 func (a *App) favorite(p engine.Peer) bool {
 	for _, value := range a.cfg.Favorites {
@@ -745,29 +752,34 @@ func (a *App) Pick(kind string) (string, error) {
 }
 
 type Command struct {
-	Action       string   `json:"action"`
-	Address      string   `json:"address"`
-	ID           string   `json:"id"`
-	Kind         string   `json:"kind"`
-	Project      string   `json:"project"`
-	Remote       string   `json:"remote"`
-	Direction    string   `json:"direction"`
-	Mirror       bool     `json:"mirror"`
-	Selections   []string `json:"selections"`
-	Reuse        bool     `json:"reuse"`
-	Path         string   `json:"path"`
-	Name         string   `json:"name"`
-	Code         string   `json:"code"`
-	Parallel     int      `json:"parallel"`
-	FullCheck    bool     `json:"full_check"`
-	Port         int      `json:"port"`
-	Rules        []string `json:"rules"`
-	AutoCheck    bool     `json:"auto_check"`
-	AutoDownload bool     `json:"auto_download"`
+	AuthorizeSync bool     `json:"authorize_sync"`
+	Action        string   `json:"action"`
+	Address       string   `json:"address"`
+	ID            string   `json:"id"`
+	Kind          string   `json:"kind"`
+	Project       string   `json:"project"`
+	Remote        string   `json:"remote"`
+	Direction     string   `json:"direction"`
+	Mirror        bool     `json:"mirror"`
+	Selections    []string `json:"selections"`
+	Reuse         bool     `json:"reuse"`
+	Path          string   `json:"path"`
+	Name          string   `json:"name"`
+	Code          string   `json:"code"`
+	Parallel      int      `json:"parallel"`
+	FullCheck     bool     `json:"full_check"`
+	Port          int      `json:"port"`
+	Rules         []string `json:"rules"`
+	AutoCheck     bool     `json:"auto_check"`
+	AutoDownload  bool     `json:"auto_download"`
 }
 
 func (a *App) Action(cmd Command) error {
 	switch cmd.Action {
+	case "revoke-sync-authorization":
+		err := a.service.RevokeSyncAuthorization(cmd.ID)
+		a.changed()
+		return err
 	case "check-updates":
 		go func() { _ = a.updates.Check(a.task) }()
 		return nil
@@ -941,6 +953,11 @@ func (a *App) Action(cmd Command) error {
 			if dest != "" && a.overlapsData(dest) {
 				return fmt.Errorf("请选择软件数据目录以外的位置")
 			}
+			if cmd.AuthorizeSync {
+				if err := a.service.AuthorizeSync(cmd.ID); err != nil {
+					return err
+				}
+			}
 			return a.service.Approve(cmd.ID, dest)
 		})
 	case "add-project":
@@ -1108,6 +1125,11 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 	case "remove-project":
 		a.service.Mu.Lock()
 		delete(a.cfg.Projects, cmd.ID)
+		for key, g := range a.cfg.SyncAuthorizations {
+			if g.Project == cmd.ID {
+				delete(a.cfg.SyncAuthorizations, key)
+			}
+		}
 		e := a.save()
 		a.service.Mu.Unlock()
 		if e != nil {
@@ -1522,6 +1544,17 @@ func (a *App) submit(ctx context.Context, id string) error {
 		a.service.Mu.Unlock()
 	}()
 	req := engine.Request{Kind: "project", Direction: p.Direction, Project: p.RID, Requester: a.cfg.Name, RequesterID: a.cfg.ID, RequestID: engine.ID(), Plan: p.Plan, Excludes: p.Project.Excludes}
+	if p.Kind != "file" && p.Kind != "directory" && p.Client.Info.Capabilities["auto_approval"] {
+		a.mu.Lock()
+		vault := a.terminalVault
+		a.mu.Unlock()
+		if vault == nil {
+			vault, _ = terminal.OpenVault(a.data)
+		}
+		if vault != nil {
+			req.AutoToken, _ = vault.Get("sync:" + p.Client.Pin())
+		}
+	}
 	if p.Kind == "file" {
 		req.Kind = "single-file"
 		req.Filename = p.Name
