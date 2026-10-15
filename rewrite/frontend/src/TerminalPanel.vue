@@ -84,14 +84,27 @@ async function resizeRemote(){
  if(resizeBusy){resizeAgain=true;return}resizeBusy=true;const token=generation,id=selected.value;
  try{await call({op:'resize',id,...size()})}catch(e){if(token===generation)notice(e)}finally{resizeBusy=false;if(resizeAgain){resizeAgain=false;void resizeRemote()}}
 }
-function fitNow(){if(props.visible&&host.value?.clientWidth&&host.value?.clientHeight)fit?.fit()}
+function fitNow(){
+ if(!props.visible||!host.value?.clientWidth||!host.value?.clientHeight)return;
+ const dims=fit?.proposeDimensions();
+ if(dims)term.resize(Math.max(20,Math.min(300,dims.cols)),Math.max(5,Math.min(120,dims.rows)));
+}
+async function copySelection(){
+ const text=term.getSelection();if(!text)return;
+ try{await api.writeLocalClipboard(text)}catch(e){notice(e)}finally{term.focus()}
+}
+async function pasteClipboard(){
+ if(!attached.value)return;
+ const token=generation;
+ try{const text=await api.readLocalClipboard();if(!disposed&&token===generation&&attached.value){term.paste(text);term.focus()}}catch(e){notice(e)}
+}
 async function localAction(op:string,id:string){try{await call({op,id});emit('notice',op==='approve'?'已允许终端访问':op==='reject'?'已拒绝终端访问':'操作完成')}catch(e){notice(e)}}
 async function confirm(){
  const op=confirmation.value,id=confirmID.value;confirmation.value='';
  if(op==='end'){try{await call({op,id});if(selected.value===id){detach();selected.value=''}await refresh()}catch(e){notice(e)}}
  else await localAction(op,id);
 }
-function confirmPaste(){const value=paste.value;paste.value='';queueInput(new TextEncoder().encode(value))}
+function confirmPaste(){const value=paste.value;paste.value='';queueInput(new TextEncoder().encode(value));term.focus()}
 watch(()=>props.project,v=>{if(v)project.value=v});
 watch(()=>props.state.peer?.id||'',async id=>{
  if(id===peerID)return;peerID=id;detach();selected.value='';sessions.value=[];approved.value=false;waiting.value='';clearTimeout(permissionTimer);status.value='';
@@ -103,10 +116,17 @@ onMounted(()=>{
  fit=new FitAddon();term.loadAddon(fit);term.open(host.value!);
  try{const webgl=new WebglAddon();webgl.onContextLoss(()=>webgl.dispose());term.loadAddon(webgl)}catch{/* Canvas renderer remains available */}
  term.parser.registerOscHandler(52,()=>true);
+ term.attachCustomKeyEventHandler(event=>{
+  if(!event.ctrlKey||!event.shiftKey||event.altKey||event.metaKey||!['KeyC','KeyV'].includes(event.code))return true;
+  event.preventDefault();event.stopPropagation();
+  if(event.type==='keydown'&&!event.repeat){if(event.code==='KeyC')void copySelection();else void pasteClipboard()}
+  return false;
+ });
  term.onData(data=>{if(data.length>1&&/[\r\n]/.test(data)&&!data.startsWith('\x1b[200~')){paste.value=data;return}queueInput(new TextEncoder().encode(data))});
  term.onBinary(data=>queueInput(Uint8Array.from(data,c=>c.charCodeAt(0))));
  term.onResize(()=>void resizeRemote());
  observer=new ResizeObserver(()=>{fitNow()});observer.observe(host.value!);scheduleList();
+ void document.fonts.ready.then(()=>{if(!disposed)fitNow()});
  project.value=props.project;
  if(props.state.peer){peerID=props.state.peer.id;call({op:'permission'}).then(async r=>{approved.value=r.state==='approved';if(approved.value)await refresh()}).catch(()=>{})}
 });
@@ -127,8 +147,8 @@ onUnmounted(()=>{disposed=true;detach();clearTimeout(permissionTimer);clearTimeo
    </div>
   </div>
   <div class="terminal-shell">
-   <div class="terminal-toolbar"><span>{{current?.name || '终端'}} <small v-if="attached">已连接</small></span><div v-if="selected"><button v-if="attached" @click="detach">断开</button><button v-else :disabled="!connected" @click="attach(selected)">重新连接</button><button @click="confirmation='end';confirmID=selected">结束会话</button></div></div>
-   <div ref="host" class="terminal-viewport" :class="{inactive:!selected}"></div>
+   <div class="terminal-toolbar"><span>{{current?.name || '终端'}} <small v-if="attached">已连接</small></span><div v-if="selected"><button title="复制选中文字 · Ctrl + Shift + C" @click="copySelection">复制</button><button title="粘贴本机剪贴板 · Ctrl + Shift + V" :disabled="!attached" @click="pasteClipboard">粘贴</button><button v-if="attached" @click="detach">断开</button><button v-else :disabled="!connected" @click="attach(selected)">重新连接</button><button @click="confirmation='end';confirmID=selected">结束会话</button></div></div>
+   <div class="terminal-viewport" :class="{inactive:!selected}"><div ref="host" class="terminal-host"></div></div>
    <div v-if="!selected" class="terminal-empty">{{approved?'新建终端或恢复已有会话':'授权后可操作对端终端'}}</div>
   </div>
   <details v-if="local.requests.length||local.grants.length||local.sessions.length" class="card terminal-management" :open="local.requests.length>0">
@@ -153,7 +173,7 @@ onUnmounted(()=>{disposed=true;detach();clearTimeout(permissionTimer);clearTimeo
 .terminal-tools{display:grid;grid-template-columns:minmax(160px,1fr) 160px auto;gap:12px;margin-top:18px;align-items:center}.terminal-tools select{margin:0;width:100%}
 .terminal-tabs{display:flex;gap:8px;overflow-x:auto;padding-top:16px}.terminal-tabs button{white-space:nowrap;display:flex;gap:10px;align-items:center}.terminal-tabs button.selected{background:#d8eeea;color:#087e70}
 .terminal-shell{position:relative;min-width:0;background:#102326;border:1px solid #294446;border-radius:16px;overflow:hidden}.terminal-toolbar{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;color:#e0edeb;border-bottom:1px solid #294446}.terminal-toolbar small{color:#65d8c2;margin-left:12px}.terminal-toolbar>div{display:flex;gap:8px}.terminal-toolbar button{background:#244447;color:#d9eeea;min-height:32px;padding:6px 12px}
-.terminal-viewport{height:clamp(300px,55vh,720px);padding:12px 10px 10px 16px;min-width:0}.terminal-viewport.inactive{visibility:hidden}.terminal-empty{position:absolute;inset:52px 0 0;display:grid;place-items:center;color:#96b3b0;pointer-events:none}.terminal-viewport :deep(.xterm){height:100%}.terminal-viewport :deep(.xterm-viewport){border-radius:0}
+.terminal-viewport{box-sizing:border-box;height:clamp(300px,55vh,720px);padding:12px 10px 10px 16px;min-width:0}.terminal-host{height:100%;min-width:0;overflow:hidden}.terminal-viewport.inactive{visibility:hidden}.terminal-empty{position:absolute;inset:52px 0 0;display:grid;place-items:center;color:#96b3b0;pointer-events:none}.terminal-viewport :deep(.xterm){height:100%}.terminal-viewport :deep(.xterm-viewport){border-radius:0}
 .terminal-management{margin-bottom:0}.terminal-management summary{cursor:pointer;font-weight:600}.terminal-management summary span{color:#087e70;margin-left:12px}.terminal-access-row{display:flex;gap:12px;align-items:center;padding:16px 0;border-top:1px solid #e1eae8;margin-top:12px}.terminal-access-row>div{flex:1;min-width:0}.terminal-access-row small{display:block;color:#647879;margin-top:6px}.terminal-confirm{max-width:480px}.terminal-confirm p{line-height:1.7;color:#647879}
 @media(max-width:700px){.terminal-tools{grid-template-columns:1fr 130px}.terminal-tools button{grid-column:1/-1}.terminal-toolbar{gap:10px;flex-wrap:wrap}.terminal-viewport{height:45vh}}
 </style>

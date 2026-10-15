@@ -128,8 +128,25 @@ declare global {
     };
     runtime?: {
       EventsOn(name: string, callback: (state: State) => void): () => void;
+      ClipboardGetText(): Promise<string>;
+      ClipboardSetText(text: string): Promise<boolean>;
     };
   }
+}
+// Desktop bindings run on the operator's computer; browser mode uses that
+// browser's clipboard. Never forward clipboard operations to the LAN peer.
+export async function readLocalClipboard(): Promise<string> {
+  if (window.runtime?.ClipboardGetText) return window.runtime.ClipboardGetText();
+  if (!navigator.clipboard?.readText) throw new Error('浏览器无法读取剪贴板，请使用本机地址或桌面客户端');
+  return navigator.clipboard.readText();
+}
+export async function writeLocalClipboard(text: string): Promise<void> {
+  if (window.runtime?.ClipboardSetText) {
+    if (!await window.runtime.ClipboardSetText(text)) throw new Error('无法写入本机剪贴板');
+    return;
+  }
+  if (!navigator.clipboard?.writeText) throw new Error('浏览器无法写入剪贴板，请使用本机地址或桌面客户端');
+  await navigator.clipboard.writeText(text);
 }
 const token =
   location.hash.slice(1) || sessionStorage.getItem("lps-go-token") || "";
