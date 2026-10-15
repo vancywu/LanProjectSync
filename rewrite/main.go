@@ -9,6 +9,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
+	"lanprojectsync/internal/campus"
 	"lanprojectsync/internal/updater"
 	"os"
 	"os/signal"
@@ -23,7 +24,14 @@ var updatePublicKey = ""
 var assets embed.FS
 
 func main() {
+	if bindingsOnly() {
+		return
+	}
 	args := Args{}
+	var networkScheduled, networkNow, networkPortal bool
+	flag.BoolVar(&networkScheduled, "network-check", false, "运行每日网络认证")
+	flag.BoolVar(&networkNow, "network-check-now", false, "立即检查网络并认证")
+	flag.BoolVar(&networkPortal, "network-portal", false, "打开网络认证页")
 	flag.StringVar(&args.Data, "data", "", "独立数据目录")
 	flag.IntVar(&args.Port, "port", 0, "传输端口")
 	flag.BoolVar(&args.NoDiscovery, "no-discovery", false, "停用广播发现")
@@ -35,6 +43,20 @@ func main() {
 	flag.StringVar(&args.UpdateHealthFile, "update-health-file", "", "更新启动确认标记")
 	flag.StringVar(&args.ApplyUpdateHelper, "apply-update-helper", "", "运行更新替换助手")
 	flag.Parse()
+	if networkScheduled || networkNow || networkPortal {
+		mode := "scheduled"
+		if networkNow {
+			mode = "check"
+		}
+		if networkPortal {
+			mode = "open"
+		}
+		if e := campus.Run(args.Data, mode); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		return
+	}
 	if args.ApplyUpdateHelper != "" {
 		if e := updater.RunInstallHelper(args.ApplyUpdateHelper); e != nil {
 			fmt.Fprintln(os.Stderr, e)

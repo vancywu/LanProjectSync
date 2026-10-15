@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
+	"lanprojectsync/internal/campus"
 	"lanprojectsync/internal/engine"
 	"lanprojectsync/internal/terminal"
 	"lanprojectsync/internal/updater"
@@ -99,6 +100,7 @@ type App struct {
 	updates            *updater.Manager
 	terminals          *terminal.Manager
 	terminalVault      *terminal.Vault
+	networkAuth        *campus.Manager
 	terminalConnMu     sync.Mutex
 	terminalConnection *engine.Client
 }
@@ -146,9 +148,11 @@ func NewApp(args Args) (*App, error) {
 		return nil, e
 	}
 	a := &App{outgoing: map[string]engine.JobView{}, data: data, legacy: legacy, cfg: cfg, cache: cache, notify: make(chan struct{}, 1), subscribers: map[chan []byte]bool{}, args: args}
+	a.networkAuth = campus.New(data)
 	ctx, stop := context.WithCancel(context.Background())
 	a.task = ctx
 	a.stop = stop
+	a.networkAuth.Start(ctx, a.changed)
 	s, e := engine.NewService(data, &a.cfg, cache, cfg.Port, !args.NoDiscovery, a.onEngine)
 	if e != nil {
 		cache.Close()
@@ -358,6 +362,10 @@ func (a *App) refreshHistory() {
 }
 func (a *App) save() error { return engine.AtomicJSON(filepath.Join(a.data, "settings.json"), a.cfg) }
 func (a *App) State() map[string]any {
+	var networkView campus.View
+	if a.networkAuth != nil {
+		networkView = a.networkAuth.View()
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.service.Mu.Lock()
@@ -465,7 +473,7 @@ func (a *App) State() map[string]any {
 		}
 	}
 	sort.Slice(syncAuthorizations, func(i, j int) bool { return syncAuthorizations[i]["id"] < syncAuthorizations[j]["id"] })
-	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "code": a.cfg.Code, "logs": a.logs, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations}
+	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "code": a.cfg.Code, "logs": a.logs, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "network_auth": networkView}
 }
 func (a *App) favorite(p engine.Peer) bool {
 	for _, value := range a.cfg.Favorites {
@@ -752,30 +760,38 @@ func (a *App) Pick(kind string) (string, error) {
 }
 
 type Command struct {
-	AuthorizeSync bool     `json:"authorize_sync"`
-	Action        string   `json:"action"`
-	Address       string   `json:"address"`
-	ID            string   `json:"id"`
-	Kind          string   `json:"kind"`
-	Project       string   `json:"project"`
-	Remote        string   `json:"remote"`
-	Direction     string   `json:"direction"`
-	Mirror        bool     `json:"mirror"`
-	Selections    []string `json:"selections"`
-	Reuse         bool     `json:"reuse"`
-	Path          string   `json:"path"`
-	Name          string   `json:"name"`
-	Code          string   `json:"code"`
-	Parallel      int      `json:"parallel"`
-	FullCheck     bool     `json:"full_check"`
-	Port          int      `json:"port"`
-	Rules         []string `json:"rules"`
-	AutoCheck     bool     `json:"auto_check"`
-	AutoDownload  bool     `json:"auto_download"`
+	Campus        *campus.Command `json:"campus,omitempty"`
+	AuthorizeSync bool            `json:"authorize_sync"`
+	Action        string          `json:"action"`
+	Address       string          `json:"address"`
+	ID            string          `json:"id"`
+	Kind          string          `json:"kind"`
+	Project       string          `json:"project"`
+	Remote        string          `json:"remote"`
+	Direction     string          `json:"direction"`
+	Mirror        bool            `json:"mirror"`
+	Selections    []string        `json:"selections"`
+	Reuse         bool            `json:"reuse"`
+	Path          string          `json:"path"`
+	Name          string          `json:"name"`
+	Code          string          `json:"code"`
+	Parallel      int             `json:"parallel"`
+	FullCheck     bool            `json:"full_check"`
+	Port          int             `json:"port"`
+	Rules         []string        `json:"rules"`
+	AutoCheck     bool            `json:"auto_check"`
+	AutoDownload  bool            `json:"auto_download"`
 }
 
 func (a *App) Action(cmd Command) error {
 	switch cmd.Action {
+	case "network":
+		if cmd.Campus == nil {
+			return fmt.Errorf("网络操作无效")
+		}
+		err := a.networkAuth.Action(*cmd.Campus)
+		a.changed()
+		return err
 	case "revoke-sync-authorization":
 		err := a.service.RevokeSyncAuthorization(cmd.ID)
 		a.changed()
@@ -1203,6 +1219,9 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 		}
 		return fmt.Errorf("备份不存在")
 	case "reset-data":
+		if e := a.networkAuth.RemoveSchedule(); e != nil {
+			return e
+		}
 		if e := validDataRoot(a.data); e != nil {
 			return e
 		}
@@ -1250,6 +1269,7 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 		if e := a.initTerminals(); e != nil {
 			return e
 		}
+		a.networkAuth.Reload()
 	}
 	a.mu.Lock()
 	a.preview = nil

@@ -72,6 +72,7 @@ export type UpdateState = {
   preferences: { auto_check: boolean; auto_download: boolean };
 };
 export type State = {
+  network_auth?: NetworkAuth;
 	sync_authorizations: {id:string;name:string;project:string}[];
 	terminal: TerminalLocal;
   pairing: { id: string; address: string; name: string } | null;
@@ -101,6 +102,8 @@ export type State = {
   version: string;
   update: UpdateState;
 };
+export type NetworkProfile={enabled:boolean;ssid:string;url:string;username:string;service:string;user_selector:string;password_selector:string;submit_selector:string};
+export type NetworkAuth=NetworkProfile&{has_password:boolean;result:{state:string;message:string;checked:number};schedule:string};
 export type FileRow = {
   path: string;
   op: string;

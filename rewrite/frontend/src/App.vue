@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import * as api from "./api";
 const TerminalPanel = defineAsyncComponent(() => import('./TerminalPanel.vue'));
+const NetworkPanel = defineAsyncComponent(() => import('./NetworkPanel.vue'));
 import type {
   State,
   Command,
@@ -55,6 +56,7 @@ const page = ref("sync"),
     ["send", "发送", "send"],
     ["receive", "接收", "inbox"],
 	["terminal", "终端", "terminal-square"],
+	["network", "网络认证", "wifi"],
     ["history", "历史", "history"],
     ["settings", "设置", "settings-2"],
   ];
@@ -560,7 +562,7 @@ const states: Record<string, string> = {
     <main>
       <header>
         <h1>{{ title }}</h1>
-        <span class="connection">{{
+        <span v-if="page !== 'network'" class="connection">{{
           s.peer ? "已连接 · " + s.peer.name : "尚未连接"
         }}</span>
       </header>
@@ -649,6 +651,7 @@ const states: Record<string, string> = {
 	  <section v-show="page === 'terminal'">
 		<TerminalPanel v-if="terminalVisited" :state="s" :visible="page === 'terminal'" :project="remote" @notice="notify" @connect="modal='connect'" />
 	  </section>
+	  <section v-if="page === 'network'"><NetworkPanel :state="s" @notice="notify" /></section>
       <div v-show="page === 'sync' || page === 'send'">
         <div class="card-head">
           <h2>附近设备</h2>
