@@ -811,3 +811,6 @@ header .connection {
   background: var(--teal);
   color: white;
 }
+
+.job-progress { display: grid; gap: 8px; margin: 16px 0; }
+.job-progress progress { width: 100%; }

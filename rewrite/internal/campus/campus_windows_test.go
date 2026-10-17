@@ -3,17 +3,22 @@
 package campus
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"github.com/go-ole/go-ole"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -156,9 +161,72 @@ func TestWindowsTaskRegistrationRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSTAInitializationCanBeRepeated(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := initializeSTA(); err != nil {
+		t.Fatal(err)
+	}
+	defer ole.CoUninitialize()
+	if err := initializeSTA(); err != nil {
+		t.Fatal("S_FALSE must be accepted", err)
+	}
+	defer ole.CoUninitialize()
+	if err := ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED); err == nil {
+		ole.CoUninitialize()
+		t.Fatal("incompatible apartment incorrectly succeeded")
+	}
+}
+func TestPackagedPortalMainThreadStartup(t *testing.T) {
+	exe := os.Getenv("LPS_CAMPUS_TEST_EXE")
+	if exe == "" {
+		t.Skip("requires packaged EXE")
+	}
+	seen := make(chan struct{})
+	var once sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(seen) })
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html><body>Local portal startup test</body></html>"))
+	}))
+	defer server.Close()
+	data := t.TempDir()
+	p := defaults()
+	p.SSID = ""
+	p.URL = server.URL
+	if err := save(data, p); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "--network-portal", "--data", data)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-seen:
+		cancel()
+		<-done
+	case err := <-done:
+		t.Fatalf("EXE exited before opening local portal: %v; %s", err, stderr.String())
+	case <-ctx.Done():
+		<-done
+		t.Fatal("EXE did not open local portal before timeout")
+	}
+}
 func TestRealWebViewPortalUsesUpstreamScriptAndVerifiesInternet(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	// Match the packaged EXE: WebView2's init has already initialized STA.
+	if err := initializeSTA(); err != nil {
+		t.Fatal(err)
+	}
+	defer ole.CoUninitialize()
 	var accepted atomic.Bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

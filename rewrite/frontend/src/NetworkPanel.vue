@@ -20,7 +20,7 @@ async function action(op:string){
 </script>
 <template>
  <div class="network-panel">
-  <div class="card network-status"><div><h2>{{current?.result.message||'校园网络认证'}}</h2><small>{{current?.result.checked?new Date(current.result.checked*1000).toLocaleString():'检查联网状态，需要时自动登录校园网'}}</small></div><span :class="['network-badge',{online:current?.result.state==='online'}]">{{current?.enabled?'每天 06:05':'手动认证'}}</span></div>
+  <div class="card network-status"><div><h2>{{current?.result.message||'网络状态'}}</h2><small>{{current?.result.checked?new Date(current.result.checked*1000).toLocaleString():'检查联网状态，需要时自动登录校园网'}}</small></div><span :class="['network-badge',{online:current?.result.state==='online'}]">{{current?.enabled?'每天 06:05':'手动认证'}}</span></div>
   <form class="card" @submit.prevent="action('save')" @input="dirty=true">
    <div class="network-heading"><h2>认证设置</h2><label class="network-switch"><input type="checkbox" v-model="form.enabled" :disabled="busy">每天 06:05 自动检查并认证</label></div>
    <div class="network-fields">

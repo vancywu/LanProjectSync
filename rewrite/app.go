@@ -11,6 +11,7 @@ import (
 	"lanprojectsync/internal/terminal"
 	"lanprojectsync/internal/updater"
 	"net"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -57,6 +58,8 @@ type Pairing struct {
 }
 
 type App struct {
+	approvals          sync.Map
+	approvalPicker     sync.Mutex
 	pairing            *Pairing
 	diskMu             sync.Mutex
 	outgoing           map[string]engine.JobView
@@ -301,7 +304,7 @@ func (a *App) onEngine(kind string, value any) {
 			lifecycle := p.Phase == "idle" || p.Phase == "complete"
 			visible := engine.ShareableProgress(p.Phase)
 			a.mu.Lock()
-			if kind == "progress" {
+			if kind == "progress" && (!a.busy || !activeJob) {
 				a.progress = p
 				a.progressSeen = time.Now()
 				a.pending = visible && activeJob
@@ -695,8 +698,11 @@ func (a *App) heartbeat(ctx context.Context) {
 		}
 	}
 }
-func (a *App) relay(ctx context.Context, client *engine.Client, phase string, share bool) (engine.Reporter, func()) {
+func (a *App) relay(ctx context.Context, client *engine.Client, phase string, share bool, taskIDs ...string) (engine.Reporter, func()) {
 	task := engine.ID()
+	if len(taskIDs) > 0 {
+		task = taskIDs[0]
+	}
 	mu := sync.Mutex{}
 	latest := engine.Progress{TaskID: task, Phase: phase}
 	relayCtx, cancel := context.WithCancel(ctx)
@@ -732,7 +738,7 @@ func (a *App) relay(ctx context.Context, client *engine.Client, phase string, sh
 					peer.Call(q, "POST", "/progress", value, nil, "")
 				}
 				var remote engine.Progress
-				if peer.Call(q, "GET", "/progress", nil, &remote, "") == nil && engine.ShareableProgress(remote.Phase) && remote.Updated > lastRemote && remote.Age <= time.Since(started).Seconds()+2 {
+				if peer.Call(q, "GET", "/progress?task="+url.QueryEscape(task), nil, &remote, "") == nil && engine.ShareableProgress(remote.Phase) && remote.Updated > lastRemote && remote.Age <= time.Since(started).Seconds()+2 {
 					lastRemote = remote.Updated
 					a.report(remote)
 				}
@@ -948,7 +954,10 @@ func (a *App) Action(cmd Command) error {
 	case "send":
 		return a.background("正在申请批准", func(ctx context.Context) error { return a.submit(ctx, cmd.ID) })
 	case "approve":
-		return a.background("正在准备接收", func(ctx context.Context) error {
+		if _, loaded := a.approvals.LoadOrStore(cmd.ID, true); loaded {
+			return nil
+		}
+		approve := func() error {
 			a.service.Mu.Lock()
 			j := a.service.Jobs[cmd.ID]
 			a.service.Mu.Unlock()
@@ -958,7 +967,9 @@ func (a *App) Action(cmd Command) error {
 			dest := cmd.Path
 			if j.Req.Kind != "project" && dest == "" {
 				var e error
+				a.approvalPicker.Lock()
 				dest, e = a.Pick("directory")
+				a.approvalPicker.Unlock()
 				if e != nil {
 					return e
 				}
@@ -975,7 +986,18 @@ func (a *App) Action(cmd Command) error {
 				}
 			}
 			return a.service.Approve(cmd.ID, dest)
-		})
+		}
+		go func() {
+			defer a.approvals.Delete(cmd.ID)
+			if err := approve(); err != nil {
+				a.Log(err.Error())
+				a.mu.Lock()
+				a.errorText = err.Error()
+				a.mu.Unlock()
+			}
+			a.changed()
+		}()
+		return nil
 	case "add-project":
 		return a.background("选择项目文件夹", func(ctx context.Context) error {
 			selected := cmd.Path
@@ -1539,15 +1561,16 @@ func (a *App) submit(ctx context.Context, id string) error {
 	if len(p.Plan.Actions) == 0 {
 		return fmt.Errorf("无需同步")
 	}
-	report, finish := a.relay(ctx, p.Client, "request", true)
+	requestID := engine.ID()
+	report, finish := a.relay(ctx, p.Client, "request", true, requestID)
 	defer finish()
 	a.service.Mu.Lock()
-	locks := []string{p.PID}
+	locks := append([]string{p.PID}, a.service.PathLocks(p.Project.Path, "")...)
 	if p.SourcePath != "" {
 		locks = a.service.PathLocks(p.Project.Path, filepath.Base(p.SourcePath))
 	}
 	for _, key := range locks {
-		if a.service.Locks[key] {
+		if a.service.PathLocked(key) {
 			a.service.Mu.Unlock()
 			return fmt.Errorf("项目正在使用")
 		}
@@ -1563,7 +1586,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 		}
 		a.service.Mu.Unlock()
 	}()
-	req := engine.Request{Kind: "project", Direction: p.Direction, Project: p.RID, Requester: a.cfg.Name, RequesterID: a.cfg.ID, RequestID: engine.ID(), Plan: p.Plan, Excludes: p.Project.Excludes}
+	req := engine.Request{Kind: "project", Direction: p.Direction, Project: p.RID, Requester: a.cfg.Name, RequesterID: a.cfg.ID, RequestID: requestID, Plan: p.Plan, Excludes: p.Project.Excludes}
 	if p.Kind != "file" && p.Kind != "directory" && p.Client.Info.Capabilities["auto_approval"] {
 		a.mu.Lock()
 		vault := a.terminalVault

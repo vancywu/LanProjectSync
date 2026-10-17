@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -49,11 +50,28 @@ func windowCall(name string, args ...uintptr) uintptr {
 func portal(ctx context.Context, data string, p stored, manual bool) error {
 	return portalWithProbe(ctx, data, p, manual, online, matchingSSID)
 }
+func initializeSTA() error {
+	err := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED)
+	if err == nil {
+		return nil
+	}
+	var comErr *ole.OleError
+	if errors.As(err, &comErr) {
+		// S_FALSE is successful re-initialization, not a failure. The WebView2
+		// dependency already initializes STA on the EXE's main OS thread.
+		// Both S_OK and S_FALSE require a matching CoUninitialize.
+		if comErr.Code() == 1 {
+			return nil
+		}
+		return fmt.Errorf("无法初始化认证浏览器（0x%08X）", comErr.Code())
+	}
+	return fmt.Errorf("无法初始化认证浏览器：%w", err)
+}
 func portalWithProbe(ctx context.Context, data string, p stored, manual bool, probe func(context.Context) bool, networkMatches func(string) bool) error {
 	configPath := filepath.Join(data, "network-auth.dat")
 	revision, revisionError := os.ReadFile(configPath)
-	if e := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED); e != nil {
-		return errors.New("无法初始化认证浏览器")
+	if e := initializeSTA(); e != nil {
+		return e
 	}
 	defer ole.CoUninitialize()
 	browser := edge.NewChromium()
@@ -97,7 +115,7 @@ func portalWithProbe(ctx context.Context, data string, p stored, manual bool, pr
 		writeResult(data, "online", "网络认证成功")
 		windowCall("PostMessageW", hwnd, 0x10, 0, 0)
 	}
-	title, _ := windows.UTF16PtrFromString("邻同步 · 网络认证")
+	title, _ := windows.UTF16PtrFromString("邻同步 · 网络")
 	className, _ := windows.UTF16PtrFromString("LanProjectSyncCampusPortal")
 	proc := windows.NewCallback(func(h uintptr, msg uint32, w, l uintptr) uintptr {
 		switch msg {
@@ -241,7 +259,7 @@ func portalWithProbe(ctx context.Context, data string, p stored, manual bool, pr
 						return
 					}
 					if p.Username == "" || p.Password == "" {
-						show("请在认证页登录，或在网络认证设置中保存账号密码")
+						show("请在认证页登录，或在网络设置中保存账号密码")
 						return
 					}
 					js := `(()=>{if(window!==window.top||location.origin!==` + string(encodedOrigin) + `)return;let result=` + script(p, stopFilling) + `;if(typeof result==='string')window.chrome.webview.postMessage(result)})()`

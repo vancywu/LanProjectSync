@@ -277,3 +277,42 @@ func TestPairingDoesNotCancelPendingApproval(t *testing.T) {
 		t.Fatal("pairing cancelled existing work")
 	}
 }
+
+func TestApprovalDoesNotUseOutgoingBusyState(t *testing.T) {
+	a := newTestApp(t)
+	source := engine.Manifest{"independent.txt": {Kind: "file", Size: 3, SHA: engine.HashPtr(engine.Digest([]byte("abc")))}}
+	p, err := engine.BuildPlan(source, engine.Manifest{}, []string{"independent.txt"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := a.service.Request(engine.Request{Direction: "push", Kind: "single-file", Filename: "independent.txt", Plan: p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.busy = true
+	a.message = "outgoing task"
+	a.mu.Unlock()
+	if err = a.Action(Command{Action: "approve", ID: id, Path: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		state, _ := a.service.Status(id)
+		if state["state"] == "approved" {
+			a.mu.Lock()
+			busy, message := a.busy, a.message
+			a.busy = false
+			a.mu.Unlock()
+			if !busy || message != "outgoing task" {
+				t.Fatal("approval modified unrelated outgoing state")
+			}
+			return
+		}
+		if state["state"] == "failed" {
+			t.Fatalf("approval failed: %v", state)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("independent approval did not complete")
+}

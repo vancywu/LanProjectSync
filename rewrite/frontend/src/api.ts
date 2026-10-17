@@ -1,4 +1,5 @@
 export type Progress = {
+ task_id?: string;
   phase: string;
   done: number;
   total: number;

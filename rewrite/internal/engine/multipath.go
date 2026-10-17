@@ -26,6 +26,8 @@ type transferPath struct {
 	inFlight       int
 	inFlightBytes  int64
 	bytesPerSecond float64
+	sampleStarted  time.Time
+	sampleBytes    int64
 	failures       int
 	lastProbe      time.Time
 	nextProbe      time.Time
@@ -179,63 +181,91 @@ func (p *TransferPaths) AcquireBytes(ctx context.Context, bytes int64) (*Client,
 		<-slots
 		return nil, nil, fmt.Errorf("传输路径已关闭")
 	}
+	prior := float64(0)
+	measured := 0
+	for _, path := range p.paths {
+		if path.active && path.bytesPerSecond > 0 {
+			prior += path.bytesPerSecond
+			measured++
+		}
+	}
+	if measured > 0 {
+		prior /= float64(measured)
+	} else {
+		prior = 32 * 1024 * 1024
+	}
 	var selected *transferPath
-	selectedIndex := -1
 	bestScore := 0.0
-	start := p.next
 	for i := 0; i < len(p.paths); i++ {
-		index := (start + i) % len(p.paths)
+		index := (p.next + i) % len(p.paths)
 		candidate := p.paths[index]
 		if !candidate.active {
 			continue
 		}
-		score := float64(candidate.inFlight)
-		if candidate.bytesPerSecond > 0 {
-			score = float64(candidate.inFlightBytes+bytes) / candidate.bytesPerSecond
+		rate := candidate.bytesPerSecond
+		if rate <= 0 {
+			rate = prior
 		}
+		// Every score is in seconds, including routes still being measured.
+		score := float64(candidate.inFlightBytes+max(bytes, 64*1024)) / rate
 		if selected == nil || score < bestScore {
 			selected = candidate
-			selectedIndex = index
 			bestScore = score
 		}
 	}
 	if selected == nil {
-		// If every secondary path is down, keep using the original connection;
-		// request retries and the health loop will recover it or another path.
 		selected = p.paths[0]
-	} else {
-		p.next = (selectedIndex + 1) % len(p.paths)
+	}
+	for index, path := range p.paths {
+		if path == selected {
+			p.next = (index + 1) % len(p.paths)
+			break
+		}
+	}
+	if bytes > 0 && selected.sampleStarted.IsZero() {
+		selected.sampleStarted = time.Now()
 	}
 	selected.inFlight++
 	selected.inFlightBytes += bytes
 	client := selected.client
-	started := time.Now()
 	p.mu.Unlock()
+	var once sync.Once
 	return client, func(err error) {
-		p.mu.Lock()
-		selected.inFlight = max(0, selected.inFlight-1)
-		selected.inFlightBytes = max(int64(0), selected.inFlightBytes-bytes)
-		if err == nil {
-			selected.active = true
-			selected.failures = 0
-			selected.lastProbe = time.Now()
-			elapsed := time.Since(started).Seconds()
-			if bytes >= 256*1024 && elapsed > 0 {
-				sample := float64(bytes) / elapsed
-				if selected.bytesPerSecond == 0 {
-					selected.bytesPerSecond = sample
-				} else {
-					selected.bytesPerSecond = .75*selected.bytesPerSecond + .25*sample
+		once.Do(func() {
+			p.mu.Lock()
+			selected.inFlight = max(0, selected.inFlight-1)
+			selected.inFlightBytes = max(int64(0), selected.inFlightBytes-bytes)
+			if err == nil {
+				selected.active = true
+				selected.failures = 0
+				selected.lastProbe = time.Now()
+				// Sample all completed streams together to estimate aggregate link capacity.
+				selected.sampleBytes += bytes
+				elapsed := time.Since(selected.sampleStarted).Seconds()
+				if !selected.sampleStarted.IsZero() && (elapsed >= .2 || selected.inFlightBytes == 0) {
+					if selected.sampleBytes >= 256*1024 && elapsed > 0 && (elapsed >= .2 || selected.bytesPerSecond == 0) {
+						sample := float64(selected.sampleBytes) / elapsed
+						if selected.bytesPerSecond == 0 {
+							selected.bytesPerSecond = sample
+						} else {
+							selected.bytesPerSecond = .75*selected.bytesPerSecond + .25*sample
+						}
+					}
+					selected.sampleBytes = 0
+					selected.sampleStarted = time.Time{}
+					if selected.inFlightBytes > 0 {
+						selected.sampleStarted = time.Now()
+					}
 				}
+			} else if retryableTransferError(err) {
+				selected.failures++
+				selected.active = false
+				backoff := time.Second << min(selected.failures-1, 5)
+				selected.nextProbe = time.Now().Add(min(backoff, 30*time.Second))
 			}
-		} else if retryableTransferError(err) {
-			selected.failures++
-			selected.active = false
-			backoff := time.Second << min(selected.failures-1, 5)
-			selected.nextProbe = time.Now().Add(min(backoff, 30*time.Second))
-		}
-		p.mu.Unlock()
-		<-slots
+			p.mu.Unlock()
+			<-slots
+		})
 	}, nil
 }
 
@@ -338,6 +368,8 @@ func (p *TransferPaths) probeKnown(ctx context.Context) {
 	for _, path := range paths {
 		p.mu.Lock()
 		due := !path.nextProbe.After(time.Now()) && (path.lastProbe.IsZero() || time.Since(path.lastProbe) >= 9*time.Second || !path.active)
+		address, localAddress := path.client.Address, path.local.Address
+		observed := path.lastProbe
 		if due {
 			path.nextProbe = time.Now().Add(9 * time.Second)
 		}
@@ -350,12 +382,15 @@ func (p *TransferPaths) probeKnown(ctx context.Context) {
 			defer wait.Done()
 			probeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 			defer cancel()
-			probe := newClient(path.client.Address, p.control.Key, net.ParseIP(path.local.Address))
+			probe := newClient(address, p.control.Key, net.ParseIP(localAddress))
 			probe.Fingerprint = p.control.Pin()
 			info, err := probe.Connect(probeCtx, nil)
 			probe.Close()
 			p.mu.Lock()
 			defer p.mu.Unlock()
+			if path.lastProbe.After(observed) {
+				return
+			}
 			path.lastProbe = time.Now()
 			if err == nil && info.ID == p.remoteID {
 				path.active = true

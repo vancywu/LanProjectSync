@@ -56,7 +56,7 @@ const page = ref("sync"),
     ["send", "发送", "send"],
     ["receive", "接收", "inbox"],
 	["terminal", "终端", "terminal-square"],
-	["network", "网络认证", "wifi"],
+	["network", "网络", "wifi"],
     ["history", "历史", "history"],
     ["settings", "设置", "settings-2"],
   ];
@@ -77,10 +77,11 @@ const activeOutgoing = computed(() =>
   s.active_job ? s.jobs.find((j) => j.id === s.active_job?.id) || null : null,
 );
 const activeIncoming = computed(() =>
+  s.jobs.find(j => !j.outgoing && j.id === s.progress.task_id && ['checking', 'approved', 'transferring', 'applying', 'paused'].includes(j.state)) ||
   s.jobs.find(
     (j) =>
       !j.outgoing &&
-      ["approved", "transferring", "paused"].includes(j.state),
+      ["checking", "approved", "transferring", "applying", "paused"].includes(j.state),
   ) || null,
 );
 const jobs = computed(() =>
@@ -183,31 +184,17 @@ function pairConnect() {
     code: pairCode.value,
   });
 }
-const phase = computed(
-  () =>
-    (
-      ({
-        connect: "连接设备",
-        pair: "配对设备",
-        walk: "扫描目录",
-        plan: "整理文件清单",
-        "peer-wait": "等待对端检查",
-        files: "检查文件",
-        request: "提交申请",
-        approval: "等待对端批准",
-        backup: "备份旧文件",
-        transfer: "传输与校验",
-        verify: "校验文件",
-        apply: "应用变更",
-        "apply-wait": "等待对端应用",
-        complete: "已完成",
-        idle: "准备就绪",
-      }) as Record<string, string>
-    )[s.progress.phase] || s.message,
-);
+const phases: Record<string, string> = {
+ connect: "连接设备", pair: "配对设备", walk: "扫描目录", plan: "整理文件清单",
+ "peer-wait": "等待对端检查", files: "检查文件", request: "提交申请", approval: "等待对端批准",
+ backup: "备份旧文件", transfer: "传输与校验", verify: "校验文件", apply: "应用变更",
+ "apply-wait": "等待对端应用", complete: "已完成", idle: "准备就绪",
+};
+const displayProgress = computed(() => !s.busy && activeIncoming.value?.progress?.phase ? activeIncoming.value.progress : s.progress);
+const phase = computed(() => phases[displayProgress.value.phase] || s.message);
 const percent = computed(() =>
-  s.progress.total > 0
-    ? Math.min(100, Math.max(0, (s.progress.done / s.progress.total) * 100))
+  displayProgress.value.total > 0
+    ? Math.min(100, Math.max(0, (displayProgress.value.done / displayProgress.value.total) * 100))
     : null,
 );
 function human(n: number) {
@@ -720,6 +707,10 @@ const states: Record<string, string> = {
               · 移除 {{ j.summary.delete }} 项</span
             >
           </p>
+          <div v-if="j.progress && !['waiting', 'paused'].includes(j.state)" class="job-progress">
+            <progress :value="j.progress.total > 0 ? Math.min(100, 100 * j.progress.done / j.progress.total) : undefined" max="100"></progress>
+            <small>{{ phases[j.progress.phase] || states[j.state] }}<span v-if="j.progress.phase === 'transfer'"> · {{ human(j.progress.done) }} / {{ human(j.progress.total) }}<span v-if="j.progress.speed"> · {{ human(j.progress.speed) }}/s</span></span></small>
+          </div>
           <footer>
             <button
               @click="
@@ -1032,18 +1023,18 @@ const states: Record<string, string> = {
         <progress max="100" :value="percent ?? undefined"></progress>
         <small
           >{{
-            s.progress.phase === "transfer"
-              ? human(s.progress.done) + " / " + human(s.progress.total)
-              : s.progress.total > 0
-                ? s.progress.done + " / " + s.progress.total
-                : s.progress.done
-                  ? "已检查 " + s.progress.done + " 项"
+            displayProgress.phase === "transfer"
+              ? human(displayProgress.done) + " / " + human(displayProgress.total)
+              : displayProgress.total > 0
+                ? displayProgress.done + " / " + displayProgress.total
+                : displayProgress.done
+                  ? "已检查 " + displayProgress.done + " 项"
                   : ""
-          }}<span v-if="s.progress.speed">
-            · {{ human(s.progress.speed) }}/s</span
+          }}<span v-if="displayProgress.speed">
+            · {{ human(displayProgress.speed) }}/s</span
           ></small
         >
-        <small class="path">{{ s.progress.path }}</small>
+        <small class="path">{{ displayProgress.path }}</small>
       </div>
     </div>
     <div v-if="toast" class="toast" role="status">{{ toast }}</div>
@@ -1275,7 +1266,7 @@ const states: Record<string, string> = {
               v-if="!incoming || ((review as Job).state === 'waiting' && !(review as Job).auto_approved)"
               class="primary"
               :disabled="
-                active ||
+                (!incoming && active) ||
                 (!incoming && selection.size > 0) ||
                 (reviewSummary.delete > 0 && !deleteOK) ||
                 totalRows === 0

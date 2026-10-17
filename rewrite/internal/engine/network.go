@@ -169,6 +169,7 @@ type Service struct {
 	Updates        UpdateProvider
 	JobSlots       chan struct{}
 	BatchSlots     chan struct{}
+	DataSlots      chan struct{}
 	RemoteTerminal *terminal.Manager
 }
 
@@ -246,7 +247,7 @@ func NewService(data string, cfg *Config, cache *Cache, port int, discovery bool
 		return nil, fmt.Errorf("监听启动失败，请先关闭旧版：%w", e)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{Data: data, Config: cfg, Cache: cache, Jobs: map[string]*Job{}, Locks: map[string]bool{}, Peers: map[string]Peer{}, Closed: map[string]map[string]bool{}, Nonces: map[string]time.Time{}, Key: Key(cfg.Code), Fingerprint: fp, Notify: notify, ctx: ctx, cancel: cancel, JobSlots: make(chan struct{}, 1), BatchSlots: make(chan struct{}, 4)}
+	s := &Service{Data: data, Config: cfg, Cache: cache, Jobs: map[string]*Job{}, Locks: map[string]bool{}, Peers: map[string]Peer{}, Closed: map[string]map[string]bool{}, Nonces: map[string]time.Time{}, Key: Key(cfg.Code), Fingerprint: fp, Notify: notify, ctx: ctx, cancel: cancel, JobSlots: make(chan struct{}, 1), BatchSlots: make(chan struct{}, 4), DataSlots: make(chan struct{}, 32)}
 	if raw, err := os.ReadFile(filepath.Join(data, "incoming.json")); err == nil {
 		json.Unmarshal(raw, &s.Completed)
 	}
@@ -573,8 +574,9 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		select {
 		case s.JobSlots <- struct{}{}:
 			defer func() { <-s.JobSlots }()
-		default:
-			s.reply(w, r, http.StatusTooManyRequests, map[string]string{"error": "申请正在处理中，请稍后重试"})
+		case <-r.Context().Done():
+			return
+		case <-s.ctx.Done():
 			return
 		}
 	}
@@ -720,11 +722,30 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			fail(fmt.Errorf("进度无效"))
 			return
 		}
+		s.Mu.Lock()
+		for _, j := range s.Jobs {
+			if j.Req.RequestID == p.TaskID && !Terminal(j.State) && ShareableProgress(p.Phase) && j.State != "checking" && j.State != "applying" {
+				p.TaskID = j.ID
+				p.Updated = Now()
+				j.Progress = p
+				break
+			}
+		}
+		s.Mu.Unlock()
 		s.emit("peer-progress", p)
 		s.reply(w, r, 200, map[string]bool{"ok": true})
 	case route == "/progress" && r.Method == "GET":
 		s.Mu.Lock()
 		p := s.Progress
+		if task := r.URL.Query().Get("task"); task != "" {
+			p = Progress{Phase: "idle"}
+			for _, j := range s.Jobs {
+				if j.ID == task || j.Req.RequestID == task {
+					p = j.Progress
+					break
+				}
+			}
+		}
 		active := false
 		for id, j := range s.Jobs {
 			if j.State == "checking" || j.State == "approved" || j.State == "transferring" || j.State == "applying" || j.State == "paused" {
@@ -940,6 +961,12 @@ func (s *Service) RecoveryError(root string) error {
 			}
 			var j Journal
 			if json.Unmarshal(body, &j) == nil && strings.EqualFold(filepath.Clean(j.Root), filepath.Clean(root)) && (j.State == "applying" || j.State == "restoring" || j.State == "recovery_required") {
+				s.Mu.Lock()
+				active := s.Jobs[j.ID] != nil && s.Jobs[j.ID].Applying
+				s.Mu.Unlock()
+				if active && j.State == "applying" {
+					continue
+				}
 				return fmt.Errorf("该项目有中断事务，请先到历史恢复")
 			}
 		}
@@ -1320,18 +1347,36 @@ func (s *Service) trackRequest(j *Job, r *http.Request) (*http.Request, func()) 
 }
 
 func (s *Service) PathLocks(root, name string) []string {
-	target := filepath.Join(root, filepath.FromSlash(name))
-	keys := []string{"@path:" + strings.ToLower(target)}
-	for id, p := range s.Config.Projects {
-		rel, e := filepath.Rel(p.Path, target)
-		reverse, re := filepath.Rel(target, p.Path)
-		inside := e == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
-		parent := re == nil && reverse != ".." && !strings.HasPrefix(reverse, ".."+string(os.PathSeparator))
-		if inside || parent {
-			keys = append(keys, id)
+	target, _ := filepath.Abs(filepath.Join(root, filepath.FromSlash(name)))
+	keys := []string{"@path:" + strings.ToLower(filepath.Clean(target))}
+	return keys
+}
+
+// Caller holds Mu. Parent and child destinations cannot be written concurrently.
+func (s *Service) PathLocked(key string) bool {
+	if s.Locks[key] {
+		return true
+	}
+	if !strings.HasPrefix(key, "@path:") {
+		return false
+	}
+	path := strings.TrimPrefix(key, "@path:")
+	for held := range s.Locks {
+		if !strings.HasPrefix(held, "@path:") {
+			continue
+		}
+		other := strings.TrimPrefix(held, "@path:")
+		if strings.HasPrefix(path, other+string(os.PathSeparator)) || strings.HasPrefix(other, path+string(os.PathSeparator)) {
+			return true
 		}
 	}
-	return keys
+	return false
+}
+func (s *Service) releaseLocksLocked(j *Job) {
+	for _, key := range j.Locks {
+		delete(s.Locks, key)
+	}
+	j.Locks = nil
 }
 func (s *Service) Approve(id, destination string) error {
 	return s.approve(id, destination, false)
@@ -1348,7 +1393,7 @@ func (s *Service) approve(id, destination string, automatic bool) error {
 		return fmt.Errorf("自动批准授权已失效")
 	}
 	standalone := j.Req.Kind != "project"
-	locks := []string{j.Req.Project}
+	locks := append([]string{j.Req.Project}, s.PathLocks(j.Root, "")...)
 	if standalone {
 		abs, e := filepath.Abs(destination)
 		if destination == "" || e != nil || rootValid(abs) != nil {
@@ -1359,9 +1404,9 @@ func (s *Service) approve(id, destination string, automatic bool) error {
 		locks = s.PathLocks(j.Root, j.Req.Plan.Selections[0])
 	}
 	for _, key := range locks {
-		if s.Locks[key] {
+		if s.PathLocked(key) {
 			s.Mu.Unlock()
-			return fmt.Errorf("该内容正在处理中")
+			return fmt.Errorf("目标路径正在使用，请稍后批准")
 		}
 	}
 	for _, key := range locks {
@@ -1369,7 +1414,9 @@ func (s *Service) approve(id, destination string, automatic bool) error {
 	}
 	j.Locks = locks
 	j.State = "checking"
+	j.Busy++ // Preparation owns the destination until all reads and staging work stop.
 	s.Mu.Unlock()
+	defer s.release(j, nil)
 	report := func(p Progress) { p.TaskID = j.ID; s.Mu.Lock(); j.Progress = p; s.Mu.Unlock(); s.Report(p) }
 	s.emit("state", nil)
 	work := func() error {
@@ -1442,6 +1489,10 @@ func (s *Service) approve(id, destination string, automatic bool) error {
 			return e
 		}
 		s.Mu.Lock()
+		if j.Ctx.Err() != nil || Terminal(j.State) {
+			s.Mu.Unlock()
+			return ErrCancelled
+		}
 		j.Grant = ID() + ID()
 		j.State = "approved"
 		j.Message = "已批准，等待传输"
@@ -1572,6 +1623,12 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 	}
 	r, untrack := s.trackRequest(j, r)
 	defer untrack()
+	select {
+	case s.DataSlots <- struct{}{}:
+		defer func() { <-s.DataSlots }()
+	case <-r.Context().Done():
+		return ContextError(r.Context())
+	}
 	stage, e := StageDir(j.Root, id)
 	if e != nil {
 		return e
@@ -1797,6 +1854,12 @@ func (s *Service) send(w http.ResponseWriter, r *http.Request, id string) error 
 	}
 	r, untrack := s.trackRequest(j, r)
 	defer untrack()
+	select {
+	case s.DataSlots <- struct{}{}:
+		defer func() { <-s.DataSlots }()
+	case <-r.Context().Done():
+		return ContextError(r.Context())
+	}
 	name := r.URL.Query().Get("path")
 	expected := j.Copy[name]
 	if expected == nil {
@@ -1970,6 +2033,7 @@ func (s *Service) Finish(j *Job, state, message string) {
 		busy := j.Busy > 0 || j.Applying
 		root, id := j.Root, j.ID
 		if !busy {
+			s.releaseLocksLocked(j)
 			j.Req.Plan = Plan{}
 			j.Copy = nil
 			j.SourceStamps = nil
@@ -1997,11 +2061,10 @@ func (s *Service) Finish(j *Job, state, message string) {
 	for _, cancel := range j.Cancels {
 		cancels = append(cancels, cancel)
 	}
-	for _, key := range j.Locks {
-		delete(s.Locks, key)
-	}
-	j.Locks = nil
 	busy := j.Busy > 0 || j.Applying
+	if !busy {
+		s.releaseLocksLocked(j)
+	}
 	name := j.Req.Filename
 	if j.Req.Kind == "single-directory" {
 		name = j.Req.Directory

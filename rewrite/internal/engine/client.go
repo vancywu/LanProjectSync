@@ -1124,6 +1124,9 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 		workers = 16
 	}
 	workers = min(workers, max(1, c.Info.Parallel))
+	if paths != nil {
+		paths.SetConcurrency(workers)
+	}
 	for _, action := range p.Actions {
 		if action.Op == "copy" && action.After != nil && action.After.Size >= resumeLargeThreshold && c.Info.Capabilities["resume_large"] {
 			if direction == "pull" {
@@ -1133,9 +1136,6 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 			}
 			break
 		}
-	}
-	if paths != nil {
-		paths.SetConcurrency(workers)
 	}
 	wg := sync.WaitGroup{}
 	var failure error
