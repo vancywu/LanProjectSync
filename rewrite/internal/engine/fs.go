@@ -14,6 +14,15 @@ import (
 )
 
 func Relative(name string) (string, error) {
+	return relative(name, false)
+}
+
+// relative validates a slash-separated project-relative path. allowReserved is
+// used only for Plan.Skipped entries: those paths are deliberately excluded
+// from transfer because they are links or Windows reserved names, so the
+// reserved-name rule must not reject the record that explains the exclusion.
+// All traversal/absolute-path/illegal-character checks remain enforced.
+func relative(name string, allowReserved bool) (string, error) {
 	if name == "" || strings.ContainsAny(name, "\\:\x00") || strings.HasPrefix(name, "/") {
 		return "", fmt.Errorf("非法相对路径：%s", name)
 	}
@@ -49,7 +58,7 @@ func Relative(name string) (string, error) {
 			if control {
 				return "", fmt.Errorf("非法文件名：%s", name)
 			}
-			if reservedASCII(part) {
+			if !allowReserved && reservedASCII(part) {
 				return "", fmt.Errorf("Windows 保留名称：%s", name)
 			}
 		} else {
@@ -64,7 +73,7 @@ func Relative(name string) (string, error) {
 			// Keep the original Unicode case-folding behavior for non-ASCII
 			// names; ASCII names use the allocation-free fast path above.
 			stem := strings.ToUpper(strings.TrimRight(strings.SplitN(part, ".", 2)[0], " "))
-			if stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" || (len([]rune(stem)) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) && strings.ContainsRune("123456789¹²³", []rune(stem)[3])) {
+			if !allowReserved && (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" || (len([]rune(stem)) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) && strings.ContainsRune("123456789¹²³", []rune(stem)[3]))) {
 				return "", fmt.Errorf("Windows 保留名称：%s", name)
 			}
 		}
@@ -74,6 +83,16 @@ func Relative(name string) (string, error) {
 		start = end + 1
 	}
 	return name, nil
+}
+
+// validateSkippedPath accepts reserved Windows names for paths that are
+// explicitly excluded from transfer, while keeping all path-safety checks.
+func validateSkippedPath(name string) error {
+	if name == "" {
+		return fmt.Errorf("跳过路径无效")
+	}
+	_, err := relative(name, true)
+	return err
 }
 
 // utf16Length returns the number of UTF-16 code units without allocating the

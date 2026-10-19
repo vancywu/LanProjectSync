@@ -281,6 +281,33 @@ func TestWriteJSONValueMatchesMarshal(t *testing.T) {
 	}
 }
 
+func TestSkippedReservedNameDoesNotInvalidatePlan(t *testing.T) {
+	skipped := "outputs/memory_fast_20261019/pilot/B0_seed42/validation/inference/aux"
+	plan, err := BuildPlanModeSkipped(Manifest{}, Manifest{}, []string{""}, false, false, []string{skipped}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidatePlan(plan, false); err != nil {
+		t.Fatalf("reserved skipped path rejected: %v", err)
+	}
+	wire := plan
+	if err := normalizeWirePlan(&wire); err != nil {
+		t.Fatalf("reserved skipped path rejected during wire normalization: %v", err)
+	}
+	if len(wire.Skipped) != 1 || wire.Skipped[0] != skipped {
+		t.Fatalf("skipped path changed: %v", wire.Skipped)
+	}
+	if _, err := Relative(skipped); err == nil {
+		t.Fatal("normal paths must still reject reserved names")
+	}
+	for _, unsafe := range []string{"../aux", "/aux", "dir/../aux", "dir\\aux"} {
+		bad := Plan{Source: Manifest{}, Target: Manifest{}, Selections: []string{""}, Actions: []Action{}, Skipped: []string{unsafe}}
+		if err := ValidatePlan(bad, false); err == nil {
+			t.Fatalf("unsafe skipped path %q accepted", unsafe)
+		}
+	}
+}
+
 func TestEntryMarshalJSONCompatibility(t *testing.T) {
 	digest := [32]byte{1, 2, 3, 4}
 	entry := Entry{Kind: "file", Size: 12345, MTime: 67890, SHA: &digest}

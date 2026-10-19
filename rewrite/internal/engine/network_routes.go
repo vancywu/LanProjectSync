@@ -525,7 +525,7 @@ func normalizeWirePlan(plan *Plan) error {
 		if canonical == "" {
 			return fmt.Errorf("跳过路径无效")
 		}
-		if _, err := Relative(canonical); err != nil {
+		if err := validateSkippedPath(canonical); err != nil {
 			return err
 		}
 		if skipped[canonical] {

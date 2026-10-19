@@ -42,10 +42,10 @@
 
 ```powershell
 .\build.ps1 `
-  -Version 0.1.8 `
-  -ReleaseSequence 6 `
+  -Version 0.1.9 `
+  -ReleaseSequence 7 `
   -UpdatePublicKeyPath C:\keys\update-signing.public.pem `
-  -Destination ..\release-0.1.8
+  -Destination ..\release-0.1.9
 ```
 
 发布目录通常放在仓库的上一级目录，与源码仓库分开；下面的签名/校验命令都按这个布局给出路径。
@@ -73,12 +73,12 @@
 cd rewrite
 
 go run ./cmd/release `
-  -asset ..\..\release-0.1.8\LanProjectSync.exe `
-  -version 0.1.8 `
-  -sequence 6 `
+  -asset ..\..\release-0.1.9\LanProjectSync.exe `
+  -version 0.1.9 `
+  -sequence 7 `
   -notes "本次更新说明" `
   -private C:\keys\update-signing.private.pem `
-  -out ..\..\release-0.1.8\update-manifest.json
+  -out ..\..\release-0.1.9\update-manifest.json
 ```
 
 输出包含：
@@ -88,12 +88,12 @@ go run ./cmd/release `
   "payload": {
     "product": "lan-project-sync",
     "channel": "stable",
-    "version": "0.1.8",
-    "sequence": 6,
+    "version": "0.1.9",
+    "sequence": 7,
     "platform": "windows",
     "arch": "amd64",
     "asset": "LanProjectSync.exe",
-    "size": 16067584,
+    "size": 16068608,
     "sha256": "...",
     "chunk_size": 1048576,
     "chunks": ["..."],
@@ -115,17 +115,17 @@ go run ./cmd/release `
 cd rewrite
 
 go run ./cmd/release-verifier `
-  -exe ..\..\release-0.1.8\LanProjectSync.exe `
-  -manifest ..\..\release-0.1.8\update-manifest.json `
+  -exe ..\..\release-0.1.9\LanProjectSync.exe `
+  -manifest ..\..\release-0.1.9\update-manifest.json `
   -public-key C:\keys\update-signing.public.pem `
-  -version 0.1.8 `
-  -sequence 6
+  -version 0.1.9 `
+  -sequence 7
 ```
 
 成功输出：
 
 ```text
-Verified version=0.1.8 sequence=6 size=16067584 chunks=16 sha256=...
+Verified version=0.1.9 sequence=7 size=16068608 chunks=16 sha256=...
 ```
 
 校验内容：
@@ -157,7 +157,7 @@ Get-Content .\self-test.json
 发布目录建议只包含：
 
 ```text
-release-0.1.8/
+release-0.1.9/
 ├── LanProjectSync.exe
 └── update-manifest.json
 ```

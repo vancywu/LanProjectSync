@@ -305,10 +305,7 @@ func ValidatePlan(p Plan, deferred bool) error {
 	}
 	skipSet := skippedSet(p.Skipped)
 	for _, name := range p.Skipped {
-		if name == "" {
-			return fmt.Errorf("跳过路径无效")
-		}
-		if _, e := Relative(name); e != nil {
+		if e := validateSkippedPath(name); e != nil {
 			return e
 		}
 	}
