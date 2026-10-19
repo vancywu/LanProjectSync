@@ -1,0 +1,607 @@
+import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import * as api from "../api";
+import type { State, Command, FileRow, Preview, Job } from "../api";
+
+export function useApp() {
+  const TerminalPanel = defineAsyncComponent(() => import('../TerminalPanel.vue'));
+  const NetworkPanel = defineAsyncComponent(() => import('../NetworkPanel.vue'));
+
+const s = reactive<State>({
+	sync_authorizations: [],
+	terminal: {supported:false, requests:[], grants:[], sessions:[]},
+  name: "邻同步",
+  mappings: {},
+  projects: [],
+  devices: [],
+  peer: null,
+  pairing: null,
+  busy: false,
+  receiving: false,
+  message: "准备就绪",
+  error: "",
+  progress: { phase: "idle", done: 0, total: 0, path: "", speed: 0 },
+  preview: null,
+  jobs: [],
+  active_job: null,
+  backups: [],
+  parallel: 16,
+  backup_enabled: false, full_check: false,
+  code: "",
+  port: 47831,
+  logs: [],
+  version: "",
+  update: {
+    current_version: "",
+    latest_version: "",
+    available: false,
+    status: "正在准备",
+    error: "",
+    notes: "",
+    progress: 0,
+    total: 0,
+    downloaded: false,
+    can_install: false,
+    has_key: false,
+    last_checked: 0,
+    preferences: { auto_check: true, auto_download: false },
+  },
+});
+const page = ref("sync"),
+  nav = [
+    ["sync", "同步", "folder-sync"],
+    ["send", "发送", "send"],
+    ["receive", "接收", "inbox"],
+	["terminal", "终端", "terminal-square"],
+	["network", "网络", "wifi"],
+    ["history", "历史", "history"],
+    ["settings", "设置", "settings-2"],
+  ];
+const title = computed(
+  () => nav.find((v) => v[0] === page.value)?.[1] || "邻同步",
+);
+const terminalVisited=ref(false);
+watch(page,value=>{if(value==='terminal')terminalVisited.value=true});
+const active = computed(() => s.busy || s.receiving);
+const progressCollapsed = ref(false);
+watch(active, (isActive, wasActive) => {
+  if (isActive && !wasActive) progressCollapsed.value = false;
+});
+const pending = computed(() =>
+  s.jobs.filter((j) => !j.outgoing && j.state === "waiting" && !j.auto_approved),
+);
+const activeOutgoing = computed(() =>
+  s.active_job ? s.jobs.find((j) => j.id === s.active_job?.id) || null : null,
+);
+const activeIncoming = computed(() =>
+  s.jobs.find(j => !j.outgoing && j.id === s.progress.task_id && ['checking', 'approved', 'transferring', 'applying', 'paused'].includes(j.state)) ||
+  s.jobs.find(
+    (j) =>
+      !j.outgoing &&
+      ["checking", "approved", "transferring", "applying", "paused"].includes(j.state),
+  ) || null,
+);
+const jobs = computed(() =>
+  s.jobs.filter(
+    (j) =>
+      !j.outgoing &&
+      !["complete", "failed", "cancelled", "rejected", "expired"].includes(
+        j.state,
+      ),
+  ),
+);
+const terminal = computed(() =>
+  s.jobs.filter((j) =>
+    ["complete", "failed", "cancelled", "rejected", "expired"].includes(
+      j.state,
+    ),
+  ),
+);
+const local = ref(""),
+  remote = ref(""),
+  direction = ref("push"),
+  mirror = ref(false);
+const terminalApproval = ref<api.TerminalPermission | null>(null);
+const seenTerminalRequests = new Set<string>();
+watch(() => s.terminal?.requests || [], requests => {
+ if(terminalApproval.value && !requests.some(r => r.id === terminalApproval.value?.id)) terminalApproval.value = null;
+ for(const request of requests) if(!seenTerminalRequests.has(request.id)) {
+  seenTerminalRequests.add(request.id);
+  notify(`收到来自${request.name}的终端访问申请`);
+  if(!terminalApproval.value) terminalApproval.value=request;
+ }
+}, {deep:true});
+async function decideTerminal(approve:boolean) {
+ if(!terminalApproval.value)return;
+ try {await api.terminal({op:approve?'approve':'reject',id:terminalApproval.value.id});terminalApproval.value=null;notify(approve?'已允许终端访问':'已拒绝终端访问')}
+ catch(e){notify(String(e))}
+}
+const ready = computed(
+  () =>
+    !!s.peer &&
+    s.projects.some((p) => p.id === local.value) &&
+    s.peer.projects.some((p) => p.id === remote.value) &&
+    !active.value,
+);
+const modal = ref(""),
+  toast = ref(""),
+  address = ref("");
+let toastTimer: ReturnType<typeof setTimeout>;
+let seenJobStates: Map<string, string> | null = null;
+let previousError = "";
+let unsubscribe: () => void = () => {};
+const rowPage = ref(0),
+  rows = ref<FileRow[]>([]),
+  totalRows = ref(0),
+  selection = ref(new Set<string>()),
+  review = ref<Preview | Job | null>(null),
+  deleteOK = ref(false),
+  incoming = ref(false);
+const authorizeSync=ref(false);
+const reviewSummary = computed(
+  () => review.value?.summary || { copy: 0, mkdir: 0, delete: 0, bytes: 0 },
+);
+const confirmText = ref(""),
+  confirmTitle = ref("");
+let confirmAction = () => {};
+const settings = reactive({ name: "", code: "", parallel: 16, backup_enabled: false, full_check: false, port: 47831 });
+const settingsDirty = ref(false),
+  showCode = ref(false),
+  backupProject = ref("");
+const updatePreferences = reactive({ autoCheck: true, autoDownload: false });
+const projectEditor = ref(""),
+  projectName = ref(""),
+  rulesText = ref("");
+const loadingRows = ref(false);
+const pairCode = ref(""),
+  revealPairCode = ref(false);
+watch(
+  () => s.pairing?.id,
+  (id) => {
+    pairCode.value = "";
+    revealPairCode.value = false;
+    if (id) modal.value = "pairing";
+    else if (modal.value === "pairing") modal.value = "";
+  },
+);
+function closeModal() {
+  if (modal.value === "pairing") {
+    if (s.busy) return;
+    pairCode.value = "";
+    command({ action: "cancel-pairing" });
+  }
+  modal.value = "";
+}
+function pairConnect() {
+  if (!s.pairing) return;
+  command({
+    action: "pair-connect",
+    id: s.pairing.id,
+    address: s.pairing.address,
+    code: pairCode.value,
+  });
+}
+const phases: Record<string, string> = {
+ connect: "连接设备", pair: "配对设备", walk: "扫描目录", plan: "整理文件清单",
+ "peer-wait": "等待对端检查", files: "检查文件", request: "提交申请", approval: "等待对端批准",
+ backup: "备份旧文件", transfer: "传输与校验", verify: "校验文件", apply: "应用变更",
+ "apply-wait": "等待对端应用", complete: "已完成", idle: "准备就绪",
+};
+const displayProgress = computed(() => !s.busy && activeIncoming.value?.progress?.phase ? activeIncoming.value.progress : s.progress);
+const phase = computed(() => phases[displayProgress.value.phase] || s.message);
+const percent = computed(() =>
+  displayProgress.value.total > 0
+    ? Math.min(100, Math.max(0, (displayProgress.value.done / displayProgress.value.total) * 100))
+    : null,
+);
+function human(n: number) {
+  let i = 0;
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  while (n >= 1024 && i < 4) {
+    n /= 1024;
+    i++;
+  }
+  return n.toFixed(1) + " " + u[i];
+}
+const updatePercent = computed(() =>
+  s.update.total > 0
+    ? Math.min(100, Math.max(0, (s.update.progress / s.update.total) * 100))
+    : 0,
+);
+function saveUpdatePreferences() {
+  command({
+    action: "update-preferences",
+    auto_check: updatePreferences.autoCheck,
+    auto_download: updatePreferences.autoDownload,
+  });
+}
+function notify(text: string) {
+  toast.value = text;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (toast.value = ""), 4500);
+}
+async function command(c: Command) {
+  try {
+    await api.action(c);
+  } catch (e) {
+    notify(String(e).replace(/^Error: /, ""));
+  }
+}
+function ask(title: string, text: string, fn: () => void) {
+  confirmTitle.value = title;
+  confirmText.value = text;
+  confirmAction = fn;
+  modal.value = "confirm";
+}
+function confirm() {
+  modal.value = "";
+  confirmAction();
+}
+function match() {
+  const ps = s.peer?.projects || [];
+  const saved = s.mappings?.[local.value];
+  if (saved && ps.some((p) => p.id === saved)) {
+    remote.value = saved;
+    return;
+  }
+  const project = s.projects.find((p) => p.id === local.value);
+  const candidates = ps.filter((p) => p.name === project?.name);
+  remote.value =
+    candidates.length === 1
+      ? candidates[0].id
+      : ps.length === 1
+        ? ps[0].id
+        : "";
+}
+watch(
+  () => s.projects.map((p) => p.id).join(","),
+  () => {
+    if (!s.projects.some((p) => p.id === local.value))
+      local.value = s.projects[0]?.id || "";
+    match();
+  },
+);
+watch(() => s.peer?.id, match);
+watch(
+  () => s.peer?.projects.map((p) => p.id).join(","),
+  () => {
+    if (!s.peer?.projects.some((p) => p.id === remote.value)) match();
+  },
+);
+watch(local, match);
+watch(
+  () => s.preview?.id,
+  async (id) => {
+    if (!id && !incoming.value && modal.value === "review") {
+      modal.value = "";
+      review.value = null;
+    }
+    if (id && s.preview) {
+      review.value = s.preview;
+      incoming.value = false;
+      selection.value = new Set();
+      deleteOK.value = false;
+      rowPage.value = 0;
+      await loadRows();
+      modal.value = "review";
+    }
+  },
+);
+watch(page, () => {
+  if (page.value === "settings" && !settingsDirty.value) {
+    Object.assign(settings, {
+      name: s.name,
+      code: s.code,
+      parallel: s.parallel,
+      full_check: s.full_check,
+      backup_enabled: s.backup_enabled,
+      port: s.port,
+    });
+  }
+});
+function ingest(value: State) {
+  for (const key of [
+    "projects",
+    "devices",
+    "jobs",
+    "backups",
+    "logs",
+  ] as const) {
+    if (!value[key]) value[key] = [] as never;
+  }
+  const currentJobs = value.jobs || [];
+  let terminalFailureNotified = false;
+  if (seenJobStates === null) {
+    seenJobStates = new Map(currentJobs.map((job) => [job.id, job.state]));
+    previousError = value.error || "";
+  } else {
+    const nextStates = new Map<string, string>();
+    for (const job of currentJobs) {
+      const previous = seenJobStates.get(job.id);
+      nextStates.set(job.id, job.state);
+      if (!previous && !job.outgoing && job.state === "waiting" && !job.auto_approved) {
+        notify(`收到来自${job.requester || "对端设备"}的审批申请：${job.name}`);
+        continue;
+      }
+      if (!previous || previous === job.state) continue;
+      if (job.state === "approved") {
+        notify(job.outgoing ? `对方已批准：${job.name}` : `已批准，开始传输：${job.name}`);
+      } else if (job.state === "complete") {
+        notify(`传输完成：${job.name}`);
+      } else if (job.state === "failed") {
+        notify(`传输失败：${job.message || job.name}`);
+        terminalFailureNotified = true;
+      } else if (job.state === "cancelled") {
+        notify(`传输已取消：${job.name}`);
+      }
+    }
+    seenJobStates = nextStates;
+    const nextError = value.error || "";
+    if (nextError && nextError !== previousError && !terminalFailureNotified)
+      notify(`操作未完成：${nextError}`);
+    previousError = nextError;
+  }
+  Object.assign(s, value);
+  if (s.update?.preferences)
+    Object.assign(updatePreferences, {
+      autoCheck: s.update.preferences.auto_check,
+      autoDownload: s.update.preferences.auto_download,
+    });
+  if (!settingsDirty.value)
+    Object.assign(settings, {
+      name: s.name,
+      code: s.code,
+      parallel: s.parallel,
+      full_check: s.full_check,
+      backup_enabled: s.backup_enabled,
+      port: s.port,
+    });
+}
+onMounted(async () => {
+  try {
+    ingest(await api.state());
+    unsubscribe = api.subscribe(ingest);
+  } catch (e) {
+    notify(String(e));
+  }
+});
+onUnmounted(() => {
+  unsubscribe();
+  clearTimeout(toastTimer);
+});
+async function loadRows() {
+  if (!review.value) return;
+  loadingRows.value = true;
+  try {
+    const result = await api.files(review.value.id, rowPage.value);
+    rows.value = result.rows || [];
+    totalRows.value = result.total;
+  } catch (e) {
+    notify(String(e));
+  } finally {
+    loadingRows.value = false;
+  }
+}
+async function reviewJob(job: Job) {
+	authorizeSync.value=false;
+  review.value = job;
+  incoming.value = true;
+  rowPage.value = 0;
+  deleteOK.value = false;
+  selection.value = new Set();
+  await loadRows();
+  modal.value = "review";
+}
+function selectedParent(path: string) {
+  let parent = path;
+  while (parent.includes("/")) {
+    parent = parent.slice(0, parent.lastIndexOf("/"));
+    if (selection.value.has(parent)) return parent;
+  }
+  return "";
+}
+function isSelected(path: string) {
+  return selection.value.has(path) || !!selectedParent(path);
+}
+function toggle(path: string, folder = false) {
+  if (selectedParent(path)) return;
+  const copy = new Set(selection.value);
+  if (copy.has(path)) copy.delete(path);
+  else {
+    copy.add(path);
+    if (folder) {
+      for (const selectedPath of copy) {
+        if (selectedPath !== path && selectedPath.startsWith(path + "/"))
+          copy.delete(selectedPath);
+      }
+    }
+  }
+  selection.value = copy;
+}
+function localLabel(p: { name: string; path: string }) {
+  return s.projects.filter((v) => v.name === p.name).length > 1
+    ? p.name + " · " + p.path
+    : p.name;
+}
+function remoteLabel(p: { id: string; name: string }) {
+  const peers = (s.peer?.projects || []).filter((v) => v.name === p.name);
+  return peers.length > 1
+    ? p.name + " · 项目 " + (peers.findIndex((v) => v.id === p.id) + 1)
+    : p.name;
+}
+function prepare() {
+  command({
+    action: "prepare",
+    kind: "project",
+    project: local.value,
+    remote: remote.value,
+    direction: direction.value,
+    mirror: mirror.value,
+  });
+}
+function selected() {
+  modal.value = "";
+  command({
+    action: "prepare",
+    kind: "project",
+    project: local.value,
+    remote: remote.value,
+    direction: direction.value,
+    mirror: mirror.value,
+    selections: [...selection.value],
+    reuse: true,
+  });
+}
+function submit() {
+  const id = review.value?.id;
+  if (!id) return;
+  modal.value = "";
+  command({ action: incoming.value ? "approve" : "send", id, authorize_sync: incoming.value && authorizeSync.value });
+}
+function editor(id: string) {
+  const p = s.projects.find((p) => p.id === id);
+  if (!p) return;
+  projectEditor.value = id;
+  projectName.value = p.name;
+  rulesText.value = p.excludes?.join("\n") || "";
+  modal.value = "project";
+}
+function editSave() {
+  modal.value = "";
+  command({
+    action: "project-settings",
+    id: projectEditor.value,
+    name: projectName.value,
+    rules: rulesText.value
+      .split(/\r?\n/)
+      .map((v) => v.trim())
+      .filter(Boolean),
+  });
+}
+function copyCode() {
+  if (!navigator.clipboard?.writeText) {
+    command({ action: "copy-code" });
+    return;
+  }
+  navigator.clipboard.writeText(s.code).then(
+    () => notify("已复制"),
+    () => command({ action: "copy-code" }),
+  );
+}
+function saveSettings() {
+  settingsDirty.value = false;
+  command({ action: "settings", ...settings });
+}
+async function clearLogs() {
+  try {
+    await api.action({ action: "clear-logs" });
+    notify("日志已清空");
+  } catch (e) {
+    notify(String(e).replace(/^Error: /, ""));
+  }
+}
+const actionNames: Record<string, string> = {
+  copy: "写入",
+  mkdir: "新建文件夹",
+  delete: "移除",
+  scope: "文件夹",
+};
+const states: Record<string, string> = {
+  waiting: "待批准",
+  checking: "检查中",
+  approved: "已批准",
+  transferring: "传输中",
+  paused: "已暂停",
+  applying: "应用中",
+  complete: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+  rejected: "已拒绝",
+  expired: "已过期",
+  restored: "已恢复",
+  rolled_back: "已回滚",
+  recovery_required: "需恢复",
+};
+
+  return {
+    s,
+    page,
+    nav,
+    title,
+    terminalVisited,
+    active,
+    progressCollapsed,
+    pending,
+    activeOutgoing,
+    activeIncoming,
+    jobs,
+    terminal,
+    local,
+    remote,
+    direction,
+    mirror,
+    terminalApproval,
+    decideTerminal,
+    ready,
+    modal,
+    toast,
+    address,
+    rowPage,
+    rows,
+    totalRows,
+    selection,
+    review,
+    deleteOK,
+    incoming,
+    authorizeSync,
+    reviewSummary,
+    confirmText,
+    confirmTitle,
+    settings,
+    settingsDirty,
+    showCode,
+    backupProject,
+    updatePreferences,
+    projectEditor,
+    projectName,
+    rulesText,
+    loadingRows,
+    pairCode,
+    revealPairCode,
+    closeModal,
+    pairConnect,
+    phases,
+    displayProgress,
+    phase,
+    percent,
+    human,
+    updatePercent,
+    saveUpdatePreferences,
+    notify,
+    command,
+    ask,
+    confirm,
+    match,
+    ingest,
+    loadRows,
+    reviewJob,
+    selectedParent,
+    isSelected,
+    toggle,
+    localLabel,
+    remoteLabel,
+    prepare,
+    selected,
+    submit,
+    editor,
+    editSave,
+    copyCode,
+    saveSettings,
+    clearLogs,
+    actionNames,
+    states,
+    TerminalPanel,
+    NetworkPanel,
+  };
+}
+
+export type AppContext = ReturnType<typeof useApp>;

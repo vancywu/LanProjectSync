@@ -255,6 +255,7 @@ func TestQuickPlanStreamingRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	plan.Skipped = []string{"linked"}
 	var buf bytes.Buffer
 	if err := writePlanJSON(context.Background(), &buf, plan); err != nil {
 		t.Fatal(err)
@@ -265,6 +266,9 @@ func TestQuickPlanStreamingRoundTrip(t *testing.T) {
 	}
 	if !parsed.Quick {
 		t.Fatal("journal lost quick policy")
+	}
+	if len(parsed.Skipped) != 1 || parsed.Skipped[0] != "linked" {
+		t.Fatalf("journal lost skipped paths: %v", parsed.Skipped)
 	}
 	if err := ValidatePlan(parsed, false); err != nil {
 		t.Fatal(err)

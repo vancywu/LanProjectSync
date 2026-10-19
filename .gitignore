@@ -16,4 +16,16 @@ rewrite/frontend/node_modules/
 rewrite/frontend/wailsjs/
 rewrite/output/
 
+# Local build and test caches.
+.gocache*/
+.build-tmp/
+coverage.out
+*.test
+*.prof
+test-results/
+
 .playwright-cli/
+
+# Windows shell metadata.
+Thumbs.db
+desktop.ini

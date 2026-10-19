@@ -1,0 +1,265 @@
+package engine
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strconv"
+)
+
+func (c *Client) request(ctx context.Context, method, route string, body io.Reader, length int64, digest, grant, encoding string) (*http.Response, string, error) {
+	if c.HTTP == nil {
+		return nil, "", fmt.Errorf("连接未初始化")
+	}
+	nonce := ID()
+	ts := strconv.FormatFloat(Now(), 'f', 6, 64)
+	req, e := http.NewRequestWithContext(ctx, method, "https://"+c.Address+route, body)
+	if e != nil {
+		return nil, "", e
+	}
+	req.ContentLength = length
+	if length == 0 {
+		// A non-nil streaming reader with length zero is treated as unknown
+		// length by net/http, breaking the approval check for empty files.
+		req.Body = http.NoBody
+	} else if _, pooledBytes := body.(*bytes.Reader); pooledBytes {
+		req.Body = &safeRequestBody{reader: req.Body}
+	}
+	defer req.Body.Close()
+	req.Header.Set("X-Time", ts)
+	req.Header.Set("X-Nonce", nonce)
+	req.Header.Set("X-Digest", digest)
+	req.Header.Set("X-Auth", requestMAC(c.Key, method, route, ts, nonce, digest, grant, encoding))
+	req.Header.Set("X-Large-Manifests", "1")
+	req.Header.Set("Accept-Encoding", "gzip")
+	if grant != "" {
+		req.Header.Set("X-Grant", grant)
+	}
+	if encoding != "" {
+		req.Header.Set("Content-Encoding", encoding)
+	}
+	res, e := c.HTTP.Do(req)
+	if e != nil {
+		return nil, "", fmt.Errorf("连接或传输中断：%w", e)
+	}
+	if res.TLS == nil || len(res.TLS.PeerCertificates) == 0 {
+		res.Body.Close()
+		return nil, "", fmt.Errorf("对端未使用加密连接")
+	}
+	fp := Digest(res.TLS.PeerCertificates[0].Raw)
+	c.mu.Lock()
+	pinned := c.Fingerprint
+	c.mu.Unlock()
+	if pinned != "" && pinned != fp {
+		res.Body.Close()
+		return nil, "", fmt.Errorf("设备证书已变化，请重新连接")
+	}
+	return res, nonce, nil
+}
+
+func (c *Client) response(res *http.Response, nonce string, out any) error {
+	if res.Header.Get("Content-Encoding") == "gzip" || res.ContentLength > 32*1024*1024 {
+		return c.responseStream(res, nonce, out)
+	}
+	defer res.Body.Close()
+	raw, e := io.ReadAll(io.LimitReader(res.Body, maxJSONBody+1))
+	if e != nil {
+		return e
+	}
+	if int64(len(raw)) > maxJSONBody {
+		return fmt.Errorf("响应清单过大")
+	}
+	fp := Digest(res.TLS.PeerCertificates[0].Raw)
+	proof := MAC(c.Key, nonce+"|"+strconv.Itoa(res.StatusCode)+"|"+Digest(raw)+"|"+fp)
+	if !hmac.Equal([]byte(proof), []byte(res.Header.Get("X-Proof"))) {
+		// An unsigned rejection is only a pairing hint, never an authenticated response.
+		if header := res.Header.Get("X-Proof"); res.StatusCode == http.StatusForbidden && len(header) == 64 {
+			if _, err := hex.DecodeString(header); err == nil {
+				return ErrPairingRequired
+			}
+		}
+		return fmt.Errorf("对端响应校验失败，请重新连接")
+	}
+	c.mu.Lock()
+	c.Fingerprint = fp
+	c.mu.Unlock()
+	if res.Header.Get("Content-Encoding") == "gzip" {
+		gz, e := gzip.NewReader(bytes.NewReader(raw))
+		if e != nil {
+			return e
+		}
+		raw, e = io.ReadAll(io.LimitReader(gz, maxJSONBody+1))
+		gz.Close()
+		if e != nil {
+			return e
+		}
+		if int64(len(raw)) > maxJSONBody {
+			return fmt.Errorf("响应解压后过大")
+		}
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		var v struct {
+			Error string `json:"error"`
+		}
+		json.Unmarshal(raw, &v)
+		if v.Error == "" {
+			v.Error = "对端操作失败"
+		}
+		return fmt.Errorf("%s", v.Error)
+	}
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(raw, out)
+}
+
+func (c *Client) responseStream(res *http.Response, nonce string, out any) error {
+	defer res.Body.Close()
+	if res.ContentLength > maxJSONBody {
+		return fmt.Errorf("响应清单过大")
+	}
+	wire, err := tempFile("response-wire")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(wire.Name())
+	defer wire.Close()
+	hash := sha256.New()
+	n, err := copyWithBuffer(io.MultiWriter(wire, hash), io.LimitReader(res.Body, maxJSONBody+1))
+	if err != nil {
+		return err
+	}
+	if n > maxJSONBody {
+		return fmt.Errorf("响应清单过大")
+	}
+	fp := Digest(res.TLS.PeerCertificates[0].Raw)
+	proof := MAC(c.Key, nonce+"|"+strconv.Itoa(res.StatusCode)+"|"+hex.EncodeToString(hash.Sum(nil))+"|"+fp)
+	if !hmac.Equal([]byte(proof), []byte(res.Header.Get("X-Proof"))) {
+		if header := res.Header.Get("X-Proof"); res.StatusCode == http.StatusForbidden && len(header) == 64 {
+			if _, decodeErr := hex.DecodeString(header); decodeErr == nil {
+				return ErrPairingRequired
+			}
+		}
+		return fmt.Errorf("对端响应校验失败，请重新连接")
+	}
+	c.mu.Lock()
+	c.Fingerprint = fp
+	c.mu.Unlock()
+	if _, err := wire.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	var reader io.Reader = wire
+	if encoding := res.Header.Get("Content-Encoding"); encoding == "gzip" {
+		gz, gzipErr := gzip.NewReader(wire)
+		if gzipErr != nil {
+			return gzipErr
+		}
+		defer gz.Close()
+		reader = gz
+	} else if encoding != "" {
+		return fmt.Errorf("对端响应压缩格式无效")
+	}
+	var remoteError struct {
+		Error string `json:"error"`
+	}
+	destination := out
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		destination = &remoteError
+	}
+	if err := decodeJSONReader(reader, maxJSONBody, destination); err != nil {
+		return err
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		if remoteError.Error == "" {
+			remoteError.Error = "对端操作失败"
+		}
+		return fmt.Errorf("%s", remoteError.Error)
+	}
+	return nil
+}
+
+func (c *Client) Call(ctx context.Context, method, route string, obj, out any, grant string) error {
+	if paths := c.CurrentTransferPaths(); paths != nil {
+		return useControlPath(ctx, c, paths, func(client *Client) error {
+			return client.callRaw(ctx, method, route, obj, out, grant)
+		})
+	}
+	return c.callRaw(ctx, method, route, obj, out, grant)
+}
+
+func (c *Client) callRaw(ctx context.Context, method, route string, obj, out any, grant string) error {
+	if obj == nil {
+		obj = map[string]any{}
+	}
+	if req, ok := obj.(Request); ok {
+		if req.Kind == "" {
+			req.Kind = "project"
+		}
+		if req.Excludes == nil {
+			req.Excludes = []string{}
+		}
+		if req.RequestID == "" {
+			req.RequestID = ID()
+		}
+		if route == "/jobs" && len(req.Plan.Skipped) > 0 && !c.Info.Capabilities["skip_links"] {
+			return fmt.Errorf("对端版本不支持链接跳过，请先更新两端软件")
+		}
+		if route == "/jobs" && c.Info.Capabilities["compact_jobs"] {
+			return c.callCompactJob(ctx, method, req, out, grant)
+		}
+		if route == "/jobs" && len(req.Plan.Source)+len(req.Plan.Target) > 500_000 {
+			return fmt.Errorf("对端版本不支持百万级清单，请先更新两端软件")
+		}
+		obj = req
+	}
+	body, e := json.Marshal(obj)
+	if e != nil {
+		return e
+	}
+	if int64(len(body)) > maxJSONBody {
+		return fmt.Errorf("申请清单过大")
+	}
+	encoding := ""
+	if route == "/jobs" && c.Info.Capabilities["compact_jobs"] {
+		var b bytes.Buffer
+		gz, _ := gzip.NewWriterLevel(&b, gzip.BestSpeed)
+		gz.Write(body)
+		gz.Close()
+		body = b.Bytes()
+		encoding = "gzip"
+	}
+	if int64(len(body)) > maxJSONBody {
+		return fmt.Errorf("申请清单过大")
+	}
+	res, nonce, e := c.request(ctx, method, route, bytes.NewReader(body), int64(len(body)), Digest(body), grant, encoding)
+	if e != nil {
+		return e
+	}
+	return c.response(res, nonce, out)
+}
+
+func (c *Client) callCompactJob(ctx context.Context, method string, req Request, out any, grant string) error {
+	path, length, digest, encoding, cleanup, err := prepareCompactJob(ctx, req)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	body, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	res, nonce, err := c.request(ctx, method, "/jobs", body, length, digest, grant, encoding)
+	_ = body.Close()
+	if err != nil {
+		return err
+	}
+	return c.response(res, nonce, out)
+}

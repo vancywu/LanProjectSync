@@ -1,0 +1,138 @@
+package engine
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"lanprojectsync/internal/terminal"
+)
+
+type Request struct {
+	AutoToken   string   `json:"auto_approval_token,omitempty"`
+	Direction   string   `json:"direction"`
+	Project     string   `json:"project,omitempty"`
+	Kind        string   `json:"kind,omitempty"`
+	Filename    string   `json:"filename,omitempty"`
+	Directory   string   `json:"directory_name,omitempty"`
+	Requester   string   `json:"requester"`
+	RequesterID string   `json:"requester_id"`
+	RequestID   string   `json:"request_id"`
+	PlanFormat  string   `json:"plan_format,omitempty"`
+	Fast        bool     `json:"fast_send"`
+	Plan        Plan     `json:"plan"`
+	Excludes    []string `json:"excludes"`
+}
+
+type Job struct {
+	BackupEnabled bool
+	AutoApproved  bool
+	ID            string
+	Req           Request
+	State         string
+	Message       string
+	Grant         string
+	Root          string
+	Created       float64
+	Touched       time.Time
+	Ctx           context.Context
+	Cancel        context.CancelFunc
+	Locks         []string
+	Busy          int
+	Applying      bool
+	Active        map[string]bool
+	Verified      map[string]string
+	Copy          map[string]*Entry
+	SourceStamps  map[string]string
+	RangeStates   map[string]*parallelChunkState
+	RangeActive   map[string]map[int64]bool
+	Progress      Progress
+	Summary       Metrics
+	Skip          []string
+	PausedBy      string
+	Cancels       map[string]context.CancelFunc
+}
+
+func Terminal(state string) bool {
+	return state == "complete" || state == "failed" || state == "rejected" || state == "cancelled" || state == "expired"
+}
+
+type JobView struct {
+	CanAuthorize bool     `json:"can_authorize,omitempty"`
+	AutoApproved bool     `json:"auto_approved,omitempty"`
+	Outgoing     bool     `json:"outgoing,omitempty"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	State        string   `json:"state"`
+	Message      string   `json:"message"`
+	Kind         string   `json:"kind"`
+	Direction    string   `json:"direction"`
+	Requester    string   `json:"requester"`
+	Created      float64  `json:"created"`
+	Summary      Metrics  `json:"summary"`
+	Progress     Progress `json:"progress"`
+	PausedBy     string   `json:"paused_by,omitempty"`
+	CanResume    bool     `json:"can_resume,omitempty"`
+}
+
+type Service struct {
+	Mu             sync.Mutex
+	Data           string
+	Config         *Config
+	Cache          *Cache
+	Completed      []JobView
+	Jobs           map[string]*Job
+	Locks          map[string]bool
+	Peers          map[string]Peer
+	Closed         map[string]map[string]bool
+	Nonces         map[string]time.Time
+	AuthFailures   map[string]authFailure
+	Key            []byte
+	Fingerprint    string
+	Listener       net.Listener
+	Server         *http.Server
+	Notify         func(string, any)
+	Progress       Progress
+	UDP            *net.UDPConn
+	ctx            context.Context
+	cancel         context.CancelFunc
+	Legacy         string
+	Reconfiguring  bool
+	Scanning       int
+	Updates        UpdateProvider
+	JobSlots       chan struct{}
+	BatchSlots     chan struct{}
+	DataSlots      chan struct{}
+	RemoteTerminal *terminal.Manager
+}
+
+type UpdateProvider interface {
+	UpdateManifest() ([]byte, bool)
+	ReadUpdateChunk(string, int) ([]byte, error)
+}
+
+func (s *Service) SetTerminal(manager *terminal.Manager) {
+	s.Mu.Lock()
+	s.RemoteTerminal = manager
+	s.Mu.Unlock()
+}
+
+type authFailure struct {
+	Started      time.Time
+	BlockedUntil time.Time
+	Count        int
+}
+
+const (
+	maxActiveConnections  = 256
+	maxRememberedNonces   = 250_000
+	maxAuthFailureHosts   = 2_048
+	maxAuthFailures       = 8
+	nonceLifetime         = 130 * time.Second
+	authFailureWindow     = time.Minute
+	authBlockDuration     = time.Minute
+	maxJSONBody           = int64(1 << 30)
+	maxPendingPlanEntries = int64(6_000_000)
+)

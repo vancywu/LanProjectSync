@@ -4,14 +4,15 @@ package terminal
 
 import (
 	"context"
-	"github.com/charmbracelet/x/ansi"
-	"golang.org/x/sys/windows"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
+	"golang.org/x/sys/windows"
 )
 
 func TestVaultDPAPIRoundTrip(t *testing.T) {

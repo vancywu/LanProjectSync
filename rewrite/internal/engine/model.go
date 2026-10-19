@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,21 +38,57 @@ type Entry struct {
 	MTime int64     `json:"mtime_ns"`
 }
 
-func (e Entry) MarshalJSON() ([]byte, error) {
+func appendEntryFast(buf []byte, e *Entry) []byte {
 	if e.Kind == "dir" {
-		return []byte(`{"kind":"dir"}`), nil
+		return append(buf, `{"kind":"dir"}`...)
+	}
+	buf = append(buf, `{"kind":"file","size":`...)
+	buf = strconv.AppendInt(buf, e.Size, 10)
+	buf = append(buf, `,"sha256":`...)
+	if e.SHA == nil {
+		buf = append(buf, "null"...)
+	} else {
+		var digest [64]byte
+		hex.Encode(digest[:], e.SHA[:])
+		buf = append(buf, '"')
+		buf = append(buf, digest[:]...)
+		buf = append(buf, '"')
+	}
+	buf = append(buf, `,"mtime_ns":`...)
+	buf = strconv.AppendInt(buf, e.MTime, 10)
+	buf = append(buf, '}')
+	return buf
+}
+
+func appendEntryJSON(buf []byte, e *Entry) ([]byte, error) {
+	if e == nil {
+		return append(buf, "null"...), nil
+	}
+	if e.Kind == "file" || e.Kind == "dir" {
+		return appendEntryFast(buf, e), nil
 	}
 	var sha *string
 	if e.SHA != nil {
 		value := hex.EncodeToString(e.SHA[:])
 		sha = &value
 	}
-	return json.Marshal(struct {
+	data, err := json.Marshal(struct {
 		Kind  string  `json:"kind"`
 		Size  int64   `json:"size"`
 		SHA   *string `json:"sha256"`
 		MTime int64   `json:"mtime_ns"`
 	}{e.Kind, e.Size, sha, e.MTime})
+	if err != nil {
+		return nil, err
+	}
+	return append(buf, data...), nil
+}
+
+func (e Entry) MarshalJSON() ([]byte, error) {
+	if e.Kind == "file" || e.Kind == "dir" {
+		return appendEntryFast(nil, &e), nil
+	}
+	return appendEntryJSON(nil, &e)
 }
 
 func (e *Entry) UnmarshalJSON(data []byte) error {
@@ -135,7 +172,11 @@ type Plan struct {
 	Target     Manifest `json:"target"`
 	Selections []string `json:"selections"`
 	Mirror     bool     `json:"mirror"`
-	Actions    []Action `json:"actions"`
+	// Skipped contains link and reserved-name paths that were left out of both
+	// manifests. Actions under these paths must not be planned, applied, or
+	// mirror-deleted. The field is additive for wire compatibility.
+	Skipped []string `json:"skipped,omitempty"`
+	Actions []Action `json:"actions"`
 }
 type Metrics struct {
 	Copy   int   `json:"copy"`

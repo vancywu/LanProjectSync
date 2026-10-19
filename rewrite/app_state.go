@@ -1,0 +1,358 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+
+	wr "github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"lanprojectsync/internal/campus"
+	"lanprojectsync/internal/engine"
+)
+
+func (a *App) Log(text string) {
+	a.mu.Lock()
+	a.logs = append(a.logs, time.Now().Format("15:04:05")+"  "+text)
+	if len(a.logs) > 200 {
+		a.logs = a.logs[len(a.logs)-200:]
+	}
+	a.mu.Unlock()
+	a.diskMu.Lock()
+	logPath := filepath.Join(a.data, "activity.log")
+	if fi, err := os.Stat(logPath); err == nil && fi.Size() > 4<<20 {
+		os.Remove(logPath + ".1")
+		os.Rename(logPath, logPath+".1")
+	}
+	if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); err == nil {
+		fmt.Fprintln(f, time.Now().Format(time.RFC3339)+" "+text)
+		f.Close()
+	}
+	a.diskMu.Unlock()
+	a.changed()
+}
+
+func (a *App) events(ctx context.Context) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	dirty := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.notify:
+			dirty = true
+		case <-ticker.C:
+			if !dirty {
+				continue
+			}
+			dirty = false
+			state := a.State()
+			if a.ctx != nil && !a.silent {
+				wr.EventsEmit(a.ctx, "state", state)
+			}
+			raw, _ := json.Marshal(state)
+			a.hubMu.Lock()
+			for channel := range a.subscribers {
+				select {
+				case channel <- raw:
+				default:
+					select {
+					case <-channel:
+					default:
+					}
+					select {
+					case channel <- raw:
+					default:
+					}
+				}
+			}
+			a.hubMu.Unlock()
+		}
+	}
+}
+
+func (a *App) onEngine(kind string, value any) {
+	switch kind {
+	case "progress", "peer-progress":
+		if p, ok := value.(engine.Progress); ok {
+			blocked := false
+			activeJob := false
+			if kind == "peer-progress" && a.service != nil {
+				a.service.Mu.Lock()
+				blocked = a.service.Scanning > 0
+				for _, j := range a.service.Jobs {
+					if j.State == "checking" || j.State == "applying" {
+						blocked = true
+					}
+					if j.State == "checking" || j.State == "approved" || j.State == "transferring" || j.State == "applying" || j.State == "paused" {
+						activeJob = true
+					}
+				}
+				a.service.Mu.Unlock()
+			} else if kind == "progress" && a.service != nil {
+				a.service.Mu.Lock()
+				for id, j := range a.service.Jobs {
+					if j.State == "checking" || j.State == "approved" || j.State == "transferring" || j.State == "applying" || j.State == "paused" {
+						if p.TaskID == id {
+							activeJob = true
+							break
+						}
+					}
+				}
+				a.service.Mu.Unlock()
+			}
+			lifecycle := p.Phase == "idle" || p.Phase == "complete"
+			visible := engine.ShareableProgress(p.Phase)
+			a.mu.Lock()
+			if kind == "progress" && (!a.busy || !activeJob) {
+				a.progress = p
+				a.progressSeen = time.Now()
+				a.pending = visible && activeJob
+			} else if lifecycle {
+				a.pending = false
+				a.progressSeen = time.Now()
+				if !a.busy && !blocked {
+					a.progress = p
+				}
+			} else if visible && activeJob && !a.busy && !blocked {
+				a.progress = p
+				a.progressSeen = time.Now()
+				a.pending = true
+			}
+			a.mu.Unlock()
+			if kind == "progress" || lifecycle || visible && activeJob && !blocked {
+				a.changed()
+			}
+		}
+	case "state", "incoming":
+		go a.refreshHistory()
+		a.changed()
+	case "devices":
+		a.changed()
+	case "log":
+		a.Log(fmt.Sprint(value))
+	case "peer-connected":
+		p := value.(engine.Peer)
+		a.mu.Lock()
+		can := a.client == nil && !a.busy
+		a.mu.Unlock()
+		if can {
+			a.background("正在连接设备", func(ctx context.Context) error { return a.connect(ctx, p.Address, false, p.Session) })
+		}
+	case "peer-disconnected":
+		p := value.(engine.Peer)
+		a.mu.Lock()
+		same := a.peer != nil && a.peer.ID == p.ID && (!p.Connected)
+		a.service.Mu.Lock()
+		current := a.service.Peers[p.ID]
+		a.service.Mu.Unlock()
+		if current.Connected {
+			same = false
+		}
+		generation := a.generation
+		a.mu.Unlock()
+		if same {
+			a.disconnectGeneration(generation)
+		}
+	}
+}
+
+func (a *App) refreshHistory() {
+	history := engine.Backups(a.data, a.legacy)
+	a.mu.Lock()
+	a.history = history
+	a.mu.Unlock()
+	a.changed()
+}
+
+func (a *App) State() map[string]any {
+	var networkView campus.View
+	if a.networkAuth != nil {
+		networkView = a.networkAuth.View()
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.service.Mu.Lock()
+	defer a.service.Mu.Unlock()
+	projects := []map[string]any{}
+	for id, p := range a.cfg.Projects {
+		projects = append(projects, map[string]any{"id": id, "name": p.Name, "path": p.Path, "excludes": p.Excludes})
+	}
+	sort.Slice(projects, func(i, j int) bool {
+		if projects[i]["name"] == projects[j]["name"] {
+			return fmt.Sprint(projects[i]["id"]) < fmt.Sprint(projects[j]["id"])
+		}
+		return fmt.Sprint(projects[i]["name"]) < fmt.Sprint(projects[j]["name"])
+	})
+	devices := []engine.Peer{}
+	addresses := map[string]bool{}
+	seenIDs := map[string]bool{}
+	for _, p := range a.service.Peers {
+		p.Favorite = a.favorite(p)
+		if engine.Now()-p.Seen > 12 {
+			p.Connected = false
+		}
+		p.Connected = a.peer != nil && (p.ID == a.peer.ID || p.Address == a.address)
+		devices = append(devices, p)
+		addresses[p.Address] = true
+		seenIDs[p.ID] = true
+	}
+	for _, addr := range a.cfg.Peers {
+		if !addresses[addr] && !seenIDs[a.cfg.DeviceIDs[addr]] {
+			name := a.cfg.DeviceNames[addr]
+			if name == "" {
+				name = addr
+			}
+			p := engine.Peer{Address: addr, Name: name, Connected: a.peer != nil && a.address == addr}
+			p.Favorite = a.favorite(p)
+			devices = append(devices, p)
+		}
+	}
+	sort.Slice(devices, func(i, j int) bool {
+		if devices[i].Favorite != devices[j].Favorite {
+			return devices[i].Favorite
+		}
+		if devices[i].Connected != devices[j].Connected {
+			return devices[i].Connected
+		}
+		return devices[i].Name < devices[j].Name
+	})
+	jobs := make([]engine.JobView, 0, len(a.service.Completed)+len(a.outgoing)+len(a.service.Jobs))
+	jobs = append(jobs, a.service.Completed...)
+	for _, job := range a.outgoing {
+		if job.ID == a.transferID && a.transferCtl != nil {
+			job.PausedBy = a.transferCtl.PausedBy()
+			job.CanResume = job.PausedBy == a.cfg.ID
+			if job.PausedBy != "" {
+				job.State = "paused"
+			} else if job.State == "paused" {
+				job.State = "transferring"
+			}
+		}
+		jobs = append(jobs, job)
+	}
+	receiving := false
+	for _, j := range a.service.Jobs {
+		if engine.Terminal(j.State) {
+			continue
+		}
+		name := j.Req.Filename
+		if j.Req.Kind == "single-directory" {
+			name = j.Req.Directory
+		}
+		if j.Req.Kind == "project" {
+			name = a.cfg.Projects[j.Req.Project].Name
+		}
+		jobs = append(jobs, engine.JobView{ID: j.ID, Name: name, State: j.State, Message: j.Message, Kind: j.Req.Kind, Direction: j.Req.Direction, Requester: j.Req.Requester, Created: j.Created, Summary: j.Summary, Progress: j.Progress, PausedBy: j.PausedBy, CanResume: j.PausedBy == a.cfg.ID, CanAuthorize: j.Req.Kind == "project" && len(j.Req.AutoToken) == 64 && j.Req.RequesterID != "", AutoApproved: j.AutoApproved})
+		if j.State == "checking" || j.State == "approved" || j.State == "transferring" || j.State == "applying" || j.State == "paused" {
+			receiving = true
+		}
+	}
+	sort.Slice(jobs, func(i, j int) bool { return jobs[i].Created > jobs[j].Created })
+	if len(jobs) > 100 {
+		jobs = jobs[:100]
+	}
+	var preview any
+	if a.preview != nil {
+		p := a.preview
+		preview = PreviewView{p.ID, p.Kind, p.Name, p.Metrics, len(p.Rows)}
+	}
+	mappings := map[string]string{}
+	if a.peer != nil {
+		for pid, rid := range a.cfg.Mappings[a.peer.ID] {
+			mappings[pid] = rid
+		}
+	}
+	var activeJob any
+	if a.transferID != "" {
+		pausedBy := ""
+		if a.transferCtl != nil {
+			pausedBy = a.transferCtl.PausedBy()
+		}
+		activeJob = map[string]any{"id": a.transferID, "paused_by": pausedBy, "can_resume": pausedBy == a.cfg.ID}
+	}
+	syncAuthorizations := []map[string]string{}
+	for _, g := range a.cfg.SyncAuthorizations {
+		if p, ok := a.cfg.Projects[g.Project]; ok {
+			syncAuthorizations = append(syncAuthorizations, map[string]string{"id": g.ID, "name": g.Name, "project": p.Name})
+		}
+	}
+	sort.Slice(syncAuthorizations, func(i, j int) bool { return syncAuthorizations[i]["id"] < syncAuthorizations[j]["id"] })
+	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "code": a.cfg.Code, "logs": a.logs, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "network_auth": networkView}
+}
+
+func (a *App) favorite(p engine.Peer) bool {
+	for _, value := range a.cfg.Favorites {
+		if value == p.Address || p.ID != "" && value == "id:"+p.ID {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) report(p engine.Progress) {
+	a.mu.Lock()
+	a.progress = p
+	if a.transferID != "" {
+		if job, ok := a.outgoing[a.transferID]; ok {
+			if p.Phase == "apply" {
+				job.State = "applying"
+				job.Message = "正在应用变更"
+			} else if p.Phase == "transfer" && job.State != "paused" {
+				job.State = "transferring"
+				job.Message = "正在传输"
+			}
+			a.outgoing[a.transferID] = job
+		}
+	}
+	a.mu.Unlock()
+	a.changed()
+}
+
+func (a *App) background(label string, fn func(context.Context) error) error {
+	a.mu.Lock()
+	if a.busy {
+		a.mu.Unlock()
+		return fmt.Errorf("当前任务尚未结束")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.cancel = cancel
+	a.busy = true
+	a.errorText = ""
+	a.message = label
+	a.progress = engine.Progress{Phase: "walk"}
+	if label == "正在连接设备" {
+		a.progress.Phase = "connect"
+	}
+	if label == "正在配对设备" {
+		a.progress.Phase = "pair"
+	}
+	a.mu.Unlock()
+	a.changed()
+	go func() {
+		e := fn(ctx)
+		a.mu.Lock()
+		a.busy = false
+		a.cancel = nil
+		a.pending = false
+		if e != nil {
+			a.errorText = e.Error()
+			a.message = "操作未完成"
+		} else if a.message == label {
+			a.message = "操作完成"
+		}
+		a.mu.Unlock()
+		if e != nil {
+			a.Log(e.Error())
+		}
+		a.refreshHistory()
+		a.changed()
+		cancel()
+	}()
+	return nil
+}

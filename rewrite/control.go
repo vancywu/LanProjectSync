@@ -7,14 +7,15 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"lanprojectsync/internal/engine"
-	"lanprojectsync/internal/terminal"
 	"mime"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"lanprojectsync/internal/engine"
+	"lanprojectsync/internal/terminal"
 )
 
 type Control struct {

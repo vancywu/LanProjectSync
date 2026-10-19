@@ -1,0 +1,243 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+)
+
+func (s *Service) Commit(j *Job) error {
+	s.Mu.Lock()
+	if j.Busy > 0 || j.Applying {
+		s.Mu.Unlock()
+		return fmt.Errorf("文件仍在传输")
+	}
+	j.Applying = true
+	j.State = "applying"
+	j.Message = "正在校验并应用文件"
+	s.Mu.Unlock()
+	s.emit("state", nil)
+	report := func(p Progress) { p.TaskID = j.ID; s.Mu.Lock(); j.Progress = p; s.Mu.Unlock(); s.Report(p) }
+	verified := j.Verified
+	_, e := ApplyWithBackup(j.Ctx, j.Root, s.Data, j.ID, j.Req.Plan, j.Req.Excludes, j.Req.Kind != "project", verified, s.Cache, report, j.BackupEnabled)
+	s.Mu.Lock()
+	j.Applying = false
+	s.Mu.Unlock()
+	if e != nil {
+		if j.Ctx.Err() != nil {
+			s.Finish(j, "cancelled", ErrCancelled.Error())
+		} else {
+			s.Finish(j, "failed", e.Error())
+		}
+		return e
+	}
+	message := "同步完成"
+	if j.BackupEnabled {
+		message += "，旧版本已保留"
+	}
+	s.Finish(j, "complete", message)
+	return nil
+}
+
+func (s *Service) Finish(j *Job, state, message string) {
+	s.Mu.Lock()
+	if j == nil {
+		s.Mu.Unlock()
+		return
+	}
+	if Terminal(j.State) {
+		busy := j.Busy > 0 || j.Applying
+		root, id := j.Root, j.ID
+		if !busy {
+			s.releaseLocksLocked(j)
+			j.Req.Plan = Plan{}
+			j.Copy = nil
+			j.SourceStamps = nil
+			j.Verified = nil
+			j.Active = nil
+		}
+		s.Mu.Unlock()
+		if !busy {
+			s.closeJobRanges(j)
+		}
+		if !busy && root != "" {
+			cleanupStage(s.Data, root, id)
+			folder := filepath.Join(s.Data, "backups", id)
+			if _, err := os.Stat(filepath.Join(folder, "journal.json")); os.IsNotExist(err) {
+				os.RemoveAll(folder)
+			}
+		}
+		return
+	}
+	j.State = state
+	j.Message = message
+	j.Grant = ""
+	j.Cancel()
+	cancels := make([]context.CancelFunc, 0, len(j.Cancels))
+	for _, cancel := range j.Cancels {
+		cancels = append(cancels, cancel)
+	}
+	busy := j.Busy > 0 || j.Applying
+	if !busy {
+		s.releaseLocksLocked(j)
+	}
+	name := j.Req.Filename
+	if j.Req.Kind == "single-directory" {
+		name = j.Req.Directory
+	}
+	if j.Req.Kind == "project" {
+		name = s.Config.Projects[j.Req.Project].Name
+	}
+	record := JobView{ID: j.ID, Name: name, State: state, Message: message, Kind: j.Req.Kind, Direction: j.Req.Direction, Requester: j.Req.Requester, Created: j.Created, Summary: j.Summary, Progress: j.Progress}
+	found := false
+	for i, v := range s.Completed {
+		if v.ID == j.ID {
+			s.Completed[i] = record
+			found = true
+			break
+		}
+	}
+	if !found {
+		s.Completed = append(s.Completed, record)
+	}
+	sort.Slice(s.Completed, func(i, j int) bool { return s.Completed[i].Created > s.Completed[j].Created })
+	if len(s.Completed) > 100 {
+		s.Completed = s.Completed[:100]
+	}
+	AtomicJSON(filepath.Join(s.Data, "incoming.json"), s.Completed)
+	if !busy {
+		j.Req.Plan = Plan{}
+		j.Copy = nil
+		j.SourceStamps = nil
+		j.Verified = nil
+		j.Active = nil
+	}
+	s.Mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	if !busy {
+		s.closeJobRanges(j)
+	}
+	if !busy && j.Root != "" {
+		cleanupStage(s.Data, j.Root, j.ID)
+		folder := filepath.Join(s.Data, "backups", j.ID)
+		if _, e := os.Stat(filepath.Join(folder, "journal.json")); os.IsNotExist(e) {
+			os.RemoveAll(folder)
+		}
+	}
+	s.Report(Progress{Phase: "idle"})
+	s.emit("state", nil)
+}
+
+// ClearHistory removes completed transfer records while preserving active
+// jobs, project files, backups, and logs. It persists the empty incoming
+// history so a restart does not restore it.
+func (s *Service) ClearHistory() error {
+	s.Mu.Lock()
+	old := s.Completed
+	s.Completed = []JobView{}
+	removed := map[string]*Job{}
+	for id, j := range s.Jobs {
+		if Terminal(j.State) && j.Busy == 0 && !j.Applying {
+			removed[id] = j
+			delete(s.Jobs, id)
+		}
+	}
+	err := AtomicJSON(filepath.Join(s.Data, "incoming.json"), s.Completed)
+	if err != nil {
+		s.Completed = old
+		for id, j := range removed {
+			s.Jobs[id] = j
+		}
+		s.Mu.Unlock()
+		return err
+	}
+	s.Mu.Unlock()
+	s.emit("state", nil)
+	return nil
+}
+
+func (s *Service) Cancel(id string, reject bool) {
+	s.Mu.Lock()
+	j := s.Jobs[id]
+	if j == nil || Terminal(j.State) {
+		s.Mu.Unlock()
+		return
+	}
+	j.Cancel()
+	cancels := make([]context.CancelFunc, 0, len(j.Cancels))
+	for _, cancel := range j.Cancels {
+		cancels = append(cancels, cancel)
+	}
+	can := j.Busy == 0 && !j.Applying && j.State != "checking"
+	s.Mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	if can {
+		state := "cancelled"
+		if reject {
+			state = "rejected"
+		}
+		s.Finish(j, state, "操作已取消")
+	}
+}
+
+func (s *Service) maintain() {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			s.Mu.Lock()
+			expired := []*Job{}
+			s.pruneNoncesLocked(time.Now())
+			s.pruneAuthFailuresLocked(time.Now())
+			for id, j := range s.Jobs {
+				if Terminal(j.State) && j.Busy == 0 && !j.Applying && time.Since(j.Touched) > 30*time.Minute {
+					delete(s.Jobs, id)
+					continue
+				}
+				if !Terminal(j.State) && !j.Applying && j.Busy == 0 && time.Since(j.Touched) > 10*time.Minute {
+					expired = append(expired, j)
+				}
+			}
+			for id, p := range s.Peers {
+				if Now()-p.ConnectionSeen > 12 && p.Connected {
+					p.Connected = false
+					s.Peers[id] = p
+					go s.emit("peer-disconnected", p)
+				}
+			}
+			s.Mu.Unlock()
+			for _, j := range expired {
+				s.Cancel(j.ID, false)
+			}
+			s.emit("devices", nil)
+		}
+	}
+}
+
+// Stop admitting requests while changing a shared key; active work is never cancelled.
+func (s *Service) BeginReconfigure() error {
+	s.Mu.Lock()
+	defer s.Mu.Unlock()
+	if s.Reconfiguring || s.Scanning > 0 || len(s.Locks) > 0 {
+		return fmt.Errorf("请先结束当前任务")
+	}
+	for _, job := range s.Jobs {
+		if !Terminal(job.State) {
+			return fmt.Errorf("请先处理待审批申请")
+		}
+	}
+	s.Reconfiguring = true
+	return nil
+}
+
+func (s *Service) EndReconfigure() { s.Mu.Lock(); s.Reconfiguring = false; s.Mu.Unlock() }

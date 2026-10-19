@@ -222,7 +222,7 @@ func hashResumeFile(ctx context.Context, root *os.Root, name string) ([32]byte, 
 		return [32]byte{}, fmt.Errorf("续传文件类型无效")
 	}
 	hasher := sha256.New()
-	if _, err := io.CopyBuffer(hasher, &contextReader{ctx: ctx, r: file}, make([]byte, Chunk)); err != nil {
+	if _, err := copyWithBuffer(hasher, &contextReader{ctx: ctx, r: file}); err != nil {
 		return [32]byte{}, err
 	}
 	var digest [32]byte

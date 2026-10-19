@@ -4,9 +4,10 @@ package main
 
 import (
 	"fmt"
+	"os"
+
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
-	"os"
 )
 
 // Wails reflects the API only. Never open databases, bind LAN ports, touch user

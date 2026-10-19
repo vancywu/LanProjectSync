@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"errors"
-	"github.com/go-ole/go-ole"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,7 +21,18 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/go-ole/go-ole"
 )
+
+// Real WebView2 and portal checks need an interactive Windows desktop and
+// network access. Keep them opt-in so the default test suite stays headless.
+func requireIntegration(t *testing.T) {
+	t.Helper()
+	if os.Getenv("LPS_INTEGRATION") != "1" {
+		t.Skip("set LPS_INTEGRATION=1 to run the real WebView2 portal integration test")
+	}
+}
 
 func TestOriginAndProfileRestrictions(t *testing.T) {
 	for input, want := range map[string]string{"http://192.168.0.123/portal?token=x": "http://192.168.0.123", "HTTPS://Campus.Example:443/a": "https://campus.example", "http://[::1]:80": "http://[::1]", "https://campus.example:8443/a": "https://campus.example:8443", "file:///C:/x": "", "javascript:alert(1)": "", "http://user:secret@campus.example": "", "https:///x": ""} {
@@ -220,6 +230,7 @@ func TestPackagedPortalMainThreadStartup(t *testing.T) {
 	}
 }
 func TestRealWebViewPortalUsesUpstreamScriptAndVerifiesInternet(t *testing.T) {
+	requireIntegration(t)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	// Match the packaged EXE: WebView2's init has already initialized STA.

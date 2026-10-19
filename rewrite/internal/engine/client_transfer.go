@@ -1,0 +1,465 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// A busy range may belong to a timed-out attempt still unwinding on the peer.
+// Retry it without treating a healthy NIC as failed.
+func transferStateRetry(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	for _, text := range []string{"文件正在传输", "文件正在以单路方式传输", "分块正在传输", "文件仍在传输", "续传位置已变化", "本地续传位置已变化"} {
+		if strings.Contains(message, text) {
+			return true
+		}
+	}
+	return false
+}
+
+func retryableTransferError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if transferStateRetry(err) {
+		return true
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var networkErr net.Error
+	if errors.As(err, &networkErr) {
+		return true
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "连接或传输中断") || strings.Contains(message, "续传分块中断") || strings.Contains(message, "续传位置已变化") || strings.Contains(message, "本地续传位置已变化")
+}
+
+type Status struct {
+	ID        string   `json:"id"`
+	State     string   `json:"state"`
+	Message   string   `json:"message"`
+	Grant     string   `json:"grant"`
+	PausedBy  string   `json:"paused_by"`
+	Skip      []string `json:"skip_paths"`
+	CopyPaths []string `json:"copy_paths"`
+	Progress  Progress `json:"apply_progress"`
+}
+
+func Transfer(ctx context.Context, c *Client, id, root, data string, p Plan, direction, grant string, rules []string, workers int, cache *Cache, report Reporter) (Status, error) {
+	return TransferControlled(ctx, c, id, root, data, p, direction, grant, rules, workers, cache, NewTransferControl(), report)
+}
+
+type TransferOptions struct{ BackupEnabled bool }
+
+func TransferControlled(ctx context.Context, c *Client, id, root, data string, p Plan, direction, grant string, rules []string, workers int, cache *Cache, control *TransferControl, report Reporter, options ...TransferOptions) (Status, error) {
+	backup := true
+	if len(options) > 0 {
+		backup = options[0].BackupEnabled
+	}
+	if control == nil {
+		control = NewTransferControl()
+	}
+	parentCtx := ctx
+	if direction == "pull" {
+		defer func() {
+			cleanupStage(data, root, id)
+			folder := filepath.Join(data, "backups", id)
+			if _, e := os.Stat(filepath.Join(folder, "journal.json")); os.IsNotExist(e) {
+				os.RemoveAll(folder)
+			}
+		}()
+	}
+	cancelRemote := func() {
+		q, cn := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cn()
+		c.Call(q, "POST", "/jobs/"+id+"/cancel", nil, nil, "")
+	}
+	failRemote := func(e error) {
+		message := strings.TrimSpace(e.Error())
+		if len(message) > 512 {
+			message = message[:512]
+		}
+		q, cn := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cn()
+		_ = c.Call(q, "POST", "/jobs/"+id+"/fail", map[string]string{"message": message}, nil, grant)
+	}
+	fail := func(e error) (Status, error) {
+		if parentCtx.Err() != nil {
+			cancelRemote()
+			return Status{}, ErrCancelled
+		}
+		failRemote(e)
+		return Status{}, e
+	}
+	transferCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	paths, _ := DiscoverTransferPaths(transferCtx, c)
+	if paths != nil {
+		limit := workers
+		if limit < 1 {
+			limit = 16
+		}
+		// A shared budget covers chunks across all files and all interfaces.
+		// Otherwise four large files could each create their own full worker set.
+		paths.mu.Lock()
+		paths.slots = make(chan struct{}, min(16, limit, max(1, c.Info.Parallel)))
+		paths.mu.Unlock()
+		c.BindTransferPaths(paths)
+		defer func() {
+			c.BindTransferPaths(nil)
+			paths.Close()
+		}()
+	}
+	var remoteMu sync.Mutex
+	var remoteFailure error
+	statusDone := make(chan struct{})
+	go func() {
+		defer close(statusDone)
+		poll := func() bool {
+			q, cn := context.WithTimeout(transferCtx, 3*time.Second)
+			var state Status
+			err := c.Call(q, "GET", "/jobs/"+id, nil, &state, "")
+			cn()
+			if err != nil {
+				return false
+			}
+			control.Observe(state.PausedBy)
+			if report != nil && state.Progress.Phase != "" {
+				report(state.Progress)
+			}
+			if state.State == "failed" || state.State == "cancelled" || state.State == "rejected" || state.State == "expired" {
+				if state.State == "cancelled" {
+					remoteMu.Lock()
+					remoteFailure = ErrCancelled
+					remoteMu.Unlock()
+					cancel()
+					return true
+				}
+				message := state.Message
+				if message == "" {
+					message = "对端已结束传输"
+				}
+				remoteMu.Lock()
+				remoteFailure = fmt.Errorf("%s", message)
+				remoteMu.Unlock()
+				cancel()
+				return true
+			}
+			return false
+		}
+		_ = poll()
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-transferCtx.Done():
+				return
+			case <-ticker.C:
+				if poll() {
+					return
+				}
+			}
+		}
+	}()
+	remoteErr := func() error { remoteMu.Lock(); defer remoteMu.Unlock(); return remoteFailure }
+	stopStatus := func() { cancel(); <-statusDone }
+	defer stopStatus()
+	if direction == "pull" {
+		if e := control.Wait(transferCtx); e != nil {
+			return fail(e)
+		}
+		if e := prepareBackup(transferCtx, root, p, filepath.Join(data, "backups", id), report, backup); e != nil {
+			return fail(e)
+		}
+		if e := VerifyTarget(transferCtx, root, p, rules, false, cache, report); e != nil {
+			return fail(e)
+		}
+		if e := createStage(data, root, id, p); e != nil {
+			return fail(e)
+		}
+	}
+	total := Summary(p).Bytes
+	done := int64(0)
+	started := time.Now()
+	mu := sync.Mutex{}
+	verified := map[string]string{}
+	limit := throttle{}
+	tick := func(n int64, name string) {
+		mu.Lock()
+		done = max(int64(0), min(total, done+n))
+		value := Progress{Phase: "transfer", Done: done, Total: total, Path: name, Speed: float64(done) / max(.01, time.Since(started).Seconds())}
+		mu.Unlock()
+		if report != nil && limit.allow(value.Done == total) {
+			report(value)
+		}
+	}
+	type unit struct{ actions []Action }
+	units := make(chan unit)
+	ctx = transferCtx
+	if workers < 1 {
+		workers = 16
+	}
+	workers = min(workers, max(1, c.Info.Parallel))
+	if paths != nil {
+		paths.SetConcurrency(workers)
+	}
+
+	wg := sync.WaitGroup{}
+	var failure error
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for unit := range units {
+				if ctx.Err() != nil {
+					continue
+				}
+				var e error
+				largeTransfer := len(unit.actions) == 1 && unit.actions[0].Op == "copy" && unit.actions[0].After != nil && unit.actions[0].After.Size >= resumeLargeThreshold && c.Info.Capabilities["resume_large"]
+				attemptLimit := 3
+				if largeTransfer {
+					attemptLimit = 20
+				}
+			retry:
+				for attempt := 0; attempt < attemptLimit; {
+					if e = control.Wait(ctx); e != nil {
+						break retry
+					}
+					attemptCtx, releaseAttempt := control.attemptContext(ctx)
+					var attemptMu sync.Mutex
+					attemptBytes := int64(0)
+					progress := func(n int64) {
+						attemptMu.Lock()
+						attemptBytes += n
+						attemptMu.Unlock()
+						tick(n, unit.actions[len(unit.actions)-1].Path)
+					}
+					if len(unit.actions) > 1 {
+						e = c.Batch(attemptCtx, id, root, unit.actions, grant, c.Info.Capabilities["fast_send"] && unit.actions[0].After.SHA == nil, progress, paths)
+					} else {
+						a := unit.actions[0]
+						if direction == "push" {
+							e = c.Upload(attemptCtx, id, a.Path, root, *a.After, grant, a.After.SHA == nil, progress, paths)
+						} else {
+							stage, _ := StageDir(root, id)
+							e = c.DownloadEntry(attemptCtx, id, a.Path, stage, a.After, grant, progress, paths)
+							if e == nil {
+								stageRoot, openErr := OpenSafeRoot(stage)
+								if openErr != nil {
+									e = openErr
+								} else {
+									stamp, stampErr := rootEntryIdentity(stageRoot, a.Path)
+									stageRoot.Close()
+									mu.Lock()
+									p.Source[a.Path] = *a.After
+									if stampErr == nil {
+										verified[a.Path] = stamp
+									}
+									mu.Unlock()
+								}
+							}
+						}
+					}
+					releaseAttempt()
+					attemptMu.Lock()
+					attemptedBytes := attemptBytes
+					attemptMu.Unlock()
+					if e == nil {
+						break
+					}
+					if attemptedBytes > 0 {
+						tick(-attemptedBytes, unit.actions[0].Path)
+					}
+					if ctx.Err() != nil {
+						break
+					}
+					if control.PausedBy() != "" {
+						if waitErr := control.Wait(ctx); waitErr != nil {
+							e = waitErr
+							break retry
+						}
+						continue
+					}
+					if errors.Is(e, ErrPaused) || strings.Contains(e.Error(), ErrPaused.Error()) {
+						select {
+						case <-ctx.Done():
+							e = ContextError(ctx)
+							break retry
+						case <-time.After(250 * time.Millisecond):
+						}
+						continue
+					}
+					if !retryableTransferError(e) {
+						break
+					}
+					delay := time.Duration(attempt+1) * 250 * time.Millisecond
+					if largeTransfer {
+						shift := min(attempt, 5)
+						delay = min(30*time.Second, time.Second<<shift)
+					}
+					timer := time.NewTimer(delay)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						break retry
+					case <-timer.C:
+					}
+					attempt++
+				}
+				if e != nil {
+					mu.Lock()
+					if failure == nil {
+						failure = e
+						cancel()
+					}
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	batch := []Action{}
+	batchBytes := int64(0)
+	maxBatchFiles, maxBatchFileBytes := batchLimits(c.Info.Capabilities["batch_v2"])
+	if c.Info.Capabilities["batch_v2"] {
+		// Keep four packets available on modest transfers instead of collapsing
+		// everything into one large packet and underusing receiver disk workers.
+		groups := min(4, max(1, workers))
+		maxBatchFiles = min(maxBatchFiles, max(32, (Summary(p).Copy+groups-1)/groups))
+	}
+	flush := func() {
+		if len(batch) > 0 {
+			select {
+			case units <- unit{batch}:
+			case <-ctx.Done():
+			}
+			batch = nil
+			batchBytes = 0
+		}
+	}
+	for _, a := range p.Actions {
+		if a.Op != "copy" {
+			continue
+		}
+		if direction == "push" && c.Info.Capabilities["batch_files"] && a.After.Size <= maxBatchFileBytes {
+			if len(batch) >= maxBatchFiles || batchBytes+a.After.Size > batchPayloadBytes {
+				flush()
+			}
+			batch = append(batch, a)
+			batchBytes += a.After.Size
+		} else {
+			flush()
+			select {
+			case units <- unit{[]Action{a}}:
+			case <-ctx.Done():
+			}
+		}
+	}
+	flush()
+	close(units)
+	wg.Wait()
+	if e := remoteErr(); e != nil {
+		return Status{}, e
+	}
+	if failure != nil {
+		return fail(failure)
+	}
+	if e := ContextError(ctx); e != nil {
+		return fail(e)
+	}
+	tick(0, "")
+	if direction == "pull" {
+		if e := control.Wait(ctx); e != nil {
+			return fail(e)
+		}
+		_, e := ApplyWithBackup(ctx, root, data, id, p, rules, false, verified, cache, report, backup)
+		if e != nil {
+			return fail(e)
+		}
+		if e := remoteErr(); e != nil {
+			return Status{}, e
+		}
+		for {
+			if e = control.Wait(ctx); e != nil {
+				return fail(e)
+			}
+			var result Status
+			e = c.Call(ctx, "POST", "/jobs/"+id+"/finish", nil, &result, grant)
+			if e == nil {
+				break
+			}
+			q, cn := context.WithTimeout(ctx, 5*time.Second)
+			var state Status
+			statusErr := c.Call(q, "GET", "/jobs/"+id, nil, &state, "")
+			cn()
+			if statusErr == nil && state.State == "paused" {
+				control.Observe(state.PausedBy)
+				continue
+			}
+			if statusErr == nil && state.State == "complete" {
+				break
+			}
+			if statusErr == nil && (state.State == "failed" || state.State == "cancelled" || state.State == "rejected" || state.State == "expired") {
+				if state.State == "cancelled" {
+					return Status{}, ErrCancelled
+				}
+				if state.Message != "" {
+					return Status{}, fmt.Errorf("%s", state.Message)
+				}
+				return Status{}, ErrCancelled
+			}
+			return Status{State: "complete", Message: "本机已完成，对端回执未送达"}, nil
+		}
+		message := "同步完成"
+		if backup {
+			message += "，旧版本已保留"
+		}
+		return Status{State: "complete", Message: message}, nil
+	}
+	for {
+		if e := control.Wait(ctx); e != nil {
+			return fail(e)
+		}
+		var result Status
+		e := c.Call(ctx, "POST", "/jobs/"+id+"/commit", nil, &result, grant)
+		if e == nil {
+			return result, nil
+		}
+		q, cn := context.WithTimeout(ctx, 5*time.Second)
+		var state Status
+		statusErr := c.Call(q, "GET", "/jobs/"+id, nil, &state, "")
+		cn()
+		if statusErr == nil {
+			control.Observe(state.PausedBy)
+			switch state.State {
+			case "complete":
+				return state, nil
+			case "paused":
+				continue
+			case "failed", "cancelled", "rejected", "expired":
+				if state.State == "cancelled" {
+					return Status{}, ErrCancelled
+				}
+				if state.Message != "" {
+					return Status{}, fmt.Errorf("%s", state.Message)
+				}
+				return Status{}, ErrCancelled
+			}
+		}
+		if re := remoteErr(); re != nil {
+			return Status{}, re
+		}
+		return fail(e)
+	}
+}

@@ -2,11 +2,12 @@ package engine
 
 import (
 	"fmt"
-	"golang.org/x/sys/windows"
 	"os"
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 func replaceFile(from, to string) error {

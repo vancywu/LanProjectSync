@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -10,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 type cappedWriter struct {
@@ -27,12 +30,30 @@ func (w *cappedWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+type jsonValueEncoder struct {
+	buf bytes.Buffer
+	enc *json.Encoder
+}
+
+var jsonValueEncoders = sync.Pool{New: func() any { return &jsonValueEncoder{} }}
+
 func writeJSONValue(w io.Writer, value any) error {
-	data, err := json.Marshal(value)
-	if err != nil {
+	encoder := jsonValueEncoders.Get().(*jsonValueEncoder)
+	defer jsonValueEncoders.Put(encoder)
+	encoder.buf.Reset()
+	if encoder.enc == nil {
+		encoder.enc = json.NewEncoder(&encoder.buf)
+	}
+	if err := encoder.enc.Encode(value); err != nil {
 		return err
 	}
-	_, err = w.Write(data)
+	data := encoder.buf.Bytes()
+	// Encoder.Encode terminates each value with a newline; this writer emits
+	// compact JSON values separated by explicit commas.
+	if n := len(data); n > 0 && data[n-1] == '\n' {
+		data = data[:n-1]
+	}
+	_, err := w.Write(data)
 	return err
 }
 
@@ -81,6 +102,14 @@ func writeStringArray(w io.Writer, values []string) error {
 }
 
 func writePlanJSON(ctx context.Context, w io.Writer, plan Plan) error {
+	bw := bufio.NewWriterSize(w, 64<<10)
+	if err := writePlanJSONTo(ctx, bw, plan); err != nil {
+		return err
+	}
+	return bw.Flush()
+}
+
+func writePlanJSONTo(ctx context.Context, w io.Writer, plan Plan) error {
 	if _, err := io.WriteString(w, `{"source":`); err != nil {
 		return err
 	}
@@ -109,6 +138,12 @@ func writePlanJSON(ctx context.Context, w io.Writer, plan Plan) error {
 		return err
 	}
 	if err := writeJSONValue(w, plan.Mirror); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(w, `,"skipped":`); err != nil {
+		return err
+	}
+	if err := writeJSONValue(w, plan.Skipped); err != nil {
 		return err
 	}
 	if _, err := io.WriteString(w, `,"actions":[`); err != nil {
@@ -163,6 +198,14 @@ func AtomicPlan(ctx context.Context, path string, plan Plan) (string, error) {
 }
 
 func writeCompactJobRequest(w io.Writer, req Request) error {
+	bw := bufio.NewWriterSize(w, 64<<10)
+	if err := writeCompactJobRequestTo(bw, req); err != nil {
+		return err
+	}
+	return bw.Flush()
+}
+
+func writeCompactJobRequestTo(w io.Writer, req Request) error {
 	if _, err := io.WriteString(w, `{`); err != nil {
 		return err
 	}
@@ -228,6 +271,12 @@ func writeCompactJobRequest(w io.Writer, req Request) error {
 	if err := writeJSONValue(w, req.Plan.Mirror); err != nil {
 		return err
 	}
+	if _, err := io.WriteString(w, `,"skipped":`); err != nil {
+		return err
+	}
+	if err := writeJSONValue(w, req.Plan.Skipped); err != nil {
+		return err
+	}
 	_, err := io.WriteString(w, `}}`)
 	return err
 }
@@ -262,7 +311,7 @@ func hashTempFileContext(ctx context.Context, file *os.File) (string, error) {
 		return "", err
 	}
 	hash := sha256.New()
-	if _, err := io.CopyBuffer(hash, &contextReader{ctx: ctx, r: file}, make([]byte, Chunk)); err != nil {
+	if _, err := copyWithBuffer(hash, &contextReader{ctx: ctx, r: file}); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
@@ -308,7 +357,7 @@ func prepareCompactJob(ctx context.Context, req Request) (path string, length in
 	}
 	gz, err := gzip.NewWriterLevel(compressed, gzip.BestSpeed)
 	if err == nil {
-		_, err = io.CopyBuffer(gz, &contextReader{ctx: ctx, r: input}, make([]byte, Chunk))
+		_, err = copyWithBuffer(gz, &contextReader{ctx: ctx, r: input})
 	}
 	if closeErr := input.Close(); err == nil {
 		err = closeErr
@@ -406,7 +455,7 @@ func decodeJobRequest(ctx context.Context, body io.Reader, encoding, expectedDig
 	defer wire.Close()
 	hash := sha256.New()
 	limited := io.LimitReader(body, maxJSONBody+1)
-	n, err := io.CopyBuffer(io.MultiWriter(wire, hash), &contextReader{ctx: ctx, r: limited}, make([]byte, Chunk))
+	n, err := copyWithBuffer(io.MultiWriter(wire, hash), &contextReader{ctx: ctx, r: limited})
 	if err != nil {
 		return req, err
 	}
@@ -444,7 +493,13 @@ func writeManifestTemp(ctx context.Context, manifest Manifest, skipped []string)
 	}
 	limited := &cappedWriter{w: file, max: maxJSONBody}
 	w := &contextWriter{ctx: ctx, w: limited}
-	if err = writeManifestResponse(w, manifest, skipped); err != nil {
+	bw := bufio.NewWriterSize(w, 64<<10)
+	if err = writeManifestResponse(bw, manifest, skipped); err != nil {
+		file.Close()
+		os.Remove(file.Name())
+		return nil, 0, err
+	}
+	if err = bw.Flush(); err != nil {
 		file.Close()
 		os.Remove(file.Name())
 		return nil, 0, err
@@ -489,7 +544,7 @@ func gzipTemp(ctx context.Context, source *os.File) (*os.File, int64, error) {
 		os.Remove(out.Name())
 		return nil, 0, err
 	}
-	_, copyErr := io.CopyBuffer(gz, &contextReader{ctx: ctx, r: source}, make([]byte, Chunk))
+	_, copyErr := copyWithBuffer(gz, &contextReader{ctx: ctx, r: source})
 	closeErr := gz.Close()
 	if copyErr != nil || closeErr != nil {
 		out.Close()

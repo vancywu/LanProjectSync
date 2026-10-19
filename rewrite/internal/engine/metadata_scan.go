@@ -27,6 +27,7 @@ func scanMetadata(ctx context.Context, root *os.Root, prefix string, rules []str
 	}
 	tasks := make(chan string)
 	results := make(chan result, workers*256)
+	excludes := newExcludeMatcher(rules)
 	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
@@ -49,12 +50,16 @@ func scanMetadata(ctx context.Context, root *os.Root, prefix string, rules []str
 					if dir != "" {
 						name = dir + "/" + name
 					}
-					if Excluded(name, rules) || ownedStageName(name) {
+					if excludes.Excluded(name) || ownedStageName(name) {
 						return nil
 					}
 					if _, err := Relative(name); err != nil {
 						if strings.Contains(err.Error(), "保留名称") {
-							if !send(result{name: name, skipped: true}) {
+							skippedName := name
+							if prefix != "" {
+								skippedName = prefix + "/" + name
+							}
+							if !send(result{name: skippedName, skipped: true}) {
 								return ErrCancelled
 							}
 							return nil
@@ -67,7 +72,14 @@ func scanMetadata(ctx context.Context, root *os.Root, prefix string, rules []str
 						return err
 					}
 					if info.Mode()&os.ModeSymlink != 0 || enumeratedLink(filepath.Join(root.Name(), local), info) {
-						return fmt.Errorf("项目含链接，请排除后重试：%s", name)
+						skippedName := name
+						if prefix != "" {
+							skippedName = prefix + "/" + name
+						}
+						if !send(result{name: skippedName, skipped: true}) {
+							return ErrCancelled
+						}
+						return nil
 					}
 					entry := Entry{Kind: "dir"}
 					if !info.IsDir() {

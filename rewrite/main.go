@@ -5,19 +5,21 @@ import (
 	"embed"
 	"flag"
 	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
+
 	"lanprojectsync/internal/campus"
 	"lanprojectsync/internal/updater"
-	"os"
-	"os/signal"
-	"path/filepath"
 )
 
-var appVersion = "0.1.7"
-var releaseSequence = "5"
+var appVersion = "0.1.8"
+var releaseSequence = "6"
 var updatePublicKey = ""
 
 //go:embed all:frontend/dist
