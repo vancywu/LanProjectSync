@@ -29,7 +29,7 @@ const s = reactive<State>({
   active_job: null,
   backups: [],
   parallel: 16,
-  full_check: false,
+  backup_enabled: false, full_check: false,
   code: "",
   port: 47831,
   logs: [],
@@ -147,7 +147,7 @@ const reviewSummary = computed(
 const confirmText = ref(""),
   confirmTitle = ref("");
 let confirmAction = () => {};
-const settings = reactive({ name: "", code: "", parallel: 16, full_check: false, port: 47831 });
+const settings = reactive({ name: "", code: "", parallel: 16, backup_enabled: false, full_check: false, port: 47831 });
 const settingsDirty = ref(false),
   showCode = ref(false),
   backupProject = ref("");
@@ -297,6 +297,7 @@ watch(page, () => {
       code: s.code,
       parallel: s.parallel,
       full_check: s.full_check,
+      backup_enabled: s.backup_enabled,
       port: s.port,
     });
   }
@@ -355,6 +356,7 @@ function ingest(value: State) {
       code: s.code,
       parallel: s.parallel,
       full_check: s.full_check,
+      backup_enabled: s.backup_enabled,
       port: s.port,
     });
 }
@@ -835,6 +837,14 @@ const states: Record<string, string> = {
           </div>
           <div class="settings-grid">
             <div>
+              <label>保留历史备份</label>
+              <select v-model="settings.backup_enabled" @change="settingsDirty = true">
+                <option :value="false">关闭（默认）</option>
+                <option :value="true">开启</option>
+              </select>
+              <small>关闭后不保留可手动恢复的旧版本</small>
+            </div>
+            <div>
               <label>同步检查方式</label>
               <select v-model="settings.full_check" @change="settingsDirty = true">
                 <option :value="false">快速检查（推荐）</option>
@@ -843,7 +853,7 @@ const states: Record<string, string> = {
               <small>快速检查比较大小和修改时间，传输仍会校验</small>
             </div>
             <div>
-              <label>并发传输文件数</label
+              <label>传输并行数</label
               ><select
                 v-model="settings.parallel"
                 @change="settingsDirty = true"

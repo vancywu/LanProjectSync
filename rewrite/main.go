@@ -16,8 +16,8 @@ import (
 	"path/filepath"
 )
 
-var appVersion = "0.1.6"
-var releaseSequence = "4"
+var appVersion = "0.1.7"
+var releaseSequence = "5"
 var updatePublicKey = ""
 
 //go:embed all:frontend/dist

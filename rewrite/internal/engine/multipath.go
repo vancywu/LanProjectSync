@@ -36,15 +36,16 @@ type transferPath struct {
 // TransferPaths owns the authenticated data connections for one transfer.
 // The original connection remains the control and single-path fallback.
 type TransferPaths struct {
-	mu        sync.Mutex
-	control   *Client
-	remoteID  string
-	paths     []*transferPath
-	known     map[string]bool
-	slots     chan struct{}
-	next      int
-	closed    bool
-	lastSweep time.Time
+	mu          sync.Mutex
+	control     *Client
+	remoteID    string
+	paths       []*transferPath
+	known       map[string]bool
+	slots       chan struct{}
+	bufferSlots chan struct{}
+	next        int
+	closed      bool
+	lastSweep   time.Time
 }
 
 func DiscoverTransferPaths(ctx context.Context, control *Client) (*TransferPaths, error) {
@@ -153,6 +154,32 @@ func (p *TransferPaths) SetConcurrency(workers int) {
 	p.slots = make(chan struct{}, workers)
 }
 
+// A common buffer budget bounds RAM even when many large files fan out into
+// parallel chunks. Control requests never wait on these data buffers.
+func (p *TransferPaths) acquireBuffer(ctx context.Context) (*[]byte, func(), error) {
+	var slots chan struct{}
+	if p != nil {
+		p.mu.Lock()
+		if p.bufferSlots == nil {
+			p.bufferSlots = make(chan struct{}, max(1, cap(p.slots)))
+		}
+		slots = p.bufferSlots
+		p.mu.Unlock()
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return nil, nil, ContextError(ctx)
+		}
+	}
+	buffer := chunkBuffers.Get().(*[]byte)
+	return buffer, func() {
+		chunkBuffers.Put(buffer)
+		if slots != nil {
+			<-slots
+		}
+	}, nil
+}
+
 func (p *TransferPaths) Acquire(ctx context.Context) (*Client, func(error), error) {
 	return p.AcquireBytes(ctx, 0)
 }
@@ -257,7 +284,7 @@ func (p *TransferPaths) AcquireBytes(ctx context.Context, bytes int64) (*Client,
 						selected.sampleStarted = time.Now()
 					}
 				}
-			} else if retryableTransferError(err) {
+			} else if retryableTransferError(err) && !transferStateRetry(err) {
 				selected.failures++
 				selected.active = false
 				backoff := time.Second << min(selected.failures-1, 5)
@@ -311,7 +338,7 @@ func (p *TransferPaths) AcquireControl(ctx context.Context) (*Client, func(error
 			selected.active = true
 			selected.failures = 0
 			selected.lastProbe = time.Now()
-		} else if retryableTransferError(err) {
+		} else if retryableTransferError(err) && !transferStateRetry(err) {
 			selected.failures++
 			selected.active = false
 			backoff := time.Second << min(selected.failures-1, 5)

@@ -15,6 +15,7 @@ import (
 )
 
 type Journal struct {
+	TemporaryOld bool    `json:"temporary_old,omitempty"`
 	Format       int     `json:"format"`
 	ID           string  `json:"id"`
 	Root         string  `json:"root"`
@@ -68,6 +69,12 @@ func cleanupStage(data, root, id string) {
 		}
 	}
 	os.RemoveAll(filepath.Join(data, "staging", id))
+}
+func prepareBackup(ctx context.Context, root string, p Plan, folder string, report Reporter, enabled bool) error {
+	if !enabled {
+		return ContextError(ctx)
+	}
+	return Backup(ctx, root, p, folder, report)
 }
 func Backup(ctx context.Context, root string, p Plan, folder string, report Reporter) error {
 	count := int64(0)
@@ -251,19 +258,22 @@ func rootEntryIdentity(root *os.Root, name string) (string, error) {
 	return fmt.Sprintf("%d|%d|%s", fi.Size(), fi.ModTime().UnixNano(), identityFile(f)), nil
 }
 func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, standalone bool, verified map[string]string, cache *Cache, report Reporter) (string, error) {
+	return ApplyWithBackup(ctx, root, data, id, p, rules, standalone, verified, cache, report, true)
+}
+
+// Disabled backups use same-volume renames for temporary rollback.
+func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules []string, standalone bool, verified map[string]string, cache *Cache, report Reporter, backup bool) (string, error) {
 	if e := ValidatePlan(p, false); e != nil {
 		return "", e
 	}
 	// Untouched quick-plan entries need no digest. Every path actually written
 	// or backed up must have a real digest before creating a recovery journal.
 	for _, a := range p.Actions {
-		if a.Op == "copy" && (a.After == nil || a.After.SHA == nil) || a.Before != nil && a.Before.Kind == "file" && a.Before.SHA == nil {
+		if a.Op == "copy" && (a.After == nil || a.After.SHA == nil) || backup && a.Before != nil && a.Before.Kind == "file" && a.Before.SHA == nil {
 			return "", fmt.Errorf("操作文件缺少校验值：%s", a.Path)
 		}
 	}
-	if e := VerifyTarget(ctx, root, p, rules, standalone, cache, report); e != nil {
-		return "", e
-	}
+
 	stage, e := StageDir(root, id)
 	if e != nil {
 		return "", e
@@ -280,11 +290,34 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 	}
 	defer stageFS.Close()
 	folder := filepath.Join(data, "backups", id)
-	oldFS, e := OpenSafeRoot(filepath.Join(folder, "old"))
+	oldPath := filepath.Join(folder, "old")
+	rollbackName := ".lps-rollback-" + id
+	if !backup {
+		if e = os.MkdirAll(folder, 0700); e != nil {
+			return "", e
+		}
+		if e = projectFS.Mkdir(rollbackName, 0700); e != nil {
+			return "", e
+		}
+		oldPath = filepath.Join(root, rollbackName)
+	}
+	oldFS, e := OpenSafeRoot(oldPath)
 	if e != nil {
 		return "", e
 	}
 	defer oldFS.Close()
+	if !backup {
+		defer func() {
+			var journal Journal
+			raw, err := os.ReadFile(filepath.Join(folder, "journal.json"))
+			safe := os.IsNotExist(err) || err == nil && json.Unmarshal(raw, &journal) == nil && (journal.State == "complete" || journal.State == "restored" || journal.State == "rolled_back")
+			if safe {
+				oldFS.Close()
+				_ = projectFS.RemoveAll(rollbackName)
+				_ = os.RemoveAll(folder)
+			}
+		}()
+	}
 	total := int64(Summary(p).Copy)
 	done := int64(0)
 	t := throttle{}
@@ -315,7 +348,7 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 		}
 	}
 	for _, a := range p.Actions {
-		if a.Before != nil && a.Before.Kind == "file" {
+		if backup && a.Before != nil && a.Before.Kind == "file" {
 			sha, e := RootHash(ctx, oldFS, a.Path)
 			if e != nil || sha != a.Before.Hash() {
 				return "", fmt.Errorf("旧版本备份校验失败")
@@ -325,7 +358,7 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 	if e = VerifyTarget(ctx, root, p, rules, standalone, cache, report); e != nil {
 		return "", e
 	}
-	j := Journal{Format: 3, ID: id, Root: root, State: "applying", Time: Now(), Summary: Summary(p)}
+	j := Journal{TemporaryOld: !backup, Format: 3, ID: id, Root: root, State: "applying", Time: Now(), Summary: Summary(p)}
 	if len(p.Target) == 0 {
 		// A new selected project subtree can be promoted atomically just like a
 		// standalone folder. Its exact content and identity use the same journal
@@ -486,11 +519,17 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 					return e
 				}
 				a := p.Actions[i]
-				current, currentErr := CurrentAt(ctx, projectFS, a.Path)
+				var current *Entry
+				var currentErr error
+				if p.Quick {
+					current, currentErr = CurrentMetadataAt(projectFS, a.Path)
+				} else {
+					current, currentErr = CurrentAt(ctx, projectFS, a.Path)
+				}
 				if currentErr != nil {
 					return currentErr
 				}
-				if !Same(current, a.Before) {
+				if !sameForPlan(current, a.Before, p.Quick) {
 					return fmt.Errorf("应用前文件已变化：%s", a.Path)
 				}
 				to, nameErr := RootName(a.Path)
@@ -535,6 +574,18 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 				}
 				a := p.Actions[i]
 				to := toNames[i-start]
+				movedOld := false
+				if !backup && a.Before != nil && a.Before.Kind == "file" {
+					if dir := filepath.Dir(to); dir != "." {
+						if e = oldFS.MkdirAll(dir, 0700); e != nil {
+							return e
+						}
+					}
+					if e = projectFS.Rename(to, filepath.Join(rollbackName, to)); e != nil {
+						return e
+					}
+					movedOld = true
+				}
 				switch a.Op {
 				case "mkdir":
 					e = projectFS.MkdirAll(to, 0700)
@@ -573,7 +624,9 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 							e = nil
 						}
 					} else {
-						e = projectFS.Remove(to)
+						if !movedOld {
+							e = projectFS.Remove(to)
+						}
 					}
 				}
 				if e != nil {
@@ -590,6 +643,9 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 	j.Applied = applied
 	if applyErr != nil {
 		stream.Close()
+		if !backup {
+			oldFS.Close()
+		}
 		if _, e = Restore(context.Background(), record, false, report); e != nil {
 			j.State = "recovery_required"
 			AtomicJSON(record, j)
@@ -597,6 +653,9 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 		}
 		j.State = "rolled_back"
 		AtomicJSON(record, j)
+		if !backup {
+			_ = os.RemoveAll(folder)
+		}
 		return record, applyErr
 	}
 	j.State = "complete"
@@ -604,6 +663,16 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 		return record, e
 	}
 	cleanupStage(data, root, id)
+	if !backup {
+		stream.Close()
+		oldFS.Close()
+		if e = projectFS.RemoveAll(rollbackName); e != nil {
+			return record, e
+		}
+		if e = os.RemoveAll(folder); e != nil {
+			return record, e
+		}
+	}
 	Report(report, "complete", int64(len(p.Actions)), int64(len(p.Actions)), "")
 	return record, nil
 }
@@ -668,10 +737,25 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 			return record, e
 		}
 	}
-	oldFS, oldErr := OpenSafeRoot(filepath.Join(folder, "old"))
+	oldPath := filepath.Join(folder, "old")
+	if j.TemporaryOld {
+		if _, e = StageDir(j.Root, j.ID); e != nil {
+			return record, e
+		}
+		oldPath = filepath.Join(j.Root, ".lps-rollback-"+j.ID)
+	}
+	oldFS, oldErr := OpenSafeRoot(oldPath)
 	if oldErr == nil {
 		defer oldFS.Close()
 	}
+	defer func() {
+		if j.TemporaryOld && (j.State == "restored" || j.State == "rolled_back") {
+			if oldFS != nil {
+				oldFS.Close()
+			}
+			_ = rootFS.RemoveAll(".lps-rollback-" + j.ID)
+		}
+	}()
 	store := func() error {
 		if j.Format <= 2 {
 			var preserved map[string]any
@@ -755,16 +839,29 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 		if e != nil {
 			return record, e
 		}
-		if !force && !Same(cur, a.After) && !Same(cur, a.Before) {
+		if !force && !Same(cur, a.After) && !sameForPlan(cur, a.Before, j.TemporaryOld && p.Quick) && !(j.TemporaryOld && cur == nil && a.Before != nil && a.Before.Kind == "file") {
 			return record, fmt.Errorf("文件在同步后已变化：%s", a.Path)
 		}
 		if a.Before != nil && a.Before.Kind == "file" {
 			if oldErr != nil {
 				return record, oldErr
 			}
-			sha, e := RootHash(ctx, oldFS, a.Path)
-			if e != nil || sha != a.Before.Hash() {
-				return record, fmt.Errorf("恢复备份已损坏：%s", a.Path)
+			if j.TemporaryOld {
+				old, e := CurrentMetadataAt(oldFS, a.Path)
+				if e != nil {
+					return record, e
+				}
+				if old == nil && sameForPlan(cur, a.Before, p.Quick) {
+					continue
+				}
+				if !sameForPlan(old, a.Before, true) {
+					return record, fmt.Errorf("临时旧文件已变化：%s", a.Path)
+				}
+			} else {
+				sha, e := RootHash(ctx, oldFS, a.Path)
+				if e != nil || sha != a.Before.Hash() {
+					return record, fmt.Errorf("恢复备份已损坏：%s", a.Path)
+				}
 			}
 		}
 	}
@@ -803,7 +900,17 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 			if oldErr != nil {
 				return record, oldErr
 			}
-			if e = RootCopy(ctx, oldFS, a.Path, rootFS, a.Path); e != nil {
+			if j.TemporaryOld {
+				old, e := CurrentMetadataAt(oldFS, a.Path)
+				if e != nil {
+					return record, e
+				}
+				if old != nil {
+					if e = rootFS.Rename(filepath.Join(".lps-rollback-"+j.ID, to), to); e != nil {
+						return record, e
+					}
+				}
+			} else if e = RootCopy(ctx, oldFS, a.Path, rootFS, a.Path); e != nil {
 				return record, e
 			}
 			mt := time.Unix(0, a.Before.MTime)

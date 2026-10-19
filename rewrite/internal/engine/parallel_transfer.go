@@ -100,7 +100,9 @@ func parallelWorkerCount(paths *TransferPaths) int {
 	if paths == nil {
 		return 1
 	}
-	return min(max(1, cap(paths.slots)), min(16, max(1, paths.Count()*4)))
+	paths.mu.Lock()
+	defer paths.mu.Unlock()
+	return min(16, max(1, cap(paths.slots)))
 }
 
 func (c *Client) uploadParallelChunks(ctx context.Context, paths *TransferPaths, id, name, rootPath string, expected Entry, grant string, fast bool, tick func(int64)) error {
@@ -153,13 +155,16 @@ func (c *Client) uploadParallelChunks(ctx context.Context, paths *TransferPaths,
 	var workerGroup sync.WaitGroup
 	var failureMu sync.Mutex
 	var failure error
-	workers := parallelWorkerCount(paths)
+	workers := min(parallelWorkerCount(paths), int((expected.Size+parallelChunkBytes-1)/parallelChunkBytes))
 	for i := 0; i < workers; i++ {
 		workerGroup.Add(1)
 		go func() {
 			defer workerGroup.Done()
-			buffer := chunkBuffers.Get().(*[]byte)
-			defer chunkBuffers.Put(buffer)
+			buffer, releaseBuffer, bufferErr := paths.acquireBuffer(chunkCtx)
+			if bufferErr != nil {
+				return
+			}
+			defer releaseBuffer()
 			for offset := range offsets {
 				if chunkCtx.Err() != nil {
 					return
@@ -192,6 +197,8 @@ func (c *Client) uploadParallelChunks(ctx context.Context, paths *TransferPaths,
 						break
 					}
 					chunkRoute := "/jobs/" + id + "/file?path=" + url.QueryEscape(name) + "&offset=" + strconv.FormatInt(offset, 10) + "&total=" + strconv.FormatInt(expected.Size, 10) + "&range=1"
+					// Older peers finalize the whole file before acknowledging the last
+					// upload chunk, so its timeout must remain transfer-controlled.
 					response, nonce, requestErr := client.request(chunkCtx, http.MethodPut, chunkRoute, bytes.NewReader(chunk), length, chunkDigest, grant, "")
 					if requestErr == nil {
 						var ack parallelChunkAck
@@ -363,12 +370,16 @@ func (c *Client) downloadParallelEntry(ctx context.Context, paths *TransferPaths
 	var failureMu sync.Mutex
 	var failure error
 	var finalHash string
-	for i := 0; i < parallelWorkerCount(paths); i++ {
+	workers := min(parallelWorkerCount(paths), int((expected.Size+parallelChunkBytes-1)/parallelChunkBytes))
+	for i := 0; i < workers; i++ {
 		workerGroup.Add(1)
 		go func() {
 			defer workerGroup.Done()
-			buffer := chunkBuffers.Get().(*[]byte)
-			defer chunkBuffers.Put(buffer)
+			buffer, releaseBuffer, bufferErr := paths.acquireBuffer(chunkCtx)
+			if bufferErr != nil {
+				return
+			}
+			defer releaseBuffer()
 			for offset := range offsets {
 				if chunkCtx.Err() != nil {
 					return
@@ -387,10 +398,12 @@ func (c *Client) downloadParallelEntry(ctx context.Context, paths *TransferPaths
 					}
 					route := "/jobs/" + id + "/file?path=" + url.QueryEscape(name) + "&offset=" + strconv.FormatInt(offset, 10) + "&total=" + strconv.FormatInt(expected.Size, 10) + "&range=1"
 					body := []byte(`{}`)
-					response, nonce, requestErr := client.request(chunkCtx, http.MethodGet, route, bytes.NewReader(body), int64(len(body)), Digest(body), grant, "")
+					attemptCtx, cancelAttempt := context.WithTimeout(chunkCtx, 90*time.Second)
+					response, nonce, requestErr := client.request(attemptCtx, http.MethodGet, route, bytes.NewReader(body), int64(len(body)), Digest(body), grant, "")
 					if requestErr == nil {
 						chunk, requestErr = client.responseBytesInto(response, nonce, length, (*buffer)[:int(length)])
 					}
+					cancelAttempt()
 					release(requestErr)
 					chunkErr = requestErr
 					if requestErr == nil {

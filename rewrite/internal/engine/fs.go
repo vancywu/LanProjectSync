@@ -795,6 +795,9 @@ func scanAt(ctx context.Context, rootFS *os.Root, prefix, rootPath string, rules
 	return manifest, skipped, nil
 }
 func ScanSelected(ctx context.Context, root, name string, rules []string, cache *Cache, report Reporter) (Manifest, error) {
+	return ScanSelectedMode(ctx, root, name, rules, cache, report, false)
+}
+func ScanSelectedMode(ctx context.Context, root, name string, rules []string, cache *Cache, report Reporter, metadata bool) (Manifest, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -827,6 +830,16 @@ func ScanSelected(ctx context.Context, root, name string, rules []string, cache 
 	if !fi.IsDir() {
 		if !fi.Mode().IsRegular() {
 			return nil, fmt.Errorf("不支持的文件类型：%s", name)
+		}
+		if metadata {
+			entry, err := CurrentMetadataAt(rootFS, name)
+			if err != nil {
+				return nil, err
+			}
+			if entry == nil {
+				return nil, fmt.Errorf("扫描期间文件已消失")
+			}
+			return Manifest{name: *entry}, nil
 		}
 		file, e := rootFS.Open(local)
 		if e != nil {
@@ -873,7 +886,7 @@ func ScanSelected(ctx context.Context, root, name string, rules []string, cache 
 	if e != nil || !os.SameFile(fi, opened) {
 		return nil, fmt.Errorf("扫描期间目录发生变化：%s", name)
 	}
-	m, _, e := scanAt(ctx, subRoot, name, filepath.Join(rootFS.Name(), local), rules, false, 16, cache, report)
+	m, _, e := scanAt(ctx, subRoot, name, filepath.Join(rootFS.Name(), local), rules, metadata, 16, cache, report)
 	if e != nil {
 		return nil, e
 	}
@@ -1266,11 +1279,13 @@ func SameRoot(a, b string) bool {
 }
 
 func ownedStageName(name string) bool {
-	if !strings.HasPrefix(name, ".lps-transfer-") || len(name) != len(".lps-transfer-")+32 {
-		return false
+	for _, prefix := range []string{".lps-transfer-", ".lps-rollback-"} {
+		if strings.HasPrefix(name, prefix) && len(name) == len(prefix)+32 {
+			_, err := hex.DecodeString(strings.TrimPrefix(name, prefix))
+			return err == nil
+		}
 	}
-	_, err := hex.DecodeString(strings.TrimPrefix(name, ".lps-transfer-"))
-	return err == nil
+	return false
 }
 
 func ValidateRoot(root string) error { return rootValid(root) }

@@ -949,9 +949,27 @@ func (c *Client) responseBytesInto(res *http.Response, nonce string, expected in
 	return body, nil
 }
 
+// A busy range may belong to a timed-out attempt still unwinding on the peer.
+// Retry it without treating a healthy NIC as failed.
+func transferStateRetry(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	for _, text := range []string{"文件正在传输", "文件正在以单路方式传输", "分块正在传输", "文件仍在传输", "续传位置已变化", "本地续传位置已变化"} {
+		if strings.Contains(message, text) {
+			return true
+		}
+	}
+	return false
+}
+
 func retryableTransferError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
+	}
+	if transferStateRetry(err) {
+		return true
 	}
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
@@ -979,7 +997,13 @@ func Transfer(ctx context.Context, c *Client, id, root, data string, p Plan, dir
 	return TransferControlled(ctx, c, id, root, data, p, direction, grant, rules, workers, cache, NewTransferControl(), report)
 }
 
-func TransferControlled(ctx context.Context, c *Client, id, root, data string, p Plan, direction, grant string, rules []string, workers int, cache *Cache, control *TransferControl, report Reporter) (Status, error) {
+type TransferOptions struct{ BackupEnabled bool }
+
+func TransferControlled(ctx context.Context, c *Client, id, root, data string, p Plan, direction, grant string, rules []string, workers int, cache *Cache, control *TransferControl, report Reporter, options ...TransferOptions) (Status, error) {
+	backup := true
+	if len(options) > 0 {
+		backup = options[0].BackupEnabled
+	}
 	if control == nil {
 		control = NewTransferControl()
 	}
@@ -1092,7 +1116,7 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 		if e := control.Wait(transferCtx); e != nil {
 			return fail(e)
 		}
-		if e := Backup(transferCtx, root, p, filepath.Join(data, "backups", id), report); e != nil {
+		if e := prepareBackup(transferCtx, root, p, filepath.Join(data, "backups", id), report, backup); e != nil {
 			return fail(e)
 		}
 		if e := VerifyTarget(transferCtx, root, p, rules, false, cache, report); e != nil {
@@ -1127,16 +1151,7 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 	if paths != nil {
 		paths.SetConcurrency(workers)
 	}
-	for _, action := range p.Actions {
-		if action.Op == "copy" && action.After != nil && action.After.Size >= resumeLargeThreshold && c.Info.Capabilities["resume_large"] {
-			if direction == "pull" {
-				workers = min(workers, 2)
-			} else {
-				workers = min(workers, 4)
-			}
-			break
-		}
-	}
+
 	wg := sync.WaitGroup{}
 	var failure error
 	for i := 0; i < workers; i++ {
@@ -1304,7 +1319,7 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 		if e := control.Wait(ctx); e != nil {
 			return fail(e)
 		}
-		_, e := Apply(ctx, root, data, id, p, rules, false, verified, cache, report)
+		_, e := ApplyWithBackup(ctx, root, data, id, p, rules, false, verified, cache, report, backup)
 		if e != nil {
 			return fail(e)
 		}
@@ -1342,7 +1357,11 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 			}
 			return Status{State: "complete", Message: "本机已完成，对端回执未送达"}, nil
 		}
-		return Status{State: "complete", Message: "同步完成，旧版本已保留"}, nil
+		message := "同步完成"
+		if backup {
+			message += "，旧版本已保留"
+		}
+		return Status{State: "complete", Message: message}, nil
 	}
 	for {
 		if e := control.Wait(ctx); e != nil {

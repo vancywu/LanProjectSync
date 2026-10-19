@@ -96,6 +96,7 @@ export type State = {
   jobs: Job[];
   backups: Backup[];
   parallel: number;
+  backup_enabled: boolean;
   full_check: boolean;
   code: string;
   port: number;

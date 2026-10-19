@@ -180,6 +180,7 @@ type Config struct {
 	Code               string                       `json:"code"`
 	Port               int                          `json:"port"`
 	Parallel           int                          `json:"parallel_files"`
+	BackupEnabled      bool                         `json:"backup_enabled"`
 	FullCheck          bool                         `json:"full_check"`
 	Projects           map[string]Project           `json:"projects"`
 	Peers              []string                     `json:"peers"`

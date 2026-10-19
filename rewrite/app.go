@@ -476,7 +476,7 @@ func (a *App) State() map[string]any {
 		}
 	}
 	sort.Slice(syncAuthorizations, func(i, j int) bool { return syncAuthorizations[i]["id"] < syncAuthorizations[j]["id"] })
-	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "code": a.cfg.Code, "logs": a.logs, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "network_auth": networkView}
+	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "code": a.cfg.Code, "logs": a.logs, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "network_auth": networkView}
 }
 func (a *App) favorite(p engine.Peer) bool {
 	for _, value := range a.cfg.Favorites {
@@ -782,6 +782,7 @@ type Command struct {
 	Name          string          `json:"name"`
 	Code          string          `json:"code"`
 	Parallel      int             `json:"parallel"`
+	BackupEnabled bool            `json:"backup_enabled"`
 	FullCheck     bool            `json:"full_check"`
 	Port          int             `json:"port"`
 	Rules         []string        `json:"rules"`
@@ -1132,6 +1133,7 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 		a.cfg.Code = strings.TrimSpace(cmd.Code)
 		a.cfg.Parallel = cmd.Parallel
 		a.cfg.FullCheck = cmd.FullCheck
+		a.cfg.BackupEnabled = cmd.BackupEnabled
 		a.cfg.Port = port
 		a.cfg.Custom = true
 		a.service.Mu.Unlock()
@@ -1724,7 +1726,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 	a.outgoing[out.ID] = out
 	a.mu.Unlock()
 	a.changed()
-	result, e := engine.TransferControlled(ctx, p.Client, response.ID, p.Project.Path, a.data, plan, p.Direction, state.Grant, p.Project.Excludes, a.cfg.Parallel, a.cache, transferCtl, report)
+	result, e := engine.TransferControlled(ctx, p.Client, response.ID, p.Project.Path, a.data, plan, p.Direction, state.Grant, p.Project.Excludes, a.cfg.Parallel, a.cache, transferCtl, report, engine.TransferOptions{BackupEnabled: a.cfg.BackupEnabled})
 	if e != nil {
 		cancelled = errors.Is(e, engine.ErrCancelled)
 		return e
@@ -1905,9 +1907,9 @@ func (a *App) pairConnect(ctx context.Context, cmd Command) error {
 	}
 	defer oldService.EndReconfigure()
 	a.service.Mu.Lock()
-	name, parallel, port, fullCheck := a.cfg.Name, a.cfg.Parallel, a.cfg.Port, a.cfg.FullCheck
+	name, parallel, port, fullCheck, backup := a.cfg.Name, a.cfg.Parallel, a.cfg.Port, a.cfg.FullCheck, a.cfg.BackupEnabled
 	a.service.Mu.Unlock()
-	if err = a.manage(ctx, Command{Action: "settings", Name: name, Code: code, Parallel: parallel, Port: port, FullCheck: fullCheck}); err != nil {
+	if err = a.manage(ctx, Command{Action: "settings", Name: name, Code: code, Parallel: parallel, Port: port, FullCheck: fullCheck, BackupEnabled: backup}); err != nil {
 		return err
 	}
 	return a.connect(ctx, pending.Address, true, "")

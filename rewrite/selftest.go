@@ -59,10 +59,11 @@ func SelfTest(report string) (err error) {
 		return e
 	}
 	app.silent = true
+	app.cfg.BackupEnabled = true
 	defer app.shutdown(context.Background())
 	app.cfg.Projects["local"] = engine.Project{Name: "Project", Path: source, Excludes: []string{}}
 	incoming := make(chan string, 4)
-	remoteCfg := &engine.Config{ID: engine.ID(), Name: "Remote", Code: app.cfg.Code, Parallel: 16, Projects: map[string]engine.Project{"remote": {Name: "Project", Path: target, Excludes: []string{}}}}
+	remoteCfg := &engine.Config{ID: engine.ID(), Name: "Remote", BackupEnabled: true, Code: app.cfg.Code, Parallel: 16, Projects: map[string]engine.Project{"remote": {Name: "Project", Path: target, Excludes: []string{}}}}
 	remote, e := engine.NewService(filepath.Join(base, "receiver"), remoteCfg, nil, 0, false, func(kind string, v any) {
 		if kind == "incoming" {
 			incoming <- v.(string)

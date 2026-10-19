@@ -94,31 +94,32 @@ type Request struct {
 	Excludes    []string `json:"excludes"`
 }
 type Job struct {
-	AutoApproved bool
-	ID           string
-	Req          Request
-	State        string
-	Message      string
-	Grant        string
-	Root         string
-	Created      float64
-	Touched      time.Time
-	Ctx          context.Context
-	Cancel       context.CancelFunc
-	Locks        []string
-	Busy         int
-	Applying     bool
-	Active       map[string]bool
-	Verified     map[string]string
-	Copy         map[string]*Entry
-	SourceStamps map[string]string
-	RangeStates  map[string]*parallelChunkState
-	RangeActive  map[string]map[int64]bool
-	Progress     Progress
-	Summary      Metrics
-	Skip         []string
-	PausedBy     string
-	Cancels      map[string]context.CancelFunc
+	BackupEnabled bool
+	AutoApproved  bool
+	ID            string
+	Req           Request
+	State         string
+	Message       string
+	Grant         string
+	Root          string
+	Created       float64
+	Touched       time.Time
+	Ctx           context.Context
+	Cancel        context.CancelFunc
+	Locks         []string
+	Busy          int
+	Applying      bool
+	Active        map[string]bool
+	Verified      map[string]string
+	Copy          map[string]*Entry
+	SourceStamps  map[string]string
+	RangeStates   map[string]*parallelChunkState
+	RangeActive   map[string]map[int64]bool
+	Progress      Progress
+	Summary       Metrics
+	Skip          []string
+	PausedBy      string
+	Cancels       map[string]context.CancelFunc
 }
 
 func Terminal(state string) bool {
@@ -247,7 +248,7 @@ func NewService(data string, cfg *Config, cache *Cache, port int, discovery bool
 		return nil, fmt.Errorf("监听启动失败，请先关闭旧版：%w", e)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{Data: data, Config: cfg, Cache: cache, Jobs: map[string]*Job{}, Locks: map[string]bool{}, Peers: map[string]Peer{}, Closed: map[string]map[string]bool{}, Nonces: map[string]time.Time{}, Key: Key(cfg.Code), Fingerprint: fp, Notify: notify, ctx: ctx, cancel: cancel, JobSlots: make(chan struct{}, 1), BatchSlots: make(chan struct{}, 4), DataSlots: make(chan struct{}, 32)}
+	s := &Service{Data: data, Config: cfg, Cache: cache, Jobs: map[string]*Job{}, Locks: map[string]bool{}, Peers: map[string]Peer{}, Closed: map[string]map[string]bool{}, Nonces: map[string]time.Time{}, Key: Key(cfg.Code), Fingerprint: fp, Notify: notify, ctx: ctx, cancel: cancel, JobSlots: make(chan struct{}, 1), BatchSlots: make(chan struct{}, 8), DataSlots: make(chan struct{}, 32)}
 	if raw, err := os.ReadFile(filepath.Join(data, "incoming.json")); err == nil {
 		json.Unmarshal(raw, &s.Completed)
 	}
@@ -1414,6 +1415,7 @@ func (s *Service) approve(id, destination string, automatic bool) error {
 	}
 	j.Locks = locks
 	j.State = "checking"
+	j.BackupEnabled = s.Config.BackupEnabled
 	j.Busy++ // Preparation owns the destination until all reads and staging work stop.
 	s.Mu.Unlock()
 	defer s.release(j, nil)
@@ -1424,11 +1426,12 @@ func (s *Service) approve(id, destination string, automatic bool) error {
 			return e
 		}
 		if standalone {
-			current, e := ScanSelected(j.Ctx, j.Root, j.Req.Plan.Selections[0], nil, s.Cache, report)
+			metadata := !j.BackupEnabled && j.Req.Fast
+			current, e := ScanSelectedMode(j.Ctx, j.Root, j.Req.Plan.Selections[0], nil, s.Cache, report, metadata)
 			if e != nil {
 				return e
 			}
-			p, e := BuildPlan(j.Req.Plan.Source, current, j.Req.Plan.Selections, false)
+			p, e := BuildPlanMode(j.Req.Plan.Source, current, j.Req.Plan.Selections, false, metadata)
 			if e != nil {
 				return e
 			}
@@ -1453,15 +1456,9 @@ func (s *Service) approve(id, destination string, automatic bool) error {
 			j.Copy = newCopy
 			j.Summary = Summary(p)
 			s.Mu.Unlock()
-		} else if j.Req.Plan.Quick {
-			// Source files are bound to their metadata and identity on first read;
-			// approval need not open every file of a million-entry source again.
-			if j.Req.Direction == "push" {
-				if e := verifyPlanPaths(j.Ctx, j.Root, j.Req.Plan, report); e != nil {
-					return e
-				}
-			}
-		} else {
+		} else if !j.Req.Plan.Quick {
+			// Quick destinations are checked once below before staging; pull
+			// sources are bound to their identity on first read.
 			current, _, e := Scan(j.Ctx, j.Root, j.Req.Excludes, false, s.Config.Parallel, s.Cache, report)
 			if e != nil {
 				return e
@@ -1475,7 +1472,7 @@ func (s *Service) approve(id, destination string, automatic bool) error {
 			}
 		}
 		if j.Req.Direction == "push" {
-			if e := Backup(j.Ctx, j.Root, j.Req.Plan, filepath.Join(s.Data, "backups", id), report); e != nil {
+			if e := prepareBackup(j.Ctx, j.Root, j.Req.Plan, filepath.Join(s.Data, "backups", id), report, j.BackupEnabled); e != nil {
 				return e
 			}
 			if e := VerifyTarget(j.Ctx, j.Root, j.Req.Plan, j.Req.Excludes, standalone, s.Cache, report); e != nil {
@@ -2005,10 +2002,7 @@ func (s *Service) Commit(j *Job) error {
 	s.emit("state", nil)
 	report := func(p Progress) { p.TaskID = j.ID; s.Mu.Lock(); j.Progress = p; s.Mu.Unlock(); s.Report(p) }
 	verified := j.Verified
-	if !(j.Req.Fast || j.Req.Plan.Quick) {
-		verified = nil
-	}
-	_, e := Apply(j.Ctx, j.Root, s.Data, j.ID, j.Req.Plan, j.Req.Excludes, j.Req.Kind != "project", verified, s.Cache, report)
+	_, e := ApplyWithBackup(j.Ctx, j.Root, s.Data, j.ID, j.Req.Plan, j.Req.Excludes, j.Req.Kind != "project", verified, s.Cache, report, j.BackupEnabled)
 	s.Mu.Lock()
 	j.Applying = false
 	s.Mu.Unlock()
@@ -2020,7 +2014,11 @@ func (s *Service) Commit(j *Job) error {
 		}
 		return e
 	}
-	s.Finish(j, "complete", "同步完成，旧版本已保留")
+	message := "同步完成"
+	if j.BackupEnabled {
+		message += "，旧版本已保留"
+	}
+	s.Finish(j, "complete", message)
 	return nil
 }
 func (s *Service) Finish(j *Job, state, message string) {
