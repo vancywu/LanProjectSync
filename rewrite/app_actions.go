@@ -16,28 +16,34 @@ import (
 )
 
 type Command struct {
-	Campus        *campus.Command `json:"campus,omitempty"`
-	AuthorizeSync bool            `json:"authorize_sync"`
-	Action        string          `json:"action"`
-	Address       string          `json:"address"`
-	ID            string          `json:"id"`
-	Kind          string          `json:"kind"`
-	Project       string          `json:"project"`
-	Remote        string          `json:"remote"`
-	Direction     string          `json:"direction"`
-	Mirror        bool            `json:"mirror"`
-	Selections    []string        `json:"selections"`
-	Reuse         bool            `json:"reuse"`
-	Path          string          `json:"path"`
-	Name          string          `json:"name"`
-	Code          string          `json:"code"`
-	Parallel      int             `json:"parallel"`
-	BackupEnabled bool            `json:"backup_enabled"`
-	FullCheck     bool            `json:"full_check"`
-	Port          int             `json:"port"`
-	Rules         []string        `json:"rules"`
-	AutoCheck     bool            `json:"auto_check"`
-	AutoDownload  bool            `json:"auto_download"`
+	Campus           *campus.Command `json:"campus,omitempty"`
+	AuthorizeSync    bool            `json:"authorize_sync"`
+	Action           string          `json:"action"`
+	Address          string          `json:"address"`
+	ID               string          `json:"id"`
+	Kind             string          `json:"kind"`
+	Project          string          `json:"project"`
+	Remote           string          `json:"remote"`
+	Direction        string          `json:"direction"`
+	Mirror           bool            `json:"mirror"`
+	Selections       []string        `json:"selections"`
+	Reuse            bool            `json:"reuse"`
+	Path             string          `json:"path"`
+	Name             string          `json:"name"`
+	Code             string          `json:"code"`
+	Parallel         int             `json:"parallel"`
+	BackupEnabled    bool            `json:"backup_enabled"`
+	FullCheck        bool            `json:"full_check"`
+	Port             int             `json:"port"`
+	Rules            []string        `json:"rules"`
+	AutoCheck        bool            `json:"auto_check"`
+	AutoDownload     bool            `json:"auto_download"`
+	AutoEnabled      bool            `json:"auto_enabled"`
+	AutoWatch        bool            `json:"auto_watch"`
+	AutoSchedule     string          `json:"auto_schedule"`
+	AutoTime         string          `json:"auto_time"`
+	AutoDirection    string          `json:"auto_direction"`
+	AutoConflictKeep bool            `json:"auto_conflict_keep"`
 }
 
 func (a *App) Action(cmd Command) error {
@@ -58,6 +64,8 @@ func (a *App) Action(cmd Command) error {
 		return nil
 	case "download-update":
 		return a.updates.Download(a.task)
+	case "use-gitee-update":
+		return a.updates.UseGitee(a.task)
 	case "cancel-update":
 		a.updates.Cancel()
 		return nil
@@ -202,6 +210,26 @@ func (a *App) Action(cmd Command) error {
 		return nil
 	case "prepare":
 		return a.background("正在检查文件", func(ctx context.Context) error { return a.prepare(ctx, cmd) })
+	case "auto-sync-settings":
+		if err := a.idle(); err != nil {
+			return err
+		}
+		return a.saveAutoSync(cmd)
+	case "auto-sync-remove":
+		if err := a.idle(); err != nil {
+			return err
+		}
+		return a.removeAutoSync(cmd.Project)
+	case "auto-sync-run":
+		if profileConfigured(a, cmd.Project) {
+			a.startAutoSync(cmd.Project, "手动")
+			return nil
+		}
+		return fmt.Errorf("请先保存自动同步设置")
+	case "conflict-restore":
+		return a.background("正在恢复冲突版本", func(ctx context.Context) error { return a.restoreConflict(ctx, cmd.ID) })
+	case "conflict-clear":
+		return a.clearConflictHistory()
 	case "send":
 		return a.background("正在申请批准", func(ctx context.Context) error { return a.submit(ctx, cmd.ID) })
 	case "approve":
@@ -421,6 +449,7 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 	case "remove-project":
 		a.service.Mu.Lock()
 		delete(a.cfg.Projects, cmd.ID)
+		delete(a.cfg.AutoSync, cmd.ID)
 		for key, g := range a.cfg.SyncAuthorizations {
 			if g.Project == cmd.ID {
 				delete(a.cfg.SyncAuthorizations, key)
@@ -431,6 +460,7 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 		if e != nil {
 			return e
 		}
+		a.refreshAutoWatchers()
 	case "project-settings":
 		rules, e := engine.MergeRules(cmd.Rules)
 		if e != nil {
@@ -578,6 +608,7 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 		s.Legacy = a.legacy
 		a.outgoing = map[string]engine.JobView{}
 		a.history = nil
+		a.conflicts = nil
 		a.logs = []string{}
 		a.preview = nil
 		a.scanKey = ""
@@ -586,6 +617,7 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 			return e
 		}
 		a.networkAuth.Reload()
+		a.refreshAutoWatchers()
 	}
 	a.mu.Lock()
 	a.preview = nil

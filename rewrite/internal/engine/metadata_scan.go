@@ -54,17 +54,14 @@ func scanMetadata(ctx context.Context, root *os.Root, prefix string, rules []str
 						return nil
 					}
 					if _, err := Relative(name); err != nil {
-						if strings.Contains(err.Error(), "保留名称") {
-							skippedName := name
-							if prefix != "" {
-								skippedName = prefix + "/" + name
-							}
-							if !send(result{name: skippedName, skipped: true}) {
-								return ErrCancelled
-							}
-							return nil
+						skippedName := name
+						if prefix != "" {
+							skippedName = prefix + "/" + name
 						}
-						return err
+						if !send(result{name: skippedName, skipped: true}) {
+							return ErrCancelled
+						}
+						return nil
 					}
 					local := filepath.FromSlash(name)
 					info, err := child.Info()
@@ -135,7 +132,12 @@ func scanMetadata(ctx context.Context, root *os.Root, prefix string, rules []str
 			}
 			fold := strings.ToLower(value.name)
 			if _, exists := folded[fold]; exists {
-				return nil, nil, fmt.Errorf("文件名大小写冲突：%s", value.name)
+				skippedName := value.name
+				if prefix != "" {
+					skippedName = prefix + "/" + value.name
+				}
+				skipped = append(skipped, skippedName)
+				continue
 			}
 			folded[fold] = struct{}{}
 			if len(manifest) >= maxManifestEntries {

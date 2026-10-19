@@ -814,3 +814,61 @@ header .connection {
 
 .job-progress { display: grid; gap: 8px; margin: 16px 0; }
 .job-progress progress { width: 100%; }
+
+.preset-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  margin: 8px 0 14px;
+}
+.preset-grid .check {
+  margin: 0;
+}
+.rule-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 14px;
+}
+.rule-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--teal-soft, #e8f5f2);
+  color: var(--teal, #176b5b);
+  font-size: 12px;
+}
+.rule-chip button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0 2px;
+  font-size: 14px;
+  line-height: 1;
+}
+.advanced-rules {
+  margin: 6px 0 12px;
+}
+.advanced-rules summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+.advanced-rules textarea {
+  margin-top: 8px;
+}
+.gitee-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  margin: 12px 0;
+  border-radius: 10px;
+  background: var(--surface-2, #f3f6f5);
+}
+.gitee-fallback small {
+  margin: 0;
+}

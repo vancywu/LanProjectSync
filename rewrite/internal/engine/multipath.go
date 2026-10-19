@@ -24,6 +24,8 @@ type transferPath struct {
 	inFlight       int
 	inFlightBytes  int64
 	bytesPerSecond float64
+	capacity       float64
+	latency        time.Duration
 	sampleStarted  time.Time
 	sampleBytes    int64
 	failures       int
@@ -55,11 +57,11 @@ func DiscoverTransferPaths(ctx context.Context, control *Client) (*TransferPaths
 	localPaths := availableNetworkPaths()
 	primaryLocal := pathForIP(localPaths, localIP)
 	primaryRemote := pathForAddress(control.Info.NetworkPaths, remoteHost(control.Address))
-	primary := &transferPath{client: control, local: primaryLocal, remote: primaryRemote, eligible: primaryLocal.InterfaceIndex >= 0 && primaryRemote.InterfaceIndex >= 0, active: true, lastProbe: time.Now()}
+	primary := &transferPath{client: control, local: primaryLocal, remote: primaryRemote, eligible: primaryLocal.InterfaceIndex >= 0 && primaryRemote.InterfaceIndex >= 0, active: true, lastProbe: time.Now(), capacity: pathCapacity(primaryLocal, primaryRemote)}
 	pool.paths = append(pool.paths, primary)
 	pool.known[pathKey(primaryLocal, primaryRemote)] = true
 
-	pool.probeCandidates(ctx, localPaths, control.Info.NetworkPaths, primaryLocal.InterfaceIndex, primaryRemote.InterfaceIndex)
+	pool.probeCandidates(ctx, localPaths, control.Info.NetworkPaths)
 	go pool.watch(ctx)
 	return pool, nil
 }
@@ -105,6 +107,26 @@ func pathForAddress(paths []NetworkPath, address string) NetworkPath {
 
 func pathKey(local, remote NetworkPath) string {
 	return strconv.Itoa(local.InterfaceIndex) + "/" + local.Address + "->" + strconv.Itoa(remote.InterfaceIndex) + "/" + remote.Address
+}
+
+// pathCapacity is only a starting prior. A 100 Mbit wired path paired with a
+// gigabit wireless peer must not look equal to a gigabit local wireless path;
+// using the bottleneck link, then replacing it with measured throughput, fixes
+// the common "wired 100 M + Wi-Fi 1 G" mis-selection.
+func pathCapacity(local, remote NetworkPath) float64 {
+	bits := float64(0)
+	switch {
+	case local.SpeedBits > 0 && remote.SpeedBits > 0:
+		bits = float64(min(local.SpeedBits, remote.SpeedBits))
+	case local.SpeedBits > 0:
+		bits = float64(local.SpeedBits)
+	case remote.SpeedBits > 0:
+		bits = float64(remote.SpeedBits)
+	}
+	if bits <= 0 {
+		return 0
+	}
+	return bits / 8
 }
 
 func (p *TransferPaths) Aggregated() bool {

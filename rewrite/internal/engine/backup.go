@@ -139,6 +139,21 @@ func CurrentAt(ctx context.Context, root *os.Root, name string) (*Entry, error) 
 	if e != nil {
 		return nil, e
 	}
+	return currentAtLocal(ctx, root, name, local)
+}
+
+// CurrentFastAt is the hashing counterpart of CurrentMetadataFastAt. The
+// caller must validate the parent chain once (Apply caches that per directory);
+// the file's content is still fully hashed.
+func CurrentFastAt(ctx context.Context, root *os.Root, name string) (*Entry, error) {
+	local, e := RootName(name)
+	if e != nil {
+		return nil, e
+	}
+	return currentAtLocal(ctx, root, name, local)
+}
+
+func currentAtLocal(ctx context.Context, root *os.Root, name, local string) (*Entry, error) {
 	fi, e := root.Lstat(local)
 	if os.IsNotExist(e) {
 		return nil, nil

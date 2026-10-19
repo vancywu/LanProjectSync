@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestPushMirrorRestore(t *testing.T) {
@@ -514,5 +515,133 @@ func TestTransferPathSchedulerPrefersHigherMeasuredThroughput(t *testing.T) {
 	release(nil)
 	if pool.paths[0].inFlightBytes != 0 {
 		t.Fatalf("route load was not released: %+v", pool.paths[0])
+	}
+}
+
+func TestTransferPathSchedulerUsesLatencyForShortJobs(t *testing.T) {
+	control := newClient("127.0.0.1:31415", Key("test"), nil)
+	fast := newClient("10.0.0.2:31415", Key("test"), net.ParseIP("10.0.0.1"))
+	lowRTT := newClient("192.168.2.2:31415", Key("test"), net.ParseIP("192.168.2.1"))
+	defer control.Close()
+	defer fast.Close()
+	defer lowRTT.Close()
+	pool := &TransferPaths{
+		control: control,
+		slots:   make(chan struct{}, 2),
+		paths: []*transferPath{
+			{client: fast, active: true, eligible: true, bytesPerSecond: 100 * 1024 * 1024, latency: 200 * time.Millisecond},
+			{client: lowRTT, active: true, eligible: true, bytesPerSecond: 50 * 1024 * 1024, latency: time.Millisecond},
+		},
+	}
+	client, release, err := pool.AcquireBytes(context.Background(), 8*1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client != lowRTT {
+		release(nil)
+		t.Fatal("scheduler ignored lower completion time for a short transfer")
+	}
+	release(nil)
+}
+
+func TestTransferPathSchedulerUsesLinkCapacityPrior(t *testing.T) {
+	control := newClient("127.0.0.1:31415", Key("test"), nil)
+	wired := newClient("10.0.0.2:31415", Key("test"), net.ParseIP("10.0.0.1"))
+	wifi := newClient("192.168.2.2:31415", Key("test"), net.ParseIP("192.168.2.1"))
+	defer control.Close()
+	defer wired.Close()
+	defer wifi.Close()
+	pool := &TransferPaths{
+		control: control,
+		slots:   make(chan struct{}, 2),
+		paths: []*transferPath{
+			{client: wired, active: true, eligible: true, capacity: 100_000_000 / 8, latency: time.Millisecond},
+			{client: wifi, active: true, eligible: true, capacity: 1_000_000_000 / 8, latency: 5 * time.Millisecond},
+		},
+	}
+	client, release, err := pool.AcquireBytes(context.Background(), 8*1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client != wifi {
+		release(nil)
+		t.Fatal("scheduler chose a 100 Mbit wired path over a 1 Gbit Wi-Fi path")
+	}
+	release(nil)
+}
+
+func TestPathCapacityUsesBottleneckLink(t *testing.T) {
+	wired := NetworkPath{SpeedBits: 100_000_000}
+	wifi := NetworkPath{SpeedBits: 1_000_000_000}
+	if got, want := pathCapacity(wired, wifi), float64(100_000_000/8); got != want {
+		t.Fatalf("capacity = %v, want %v", got, want)
+	}
+	if got, want := pathCapacity(wifi, wifi), float64(1_000_000_000/8); got != want {
+		t.Fatalf("capacity = %v, want %v", got, want)
+	}
+	if got := pathCapacity(NetworkPath{}, NetworkPath{}); got != 0 {
+		t.Fatalf("unknown capacity = %v", got)
+	}
+}
+
+func TestMultipathCandidatesAllowSameRemoteInterface(t *testing.T) {
+	wired := NetworkPath{InterfaceIndex: 1, Address: "192.168.1.10", SpeedBits: 100_000_000}
+	wifi := NetworkPath{InterfaceIndex: 2, Address: "192.168.1.11", SpeedBits: 1_000_000_000}
+	remote := NetworkPath{InterfaceIndex: 10, Address: "192.168.1.20", SpeedBits: 1_000_000_000}
+	primary := pathKey(wired, remote)
+	candidates := buildPathCandidates([]NetworkPath{wired, wifi}, []NetworkPath{remote}, map[string]bool{primary: true})
+	if len(candidates) != 1 || candidates[0].local.InterfaceIndex != wifi.InterfaceIndex {
+		t.Fatalf("expected the second local adapter to the shared remote Wi-Fi, got %+v", candidates)
+	}
+}
+
+func TestBulkPromotesNewSubtreeWithExistingTarget(t *testing.T) {
+	source, target, data, service, client := fixture(t)
+	put(t, target, "existing.txt", "keep me")
+	for i := 0; i < 32; i++ {
+		put(t, source, fmt.Sprintf("newdir/file%02d.txt", i), fmt.Sprintf("new content %d\n", i))
+	}
+	p, err := BuildPlan(manifest(t, source), manifest(t, target), []string{""}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Target) == 0 {
+		t.Fatal("test requires a non-empty target")
+	}
+	for _, action := range p.Actions {
+		if action.Path != "newdir" && !strings.HasPrefix(action.Path, "newdir/") {
+			t.Fatalf("unexpected action outside newdir: %+v", action)
+		}
+	}
+	var response struct {
+		ID string `json:"id"`
+	}
+	if err := client.Call(context.Background(), http.MethodPost, "/jobs", Request{Project: "project", Direction: "push", Plan: p, Requester: "Sender", RequestID: ID()}, &response, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Approve(response.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	status, err := service.Status(response.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, _ := status["grant"].(string)
+	if grant == "" {
+		t.Fatalf("missing grant: %+v", status)
+	}
+	if _, err := Transfer(context.Background(), client, response.ID, source, data, p, "push", grant, nil, 16, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(target, "existing.txt")); err != nil || string(got) != "keep me" {
+		t.Fatalf("existing target file changed: %q %v", got, err)
+	}
+	for i := 0; i < 32; i++ {
+		name := fmt.Sprintf("newdir/file%02d.txt", i)
+		want, _ := os.ReadFile(filepath.Join(source, filepath.FromSlash(name)))
+		got, err := os.ReadFile(filepath.Join(target, filepath.FromSlash(name)))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("bulk promoted file %s mismatch: %v", name, err)
+		}
 	}
 }

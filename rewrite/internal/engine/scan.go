@@ -228,11 +228,17 @@ func scanAt(ctx context.Context, rootFS *os.Root, prefix, rootPath string, rules
 				return nil
 			}
 			if _, err := Relative(name); err != nil {
-				if strings.Contains(err.Error(), "保留名称") {
-					skipped = append(skipped, name)
-					return nil
+				// Windows cannot represent this name (reserved device name,
+				// trailing dot/space, illegal character, or excessive length).
+				// Skipping the entry keeps the rest of a Linux/macOS-derived
+				// work tree usable; Plan.Skipped carries the warning to both
+				// peers and to the final completion message.
+				skippedName := name
+				if prefix != "" {
+					skippedName = prefix + "/" + name
 				}
-				return err
+				skipped = append(skipped, skippedName)
+				return nil
 			}
 			local := filepath.FromSlash(name)
 			fi, err := entry.Info()
@@ -253,7 +259,10 @@ func scanAt(ctx context.Context, rootFS *os.Root, prefix, rootPath string, rules
 			}
 			fold := strings.ToLower(name)
 			if _, ok := folded[fold]; ok {
-				return fmt.Errorf("文件名大小写冲突：%s", name)
+				// Windows cannot hold both names. Keep the first deterministic
+				// entry and report the other instead of failing the whole sync.
+				skipped = append(skipped, outputName)
+				return nil
 			}
 			folded[fold] = struct{}{}
 			walked++

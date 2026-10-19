@@ -1,6 +1,6 @@
 # 发布流程
 
-本文描述从源码到 `release-<version>` 目录的完整流程。发布物由两个文件组成：`LanProjectSync.exe` 和 `update-manifest.json`。
+本文描述从源码到 `release-<version>` 目录的完整流程。发布物由两个文件组成：`LanProjectSync.exe` 和 `update-manifest.json`。两者应一起分发；局域网更新源会读取 EXE 旁的签名清单，若只复制 EXE，该设备仍可通过一次 Gitee/局域网更新获得并持久化清单。
 
 ## 版本与序号
 
@@ -42,10 +42,10 @@
 
 ```powershell
 .\build.ps1 `
-  -Version 0.1.9 `
-  -ReleaseSequence 7 `
+  -Version 0.2.0 `
+  -ReleaseSequence 8 `
   -UpdatePublicKeyPath C:\keys\update-signing.public.pem `
-  -Destination ..\release-0.1.9
+  -Destination ..\release-0.2.0
 ```
 
 发布目录通常放在仓库的上一级目录，与源码仓库分开；下面的签名/校验命令都按这个布局给出路径。
@@ -73,12 +73,12 @@
 cd rewrite
 
 go run ./cmd/release `
-  -asset ..\..\release-0.1.9\LanProjectSync.exe `
-  -version 0.1.9 `
-  -sequence 7 `
+  -asset ..\..\release-0.2.0\LanProjectSync.exe `
+  -version 0.2.0 `
+  -sequence 8 `
   -notes "本次更新说明" `
   -private C:\keys\update-signing.private.pem `
-  -out ..\..\release-0.1.9\update-manifest.json
+  -out ..\..\release-0.2.0\update-manifest.json
 ```
 
 输出包含：
@@ -88,12 +88,12 @@ go run ./cmd/release `
   "payload": {
     "product": "lan-project-sync",
     "channel": "stable",
-    "version": "0.1.9",
-    "sequence": 7,
+    "version": "0.2.0",
+    "sequence": 8,
     "platform": "windows",
     "arch": "amd64",
     "asset": "LanProjectSync.exe",
-    "size": 16068608,
+    "size": 16264704,
     "sha256": "...",
     "chunk_size": 1048576,
     "chunks": ["..."],
@@ -115,17 +115,17 @@ go run ./cmd/release `
 cd rewrite
 
 go run ./cmd/release-verifier `
-  -exe ..\..\release-0.1.9\LanProjectSync.exe `
-  -manifest ..\..\release-0.1.9\update-manifest.json `
+  -exe ..\..\release-0.2.0\LanProjectSync.exe `
+  -manifest ..\..\release-0.2.0\update-manifest.json `
   -public-key C:\keys\update-signing.public.pem `
-  -version 0.1.9 `
-  -sequence 7
+  -version 0.2.0 `
+  -sequence 8
 ```
 
 成功输出：
 
 ```text
-Verified version=0.1.9 sequence=7 size=16068608 chunks=16 sha256=...
+Verified version=0.2.0 sequence=8 size=16264704 chunks=16 sha256=...
 ```
 
 校验内容：
@@ -157,7 +157,7 @@ Get-Content .\self-test.json
 发布目录建议只包含：
 
 ```text
-release-0.1.9/
+release-0.2.0/
 ├── LanProjectSync.exe
 └── update-manifest.json
 ```

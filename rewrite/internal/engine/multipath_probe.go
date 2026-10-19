@@ -34,7 +34,9 @@ func (p *TransferPaths) probeKnown(ctx context.Context) {
 			defer cancel()
 			probe := newClient(address, p.control.Key, net.ParseIP(localAddress))
 			probe.Fingerprint = p.control.Pin()
+			started := time.Now()
 			info, err := probe.Connect(probeCtx, nil)
+			elapsed := time.Since(started)
 			probe.Close()
 			p.mu.Lock()
 			defer p.mu.Unlock()
@@ -45,6 +47,11 @@ func (p *TransferPaths) probeKnown(ctx context.Context) {
 			if err == nil && info.ID == p.remoteID {
 				path.active = true
 				path.failures = 0
+				if path.latency == 0 {
+					path.latency = elapsed
+				} else {
+					path.latency = time.Duration(.8*float64(path.latency) + .2*float64(elapsed))
+				}
 			} else {
 				path.active = false
 				path.failures++
@@ -86,10 +93,10 @@ func (p *TransferPaths) refresh(ctx context.Context) {
 		return
 	}
 	localPaths := availableNetworkPaths()
-	p.probeCandidates(ctx, localPaths, info.NetworkPaths, -2, -2)
+	p.probeCandidates(ctx, localPaths, info.NetworkPaths)
 }
 
-func (p *TransferPaths) probeCandidates(ctx context.Context, localPaths, remotePaths []NetworkPath, skipLocal, skipRemote int) {
+func (p *TransferPaths) probeCandidates(ctx context.Context, localPaths, remotePaths []NetworkPath) {
 	if len(localPaths) > maxMultipathInterfaces {
 		localPaths = localPaths[:maxMultipathInterfaces]
 	}
@@ -97,31 +104,13 @@ func (p *TransferPaths) probeCandidates(ctx context.Context, localPaths, remoteP
 		remotePaths = remotePaths[:maxMultipathInterfaces]
 	}
 	p.refreshPathInventory(localPaths, remotePaths)
-	type candidate struct {
-		local  NetworkPath
-		remote NetworkPath
+	p.mu.Lock()
+	known := make(map[string]bool, len(p.known))
+	for key, value := range p.known {
+		known[key] = value
 	}
-	candidates := make([]candidate, 0, len(localPaths)*len(remotePaths))
-	for _, local := range localPaths {
-		if local.InterfaceIndex == skipLocal || local.Address == "" {
-			continue
-		}
-		for _, remote := range remotePaths {
-			if remote.InterfaceIndex == skipRemote || remote.Address == "" {
-				continue
-			}
-			if local.InterfaceIndex < 0 || remote.InterfaceIndex < 0 || local.InterfaceIndex == skipLocal || remote.InterfaceIndex == skipRemote {
-				continue
-			}
-			key := pathKey(local, remote)
-			p.mu.Lock()
-			known := p.known[key]
-			p.mu.Unlock()
-			if !known {
-				candidates = append(candidates, candidate{local, remote})
-			}
-		}
-	}
+	p.mu.Unlock()
+	candidates := buildPathCandidates(localPaths, remotePaths, known)
 	if len(candidates) == 0 {
 		return
 	}
@@ -173,20 +162,19 @@ func (p *TransferPaths) probeCandidates(ctx context.Context, localPaths, remoteP
 			probe := newClient(address, p.control.Key, net.ParseIP(candidate.local.Address))
 			probe.Fingerprint = p.control.Pin()
 			probeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			started := time.Now()
 			info, err := probe.Connect(probeCtx, nil)
+			elapsed := time.Since(started)
 			cancel()
 			if err == nil && info.ID == p.remoteID && probe.Pin() == p.control.Pin() {
-				path := &transferPath{client: probe, local: candidate.local, remote: candidate.remote, eligible: true, active: true, lastProbe: time.Now()}
+				path := &transferPath{client: probe, local: candidate.local, remote: candidate.remote, eligible: true, active: true, lastProbe: time.Now(), latency: elapsed, capacity: pathCapacity(candidate.local, candidate.remote)}
 				key := pathKey(candidate.local, candidate.remote)
 				p.mu.Lock()
-				distinct := true
-				for _, existing := range p.paths {
-					if existing.eligible && (existing.local.InterfaceIndex == candidate.local.InterfaceIndex || existing.remote.InterfaceIndex == candidate.remote.InterfaceIndex) {
-						distinct = false
-						break
-					}
-				}
-				if !p.closed && !p.known[key] && distinct {
+				// Different local adapters may share one remote Wi-Fi adapter.
+				// The remote link is then a shared bottleneck, but both local
+				// links can still feed it and aggregate above the slower one.
+				// Only the exact authenticated quadruple is deduplicated.
+				if !p.closed && !p.known[key] {
 					p.paths = append(p.paths, path)
 					p.known[key] = true
 					probe = nil
@@ -225,6 +213,7 @@ func (p *TransferPaths) refreshPathInventory(localPaths, remotePaths []NetworkPa
 			wasEligible := path.eligible
 			if hasLocal && hasRemote {
 				path.local, path.remote = local, remote
+				path.capacity = pathCapacity(local, remote)
 				path.eligible = true
 			} else {
 				path.eligible = false
@@ -243,6 +232,7 @@ func (p *TransferPaths) refreshPathInventory(localPaths, remotePaths []NetworkPa
 			continue
 		}
 		path.local, path.remote = local, remote
+		path.capacity = pathCapacity(local, remote)
 		path.eligible = true
 		kept = append(kept, path)
 		known[pathKey(path.local, path.remote)] = true
@@ -255,6 +245,33 @@ func (p *TransferPaths) refreshPathInventory(localPaths, remotePaths []NetworkPa
 	}
 }
 
+type networkPathCandidate struct {
+	local  NetworkPath
+	remote NetworkPath
+}
+
+// buildPathCandidates enumerates authenticated route candidates. Different
+// local adapters may target the same remote Wi-Fi adapter; only an exact
+// quadruple already present in known is excluded.
+func buildPathCandidates(localPaths, remotePaths []NetworkPath, known map[string]bool) []networkPathCandidate {
+	candidates := make([]networkPathCandidate, 0, len(localPaths)*len(remotePaths))
+	for _, local := range localPaths {
+		if local.Address == "" || local.InterfaceIndex < 0 || networkNameRank(local.InterfaceName) == 0 {
+			continue
+		}
+		for _, remote := range remotePaths {
+			if remote.Address == "" || remote.InterfaceIndex < 0 || networkNameRank(remote.InterfaceName) == 0 {
+				continue
+			}
+			if known[pathKey(local, remote)] {
+				continue
+			}
+			candidates = append(candidates, networkPathCandidate{local: local, remote: remote})
+		}
+	}
+	return candidates
+}
+
 func sameNetworkSegment(local, remote NetworkPath) bool {
 	localIP := net.ParseIP(local.Address)
 	remoteIP := net.ParseIP(remote.Address)
@@ -265,7 +282,7 @@ func sameNetworkSegment(local, remote NetworkPath) bool {
 
 func networkNameRank(name string) int {
 	name = strings.ToLower(name)
-	for _, virtual := range []string{"virtual", "vmware", "virtualbox", "hyper-v", "wsl", "vpn", "loopback", "bridge"} {
+	for _, virtual := range []string{"virtual", "vmware", "virtualbox", "hyper-v", "vEthernet", "vethernet", "wsl", "vpn", "loopback", "bridge", "docker", "tailscale", "zerotier"} {
 		if strings.Contains(name, virtual) {
 			return 0
 		}

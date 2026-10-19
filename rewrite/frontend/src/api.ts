@@ -57,9 +57,42 @@ export type Backup = {
   time: number;
   legacy: boolean;
 };
+export type ConflictRecord = {
+  id: string;
+  project: string;
+  project_name: string;
+  path: string;
+  copy: string;
+  time: number;
+  size: number;
+  restored?: boolean;
+};
+export type AutoSyncProfile = {
+  project: string;
+  project_name: string;
+  enabled: boolean;
+  watch: boolean;
+  schedule: string;
+  time: string;
+  direction: string;
+  mirror: boolean;
+  conflict_keep: boolean;
+  peer_name: string;
+  remote_name: string;
+  last_run: number;
+  last_result: string;
+  last_error: string;
+  next_run: number;
+};
 export type UpdateState = {
   current_version: string;
   latest_version: string;
+  source: string;
+  source_name: string;
+  gitee_version: string;
+  gitee_sequence: number;
+  gitee_available: boolean;
+  downgrade: boolean;
   available: boolean;
   status: string;
   error: string;
@@ -95,6 +128,8 @@ export type State = {
   preview: Preview | null;
   jobs: Job[];
   backups: Backup[];
+  conflicts: ConflictRecord[];
+  auto_sync: AutoSyncProfile[];
   parallel: number;
   backup_enabled: boolean;
   full_check: boolean;

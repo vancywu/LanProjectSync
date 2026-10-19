@@ -281,6 +281,34 @@ func TestWriteJSONValueMatchesMarshal(t *testing.T) {
 	}
 }
 
+func TestSkippedNeedsV2CapabilityGate(t *testing.T) {
+	if SkippedNeedsV2([]string{"out/aux", "out/CON.txt"}) {
+		t.Fatal("reserved device names should stay in the original skip capability")
+	}
+	if !SkippedNeedsV2([]string{"out/name."}) || !SkippedNeedsV2([]string{"out/a<b"}) {
+		t.Fatal("invalid Windows names require the v2 skip capability")
+	}
+}
+
+func TestSkippedWindowsInvalidNamesDoNotFailSync(t *testing.T) {
+	for _, skipped := range []string{"out/file.", "out/file ", "out/a<b", "out/aux", "out/CON.txt"} {
+		plan, err := BuildPlanModeSkipped(Manifest{}, Manifest{}, []string{""}, false, false, []string{skipped}, nil)
+		if err != nil {
+			t.Fatalf("build skipped=%q: %v", skipped, err)
+		}
+		if err := ValidatePlan(plan, false); err != nil {
+			t.Fatalf("skipped invalid name rejected: %q: %v", skipped, err)
+		}
+		wire := plan
+		if err := normalizeWirePlan(&wire); err != nil {
+			t.Fatalf("wire normalization rejected %q: %v", skipped, err)
+		}
+		if _, err := Relative(skipped); err == nil {
+			t.Fatalf("normal path unexpectedly accepted %q", skipped)
+		}
+	}
+}
+
 func TestSkippedReservedNameDoesNotInvalidatePlan(t *testing.T) {
 	skipped := "outputs/memory_fast_20261019/pilot/B0_seed42/validation/inference/aux"
 	plan, err := BuildPlanModeSkipped(Manifest{}, Manifest{}, []string{""}, false, false, []string{skipped}, nil)

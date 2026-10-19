@@ -83,11 +83,27 @@ func (p *TransferPaths) AcquireBytes(ctx context.Context, bytes int64) (*Client,
 			continue
 		}
 		rate := candidate.bytesPerSecond
-		if rate <= 0 {
+		unmeasured := rate <= 0
+		if unmeasured {
 			rate = prior
+			// A link-speed prior prevents a 100 Mbit wired path from being
+			// preferred over a 1 Gbit Wi-Fi path merely because it was sampled
+			// first. It never overrides measured throughput.
+			if candidate.capacity > 0 {
+				rate = candidate.capacity
+			}
 		}
 		// Every score is in seconds, including routes still being measured.
-		score := float64(candidate.inFlightBytes+max(bytes, 64*1024)) / rate
+		// The latency term follows the earliest-completion-first idea used by
+		// multipath schedulers: a slightly slower link with much lower RTT can
+		// finish a short request sooner than a high-throughput, high-RTT link.
+		score := float64(candidate.inFlightBytes+max(bytes, 64*1024))/rate + candidate.latency.Seconds()
+		if unmeasured {
+			// Short exploration bonus; otherwise a slightly better RTT can
+			// starve a newly discovered high-capacity path forever, so it
+			// never gets a throughput sample.
+			score *= .85
+		}
 		if selected == nil || score < bestScore {
 			selected = candidate
 			bestScore = score
@@ -184,6 +200,7 @@ func (p *TransferPaths) AcquireControl(ctx context.Context) (*Client, func(error
 	}
 	selected.inFlight++
 	client := selected.client
+	started := time.Now()
 	return client, func(err error) {
 		p.mu.Lock()
 		selected.inFlight = max(0, selected.inFlight-1)
@@ -191,6 +208,12 @@ func (p *TransferPaths) AcquireControl(ctx context.Context) (*Client, func(error
 			selected.active = true
 			selected.failures = 0
 			selected.lastProbe = time.Now()
+			observed := time.Since(started)
+			if selected.latency == 0 {
+				selected.latency = observed
+			} else {
+				selected.latency = time.Duration(.8*float64(selected.latency) + .2*float64(observed))
+			}
 		} else if retryableTransferError(err) && !transferStateRetry(err) {
 			selected.failures++
 			selected.active = false

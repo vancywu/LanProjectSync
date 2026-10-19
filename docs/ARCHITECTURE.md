@@ -61,9 +61,24 @@ App 编排层 (app.go, app_state.go, app_peers.go, app_sync.go, app_actions.go, 
 3. 两端并行扫描：发送端扫描本地项目，接收端通过 `GET /manifest/<project>` 返回目标清单。
 4. 发送端用 `BuildPlanMode` 生成 `copy` / `mkdir` / `delete` 动作，并展示预览。
 5. 接收端在 `POST /jobs` 中收到计划并进入 `waiting`；用户批准后进入 `checking`，重新校验目标、创建暂存区、按需备份。
-6. 发送端逐文件/分块上传；接收端校验摘要、记录已接收文件、维护 range 锁。
+6. 发送端逐文件/分块上传；大文件 push 在双方声明 `delta_cdc` 时，先获取目标旧版本的 FastCDC 签名，只发送变化块补丁；目标变化、补丁无收益或对端不支持时回退整文件/并行分块。
 7. 接收端 `POST /jobs/<id>/commit` 触发暂存区应用；发送端轮询作业状态，直到完成或失败。
 8. 应用完成后清理暂存区；失败时使用 journal 回滚。
+
+### 应用与校验优化
+
+- 每个文件在接收时已经校验 SHA-256 并记录 stage 身份；apply 不再重读、重算所有 stage 文件。只有缺少身份记录的旧作业才回退严格校验。
+- 目标端不再在 apply 前做一次完整重扫或 quick 路径全量预检；每个动作在写入 journal 意图前即时校验。quick 模式只取元数据，并缓存父目录检查；full 模式仍对动作文件计算 SHA-256。
+- 应用阶段复用父目录 stat、已创建目录和 rollback 目录状态，避免同一目录下数千文件重复系统调用；备份阶段不再二次重算整棵备份树。
+- 当本次计划只覆盖一个顶层目录、目标子树不存在且没有跳过/排除内容时，整个子树用一次目录 rename 原子提升；即使项目目标端已有其他文件也可使用。目标已存在或跨多个顶层目录时，仍需逐文件 rename，这是保留未选中内容和原子回滚的代价。
+- 覆盖已有文件时，把目标旧文件的 owner/group/DACL 复制到暂存文件后再 rename；长路径通过 `\\?\` 前缀交给 Win32 ACL/监听 API。ACL 复制失败不阻断传输。
+
+### 增量与压缩
+
+- 增量传输仅用于 push 方向（接收端已有旧文件）；pull 仍使用整文件下载，避免在协议中引入反向签名上传状态。
+- FastCDC 使用 16 KiB 最小、约 64 KiB 平均、256 KiB 最大分块；插入/删除只会影响编辑点附近的分块，避免固定块边界整体移位。
+- 文本批次（`.txt`、`.log`、`.json`、源码等）在双方支持 `text_gzip` 时压缩整个批量体；单个大于 1 MiB 的文本文件也先压缩到临时文件，只有压缩后更小才发送 gzip；接收端边解压边写暂存区，最终仍按原 SHA-256 校验。
+- 增量补丁使用 gzip 传输；接收端重新按旧文件块拼装到暂存区，校验最终 SHA-256 后再进入统一 commit/journal 流程。
 
 ### 项目拉取（pull）
 
@@ -72,6 +87,15 @@ App 编排层 (app.go, app_state.go, app_peers.go, app_sync.go, app_actions.go, 
 ### 独立文件/文件夹
 
 `Request.Kind` 支持 `single-file`、`single-directory`。接收端批准时选择保存目录；文件夹可走批量/快速路径。该项目同步复用同一套暂存、校验和应用逻辑，但没有项目映射。
+
+### 自动同步与目录监听
+
+- 每个本机项目可保存一份 `AutoSync` 配置：定时频率、目录监听、方向、是否保留冲突副本，以及上次运行结果。
+- 后台调度每 20 秒检查到期配置；目录监听使用 Windows `FindFirstChangeNotification` 递归通知，收到后防抖 2 秒再走正常扫描/计划流程。
+- 自动任务复用 `prepare`/`submit`，不新增第二套传输实现；项目忙或正在传输时不会并发启动。
+- 自动同步结束后的 25 秒抑制窗口会忽略自身写入产生的事件，防止取回后反复触发。
+- 双向模式先 pull 再 push；pull 覆盖本机前把旧版本复制到项目内 `.lps-conflicts/<run>/`，并写入 `conflicts.json`，历史页可恢复。`.lps-conflicts` 被扫描器视为内部目录。
+- 无基线版本时无法精确判断“仅一端修改”，因此双向默认对所有被覆盖的本地文件保留副本，宁可多留副本也不静默丢失。
 
 ### 链接与保留名称
 
@@ -125,7 +149,20 @@ App 编排层 (app.go, app_state.go, app_peers.go, app_sync.go, app_actions.go, 
 | 终端 | 最多 8 个会话；每会话输出缓冲 2 MiB |
 | 更新 | 资产最大 512 MiB；清单最大 256 KiB；分块 1 MiB |
 
-传输路径（`TransferPaths`）同时维护连接槽和数据缓冲区预算；控制请求不等待大文件缓冲区。多网卡路径按探测结果和失败历史调度，瞬时 range 冲突不会直接禁用健康网卡。
+传输路径（`TransferPaths`）同时维护连接槽和数据缓冲区预算；控制请求不等待大文件缓冲区。多网卡路径按探测结果、接口链路速率先验、EWMA 吞吐和 RTT 估算最早完成时间（ECF）。不同本地网卡可以同时连接同一个远端无线网卡；远端无线链路是共享瓶颈，但两条本地链路仍可聚合。VPN/虚拟/WSL 等合成接口不参与候选，避免其虚高链路速率误导调度。瞬时 range 冲突不会直接禁用健康网卡。
+
+## 软件更新
+
+更新源是“局域网优先、Gitee 兜底”：
+
+- Gitee release manifest 与已验证局域设备的 `updates/manifest` 并行获取；
+- 相同 sequence 优先 LAN；LAN sequence 更高时选 LAN；Gitee sequence 更高时选 Gitee；
+- 同一 digest 的 LAN peer 会附加到候选，下载先走 LAN，再回落到 Gitee asset URL；
+- Gitee manifest 即使低于当前 sequence 也单独保留，设置页允许显式回退到 Gitee 权威版本；
+- 当前版本对应的签名 manifest 可从发布目录 `update-manifest.json` 或数据目录 `updates/share-manifest.json` 读取，因此较新的 LAN 主机可以直接作为更新源；
+- 未完整下载的候选 manifest 不会对 LAN 公布，避免 peer 只拿到清单却取不到分块。
+
+安装 helper 有界等待旧进程（10 秒），超时终止已 idle 的旧进程；复制/rename/回滚带退避重试，同卷更新文件先 move 再校验；新版本健康检查 120 秒，失败回滚并重启旧版本。详细设计见 [UPDATER.md](UPDATER.md)。
 
 ## 数据目录
 
@@ -144,7 +181,7 @@ App 编排层 (app.go, app_state.go, app_peers.go, app_sync.go, app_actions.go, 
 | `terminal-credentials.dat` | 终端客户端凭据（DPAPI 加密） |
 | `network-auth.dat` | 校园网凭据（DPAPI 加密） |
 | `network-status.json` | 最近一次认证结果 |
-| `updates/` | 更新偏好、下载分块、就绪的 EXE |
+| `updates/` | 更新偏好、下载分块、就绪的 EXE、`share-manifest.json` |
 
 项目文件本身不在数据目录中；数据目录与项目目录的重叠会被拒绝。
 

@@ -42,6 +42,8 @@ type Job struct {
 	Locks         []string
 	Busy          int
 	Applying      bool
+	Delta         bool
+	Compressed    bool
 	Active        map[string]bool
 	Verified      map[string]string
 	Copy          map[string]*Entry

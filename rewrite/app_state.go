@@ -140,9 +140,16 @@ func (a *App) onEngine(kind string, value any) {
 		p := value.(engine.Peer)
 		a.mu.Lock()
 		can := a.client == nil && !a.busy
+		autoCheck := a.updates != nil && a.updates.Preferences().AutoCheck
 		a.mu.Unlock()
 		if can {
 			a.background("正在连接设备", func(ctx context.Context) error { return a.connect(ctx, p.Address, false, p.Session) })
+		}
+		// The initial update check may run before LAN discovery has populated
+		// peers. Re-check when a peer becomes available so a local newer
+		// release gets a chance without waiting for the next daily timer.
+		if autoCheck && a.updates != nil {
+			go func() { _ = a.updates.Check(a.task) }()
 		}
 	case "peer-disconnected":
 		p := value.(engine.Peer)
@@ -283,7 +290,12 @@ func (a *App) State() map[string]any {
 		}
 	}
 	sort.Slice(syncAuthorizations, func(i, j int) bool { return syncAuthorizations[i]["id"] < syncAuthorizations[j]["id"] })
-	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "code": a.cfg.Code, "logs": a.logs, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "network_auth": networkView}
+	autoSync := a.autoViewsLocked(time.Now())
+	conflicts := append([]ConflictRecord(nil), a.conflicts...)
+	if len(conflicts) > 200 {
+		conflicts = conflicts[len(conflicts)-200:]
+	}
+	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "conflicts": conflicts, "auto_sync": autoSync, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "code": a.cfg.Code, "logs": a.logs, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "network_auth": networkView}
 }
 
 func (a *App) favorite(p engine.Peer) bool {
@@ -314,11 +326,11 @@ func (a *App) report(p engine.Progress) {
 	a.changed()
 }
 
-func (a *App) background(label string, fn func(context.Context) error) error {
+func (a *App) beginTask(label string) (context.Context, context.CancelFunc, error) {
 	a.mu.Lock()
 	if a.busy {
 		a.mu.Unlock()
-		return fmt.Errorf("当前任务尚未结束")
+		return nil, nil, fmt.Errorf("当前任务尚未结束")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
@@ -334,25 +346,51 @@ func (a *App) background(label string, fn func(context.Context) error) error {
 	}
 	a.mu.Unlock()
 	a.changed()
+	return ctx, cancel, nil
+}
+
+func (a *App) endTask(label string, e error) {
+	a.mu.Lock()
+	a.busy = false
+	a.cancel = nil
+	a.pending = false
+	if e != nil {
+		a.errorText = e.Error()
+		a.message = "操作未完成"
+	} else if a.message == label {
+		a.message = "操作完成"
+	}
+	a.mu.Unlock()
+	if e != nil {
+		a.Log(e.Error())
+	}
+	a.refreshHistory()
+	a.changed()
+}
+
+func (a *App) background(label string, fn func(context.Context) error) error {
+	ctx, cancel, err := a.beginTask(label)
+	if err != nil {
+		return err
+	}
 	go func() {
 		e := fn(ctx)
-		a.mu.Lock()
-		a.busy = false
-		a.cancel = nil
-		a.pending = false
-		if e != nil {
-			a.errorText = e.Error()
-			a.message = "操作未完成"
-		} else if a.message == label {
-			a.message = "操作完成"
-		}
-		a.mu.Unlock()
-		if e != nil {
-			a.Log(e.Error())
-		}
-		a.refreshHistory()
-		a.changed()
+		a.endTask(label, e)
 		cancel()
 	}()
 	return nil
+}
+
+// runTask is the synchronous counterpart used by the auto-sync scheduler. The
+// ordinary background helper starts the function and returns before it has
+// actually run, which would mark scheduled jobs complete immediately.
+func (a *App) runTask(label string, fn func(context.Context) error) error {
+	ctx, cancel, err := a.beginTask(label)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	e := fn(ctx)
+	a.endTask(label, e)
+	return e
 }

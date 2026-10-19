@@ -232,6 +232,7 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 				if largeTransfer {
 					attemptLimit = 20
 				}
+				deltaTried := false
 			retry:
 				for attempt := 0; attempt < attemptLimit; {
 					if e = control.Wait(ctx); e != nil {
@@ -251,7 +252,21 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 					} else {
 						a := unit.actions[0]
 						if direction == "push" {
-							e = c.Upload(attemptCtx, id, a.Path, root, *a.After, grant, a.After.SHA == nil, progress, paths)
+							if !deltaTried && deltaEligible(c, a) {
+								deltaTried = true
+								signature, signatureErr := c.deltaSignature(attemptCtx, id, a.Path, grant)
+								if signatureErr == nil {
+									if deltaErr := c.uploadDelta(attemptCtx, data, id, a.Path, root, *a.After, *a.Before, signature, grant, progress, paths); deltaErr == nil {
+										e = nil
+									} else {
+										e = c.Upload(attemptCtx, id, a.Path, root, *a.After, grant, a.After.SHA == nil, progress, paths)
+									}
+								} else {
+									e = c.Upload(attemptCtx, id, a.Path, root, *a.After, grant, a.After.SHA == nil, progress, paths)
+								}
+							} else {
+								e = c.Upload(attemptCtx, id, a.Path, root, *a.After, grant, a.After.SHA == nil, progress, paths)
+							}
 						} else {
 							stage, _ := StageDir(root, id)
 							e = c.DownloadEntry(attemptCtx, id, a.Path, stage, a.After, grant, progress, paths)
@@ -424,6 +439,9 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 		message := "同步完成"
 		if backup {
 			message += "，旧版本已保留"
+		}
+		if n := len(p.Skipped); n > 0 {
+			message += fmt.Sprintf("，跳过 %d 项链接/无效名称（未完全一致）", n)
 		}
 		return Status{State: "complete", Message: message}, nil
 	}

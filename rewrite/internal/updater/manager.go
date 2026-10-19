@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,7 +20,13 @@ import (
 type PeerSource struct {
 	Address string
 	Code    string
+	Name    string
 }
+
+const (
+	UpdateSourceLAN   = "lan"
+	UpdateSourceGitee = "gitee"
+)
 
 type PeerProvider interface {
 	UpdateManifest() ([]byte, bool)
@@ -34,6 +41,12 @@ type Preferences struct {
 type View struct {
 	CurrentVersion string      `json:"current_version"`
 	LatestVersion  string      `json:"latest_version"`
+	Source         string      `json:"source,omitempty"`
+	SourceName     string      `json:"source_name,omitempty"`
+	GiteeVersion   string      `json:"gitee_version,omitempty"`
+	GiteeSequence  uint64      `json:"gitee_sequence,omitempty"`
+	GiteeAvailable bool        `json:"gitee_available"`
+	Downgrade      bool        `json:"downgrade"`
 	Available      bool        `json:"available"`
 	Status         string      `json:"status"`
 	Error          string      `json:"error"`
@@ -48,9 +61,11 @@ type View struct {
 }
 
 type candidate struct {
-	verified VerifiedManifest
-	assetURL string
-	peers    []PeerSource
+	verified   VerifiedManifest
+	assetURL   string
+	peers      []PeerSource
+	source     string
+	sourceName string
 }
 
 type partialState struct {
@@ -68,6 +83,9 @@ type Manager struct {
 	changed     func()
 	view        View
 	candidate   *candidate
+	gitee       *candidate
+	local       *VerifiedManifest
+	localPath   string
 	partialPath string
 	statePath   string
 	readyPath   string
@@ -102,7 +120,54 @@ func NewManager(data, current, sequence, publicKey string, peers func() []PeerSo
 	m := &Manager{data: root, current: current, sequence: seq, key: key, peers: peers, changed: changed}
 	m.view = View{CurrentVersion: current, Status: "尚未检查", HasKey: len(key) == 32, Preferences: Preferences{AutoCheck: true}}
 	m.loadPreferences()
+	m.loadLocalManifest()
 	return m
+}
+
+func (m *Manager) UseGitee(parent context.Context) error {
+	m.mu.Lock()
+	if m.gitee == nil {
+		m.mu.Unlock()
+		return errors.New("尚未获取 Gitee 正式版本信息")
+	}
+	if m.cancel != nil || m.checkCancel != nil {
+		m.mu.Unlock()
+		return errors.New("更新检查或下载正在进行")
+	}
+	g := *m.gitee
+	if _, err := Verify(g.verified.Envelope, m.key, time.Now()); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	g.source = UpdateSourceGitee
+	g.sourceName = "Gitee"
+	m.candidate = &g
+	m.partialPath, m.statePath, m.readyPath, m.chunkReady = "", "", "", nil
+	m.view.Available = true
+	m.view.LatestVersion = g.verified.Manifest.Version
+	m.view.Notes = g.verified.Manifest.Notes
+	m.view.Source = UpdateSourceGitee
+	m.view.SourceName = "Gitee"
+	m.view.Downgrade = g.verified.Manifest.Sequence < m.sequence
+	m.view.Progress, m.view.Total = 0, g.verified.Manifest.Size
+	m.view.Downloaded, m.view.CanInstall = false, false
+	m.view.Status = "已选择 Gitee 正式版"
+	m.view.Error = ""
+	autoDownload := m.view.Preferences.AutoDownload
+	m.mu.Unlock()
+	m.persistShareManifest(g.verified)
+	if err := m.preparePartial(&g); err != nil {
+		m.setError("Gitee 更新缓存初始化失败", err)
+		return err
+	}
+	m.notify()
+	m.mu.Lock()
+	alreadyDownloaded := m.view.Downloaded
+	m.mu.Unlock()
+	if autoDownload && !alreadyDownloaded {
+		return m.Download(parent)
+	}
+	return nil
 }
 
 func (m *Manager) SetProvider(provider PeerProvider) {
@@ -208,17 +273,20 @@ func (m *Manager) Check(parent context.Context) error {
 		verified VerifiedManifest
 		assetURL string
 		peer     *PeerSource
+		source   string
 		err      error
 	}
 	results := make(chan result, len(peers)+1)
 	go func() {
-		envelope, assetURL, err := discoverRelease(ctx, &http.Client{Timeout: 20 * time.Second})
+		giteeCtx, giteeCancel := context.WithTimeout(ctx, 8*time.Second)
+		envelope, assetURL, err := discoverRelease(giteeCtx, &http.Client{Timeout: 8 * time.Second})
+		giteeCancel()
 		if err != nil {
 			results <- result{err: err}
 			return
 		}
 		v, err := Verify(envelope, m.key, time.Now())
-		results <- result{verified: v, assetURL: assetURL, err: err}
+		results <- result{verified: v, assetURL: assetURL, source: UpdateSourceGitee, err: err}
 	}()
 	for _, p := range peers {
 		peer := p
@@ -229,16 +297,19 @@ func (m *Manager) Check(parent context.Context) error {
 			}
 			client := engine.NewClient(address, peer.Code)
 			defer client.Close()
-			envelope, err := client.UpdateManifest(ctx)
+			peerCtx, peerCancel := context.WithTimeout(ctx, 8*time.Second)
+			envelope, err := client.UpdateManifest(peerCtx)
+			peerCancel()
 			if err != nil {
 				results <- result{err: err}
 				return
 			}
 			v, err := Verify(envelope, m.key, time.Now())
-			results <- result{verified: v, peer: &peer, err: err}
+			results <- result{verified: v, peer: &peer, source: UpdateSourceLAN, err: err}
 		}()
 	}
-	var best *candidate
+	var lanCandidates []*candidate
+	var giteeCandidate *candidate
 	var failures []string
 	resultCount := len(peers) + 1
 	for i := 0; i < resultCount; i++ {
@@ -251,26 +322,46 @@ func (m *Manager) Check(parent context.Context) error {
 				failures = append(failures, r.err.Error())
 				continue
 			}
-			if r.verified.Manifest.Sequence <= m.sequence {
-				continue
-			}
-			if best == nil || r.verified.Manifest.Sequence > best.verified.Manifest.Sequence {
-				best = &candidate{verified: r.verified, assetURL: r.assetURL}
-			}
-			if best != nil && r.verified.Digest == best.verified.Digest {
-				if r.assetURL != "" {
-					best.assetURL = r.assetURL
+			c := &candidate{verified: r.verified, assetURL: r.assetURL, source: r.source}
+			if r.peer != nil {
+				c.peers = append(c.peers, *r.peer)
+				c.sourceName = r.peer.Name
+				if c.sourceName == "" {
+					c.sourceName = r.peer.Address
 				}
-				if r.peer != nil {
-					best.peers = append(best.peers, *r.peer)
+				lanCandidates = append(lanCandidates, c)
+			} else {
+				giteeCandidate = c
+			}
+		}
+	}
+	best := chooseCandidate(lanCandidates, giteeCandidate, m.sequence)
+	if giteeCandidate != nil {
+		m.mu.Lock()
+		m.gitee = giteeCandidate
+		if m.local == nil && giteeCandidate.verified.Manifest.Version == m.current &&
+			giteeCandidate.verified.Manifest.Sequence == m.sequence {
+			if exe, err := os.Executable(); err == nil {
+				exe, _ = filepath.Abs(exe)
+				if manifestMatchesExecutable(exe, giteeCandidate.verified.Manifest) {
+					local := giteeCandidate.verified
+					m.local = &local
+					m.localPath = exe
 				}
 			}
+		}
+		m.mu.Unlock()
+		if m.local != nil {
+			m.persistShareManifest(*m.local)
 		}
 	}
 	if best == nil {
 		m.mu.Lock()
 		m.candidate = nil
 		m.view.Available = false
+		m.view.Downgrade = false
+		m.view.Source = ""
+		m.view.SourceName = ""
 		m.view.LatestVersion = ""
 		m.view.Notes = ""
 		m.view.Progress, m.view.Total = 0, 0
@@ -278,6 +369,19 @@ func (m *Manager) Check(parent context.Context) error {
 		m.view.LastChecked = time.Now().Unix()
 		m.view.Status = "已是最新版本"
 		m.view.Error = ""
+		m.view.GiteeAvailable = false
+		m.view.GiteeVersion = ""
+		m.view.GiteeSequence = 0
+		if m.gitee != nil {
+			gm := m.gitee.verified.Manifest
+			m.view.GiteeVersion = gm.Version
+			m.view.GiteeSequence = gm.Sequence
+			m.view.GiteeAvailable = gm.Version != m.current || gm.Sequence != m.sequence ||
+				m.local == nil || !strings.EqualFold(gm.SHA256, m.local.Manifest.SHA256)
+			if m.view.GiteeAvailable {
+				m.view.Status = "已是较新版本，可回退到 Gitee 正式版"
+			}
+		}
 		for _, failure := range failures {
 			if failure != ErrNoRelease.Error() && failure != "对端没有可分享的更新" && failure != "此设备没有可分享的更新" {
 				m.view.Status = "暂时无法检查更新"
@@ -295,7 +399,11 @@ func (m *Manager) Check(parent context.Context) error {
 	}
 	m.mu.Lock()
 	m.candidate = best
+	m.persistShareManifest(best.verified)
 	m.view.Available = true
+	m.view.Downgrade = best.verified.Manifest.Sequence < m.sequence
+	m.view.Source = best.source
+	m.view.SourceName = best.sourceName
 	m.view.LatestVersion = best.verified.Manifest.Version
 	m.view.Notes = best.verified.Manifest.Notes
 	m.view.Total = best.verified.Manifest.Size
@@ -305,6 +413,20 @@ func (m *Manager) Check(parent context.Context) error {
 	m.view.Status = "发现新版本"
 	m.view.Error = ""
 	m.view.LastChecked = time.Now().Unix()
+	m.view.GiteeAvailable = false
+	m.view.GiteeVersion = ""
+	m.view.GiteeSequence = 0
+	if m.gitee != nil {
+		gm := m.gitee.verified.Manifest
+		m.view.GiteeVersion = gm.Version
+		m.view.GiteeSequence = gm.Sequence
+		m.view.GiteeAvailable = gm.Version != m.current || gm.Sequence != m.sequence || gm.SHA256 != best.verified.Manifest.SHA256
+	}
+	if best.source == UpdateSourceLAN {
+		m.view.Status = "发现局域网新版本"
+	} else {
+		m.view.Status = "发现 Gitee 新版本"
+	}
 	autoDownload := m.view.Preferences.AutoDownload
 	m.mu.Unlock()
 	if err := m.preparePartial(best); err != nil {
@@ -325,4 +447,57 @@ func (m *Manager) Check(parent context.Context) error {
 		return m.Download(parent)
 	}
 	return nil
+}
+
+// chooseCandidate applies the source policy: a LAN release is preferred for
+// the same sequence as Gitee (and is preferred when it is actually newer),
+// while a genuinely newer Gitee release wins. LAN mirrors of the selected
+// digest are attached so downloads start on the local network.
+func chooseCandidate(lanCandidates []*candidate, gitee *candidate, current uint64) *candidate {
+	var best *candidate
+	for _, c := range lanCandidates {
+		if c.verified.Manifest.Sequence <= current {
+			continue
+		}
+		if best == nil || c.verified.Manifest.Sequence > best.verified.Manifest.Sequence {
+			best = c
+		} else if c.verified.Manifest.Sequence == best.verified.Manifest.Sequence && c.verified.Digest == best.verified.Digest {
+			best.peers = append(best.peers, c.peers...)
+		}
+	}
+	if gitee != nil && gitee.verified.Manifest.Sequence > current &&
+		(best == nil || gitee.verified.Manifest.Sequence > best.verified.Manifest.Sequence) {
+		best = gitee
+	}
+	if best == nil {
+		return nil
+	}
+	// Work on a copy so attaching LAN mirrors never mutates the Gitee fallback
+	// record into a LAN source.
+	selected := *best
+	best = &selected
+	if gitee != nil && gitee.verified.Digest == best.verified.Digest && best.assetURL == "" {
+		best.assetURL = gitee.assetURL
+	}
+	for _, c := range lanCandidates {
+		if c.verified.Digest != best.verified.Digest {
+			continue
+		}
+		best.peers = append(best.peers, c.peers...)
+		if best.source != UpdateSourceLAN {
+			best.source = UpdateSourceLAN
+			best.sourceName = c.sourceName
+		}
+	}
+	seenPeers := map[string]bool{}
+	unique := best.peers[:0]
+	for _, peer := range best.peers {
+		if seenPeers[peer.Address] {
+			continue
+		}
+		seenPeers[peer.Address] = true
+		unique = append(unique, peer)
+	}
+	best.peers = unique
+	return best
 }

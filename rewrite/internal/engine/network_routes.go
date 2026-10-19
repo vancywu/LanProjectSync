@@ -73,6 +73,12 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if r.Method == "PUT" && len(parts) == 3 && parts[0] == "jobs" && parts[2] == "delta" {
+		if e := s.receiveDelta(w, r, parts[1]); e != nil {
+			fail(e)
+		}
+		return
+	}
 	if r.Method == "PUT" && len(parts) == 3 && parts[0] == "jobs" && (parts[2] == "file" || parts[2] == "batch") {
 		if e := s.receive(w, r, parts[1], parts[2] == "batch", sha); e != nil {
 			fail(e)
@@ -368,6 +374,18 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			if e = s.send(w, r, id); e != nil {
 				fail(e)
 			}
+		case "delta-signature":
+			if r.Method != http.MethodGet {
+				w.Header().Set("Allow", http.MethodGet)
+				http.Error(w, "请求方法无效", http.StatusMethodNotAllowed)
+				return
+			}
+			signature, signatureErr := s.deltaSignature(r.Context(), id, r.Header.Get("X-Grant"), r.URL.Query().Get("path"))
+			if signatureErr != nil {
+				fail(signatureErr)
+				return
+			}
+			s.reply(w, r, 200, signature)
 		case "offset":
 			if r.Method != http.MethodGet {
 				w.Header().Set("Allow", http.MethodGet)

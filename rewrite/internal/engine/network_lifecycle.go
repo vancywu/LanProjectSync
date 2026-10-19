@@ -38,6 +38,9 @@ func (s *Service) Commit(j *Job) error {
 	if j.BackupEnabled {
 		message += "，旧版本已保留"
 	}
+	if n := len(j.Req.Plan.Skipped); n > 0 {
+		message += fmt.Sprintf("，跳过 %d 项链接/无效名称（未完全一致）", n)
+	}
 	s.Finish(j, "complete", message)
 	return nil
 }

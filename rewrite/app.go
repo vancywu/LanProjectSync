@@ -105,6 +105,12 @@ type App struct {
 	networkAuth        *campus.Manager
 	terminalConnMu     sync.Mutex
 	terminalConnection *engine.Client
+	autoMu             sync.Mutex
+	autoRunning        bool
+	autoWatchers       map[string]context.CancelFunc
+	autoPending        map[string]*time.Timer
+	autoSuppress       map[string]time.Time
+	conflicts          []ConflictRecord
 }
 type Args struct {
 	Data              string
@@ -149,7 +155,9 @@ func NewApp(args Args) (*App, error) {
 	if e != nil {
 		return nil, e
 	}
-	a := &App{outgoing: map[string]engine.JobView{}, data: data, legacy: legacy, cfg: cfg, cache: cache, notify: make(chan struct{}, 1), subscribers: map[chan []byte]bool{}, args: args}
+	a := &App{outgoing: map[string]engine.JobView{}, data: data, legacy: legacy, cfg: cfg, cache: cache, notify: make(chan struct{}, 1), subscribers: map[chan []byte]bool{}, args: args,
+		autoWatchers: map[string]context.CancelFunc{}, autoPending: map[string]*time.Timer{}, autoSuppress: map[string]time.Time{}}
+	a.loadConflicts()
 	a.networkAuth = campus.New(data)
 	ctx, stop := context.WithCancel(context.Background())
 	a.task = ctx
@@ -196,6 +204,7 @@ func NewApp(args Args) (*App, error) {
 	}
 	go a.events(ctx)
 	go a.heartbeat(ctx)
+	go a.autoSyncLoop(ctx)
 	return a, nil
 }
 func (a *App) startup(ctx context.Context) {

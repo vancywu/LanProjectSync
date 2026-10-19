@@ -101,9 +101,23 @@ const {
           </div>
           <p v-if="s.update.available">
             发现版本 {{ s.update.latest_version }}
+            <span v-if="s.update.source === 'lan'"> · 来自局域网 {{ s.update.source_name || "" }}</span>
+            <span v-else-if="s.update.source === 'gitee'"> · 来自 Gitee 正式版</span>
+          </p>
+          <p v-if="s.update.downgrade" class="error-text">
+            这是 Gitee 发布的权威版本，安装后会回退到该版本。
           </p>
           <p v-if="s.update.notes">{{ s.update.notes }}</p>
           <p v-if="s.update.error" class="error-text">{{ s.update.error }}</p>
+          <div v-if="s.update.gitee_available && s.update.source !== 'gitee'" class="gitee-fallback">
+            <small>
+              Gitee 权威版本 {{ s.update.gitee_version }} 可用。
+              局域网版本可继续使用，也可以切换回 Gitee 正式版。
+            </small>
+            <button :disabled="active || s.update.status.includes('正在下载')" @click="command({ action: 'use-gitee-update' })">
+              使用 Gitee 正式版
+            </button>
+          </div>
           <div v-if="s.update.available && s.update.total > 0" class="update-progress">
             <progress :value="updatePercent" max="100"></progress>
             <small>{{ human(s.update.progress) }} / {{ human(s.update.total) }}</small>

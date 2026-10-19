@@ -3,6 +3,8 @@
 package updater
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -65,5 +67,38 @@ func TestValidateInstallConfigRejectsInvalidDigestAndParent(t *testing.T) {
 	cfg.Parent = 0
 	if err := validateInstallConfig(cfg, filepath.Join(data, "update-install.json"), filepath.Join(data, "update-helper.exe")); err == nil {
 		t.Fatal("empty parent process id accepted")
+	}
+}
+
+func TestRetryFileOperationRetriesTransientFailure(t *testing.T) {
+	attempts := 0
+	err := retryFileOperation(func() error {
+		attempts++
+		if attempts < 3 {
+			return errors.New("sharing violation")
+		}
+		return nil
+	})
+	if err != nil || attempts != 3 {
+		t.Fatalf("retry result=%v attempts=%d", err, attempts)
+	}
+}
+
+func TestMoveOrCopyRetryUsesFastMove(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "source.exe")
+	target := filepath.Join(root, "target.exe")
+	if err := os.WriteFile(source, []byte("update payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := moveOrCopyRetry(source, target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(source); !os.IsNotExist(err) {
+		t.Fatalf("same-volume source was not moved: %v", err)
+	}
+	body, err := os.ReadFile(target)
+	if err != nil || string(body) != "update payload" {
+		t.Fatalf("moved payload=%q err=%v", body, err)
 	}
 }

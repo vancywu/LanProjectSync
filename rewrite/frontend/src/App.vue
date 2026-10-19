@@ -52,6 +52,13 @@ const {
   projectEditor,
   projectName,
   rulesText,
+  excludePresets,
+  customRule,
+  ruleList,
+  hasPreset,
+  togglePreset,
+  addRule,
+  removeRule,
   loadingRows,
   pairCode,
   revealPairCode,
@@ -61,6 +68,7 @@ const {
   displayProgress,
   phase,
   percent,
+  remaining,
   human,
   updatePercent,
   saveUpdatePreferences,
@@ -263,7 +271,7 @@ const {
                   : ""
           }}<span v-if="displayProgress.speed">
             · {{ human(displayProgress.speed) }}/s</span
-          ></small
+          ><span v-if="remaining"> · 剩余 {{ remaining }}</span></small
         >
         <small class="path">{{ displayProgress.path }}</small>
       </div>
@@ -354,13 +362,38 @@ const {
         >
         <template v-else-if="modal === 'project'"
           ><h2>项目设置</h2>
-          <label>项目名称</label><input v-model="projectName" /><label
-            >排除规则，每行一条</label
-          ><textarea
-            v-model="rulesText"
-            rows="6"
-            placeholder="*.tmp"
-          ></textarea>
+          <label>项目名称</label><input v-model="projectName" />
+          <label>常见排除项</label>
+          <div class="preset-grid">
+            <label v-for="preset in excludePresets" :key="preset.label" class="check">
+              <input
+                type="checkbox"
+                :checked="hasPreset(preset)"
+                @change="togglePreset(preset)"
+              />
+              {{ preset.label }}
+            </label>
+          </div>
+          <small>勾选后，这些临时文件、日志或构建目录不会同步。</small>
+          <label>额外排除规则</label>
+          <div class="input-row">
+            <input
+              v-model="customRule"
+              placeholder="例如 *.bak 或 cache"
+              @keyup.enter="addRule"
+            />
+            <button type="button" @click="addRule">添加</button>
+          </div>
+          <div v-if="ruleList.length" class="rule-chips">
+            <span v-for="rule in ruleList" :key="rule" class="rule-chip">
+              {{ rule }}
+              <button type="button" aria-label="删除规则" @click="removeRule(rule)">×</button>
+            </span>
+          </div>
+          <details class="advanced-rules">
+            <summary>高级：直接编辑规则</summary>
+            <textarea v-model="rulesText" rows="5" placeholder="每行一条规则"></textarea>
+          </details>
           <footer>
             <button @click="modal = ''">取消</button
             ><button class="primary" @click="editSave">保存</button>

@@ -1,8 +1,8 @@
 ﻿param(
     [string]$Destination = (Join-Path $PSScriptRoot '..'),
     [switch]$SkipChecks,
-    [string]$Version = '0.1.9',
-    [UInt64]$ReleaseSequence = 7,
+    [string]$Version = '0.2.0',
+    [UInt64]$ReleaseSequence = 8,
     [string]$UpdatePublicKeyPath = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -42,11 +42,27 @@ try {
         & go vet ./...
         if ($LASTEXITCODE -ne 0) { throw '静态检查失败' }
         $checkReport = Join-Path $env:TEMP ('LanProjectSync-check-' + [guid]::NewGuid().ToString('N') + '.json')
-        $checkProcess = Start-Process -FilePath (Join-Path $rewriteRoot 'build\bin\LanProjectSync.exe') -ArgumentList @('--self-test',('"'+$checkReport+'"')) -WindowStyle Hidden -Wait -PassThru
-        if ($checkProcess.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $checkReport)) { throw '可执行文件自检失败' }
-        $result = Get-Content -LiteralPath $checkReport -Raw | ConvertFrom-Json
-        if (-not $result.ok) { throw '可执行文件自检失败' }
-        Remove-Item -LiteralPath $checkReport
+        # Running the freshly built EXE directly from the workspace can be
+        # blocked by the workspace's low-integrity/ACL context and can leave
+        # Start-Process -Wait hanging. Copy it to the user's normal program
+        # directory, then use an explicit timeout.
+        $checkDir = Join-Path $env:LOCALAPPDATA ('LanProjectSync-build-check-' + [guid]::NewGuid().ToString('N'))
+        $checkExe = Join-Path $checkDir 'LanProjectSync.exe'
+        New-Item -ItemType Directory -Path $checkDir -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $rewriteRoot 'build\bin\LanProjectSync.exe') -Destination $checkExe -Force
+        try {
+            $checkProcess = Start-Process -FilePath $checkExe -ArgumentList @('--self-test',('"'+$checkReport+'"')) -WindowStyle Hidden -PassThru
+            if (-not $checkProcess.WaitForExit(180000)) {
+                Stop-Process -Id $checkProcess.Id -Force -ErrorAction SilentlyContinue
+                throw '可执行文件自检超时'
+            }
+            if ($checkProcess.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $checkReport)) { throw '可执行文件自检失败' }
+            $result = Get-Content -LiteralPath $checkReport -Raw | ConvertFrom-Json
+            if (-not $result.ok) { throw '可执行文件自检失败' }
+        } finally {
+            Remove-Item -LiteralPath $checkDir -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $checkReport -Force -ErrorAction SilentlyContinue
+        }
     }
     New-Item -ItemType Directory -Path $Destination -Force | Out-Null
     $target = Join-Path $Destination 'LanProjectSync.exe'

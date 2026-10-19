@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -85,6 +86,18 @@ func (c *Client) uploadWhole(ctx context.Context, id, name, rootPath string, exp
 	if e != nil || !fi.Mode().IsRegular() || fi.Size() != expected.Size || fi.ModTime().UnixNano() != expected.MTime {
 		return fmt.Errorf("文件已变化：%s", name)
 	}
+	if c.Info.Capabilities["text_gzip"] && textLike(name) && fi.Size() >= 1<<20 {
+		handled, compressedErr := c.uploadCompressedText(ctx, id, name, f, fi, expected, grant, fast, tick)
+		if compressedErr != nil {
+			return compressedErr
+		}
+		if handled {
+			return nil
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+	}
 	sha := expected.Hash()
 	if fast {
 		sha = strings.Repeat("0", 64)
@@ -109,6 +122,100 @@ func (c *Client) uploadWhole(ctx context.Context, id, name, rootPath string, exp
 		return fmt.Errorf("发送期间文件发生变化：%s", name)
 	}
 	return nil
+}
+
+// uploadCompressedText streams a gzip copy to a temporary file, then sends it
+// only if compression actually reduces the wire size. The receiver decompresses
+// into the staging file and verifies the original SHA-256.
+func (c *Client) uploadCompressedText(ctx context.Context, id, name string, source *os.File, info os.FileInfo, expected Entry, grant string, fast bool, tick func(int64)) (bool, error) {
+	tmp, err := os.CreateTemp("", ".lps-upload-*")
+	if err != nil {
+		return false, err
+	}
+	path := tmp.Name()
+	defer func() {
+		tmp.Close()
+		os.Remove(path)
+	}()
+	if _, err := source.Seek(0, io.SeekStart); err != nil {
+		return false, err
+	}
+	gz, err := gzip.NewWriterLevel(tmp, gzip.BestSpeed)
+	if err != nil {
+		return false, err
+	}
+	h := sha256.New()
+	_, err = copyWithBuffer(io.MultiWriter(gz, h), &contextReader{ctx: ctx, r: source})
+	closeErr := gz.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = tmp.Close()
+	}
+	if err != nil {
+		return false, err
+	}
+	sourceSHA := hex.EncodeToString(h.Sum(nil))
+	if expected.SHA != nil && sourceSHA != expected.Hash() {
+		return false, fmt.Errorf("发送内容校验失败：%s", name)
+	}
+	compressedInfo, err := os.Stat(path)
+	if err != nil {
+		return false, err
+	}
+	if compressedInfo.Size() >= expected.Size {
+		return false, nil
+	}
+	after, err := source.Stat()
+	if err != nil || after.Size() != info.Size() || after.ModTime() != info.ModTime() {
+		return false, fmt.Errorf("发送期间文件发生变化：%s", name)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	var sent, reported int64
+	reader := &countedReader{r: file, ctx: ctx, tick: func(n int64) {
+		if tick == nil || compressedInfo.Size() <= 0 {
+			return
+		}
+		sent += n
+		want := sent * expected.Size / compressedInfo.Size()
+		if want > expected.Size {
+			want = expected.Size
+		}
+		if want > reported {
+			tick(want - reported)
+			reported = want
+		}
+	}}
+	sha := expected.Hash()
+	if fast {
+		sha = strings.Repeat("0", 64)
+	}
+	res, nonce, err := c.request(ctx, "PUT", "/jobs/"+id+"/file?path="+url.QueryEscape(name), reader, compressedInfo.Size(), sha, grant, "gzip")
+	if err != nil {
+		return true, err
+	}
+	var v struct {
+		SHA string `json:"sha256"`
+	}
+	if err = c.response(res, nonce, &v); err != nil {
+		return true, err
+	}
+	if v.SHA != sourceSHA {
+		return true, fmt.Errorf("上传内容校验失败：%s", name)
+	}
+	if tick != nil && reported < expected.Size {
+		tick(expected.Size - reported)
+	}
+	after, err = source.Stat()
+	if err != nil || after.Size() != info.Size() || after.ModTime() != info.ModTime() {
+		return true, fmt.Errorf("发送期间文件发生变化：%s", name)
+	}
+	return true, nil
 }
 
 func (c *Client) uploadResumable(ctx context.Context, id, name, rootPath string, expected Entry, grant string, fast bool, tick func(int64)) error {
@@ -282,6 +389,22 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 		}
 		offset += len(payload)
 	}
+	encoding := ""
+	if c.Info.Capabilities["text_gzip"] && batchTextLike(actions) {
+		var compressed bytes.Buffer
+		gz, gzipErr := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
+		if gzipErr == nil {
+			_, writeErr := gz.Write(body)
+			closeErr := gz.Close()
+			if writeErr == nil {
+				writeErr = closeErr
+			}
+			if writeErr == nil && compressed.Len() < len(body) {
+				body = compressed.Bytes()
+				encoding = "gzip"
+			}
+		}
+	}
 	wire := int64(0)
 	counted := int64(0)
 	reader := &countedReader{bytes.NewReader(body), ctx, nil, func(n int64) {
@@ -297,7 +420,7 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 	if c.Info.Capabilities["batch_v2"] {
 		route += "?v=2"
 	}
-	res, nonce, e := c.request(ctx, "PUT", route, reader, int64(len(body)), Digest(body), grant, "")
+	res, nonce, e := c.request(ctx, "PUT", route, reader, int64(len(body)), Digest(body), grant, encoding)
 	if e != nil {
 		return e
 	}

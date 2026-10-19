@@ -36,6 +36,12 @@ const {
   confirmTitle,
   settings,
   settingsDirty,
+  autoForm,
+  autoForLocal,
+  autoNextText,
+  saveAuto,
+  runAuto,
+  removeAuto,
   showCode,
   backupProject,
   updatePreferences,
@@ -144,6 +150,63 @@ const {
             检查并同步
           </button>
 		  <button v-if="s.peer" class="wide" @click="page='terminal'">打开远程终端</button>
+        </div>
+        <div v-if="local && (s.peer || autoForLocal)" class="card">
+          <div class="card-head">
+            <div>
+              <h2>自动同步</h2>
+              <small v-if="autoForLocal?.enabled">
+                {{ autoForm.watch ? "目录变化时自动运行" : "按计划自动运行" }}
+                <span v-if="autoNextText"> · 下次 {{ autoNextText }}</span>
+              </small>
+              <small v-else>让两台设备在后台保持一致，无需反复点检查</small>
+            </div>
+            <span v-if="autoForLocal?.last_error" class="error-text">上次失败</span>
+          </div>
+          <label class="check">
+            <input v-model="autoForm.enabled" type="checkbox" :disabled="active || !s.peer" />
+            启用自动同步（使用当前项目和设备）
+          </label>
+          <div class="settings-grid">
+            <div>
+              <label>运行方式</label>
+              <select v-model="autoForm.schedule" :disabled="active || !autoForm.enabled">
+                <option value="off">仅在目录变化时</option>
+                <option value="15m">每 15 分钟</option>
+                <option value="1h">每小时</option>
+                <option value="daily">每天固定时间</option>
+              </select>
+            </div>
+            <div v-if="autoForm.schedule === 'daily'">
+              <label>每天时间</label>
+              <input v-model="autoForm.time" type="time" :disabled="active || !autoForm.enabled" />
+            </div>
+            <div>
+              <label>同步方向</label>
+              <select v-model="autoForm.direction" :disabled="active || !autoForm.enabled">
+                <option value="push">发送到另一台</option>
+                <option value="pull">从另一台取回</option>
+                <option value="both">双向（保留冲突副本）</option>
+              </select>
+            </div>
+          </div>
+          <label class="check">
+            <input v-model="autoForm.watch" type="checkbox" :disabled="active || !autoForm.enabled" />
+            项目目录变化时也自动同步
+          </label>
+          <label v-if="autoForm.direction !== 'push'" class="check">
+            <input v-model="autoForm.conflict_keep" type="checkbox" :disabled="active || !autoForm.enabled" />
+            覆盖本机文件前保留一份冲突副本
+          </label>
+          <footer>
+            <button class="primary" :disabled="active || !s.peer" @click="saveAuto">保存自动同步</button>
+            <button :disabled="active || !autoForLocal" @click="runAuto">立即运行一次</button>
+            <button v-if="autoForLocal" :disabled="active" @click="removeAuto">关闭</button>
+          </footer>
+          <small v-if="autoForLocal?.last_error" class="error-text">{{ autoForLocal.last_error }}</small>
+          <small v-else-if="autoForLocal?.last_result">上次：{{ autoForLocal.last_result }}</small>
+          <small v-if="autoForm.direction === 'both'">双向同步先取回对端版本，再发送本机独有文件；发现两边都有改动时会保留本机副本，可在“历史”页恢复。</small>
+          <small>首次运行需要在对端点一次“批准”，勾选“始终允许”后即可全自动；自动同步在软件运行时生效。</small>
         </div>
       </section>
 </template>

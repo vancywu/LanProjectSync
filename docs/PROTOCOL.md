@@ -69,11 +69,13 @@ HMAC-SHA256(key, nonce + "|" + status + "|" + SHA-256(responseBody) + "|" + peer
 | `POST` | `/jobs/<id>/pause` | 暂停传输；需要 `X-Grant` |
 | `POST` | `/jobs/<id>/resume` | 继续传输；需要 `X-Grant` |
 | `POST` | `/jobs/<id>/fail` | 对端上报失败；需要 `X-Grant` |
-| `PUT` | `/jobs/<id>/file?path=...` | 上传整个文件 |
+| `PUT` | `/jobs/<id>/file?path=...` | 上传整个文件；文本可带 `Content-Encoding: gzip` |
 | `GET` | `/jobs/<id>/file?path=...` | 下载整个文件 |
 | `PUT` | `/jobs/<id>/file?path=...&offset=&total=&range=1` | 上传分块 |
 | `GET` | `/jobs/<id>/file?path=...&offset=&total=&range=1` | 下载分块 |
-| `PUT` | `/jobs/<id>/batch` | 批量上传小文件 |
+| `PUT` | `/jobs/<id>/batch` | 批量上传小文件；全部为文本时可 gzip |
+| `GET` | `/jobs/<id>/delta-signature?path=...` | 获取旧版本 FastCDC 分块签名（push） |
+| `PUT` | `/jobs/<id>/delta?path=...` | 应用发送端生成的增量补丁（push） |
 | `GET` | `/jobs/<id>/offset?path=...` | 查询断点续传偏移 |
 | `GET` | `/jobs/<id>/chunks?path=...` | 查询分块完成状态 |
 | `POST` | `/jobs/<id>/commit` | 接收端应用暂存区（push） |
@@ -110,11 +112,11 @@ waiting ──批准──> checking ──> approved ──> transferring ─�
 {"skipped": ["others/revision_20261015/core_robustness_csv/node_modules"]}
 ```
 
-- 扫描器遇到符号链接、目录联接或 Windows 保留名时，不跟随、不写入清单，而是把该路径加入 `skipped`。
+- 扫描器遇到符号链接、目录联接、Windows 保留名、尾随点/空格、非法字符、过长名称或大小写冲突时，不跟随、不写入清单，而是把该路径加入 `skipped`。大小写冲突保留排序后的第一项，并在完成信息中提示未完全一致。
 - 该路径下的 `copy`、`mkdir` 和镜像 `delete` 动作会被发送端剔除；`skipped` 随计划发送，接收端在紧凑计划重建、独立目录重建和恢复时沿用。
-- 接收端不得在 `skipped` 路径下创建、覆盖或删除内容；新发送端只向声明 `skip_links` 的对端发送含 `skipped` 的计划，旧版对端会收到升级提示。
+- 接收端不得在 `skipped` 路径下创建、覆盖或删除内容；新发送端只向声明 `skip_links` 的对端发送含跳过项的计划；含非法 Windows 名称时还要求 `skip_invalid_names`，否则提示升级，避免静默不同步。
 - 链接本身没有单独的传输类型：当前协议不传输链接，也不保证目标端链接与源端一致。需要同步链接内容时，应先展开为普通目录或排除该路径。
-- `skipped` 中的路径必须是相对路径；空路径、重复路径或包含 `..` 的路径会被拒绝。
+- `skipped` 中的路径必须是相对路径；空路径、重复路径或包含 `..` 的路径会被拒绝。跳过项允许 Windows 保留名和无法落盘的非法名称（它们只用于过滤和告警，不会写到目标端），但仍拒绝目录穿越、绝对路径、反斜杠歧义和空路径段。
 
 ## 能力协商
 
@@ -134,6 +136,9 @@ waiting ──批准──> checking ──> approved ──> transferring ─�
 | `batch_v2` | 新版批量协议 |
 | `auto_approval` | 项目级自动批准 token |
 | `skip_links` | 支持计划中的 `skipped` 路径与链接跳过语义 |
+| `skip_invalid_names` | `skipped` 可携带 Windows 无法表示的非法名称/大小写冲突，旧端会收到升级提示 |
+| `delta_cdc` | 大文件推送支持 FastCDC 分块增量补丁 |
+| `text_gzip` | 全文本小文件批次和单个大文本文件支持 gzip 压缩 |
 | `remote_terminal` | 远程终端可用 |
 
 兼容规则：只能新增能力键；已有能力的行为变化必须通过新键区分；旧端必须忽略未知键。没有显式协议版本号，能力表就是版本协商机制。

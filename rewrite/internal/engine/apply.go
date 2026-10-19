@@ -29,6 +29,11 @@ func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 			return "", fmt.Errorf("操作文件缺少校验值：%s", a.Path)
 		}
 	}
+	if len(p.Actions) == 0 {
+		// Nothing to verify, back up, or move. Avoid creating a stage/journal
+		// for an already-converged quick sync.
+		return "", nil
+	}
 
 	stage, e := StageDir(root, id)
 	if e != nil {
@@ -85,17 +90,22 @@ func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 		if a.Op != "copy" {
 			continue
 		}
-		if _, e := RootSafe(stageFS, a.Path); e != nil {
-			return "", e
-		}
-		stamp, e := rootEntryIdentity(stageFS, a.Path)
-		if e != nil {
-			return "", e
-		}
-		if verified[a.Path] != stamp {
-			sha, e := RootHash(ctx, stageFS, a.Path)
-			if e != nil || sha != a.After.Hash() {
-				return "", fmt.Errorf("暂存文件校验失败：%s", a.Path)
+		// The receive path records an identity stamp only after it has written
+		// and verified this exact staging file. Reopening and re-hashing every
+		// file here made apply proportional to all transferred bytes again.
+		if verified[a.Path] == "" {
+			if _, e := RootSafe(stageFS, a.Path); e != nil {
+				return "", e
+			}
+			stamp, stampErr := rootEntryIdentity(stageFS, a.Path)
+			if stampErr != nil {
+				return "", stampErr
+			}
+			if verified[a.Path] != stamp {
+				sha, hashErr := RootHash(ctx, stageFS, a.Path)
+				if hashErr != nil || sha != a.After.Hash() {
+					return "", fmt.Errorf("暂存文件校验失败：%s", a.Path)
+				}
 			}
 		}
 		done++
@@ -103,49 +113,69 @@ func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 			Report(report, "verify", done, total, a.Path)
 		}
 	}
-	for _, a := range p.Actions {
-		if backup && a.Before != nil && a.Before.Kind == "file" {
-			sha, e := RootHash(ctx, oldFS, a.Path)
-			if e != nil || sha != a.Before.Hash() {
-				return "", fmt.Errorf("旧版本备份校验失败")
-			}
-		}
-	}
-	if e = VerifyTarget(ctx, root, p, rules, standalone, cache, report); e != nil {
-		return "", e
-	}
+	// Backup() already copies and verifies each old file. Rehashing the entire
+	// backup tree here doubled backup I/O for large projects.
 	j := Journal{TemporaryOld: !backup, Format: 3, ID: id, Root: root, State: "applying", Time: Now(), Summary: Summary(p)}
-	if len(p.Target) == 0 {
-		// A new selected project subtree can be promoted atomically just like a
-		// standalone folder. Its exact content and identity use the same journal
-		// and restoration rules, with no per-file move intents.
-		candidate := ""
-		for name, entry := range p.Source {
-			if entry.Kind != "dir" {
-				continue
-			}
-			if _, hasParent := p.Source[path.Dir(name)]; hasParent {
-				continue
-			}
-			if candidate != "" {
-				candidate = ""
-				break
-			}
-			candidate = name
+	// Each action is revalidated immediately before its journal intent below.
+	// VerifyTarget's separate full/quick pass is therefore redundant here and
+	// used to make large trees pay for two target walks.
+	candidate := ""
+	for name, entry := range p.Source {
+		if entry.Kind != "dir" {
+			continue
+		}
+		if _, hasParent := p.Source[path.Dir(name)]; hasParent {
+			continue
 		}
 		if candidate != "" {
-			j.Bulk = candidate
-			for child := range p.Source {
-				if child != candidate && !strings.HasPrefix(child, candidate+"/") {
+			candidate = ""
+			break
+		}
+		candidate = name
+	}
+	if candidate != "" {
+		j.Bulk = candidate
+		for child := range p.Source {
+			if child != candidate && !strings.HasPrefix(child, candidate+"/") {
+				j.Bulk = ""
+				break
+			}
+		}
+		if j.Bulk != "" {
+			for _, action := range p.Actions {
+				if action.Path != candidate && !strings.HasPrefix(action.Path, candidate+"/") {
 					j.Bulk = ""
 					break
 				}
 			}
-			// Missing implicit parents require ordinary logged creation so restore
-			// can remove only those parents this operation actually introduced.
+		}
+		if j.Bulk != "" {
+			for targetName := range p.Target {
+				if targetName == candidate || strings.HasPrefix(targetName, candidate+"/") {
+					j.Bulk = ""
+					break
+				}
+			}
+		}
+		if j.Bulk != "" {
+			// p.Target omits skipped links/invalid names. Require the actual
+			// destination to be absent so a bulk rename cannot overwrite a
+			// skipped target link that has no manifest entry.
+			local, err := RootName(candidate)
+			if err != nil {
+				return "", err
+			}
+			if _, statErr := projectFS.Lstat(local); !os.IsNotExist(statErr) {
+				j.Bulk = ""
+			}
+		}
+		// Missing implicit parents require ordinary logged creation so restore
+		// can remove only those parents this operation actually introduced.
+		if j.Bulk != "" {
 			if parent := path.Dir(candidate); parent != "." {
-				info, err := projectFS.Stat(filepath.FromSlash(parent))
-				if err != nil || !info.IsDir() {
+				if _, safeErr := RootSafe(projectFS, parent); safeErr != nil {
+					j.Bulk = ""
+				} else if info, err := projectFS.Stat(filepath.FromSlash(parent)); err != nil || !info.IsDir() {
 					j.Bulk = ""
 				}
 			}
@@ -181,14 +211,16 @@ func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 						return e
 					}
 				} else {
-					stamp, e := rootEntryIdentity(stageFS, a.Path)
-					if e != nil {
-						return e
-					}
-					if verified[a.Path] != stamp {
-						sha, e := RootHash(ctx, stageFS, a.Path)
-						if e != nil || sha != a.After.Hash() {
-							return fmt.Errorf("暂存文件已变化")
+					if verified[a.Path] == "" {
+						stamp, stampErr := rootEntryIdentity(stageFS, a.Path)
+						if stampErr != nil {
+							return stampErr
+						}
+						if verified[a.Path] != stamp {
+							sha, hashErr := RootHash(ctx, stageFS, a.Path)
+							if hashErr != nil || sha != a.After.Hash() {
+								return fmt.Errorf("暂存文件已变化")
+							}
 						}
 					}
 					stampTime := time.Unix(0, a.After.MTime)
@@ -264,10 +296,25 @@ func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 		}
 		const journalGroupSize = 128
 		journalWriter := bufio.NewWriterSize(stream, 64*1024)
+		ensuredDirs := map[string]bool{}
+		oldDirs := map[string]bool{}
+		safeParents := map[string]bool{}
+		safeParent := func(name string) error {
+			parent := path.Dir(name)
+			if parent == "." || safeParents[parent] {
+				return nil
+			}
+			if _, err := RootSafe(projectFS, parent); err != nil {
+				return err
+			}
+			safeParents[parent] = true
+			return nil
+		}
 		for start := 0; start < len(p.Actions); start += journalGroupSize {
 			end := min(start+journalGroupSize, len(p.Actions))
 			intents := make([]Intent, 0, end-start)
 			toNames := make([]string, 0, end-start)
+			parentMissing := map[string]bool{}
 			// Persist all intents before mutating this group. If the process exits
 			// mid-group, recovery can safely restore actions that were not reached.
 			for i := start; i < end; i++ {
@@ -277,10 +324,12 @@ func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 				a := p.Actions[i]
 				var current *Entry
 				var currentErr error
-				if p.Quick {
-					current, currentErr = CurrentMetadataAt(projectFS, a.Path)
-				} else {
-					current, currentErr = CurrentAt(ctx, projectFS, a.Path)
+				if currentErr = safeParent(a.Path); currentErr == nil {
+					if p.Quick {
+						current, currentErr = CurrentMetadataFastAt(projectFS, a.Path)
+					} else {
+						current, currentErr = CurrentFastAt(ctx, projectFS, a.Path)
+					}
 				}
 				if currentErr != nil {
 					return currentErr
@@ -295,14 +344,24 @@ func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 				parents := []string{}
 				if a.Op == "copy" || a.Op == "mkdir" {
 					for parent := path.Dir(a.Path); parent != "."; parent = path.Dir(parent) {
+						if missing, known := parentMissing[parent]; known {
+							if missing {
+								parents = append(parents, parent)
+							}
+							continue
+						}
 						local, pathErr := RootName(parent)
 						if pathErr != nil {
 							return pathErr
 						}
-						if _, statErr := projectFS.Stat(local); os.IsNotExist(statErr) {
+						_, statErr := projectFS.Stat(local)
+						if os.IsNotExist(statErr) {
+							parentMissing[parent] = true
 							parents = append(parents, parent)
 						} else if statErr != nil {
 							return statErr
+						} else {
+							parentMissing[parent] = false
 						}
 					}
 				}
@@ -330,12 +389,16 @@ func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 				}
 				a := p.Actions[i]
 				to := toNames[i-start]
+				if a.Op == "copy" && a.Before != nil && a.Before.Kind == "file" {
+					preserveStageACL(root, stage, a.Path, a.Before)
+				}
 				movedOld := false
 				if !backup && a.Before != nil && a.Before.Kind == "file" {
-					if dir := filepath.Dir(to); dir != "." {
+					if dir := filepath.Dir(to); dir != "." && !oldDirs[dir] {
 						if e = oldFS.MkdirAll(dir, 0700); e != nil {
 							return e
 						}
+						oldDirs[dir] = true
 					}
 					if e = projectFS.Rename(to, filepath.Join(rollbackName, to)); e != nil {
 						return e
@@ -344,10 +407,18 @@ func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 				}
 				switch a.Op {
 				case "mkdir":
-					e = projectFS.MkdirAll(to, 0700)
+					if !ensuredDirs[to] {
+						e = projectFS.MkdirAll(to, 0700)
+						if e == nil {
+							ensuredDirs[to] = true
+						}
+					}
 				case "copy":
-					if dir := filepath.Dir(to); dir != "." {
+					if dir := filepath.Dir(to); dir != "." && !ensuredDirs[dir] {
 						e = projectFS.MkdirAll(dir, 0700)
+						if e == nil {
+							ensuredDirs[dir] = true
+						}
 					}
 					from := filepath.Join(stageRootName, to)
 					if e == nil {

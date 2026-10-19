@@ -246,6 +246,11 @@ func availableNetworkPaths() []NetworkPath {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
+		// VPN, WSL, Hyper-V and bridge adapters often advertise enormous
+		// synthetic link speeds and are not independent physical capacity.
+		if networkNameRank(iface.Name) == 0 {
+			continue
+		}
 		addresses, err := iface.Addrs()
 		if err != nil {
 			continue
@@ -268,6 +273,7 @@ func availableNetworkPaths() []NetworkPath {
 				InterfaceName:  iface.Name,
 				Address:        ip.String(),
 				Prefix:         fmt.Sprintf("%s/%d", network.IP.Mask(network.Mask).To4(), prefix),
+				SpeedBits:      interfaceLinkSpeed(iface.Index),
 			})
 		}
 	}

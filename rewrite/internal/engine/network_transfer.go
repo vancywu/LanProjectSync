@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -52,6 +53,10 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 		case <-r.Context().Done():
 			return ContextError(r.Context())
 		}
+		encoding := strings.TrimSpace(strings.ToLower(r.Header.Get("Content-Encoding")))
+		if encoding != "" && encoding != "gzip" {
+			return fmt.Errorf("不支持的批次压缩格式")
+		}
 		maxFiles, maxFileBytes := batchLimits(r.URL.Query().Get("v") == "2")
 		var body []byte
 		if r.ContentLength >= 4 && r.ContentLength <= 9*Chunk {
@@ -62,6 +67,20 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 		}
 		if e != nil || len(body) < 4 || len(body) > 9*Chunk || Digest(body) != sha {
 			return fmt.Errorf("批次校验失败")
+		}
+		if encoding == "gzip" {
+			gz, err := gzip.NewReader(bytes.NewReader(body))
+			if err != nil {
+				return fmt.Errorf("批次解压失败")
+			}
+			body, err = io.ReadAll(io.LimitReader(gz, 9*Chunk+1))
+			gz.Close()
+			if err != nil || len(body) > 9*Chunk {
+				return fmt.Errorf("批次解压失败或过大")
+			}
+			s.Mu.Lock()
+			j.Compressed = true
+			s.Mu.Unlock()
 		}
 		header := int(binary.BigEndian.Uint32(body[:4]))
 		if header < 1 || header > Chunk || header+4 > len(body) {
@@ -163,7 +182,14 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 	}
 	name := r.URL.Query().Get("path")
 	expected := j.Copy[name]
-	if expected == nil || r.ContentLength != expected.Size || (!(j.Req.Fast || j.Req.Plan.Quick) && sha != expected.Hash()) || ((j.Req.Fast || j.Req.Plan.Quick) && sha != strings.Repeat("0", 64)) {
+	encoding := strings.TrimSpace(strings.ToLower(r.Header.Get("Content-Encoding")))
+	if encoding != "" && encoding != "gzip" {
+		return fmt.Errorf("不支持的文件压缩格式")
+	}
+	if expected == nil || (!(j.Req.Fast || j.Req.Plan.Quick) && sha != expected.Hash()) || ((j.Req.Fast || j.Req.Plan.Quick) && sha != strings.Repeat("0", 64)) {
+		return fmt.Errorf("文件与获批版本不一致")
+	}
+	if encoding == "" && r.ContentLength != expected.Size || encoding != "" && (r.ContentLength < 0 || r.ContentLength > expected.Size+1<<20) {
 		return fmt.Errorf("文件与获批版本不一致")
 	}
 	local, e := RootSafe(stageRoot, name)
@@ -187,6 +213,20 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 	}
 	h := sha256.New()
 	remaining := expected.Size
+	var body io.Reader = r.Body
+	var gz *gzip.Reader
+	if encoding == "gzip" {
+		gz, e = gzip.NewReader(r.Body)
+		if e != nil {
+			out.Close()
+			return fmt.Errorf("文件解压失败")
+		}
+		defer gz.Close()
+		body = gz
+		s.Mu.Lock()
+		j.Compressed = true
+		s.Mu.Unlock()
+	}
 	buffer := hashBuffers.Get().(*[]byte)
 	defer hashBuffers.Put(buffer)
 	buf := *buffer
@@ -197,7 +237,7 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 			out.Close()
 			return e
 		}
-		n, er := r.Body.Read(buf[:min(int64(len(buf)), remaining)])
+		n, er := body.Read(buf[:min(int64(len(buf)), remaining)])
 		if n > 0 {
 			if _, e = writer.Write(buf[:n]); e != nil {
 				out.Close()

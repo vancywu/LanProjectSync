@@ -210,6 +210,9 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 	if len(plan.Skipped) > 0 && !client.Info.Capabilities["skip_links"] {
 		return fmt.Errorf("对端版本不支持链接跳过，请先更新两端软件")
 	}
+	if engine.SkippedNeedsV2(plan.Skipped) && !client.Info.Capabilities["skip_invalid_names"] {
+		return fmt.Errorf("对端版本不支持无效 Windows 名称跳过，请先更新两端软件")
+	}
 	p.Plan = plan
 	p.Metrics = engine.Summary(plan)
 	rows := map[string]FileRow{}
@@ -255,10 +258,10 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 	if len(plan.Actions) == 0 {
 		a.message = "所选内容已同步"
 		if len(plan.Skipped) > 0 {
-			a.message = "所选内容仅包含已跳过的链接或保留名称"
+			a.message = "所选内容仅包含已跳过的链接、保留名称或无效路径"
 		}
 	} else if len(plan.Skipped) > 0 {
-		a.message = fmt.Sprintf("请确认传输内容（已跳过 %d 项链接或保留名称）", len(plan.Skipped))
+		a.message = fmt.Sprintf("请确认传输内容（已跳过 %d 项链接、保留名称或无效路径）", len(plan.Skipped))
 	}
 	a.mu.Unlock()
 	if len(warnings) > 0 {
@@ -267,10 +270,10 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 			limit = 10
 		}
 		for _, name := range warnings[:limit] {
-			a.Log("已跳过链接或 Windows 保留名称：" + name)
+			a.Log("已跳过链接、保留名称或无效 Windows 路径：" + name)
 		}
 		if len(warnings) > limit {
-			a.Log(fmt.Sprintf("已跳过 %d 个链接或 Windows 保留名称", len(warnings)))
+			a.Log(fmt.Sprintf("已跳过 %d 项链接、保留名称或无效路径", len(warnings)))
 		}
 	}
 	a.changed()

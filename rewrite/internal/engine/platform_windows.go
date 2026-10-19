@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -93,4 +94,39 @@ func objectIdentityValue(value string) string {
 		return value[:i]
 	}
 	return value
+}
+
+var procGetIfEntry2 = windows.NewLazySystemDLL("iphlpapi.dll").NewProc("GetIfEntry2")
+
+func longPath(path string) string {
+	if len(path) < 248 || strings.HasPrefix(path, `\\?\`) {
+		return path
+	}
+	if strings.HasPrefix(path, `\\`) {
+		return `\\?\UNC\` + strings.TrimPrefix(path, `\\`)
+	}
+	if filepath.IsAbs(path) {
+		return `\\?\` + path
+	}
+	return path
+}
+
+// interfaceLinkSpeed returns the negotiated link speed for scheduling priors.
+// A zero result means Windows did not expose it (or the adapter disappeared);
+// measured throughput remains the authority.
+func interfaceLinkSpeed(index int) int64 {
+	if index < 0 {
+		return 0
+	}
+	var row windows.MibIfRow2
+	row.InterfaceIndex = uint32(index)
+	result, _, _ := procGetIfEntry2.Call(uintptr(unsafe.Pointer(&row)))
+	if result != 0 {
+		return 0
+	}
+	speed := row.TransmitLinkSpeed
+	if speed == 0 {
+		speed = row.ReceiveLinkSpeed
+	}
+	return int64(speed)
 }

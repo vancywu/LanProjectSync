@@ -24,6 +24,8 @@ const s = reactive<State>({
   jobs: [],
   active_job: null,
   backups: [],
+  conflicts: [],
+  auto_sync: [],
   parallel: 16,
   backup_enabled: false, full_check: false,
   code: "",
@@ -33,6 +35,12 @@ const s = reactive<State>({
   update: {
     current_version: "",
     latest_version: "",
+    source: "",
+    source_name: "",
+    gitee_version: "",
+    gitee_sequence: 0,
+    gitee_available: false,
+    downgrade: false,
     available: false,
     status: "正在准备",
     error: "",
@@ -144,6 +152,66 @@ const confirmText = ref(""),
   confirmTitle = ref("");
 let confirmAction = () => {};
 const settings = reactive({ name: "", code: "", parallel: 16, backup_enabled: false, full_check: false, port: 47831 });
+const autoForm = reactive({
+  enabled: false,
+  watch: false,
+  schedule: "off",
+  time: "09:00",
+  direction: "push",
+  conflict_keep: true,
+});
+const autoForLocal = computed(() =>
+  (s.auto_sync || []).find((p) => p.project === local.value) || null,
+);
+const autoNextText = computed(() => {
+  const p = autoForLocal.value;
+  if (!p?.next_run) return "";
+  return new Date(p.next_run * 1000).toLocaleString();
+});
+function loadAutoForm() {
+  const p = autoForLocal.value;
+  if (p) {
+    autoForm.enabled = p.enabled;
+    autoForm.watch = p.watch;
+    autoForm.schedule = p.schedule || "off";
+    autoForm.time = p.time || "09:00";
+    autoForm.direction = p.direction || "push";
+    autoForm.conflict_keep = p.conflict_keep !== false;
+    return;
+  }
+  autoForm.enabled = false;
+  autoForm.watch = false;
+  autoForm.schedule = "off";
+  autoForm.time = "09:00";
+  autoForm.direction = direction.value === "pull" ? "pull" : "push";
+  autoForm.conflict_keep = true;
+}
+watch([local, () => s.peer?.id, () => s.auto_sync.map((p) => p.project).join(",")], loadAutoForm, { immediate: true });
+watch(direction, (value) => {
+  if (!autoForLocal.value) autoForm.direction = value === "pull" ? "pull" : "push";
+});
+function saveAuto() {
+  command({
+    action: "auto-sync-settings",
+    project: local.value,
+    remote: remote.value,
+    direction: direction.value,
+    mirror: mirror.value,
+    auto_enabled: autoForm.enabled,
+    auto_watch: autoForm.watch,
+    auto_schedule: autoForm.schedule,
+    auto_time: autoForm.time,
+    auto_direction: autoForm.direction,
+    auto_conflict_keep: autoForm.conflict_keep,
+  });
+}
+function runAuto() {
+  command({ action: "auto-sync-run", project: local.value });
+}
+function removeAuto() {
+  command({ action: "auto-sync-remove", project: local.value });
+}
+
 const settingsDirty = ref(false),
   showCode = ref(false),
   backupProject = ref("");
@@ -151,6 +219,42 @@ const updatePreferences = reactive({ autoCheck: true, autoDownload: false });
 const projectEditor = ref(""),
   projectName = ref(""),
   rulesText = ref("");
+const excludePresets = [
+  { label: "临时文件", rules: ["*.tmp", "*.temp", "~$*"] },
+  { label: "日志", rules: ["*.log"] },
+  { label: "构建与依赖", rules: ["node_modules", "dist", "build", ".next", "target"] },
+  { label: "系统杂项", rules: ["Thumbs.db", ".DS_Store"] },
+  { label: "Python 缓存", rules: ["__pycache__", ".venv"] },
+];
+const customRule = ref("");
+const ruleList = computed(() =>
+  rulesText.value.split(/\r?\n/).map((v) => v.trim()).filter(Boolean),
+);
+function hasPreset(preset: { rules: string[] }) {
+  return preset.rules.every((rule) => ruleList.value.includes(rule));
+}
+function togglePreset(preset: { rules: string[] }) {
+  const set = new Set(ruleList.value);
+  const active = hasPreset(preset);
+  for (const rule of preset.rules) {
+    if (active) set.delete(rule);
+    else set.add(rule);
+  }
+  rulesText.value = [...set].join("\n");
+}
+function addRule() {
+  const rule = customRule.value.trim();
+  if (!rule || /[\r\n]/.test(rule)) return;
+  if (!ruleList.value.includes(rule)) {
+    const next = [...ruleList.value, rule];
+    rulesText.value = next.join("\n");
+  }
+  customRule.value = "";
+}
+function removeRule(rule: string) {
+  rulesText.value = ruleList.value.filter((v) => v !== rule).join("\n");
+}
+
 const loadingRows = ref(false);
 const pairCode = ref(""),
   revealPairCode = ref(false);
@@ -193,6 +297,21 @@ const percent = computed(() =>
     ? Math.min(100, Math.max(0, (displayProgress.value.done / displayProgress.value.total) * 100))
     : null,
 );
+const remaining = computed(() => {
+  const p = displayProgress.value;
+  if (p.phase !== "transfer" || !p.speed || !Number.isFinite(p.speed) || p.speed <= 0 || p.total <= 0 || p.done >= p.total) {
+    return "";
+  }
+  const seconds = Math.ceil((p.total - p.done) / p.speed);
+  if (seconds < 1) return "<1秒";
+  if (seconds < 60) return `${seconds}秒`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  if (minutes < 60) return rest ? `${minutes}分${rest}秒` : `${minutes}分`;
+  const hours = Math.floor(minutes / 60);
+  const minuteRest = minutes % 60;
+  return minuteRest ? `${hours}时${minuteRest}分` : `${hours}时`;
+});
 function human(n: number) {
   let i = 0;
   const u = ["B", "KB", "MB", "GB", "TB"];
@@ -304,6 +423,8 @@ function ingest(value: State) {
     "devices",
     "jobs",
     "backups",
+    "conflicts",
+    "auto_sync",
     "logs",
   ] as const) {
     if (!value[key]) value[key] = [] as never;
@@ -558,12 +679,25 @@ const states: Record<string, string> = {
     confirmTitle,
     settings,
     settingsDirty,
+    autoForm,
+    autoForLocal,
+    autoNextText,
+    saveAuto,
+    runAuto,
+    removeAuto,
     showCode,
     backupProject,
     updatePreferences,
     projectEditor,
     projectName,
     rulesText,
+    excludePresets,
+    customRule,
+    ruleList,
+    hasPreset,
+    togglePreset,
+    addRule,
+    removeRule,
     loadingRows,
     pairCode,
     revealPairCode,
@@ -573,6 +707,7 @@ const states: Record<string, string> = {
     displayProgress,
     phase,
     percent,
+    remaining,
     human,
     updatePercent,
     saveUpdatePreferences,

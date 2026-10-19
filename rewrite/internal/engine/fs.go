@@ -37,7 +37,7 @@ func relative(name string, allowReserved bool) (string, error) {
 			end += start
 		}
 		part := name[start:end]
-		if part == "" || part == "." || part == ".." || strings.HasSuffix(part, " ") || strings.HasSuffix(part, ".") || strings.ContainsAny(part, "<>\"|?*") {
+		if part == "" || part == "." || part == ".." || strings.HasSuffix(part, " ") || strings.HasSuffix(part, ".") || strings.ContainsAny(part, "<>\"|?*:") {
 			return "", fmt.Errorf("非法文件名：%s", name)
 		}
 		ascii := true
@@ -85,14 +85,37 @@ func relative(name string, allowReserved bool) (string, error) {
 	return name, nil
 }
 
-// validateSkippedPath accepts reserved Windows names for paths that are
-// explicitly excluded from transfer, while keeping all path-safety checks.
+// validateSkippedPath accepts names Windows cannot represent (reserved device
+// names, trailing dots/spaces, illegal characters) because skipped entries are
+// never written to the target. It still rejects traversal, absolute paths,
+// backslash ambiguity, NUL and empty components. Plan actions remain subject
+// to the strict Relative validation.
 func validateSkippedPath(name string) error {
-	if name == "" {
+	if name == "" || len(name) > 1<<20 || strings.ContainsRune(name, '\x00') || strings.Contains(name, "\\") {
 		return fmt.Errorf("跳过路径无效")
 	}
-	_, err := relative(name, true)
-	return err
+	if strings.HasPrefix(name, "/") || filepath.IsAbs(name) || filepath.VolumeName(name) != "" {
+		return fmt.Errorf("跳过路径无效")
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == "" || part == "." || part == ".." {
+			return fmt.Errorf("跳过路径无效")
+		}
+	}
+	return nil
+}
+
+// SkippedNeedsV2 reports whether any skipped path is something the older
+// skip_links capability cannot validate (for example trailing-dot names or
+// illegal Windows characters). Reserved device names are already covered by
+// the original skip_links contract.
+func SkippedNeedsV2(paths []string) bool {
+	for _, name := range paths {
+		if _, err := Relative(name); err != nil && !strings.Contains(err.Error(), "保留名称") {
+			return true
+		}
+	}
+	return false
 }
 
 // utf16Length returns the number of UTF-16 code units without allocating the
@@ -597,6 +620,9 @@ func SameRoot(a, b string) bool {
 }
 
 func ownedStageName(name string) bool {
+	if name == ".lps-conflicts" || strings.HasPrefix(name, ".lps-conflicts/") {
+		return true
+	}
 	for _, prefix := range []string{".lps-transfer-", ".lps-rollback-"} {
 		if strings.HasPrefix(name, prefix) && len(name) == len(prefix)+32 {
 			_, err := hex.DecodeString(strings.TrimPrefix(name, prefix))
@@ -605,5 +631,7 @@ func ownedStageName(name string) bool {
 	}
 	return false
 }
+
+func InternalPath(name string) bool { return ownedStageName(name) }
 
 func ValidateRoot(root string) error { return rootValid(root) }

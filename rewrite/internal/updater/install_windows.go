@@ -65,7 +65,7 @@ func LaunchInstall(staged, expectedSHA, data string, parentPID int) error {
 		return errors.New("更新文件校验失败，请重新下载")
 	}
 	stage := filepath.Join(filepath.Dir(current), ".LanProjectSync-update.tmp.exe")
-	if err := copySynced(staged, stage); err != nil {
+	if err := moveOrCopyRetry(staged, stage); err != nil {
 		return fmt.Errorf("无法准备更新文件：%w", err)
 	}
 	if got, err = fileSHA(stage); err != nil || !strings.EqualFold(got, expectedSHA) {
@@ -84,7 +84,7 @@ func LaunchInstall(staged, expectedSHA, data string, parentPID int) error {
 		return err
 	}
 	helper := filepath.Join(data, "update-helper.exe")
-	if err := copySynced(current, helper); err != nil {
+	if err := copySyncedRetry(current, helper); err != nil {
 		_ = os.Remove(stage)
 		return err
 	}
@@ -124,14 +124,25 @@ func RunInstallHelper(configPath string) error {
 	if err := validateInstallConfig(cfg, configPath, current); err != nil {
 		return err
 	}
-	proc, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, cfg.Parent)
+	proc, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE, false, cfg.Parent)
 	if err == nil {
 		parent, pathErr := processImage(proc)
 		if pathErr != nil || !samePath(parent, cfg.Target) {
 			_ = windows.CloseHandle(proc)
 			return errors.New("更新目标与启动程序不匹配")
 		}
-		_, waitErr := windows.WaitForSingleObject(proc, windows.INFINITE)
+		// Never wait forever for the old process. A window that is stuck in a
+		// close handler made updates appear frozen on some hosts. After a
+		// bounded grace period, terminate the already-idle old process so the
+		// replacement can proceed.
+		event, waitErr := windows.WaitForSingleObject(proc, 10_000)
+		if waitErr == nil && event == 258 {
+			if terminateErr := windows.TerminateProcess(proc, 1); terminateErr != nil {
+				_ = windows.CloseHandle(proc)
+				return fmt.Errorf("旧程序未能退出：%w", terminateErr)
+			}
+			_, _ = windows.WaitForSingleObject(proc, 5_000)
+		}
 		_ = windows.CloseHandle(proc)
 		if waitErr != nil {
 			return waitErr
@@ -140,18 +151,25 @@ func RunInstallHelper(configPath string) error {
 		return fmt.Errorf("等待旧程序退出失败：%w", err)
 	}
 	if !regularNonReparse(cfg.Staged) {
+		relaunchTarget(cfg.Target)
 		return errors.New("待安装文件路径无效")
 	}
 	if got, err := fileSHA(cfg.Staged); err != nil || !strings.EqualFold(got, cfg.SHA256) {
+		relaunchTarget(cfg.Target)
 		return errors.New("待安装文件校验失败")
 	}
 	backup := cfg.Target + ".previous"
-	_ = os.Remove(backup)
-	if err := os.Rename(cfg.Target, backup); err != nil {
+	if err := retryFileOperation(func() error { return os.Remove(backup) }); err != nil && !os.IsNotExist(err) {
+		relaunchTarget(cfg.Target)
+		return fmt.Errorf("无法清理旧备份：%w", err)
+	}
+	if err := retryFileOperation(func() error { return os.Rename(cfg.Target, backup) }); err != nil {
+		relaunchTarget(cfg.Target)
 		return fmt.Errorf("无法保存当前版本：%w", err)
 	}
-	if err := os.Rename(cfg.Staged, cfg.Target); err != nil {
-		_ = os.Rename(backup, cfg.Target)
+	if err := retryFileOperation(func() error { return os.Rename(cfg.Staged, cfg.Target) }); err != nil {
+		_ = retryFileOperation(func() error { return os.Rename(backup, cfg.Target) })
+		relaunchTarget(cfg.Target)
 		return fmt.Errorf("无法替换程序文件：%w", err)
 	}
 	_ = os.Remove(cfg.Health)
@@ -161,8 +179,8 @@ func RunInstallHelper(configPath string) error {
 		return rollbackInstall(cfg, backup, nil, err)
 	}
 	started := newProcess.Process
-	deadline := time.NewTimer(60 * time.Second)
-	ticker := time.NewTicker(250 * time.Millisecond)
+	deadline := time.NewTimer(120 * time.Second)
+	ticker := time.NewTicker(100 * time.Millisecond)
 	defer deadline.Stop()
 	defer ticker.Stop()
 	for {
@@ -244,19 +262,62 @@ func processImage(proc windows.Handle) (string, error) {
 	return syscall.UTF16ToString(buffer[:size]), nil
 }
 
+func relaunchTarget(target string) {
+	if regularNonReparse(target) {
+		_ = exec.Command(target).Start()
+	}
+}
+
 func rollbackInstall(cfg installConfig, backup string, started *os.Process, cause error) error {
 	if started != nil {
 		_ = started.Kill()
 		_, _ = started.Wait()
 	}
-	_ = os.Remove(cfg.Target)
-	if err := os.Rename(backup, cfg.Target); err != nil {
+	_ = retryFileOperation(func() error { return os.Remove(cfg.Target) })
+	if err := retryFileOperation(func() error { return os.Rename(backup, cfg.Target) }); err != nil {
 		return fmt.Errorf("%v；自动恢复失败：%w", cause, err)
 	}
 	if cfg.Target != "" {
 		_ = exec.Command(cfg.Target).Start()
 	}
 	return cause
+}
+
+// retryFileOperation handles the transient sharing/scanning locks that make
+// Windows updates fail or appear to hang on some antivirus/indexer setups.
+func retryFileOperation(operation func() error) error {
+	var err error
+	for attempt := 0; attempt < 12; attempt++ {
+		if err = operation(); err == nil {
+			return nil
+		}
+		if os.IsNotExist(err) && attempt == 0 {
+			return err
+		}
+		delay := time.Duration(60*(attempt+1)) * time.Millisecond
+		if delay > 600*time.Millisecond {
+			delay = 600 * time.Millisecond
+		}
+		time.Sleep(delay)
+	}
+	return err
+}
+
+func copySyncedRetry(source, target string) error {
+	return retryFileOperation(func() error { return copySynced(source, target) })
+}
+
+func moveOrCopyRetry(source, target string) error {
+	if err := retryFileOperation(func() error { return os.Remove(target) }); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	// A same-volume move is just a directory-entry update. If it is not
+	// possible (different volume or a transient lock), fall back directly to a
+	// retried copy instead of sleeping through rename retries.
+	if err := os.Rename(source, target); err == nil {
+		return nil
+	}
+	return copySyncedRetry(source, target)
 }
 
 func copySynced(source, target string) error {

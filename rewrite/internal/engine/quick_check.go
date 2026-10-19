@@ -35,6 +35,34 @@ func CurrentMetadataAt(root *os.Root, name string) (*Entry, error) {
 	return &Entry{Kind: "file", Size: info.Size(), MTime: info.ModTime().UnixNano()}, nil
 }
 
+// CurrentMetadataFastAt is for paths that have already been validated by the
+// approved plan and are accessed through a pinned os.Root. It skips the
+// per-component parent Lstat walk performed by RootSafe; os.Root still keeps
+// the lookup inside the project tree.
+func CurrentMetadataFastAt(root *os.Root, name string) (*Entry, error) {
+	local, err := RootName(name)
+	if err != nil {
+		return nil, err
+	}
+	info, err := root.Lstat(local)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || linked(filepath.Join(root.Name(), local), info) {
+		return nil, fmt.Errorf("拒绝访问链接：%s", name)
+	}
+	if info.IsDir() {
+		return &Entry{Kind: "dir"}, nil
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("不支持的文件类型：%s", name)
+	}
+	return &Entry{Kind: "file", Size: info.Size(), MTime: info.ModTime().UnixNano()}, nil
+}
+
 // Revalidate only approved operations. New unapproved children of a deleted
 // directory are preserved by Apply's empty-directory check, never removed.
 func verifyPlanPaths(ctx context.Context, folder string, plan Plan, report Reporter) error {

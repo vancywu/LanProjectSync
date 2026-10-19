@@ -214,8 +214,32 @@ type Project struct {
 	Path     string   `json:"path"`
 	Excludes []string `json:"excludes"`
 }
+
+// AutoSync is the deliberately small automation profile for one local project.
+// It is keyed by project ID and reuses the normal scan/plan/transfer pipeline;
+// no second synchronization engine exists.
+type AutoSync struct {
+	Enabled      bool    `json:"enabled"`
+	Watch        bool    `json:"watch"`
+	Schedule     string  `json:"schedule"` // "", "15m", "1h", "daily"
+	Time         string  `json:"time"`     // HH:MM for daily
+	Direction    string  `json:"direction"`
+	Mirror       bool    `json:"mirror"`
+	PeerID       string  `json:"peer_id"`
+	PeerName     string  `json:"peer_name"`
+	PeerAddress  string  `json:"peer_address"`
+	RemoteID     string  `json:"remote_id"`
+	RemoteName   string  `json:"remote_name"`
+	LastRun      float64 `json:"last_run"`
+	LastSuccess  float64 `json:"last_success"`
+	LastResult   string  `json:"last_result"`
+	LastError    string  `json:"last_error"`
+	ConflictKeep bool    `json:"conflict_keep"` // keep a local conflict copy before a pull
+}
+
 type Config struct {
 	SyncAuthorizations map[string]SyncAuthorization `json:"sync_authorizations,omitempty"`
+	AutoSync           map[string]AutoSync          `json:"auto_sync,omitempty"`
 	ID                 string                       `json:"id"`
 	Name               string                       `json:"name"`
 	Code               string                       `json:"code"`
@@ -234,7 +258,7 @@ type Config struct {
 
 func LoadConfig(data, legacy string) (Config, error) {
 	hostname, _ := os.Hostname()
-	c := Config{ID: ID(), Name: hostname, Code: ID(), Port: Port, Parallel: 16, Projects: map[string]Project{}, Peers: []string{}, Favorites: []string{}, DeviceNames: map[string]string{}, Mappings: map[string]map[string]string{}}
+	c := Config{ID: ID(), Name: hostname, Code: ID(), Port: Port, Parallel: 16, Projects: map[string]Project{}, AutoSync: map[string]AutoSync{}, Peers: []string{}, Favorites: []string{}, DeviceNames: map[string]string{}, Mappings: map[string]map[string]string{}}
 	p := filepath.Join(data, "settings.json")
 	raw, e := os.ReadFile(p)
 	if os.IsNotExist(e) && legacy != "" {
@@ -249,6 +273,9 @@ func LoadConfig(data, legacy string) (Config, error) {
 	}
 	if c.Projects == nil {
 		c.Projects = map[string]Project{}
+	}
+	if c.AutoSync == nil {
+		c.AutoSync = map[string]AutoSync{}
 	}
 	if c.DeviceNames == nil {
 		c.DeviceNames = map[string]string{}
@@ -358,6 +385,10 @@ type NetworkPath struct {
 	InterfaceName  string `json:"interface_name"`
 	Address        string `json:"address"`
 	Prefix         string `json:"prefix"`
+	// SpeedBits is the negotiated link speed in bits per second. It is only a
+	// scheduling prior (Wi-Fi and shared links deliver less in practice);
+	// measured throughput replaces it as soon as samples arrive.
+	SpeedBits int64 `json:"speed_bits,omitempty"`
 }
 type Info struct {
 	ID           string          `json:"id"`
