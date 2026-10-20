@@ -569,6 +569,33 @@ func TestWirelessInterfaceDetection(t *testing.T) {
 	}
 }
 
+func TestRemoteWirelessDoesNotCancelLocalWirelessPreference(t *testing.T) {
+	control := newClient("127.0.0.1:31415", Key("test"), nil)
+	wired := newClient("10.0.0.2:31415", Key("test"), net.ParseIP("10.0.0.1"))
+	wifi := newClient("192.168.2.2:31415", Key("test"), net.ParseIP("192.168.2.1"))
+	defer control.Close()
+	defer wired.Close()
+	defer wifi.Close()
+	remoteWiFi := NetworkPath{InterfaceName: "Wi-Fi", Wireless: true}
+	pool := &TransferPaths{
+		control: control,
+		slots:   make(chan struct{}, 2),
+		paths: []*transferPath{
+			{client: wired, active: true, eligible: true, bytesPerSecond: 100 * 1024 * 1024, local: NetworkPath{InterfaceName: "Ethernet"}, remote: remoteWiFi},
+			{client: wifi, active: true, eligible: true, bytesPerSecond: 80 * 1024 * 1024, local: NetworkPath{InterfaceName: "Wi-Fi", Wireless: true}, remote: remoteWiFi},
+		},
+	}
+	client, release, err := pool.AcquireBytes(context.Background(), 8*1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client != wifi {
+		release(nil)
+		t.Fatal("local Wi-Fi lost its preference because the remote endpoint is wireless")
+	}
+	release(nil)
+}
+
 func TestTransferPathSchedulerUsesLatencyForShortJobs(t *testing.T) {
 	control := newClient("127.0.0.1:31415", Key("test"), nil)
 	fast := newClient("10.0.0.2:31415", Key("test"), net.ParseIP("10.0.0.1"))

@@ -161,7 +161,7 @@ func (p *TransferPaths) probeCandidates(ctx context.Context, localPaths, remoteP
 			address := net.JoinHostPort(candidate.remote.Address, strconv.Itoa(port))
 			probe := newClient(address, p.control.Key, net.ParseIP(candidate.local.Address))
 			probe.Fingerprint = p.control.Pin()
-			probeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			probeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 			started := time.Now()
 			info, err := probe.Connect(probeCtx, nil)
 			elapsed := time.Since(started)
@@ -313,5 +313,9 @@ func pathIsWireless(path NetworkPath) bool {
 }
 
 func transferPathIsWireless(path *transferPath) bool {
-	return path != nil && (pathIsWireless(path.local) || pathIsWireless(path.remote))
+	// Wireless preference is about the local egress interface. A remote Wi-Fi
+	// endpoint is a shared bottleneck for every local path, so it must not make
+	// a local wired path look wireless too; otherwise both paths get the same
+	// bonus and the preference cancels itself out.
+	return path != nil && pathIsWireless(path.local)
 }
