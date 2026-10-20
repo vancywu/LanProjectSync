@@ -132,10 +132,10 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 		workerCtx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		// Several batches share the bounded BatchSlots pool; within one packet,
-		// up to eight files reach stable storage concurrently.
+		// up to sixteen files reach stable storage concurrently.
 		s.Mu.Lock()
 		limit := max(1, s.Config.Parallel)
-		workers := min(8, max(1, limit))
+		workers := min(16, max(1, limit))
 		s.Mu.Unlock()
 		indices := make(chan int)
 		var wg sync.WaitGroup

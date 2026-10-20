@@ -294,54 +294,56 @@ func BenchmarkSmallFileTransfer(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	for _, large := range []bool{false, true} {
-		b.Run(fmt.Sprint(large), func(b *testing.B) {
-			data := b.TempDir()
-			target := b.TempDir()
-			cfg := &Config{ID: ID(), Name: "benchmark", Code: "benchmark-paired-code", Parallel: 16, Projects: map[string]Project{"project": {Path: target}}}
-			service, err := NewService(data, cfg, nil, 0, false, nil)
-			if err != nil {
-				b.Fatal(err)
-			}
-			defer service.Close()
-			client := NewClient(fmt.Sprintf("127.0.0.1:%d", service.Port()), cfg.Code)
-			defer client.Close()
-			if _, err := client.Connect(context.Background(), nil); err != nil {
-				b.Fatal(err)
-			}
-			client.Info.Capabilities["batch_v2"] = large
-			client.Info.Capabilities["multipath"] = false
-			b.ReportAllocs()
-			b.SetBytes(512 * 2048)
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				b.StopTimer()
-				folder := filepath.Join(target, fmt.Sprint(i))
-				if err := os.Mkdir(folder, 0700); err != nil {
-					b.Fatal(err)
-				}
-				service.Mu.Lock()
-				cfg.Projects["project"] = Project{Path: folder}
-				service.Mu.Unlock()
-				plan, err := BuildPlanMode(manifest, Manifest{}, []string{""}, false, true)
+	for _, parallel := range []int{16, 32} {
+		for _, large := range []bool{false, true} {
+			b.Run(fmt.Sprintf("%d/%t", parallel, large), func(b *testing.B) {
+				data := b.TempDir()
+				target := b.TempDir()
+				cfg := &Config{ID: ID(), Name: "benchmark", Code: "benchmark-paired-code", Parallel: parallel, Projects: map[string]Project{"project": {Path: target}}}
+				service, err := NewService(data, cfg, nil, 0, false, nil)
 				if err != nil {
 					b.Fatal(err)
 				}
-				var response struct {
-					ID string `json:"id"`
-				}
-				if err := client.Call(context.Background(), "POST", "/jobs", Request{Kind: "project", Project: "project", Direction: "push", Plan: plan}, &response, ""); err != nil {
+				defer service.Close()
+				client := NewClient(fmt.Sprintf("127.0.0.1:%d", service.Port()), cfg.Code)
+				defer client.Close()
+				if _, err := client.Connect(context.Background(), nil); err != nil {
 					b.Fatal(err)
 				}
-				if err := service.Approve(response.ID, ""); err != nil {
-					b.Fatal(err)
+				client.Info.Capabilities["batch_v2"] = large
+				client.Info.Capabilities["multipath"] = false
+				b.ReportAllocs()
+				b.SetBytes(512 * 2048)
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					b.StopTimer()
+					folder := filepath.Join(target, fmt.Sprint(i))
+					if err := os.Mkdir(folder, 0700); err != nil {
+						b.Fatal(err)
+					}
+					service.Mu.Lock()
+					cfg.Projects["project"] = Project{Path: folder}
+					service.Mu.Unlock()
+					plan, err := BuildPlanMode(manifest, Manifest{}, []string{""}, false, true)
+					if err != nil {
+						b.Fatal(err)
+					}
+					var response struct {
+						ID string `json:"id"`
+					}
+					if err := client.Call(context.Background(), "POST", "/jobs", Request{Kind: "project", Project: "project", Direction: "push", Plan: plan}, &response, ""); err != nil {
+						b.Fatal(err)
+					}
+					if err := service.Approve(response.ID, ""); err != nil {
+						b.Fatal(err)
+					}
+					status, _ := service.Status(response.ID)
+					b.StartTimer()
+					if _, err := Transfer(context.Background(), client, response.ID, source, data, plan, "push", status["grant"].(string), nil, parallel, nil, nil); err != nil {
+						b.Fatal(err)
+					}
 				}
-				status, _ := service.Status(response.ID)
-				b.StartTimer()
-				if _, err := Transfer(context.Background(), client, response.ID, source, data, plan, "push", status["grant"].(string), nil, 16, nil, nil); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
+			})
+		}
 	}
 }

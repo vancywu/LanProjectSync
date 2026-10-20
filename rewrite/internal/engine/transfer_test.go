@@ -530,7 +530,7 @@ func TestTransferPathSchedulerPrefersComparableWirelessPath(t *testing.T) {
 		slots:   make(chan struct{}, 2),
 		paths: []*transferPath{
 			{client: wired, active: true, eligible: true, bytesPerSecond: 100 * 1024 * 1024, local: NetworkPath{InterfaceName: "Ethernet"}},
-			{client: wifi, active: true, eligible: true, bytesPerSecond: 60 * 1024 * 1024, local: NetworkPath{InterfaceName: "Wi-Fi", Wireless: true}},
+			{client: wifi, active: true, eligible: true, bytesPerSecond: 80 * 1024 * 1024, local: NetworkPath{InterfaceName: "Wi-Fi", Wireless: true}},
 		},
 	}
 	client, release, err := pool.AcquireBytes(context.Background(), 8*1024*1024)
@@ -543,7 +543,7 @@ func TestTransferPathSchedulerPrefersComparableWirelessPath(t *testing.T) {
 	}
 	release(nil)
 
-	pool.paths[1].bytesPerSecond = 10 * 1024 * 1024
+	pool.paths[1].bytesPerSecond = 40 * 1024 * 1024
 	client, release, err = pool.AcquireBytes(context.Background(), 8*1024*1024)
 	if err != nil {
 		t.Fatal(err)

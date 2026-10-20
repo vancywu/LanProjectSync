@@ -9,10 +9,10 @@ import (
 
 // A common buffer budget bounds RAM even when many large files fan out into
 // parallel chunks. Control requests never wait on these data buffers.
-// A wireless path gets a strong but not absolute ECF preference: a Wi-Fi link
-// that is more than about 2x slower than a wired alternative still yields to
-// the wired path, while comparable links favor Wi-Fi.
+// A wireless path gets a strong ECF preference only while it is unmeasured or
+// at least this competitive with the best measured wired path.
 const wirelessPathWeight = 0.5
+const wirelessCompetitiveFraction = 0.75
 
 func (p *TransferPaths) acquireBuffer(ctx context.Context) (*[]byte, func(), error) {
 	var slots chan struct{}
@@ -68,10 +68,14 @@ func (p *TransferPaths) AcquireBytes(ctx context.Context, bytes int64) (*Client,
 	}
 	prior := float64(0)
 	measured := 0
+	bestWiredRate := float64(0)
 	for _, path := range p.paths {
 		if path.active && path.bytesPerSecond > 0 {
 			prior += path.bytesPerSecond
 			measured++
+			if !transferPathIsWireless(path) && path.bytesPerSecond > bestWiredRate {
+				bestWiredRate = path.bytesPerSecond
+			}
 		}
 	}
 	if measured > 0 {
@@ -109,11 +113,12 @@ func (p *TransferPaths) AcquireBytes(ctx context.Context, bytes int64) (*Client,
 			// never gets a throughput sample.
 			score *= .85
 		}
-		// Prefer a usable wireless route when its estimated completion time is
-		// reasonably close to a wired route. The measured score is still the
-		// base, so a badly degraded Wi-Fi link falls back to wired once it is
-		// more than roughly 2x slower.
-		if transferPathIsWireless(candidate) {
+		// Prefer wireless while it is unmeasured or competitive with the best
+		// measured wired path. Once a Wi-Fi link is demonstrably slower than
+		// that threshold, do not keep paying a 2x ECF penalty for it: the user
+		// asked for wireless preference, not for sending data over a degraded
+		// link just because it is wireless.
+		if transferPathIsWireless(candidate) && (unmeasured || bestWiredRate <= 0 || rate >= wirelessCompetitiveFraction*bestWiredRate) {
 			score *= wirelessPathWeight
 		}
 		if selected == nil || score < bestScore {

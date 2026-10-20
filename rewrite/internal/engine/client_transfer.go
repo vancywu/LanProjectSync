@@ -384,8 +384,17 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 				binary = append(binary, action)
 			}
 		}
-		textPacks, textSingles := packBatchActions(text, maxBatchFiles, batchPayloadBytes, maxBatchHeaderBytes)
-		binaryPacks, binarySingles := packBatchActions(binary, maxBatchFiles, batchPayloadBytes, maxBatchHeaderBytes)
+		targetFiles := maxBatchFiles
+		// Do not collapse a modest tree into one huge HTTP request. Keep enough
+		// packets for the receiver's write workers and the sender's packet slots
+		// to overlap; large trees still fall back to the byte cap above.
+		totalBatch := len(text) + len(binary)
+		groups := min(maxConcurrentBatchPacks, max(1, workers))
+		if totalBatch > 0 && groups > 1 {
+			targetFiles = min(maxBatchFiles, max(32, (totalBatch+groups-1)/groups))
+		}
+		textPacks, textSingles := packBatchActions(text, targetFiles, batchPayloadBytes, maxBatchHeaderBytes)
+		binaryPacks, binarySingles := packBatchActions(binary, targetFiles, batchPayloadBytes, maxBatchHeaderBytes)
 		packs = append(packs, textPacks...)
 		packs = append(packs, binaryPacks...)
 		singles = append(singles, textSingles...)
@@ -397,9 +406,10 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 			}
 		}
 	}
-	// Send every small-file packet before large files. Workers consume packets
-	// first, so a large file at the front of plan order cannot delay batching.
-	// The slot limit bounds both RAM and receiver write pressure.
+	// Seed the packet window first, then use otherwise-idle workers for large
+	// files. Sending every packet before any single file left up to
+	// workers-maxConcurrentBatchPacks workers idle for the whole small-file
+	// phase, which made mixed transfers slower as the batch cap was reached.
 	packSlots := make(chan struct{}, min(maxConcurrentBatchPacks, max(1, workers)))
 	enqueue := func(u unit) bool {
 		select {
@@ -412,23 +422,41 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 			return false
 		}
 	}
-	for _, pack := range packs {
+	sendPack := func(pack []Action) bool {
 		select {
 		case packSlots <- struct{}{}:
 		case <-ctx.Done():
-			close(units)
-			wg.Wait()
-			return fail(ContextError(ctx))
+			return false
 		}
-		release := func() { <-packSlots }
-		if !enqueue(unit{actions: pack, release: release}) {
-			break
-		}
+		return enqueue(unit{actions: pack, release: func() { <-packSlots }})
 	}
-	for _, action := range singles {
-		if !enqueue(unit{actions: []Action{action}}) {
+	packIndex := 0
+	for packIndex < len(packs) && packIndex < cap(packSlots) {
+		if !sendPack(packs[packIndex]) {
 			break
 		}
+		packIndex++
+	}
+	singleIndex := 0
+	// Fill the workers that are not carrying a packet. Remaining packets still
+	// overtake the rest of the singles as soon as a packet slot frees.
+	for singleIndex < len(singles) && singleIndex < workers-packIndex {
+		if !enqueue(unit{actions: []Action{singles[singleIndex]}}) {
+			break
+		}
+		singleIndex++
+	}
+	for packIndex < len(packs) {
+		if !sendPack(packs[packIndex]) {
+			break
+		}
+		packIndex++
+	}
+	for singleIndex < len(singles) {
+		if !enqueue(unit{actions: []Action{singles[singleIndex]}}) {
+			break
+		}
+		singleIndex++
 	}
 	close(units)
 	wg.Wait()
