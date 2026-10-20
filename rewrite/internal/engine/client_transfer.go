@@ -61,12 +61,25 @@ func Transfer(ctx context.Context, c *Client, id, root, data string, p Plan, dir
 	return TransferControlled(ctx, c, id, root, data, p, direction, grant, rules, workers, cache, NewTransferControl(), report)
 }
 
-type TransferOptions struct{ BackupEnabled bool }
+type TransferOptions struct {
+	BackupEnabled bool
+	// KeepStage preserves the pull staging tree on failure (and success; the
+	// caller cleans it explicitly). Snapshot pull resume needs the completed
+	// files to survive until a later apply.
+	KeepStage bool
+	// ApplyPlan lets a pull resume download only missing actions while still
+	// applying the complete plan from the preserved stage.
+	ApplyPlan *Plan
+}
 
 func TransferControlled(ctx context.Context, c *Client, id, root, data string, p Plan, direction, grant string, rules []string, workers int, cache *Cache, control *TransferControl, report Reporter, options ...TransferOptions) (Status, error) {
 	backup := true
+	keepStage := false
+	var applyPlan *Plan
 	if len(options) > 0 {
 		backup = options[0].BackupEnabled
+		keepStage = options[0].KeepStage
+		applyPlan = options[0].ApplyPlan
 	}
 	if control == nil {
 		control = NewTransferControl()
@@ -74,7 +87,7 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 	parentCtx := ctx
 	if direction == "pull" {
 		defer func() {
-			if RetryExists(data, id) {
+			if RetryExists(data, id) || keepStage {
 				return
 			}
 			cleanupStage(data, root, id)
@@ -466,7 +479,11 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 		if e := control.Wait(ctx); e != nil {
 			return fail(e)
 		}
-		_, failures, e := ApplyWithBackupPartial(ctx, root, data, id, p, rules, false, verified, cache, report, backup)
+		apply := p
+		if applyPlan != nil {
+			apply = *applyPlan
+		}
+		_, failures, e := ApplyWithBackupPartial(ctx, root, data, id, apply, rules, false, verified, cache, report, backup)
 		if e != nil {
 			return fail(e)
 		}

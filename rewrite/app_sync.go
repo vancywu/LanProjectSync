@@ -566,11 +566,22 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	if !found || client == nil {
 		return fmt.Errorf("续传会话不存在或设备未连接")
 	}
-	if resume.Direction != "push" || resume.Snapshot == nil {
-		return fmt.Errorf("当前仅支持快照发送续传")
-	}
-	if info, err := os.Stat(resume.Snapshot.Root); err != nil || !info.IsDir() {
-		return fmt.Errorf("源快照已不可用，请重新检查并开始新的同步")
+	if resume.Direction == "push" {
+		if resume.Snapshot == nil {
+			return fmt.Errorf("快照续传记录无效")
+		}
+		if info, err := os.Stat(resume.Snapshot.Root); err != nil || !info.IsDir() {
+			return fmt.Errorf("源快照已不可用，请重新检查并开始新的同步")
+		}
+	} else if resume.Direction == "pull" {
+		if resume.RemoteSnapshot == "" {
+			return fmt.Errorf("对端源快照记录无效")
+		}
+		if info, err := os.Stat(resume.SourceRoot); err != nil || !info.IsDir() {
+			return fmt.Errorf("本地项目目录不可用")
+		}
+	} else {
+		return fmt.Errorf("续传方向无效")
 	}
 	var reply engine.ResumeReply
 	if err := client.Call(ctx, "POST", "/jobs/"+id+"/resume-request", nil, nil, resume.Grant); err != nil {
@@ -611,6 +622,15 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	for _, name := range reply.Completed {
 		completed[name] = true
 	}
+	if resume.Direction == "pull" {
+		localCompleted, completedErr := engine.CompletedStaged(ctx, resume.SourceRoot, id, &resume.Plan)
+		if completedErr != nil {
+			return completedErr
+		}
+		for name := range localCompleted {
+			completed[name] = true
+		}
+	}
 	remaining := resume.Plan
 	remaining.Actions = make([]engine.Action, 0, len(resume.Plan.Actions))
 	for _, action := range resume.Plan.Actions {
@@ -631,7 +651,16 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	a.changed()
 	report, finish := a.relay(ctx, client, "transfer", false)
 	defer finish()
-	result, err := engine.TransferControlled(ctx, client, id, resume.SourceRoot, a.data, remaining, "push", reply.Grant, []string{}, a.cfg.Parallel, a.cache, ctl, report, engine.TransferOptions{BackupEnabled: a.cfg.BackupEnabled})
+	result, err := engine.TransferControlled(ctx, client, id, resume.SourceRoot, a.data, remaining, resume.Direction, reply.Grant, resume.Rules, a.cfg.Parallel, a.cache, ctl, report, engine.TransferOptions{
+		BackupEnabled: a.cfg.BackupEnabled,
+		KeepStage:     resume.Direction == "pull",
+		ApplyPlan: func() *engine.Plan {
+			if resume.Direction == "pull" {
+				return &resume.Plan
+			}
+			return nil
+		}(),
+	})
 	a.mu.Lock()
 	if a.transferID == id {
 		a.transferID = ""
@@ -645,8 +674,18 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	if err := a.removeResume(id); err != nil {
 		a.Log("清理续传记录失败：" + err.Error())
 	}
-	if err := a.discardSnapshotID(resume.Snapshot.ID); err != nil {
-		a.Log("续传完成但删除快照失败：" + err.Error())
+	if resume.Direction == "push" && resume.Snapshot != nil {
+		if err := a.discardSnapshotID(resume.Snapshot.ID); err != nil {
+			a.Log("续传完成但删除快照失败：" + err.Error())
+		}
+	}
+	if resume.Direction == "pull" {
+		engine.CleanupTransferStage(a.data, resume.SourceRoot, id)
+		q, cn := context.WithTimeout(context.Background(), 8*time.Second)
+		if err := client.DeleteSourceSnapshot(q, resume.RemoteSnapshot); err != nil {
+			a.Log("续传完成但删除对端快照失败：" + err.Error())
+		}
+		cn()
 	}
 	a.mu.Lock()
 	a.message = result.Message
@@ -683,6 +722,14 @@ func (a *App) discardTransferSession(ctx context.Context, id string) error {
 		if err := a.discardSnapshotID(resume.Snapshot.ID); err != nil {
 			return err
 		}
+	}
+	if resume.Direction == "pull" {
+		engine.CleanupTransferStage(a.data, resume.SourceRoot, id)
+		q, cn := context.WithTimeout(context.Background(), 8*time.Second)
+		if err := client.DeleteSourceSnapshot(q, resume.RemoteSnapshot); err != nil {
+			a.Log("删除对端快照失败：" + err.Error())
+		}
+		cn()
 	}
 	a.mu.Lock()
 	a.message = "已放弃续传"
@@ -807,7 +854,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 		a.diskMu.Unlock()
 		a.changed()
 		if failed {
-			if !cancelled && p.Snapshot != nil {
+			if !cancelled && (p.Snapshot != nil || p.RemoteSnapshot != "") {
 				// Keep the remote stage and grant so an explicit resume can reuse it.
 				a.changed()
 				return
@@ -850,12 +897,17 @@ func (a *App) submit(ctx context.Context, id string) error {
 	transferCtl.Observe(state.PausedBy)
 	a.mu.Unlock()
 	a.changed()
-	if p.Direction == "push" && p.Snapshot != nil {
+	if p.Direction == "push" && p.Snapshot != nil || p.Direction == "pull" && p.RemoteSnapshot != "" {
+		sourceRoot := p.SourceRoot
+		if p.Direction == "pull" {
+			sourceRoot = p.Project.Path
+		}
 		if err := a.upsertResume(TransferResume{
 			ID: response.ID, PeerID: p.Client.Info.ID, PeerAddress: p.Client.Address,
 			Project: p.PID, Remote: p.RID, Direction: p.Direction,
-			Grant: state.Grant, SourceRoot: p.SourceRoot, Plan: p.Plan,
-			Snapshot: p.Snapshot, Created: engine.Now(),
+			Grant: state.Grant, SourceRoot: sourceRoot, Plan: p.Plan,
+			Rules:    p.Project.Excludes,
+			Snapshot: p.Snapshot, RemoteSnapshot: p.RemoteSnapshot, Created: engine.Now(),
 		}); err != nil {
 			a.Log("保存续传记录失败：" + err.Error())
 		}
@@ -884,7 +936,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 	if p.Direction == "push" && p.SourceRoot != "" {
 		sourceRoot = p.SourceRoot
 	}
-	result, e := engine.TransferControlled(ctx, p.Client, response.ID, sourceRoot, a.data, plan, p.Direction, state.Grant, p.Project.Excludes, a.cfg.Parallel, a.cache, transferCtl, report, engine.TransferOptions{BackupEnabled: a.cfg.BackupEnabled})
+	result, e := engine.TransferControlled(ctx, p.Client, response.ID, sourceRoot, a.data, plan, p.Direction, state.Grant, p.Project.Excludes, a.cfg.Parallel, a.cache, transferCtl, report, engine.TransferOptions{BackupEnabled: a.cfg.BackupEnabled, KeepStage: p.Direction == "pull" && p.RemoteSnapshot != ""})
 	if e != nil {
 		cancelled = errors.Is(e, engine.ErrCancelled)
 		return e
@@ -899,6 +951,10 @@ func (a *App) submit(ctx context.Context, id string) error {
 		}
 	}
 	if p.Direction == "pull" && p.RemoteSnapshot != "" {
+		if err := a.removeResume(response.ID); err != nil {
+			a.Log("清理续传记录失败：" + err.Error())
+		}
+		engine.CleanupTransferStage(a.data, p.Project.Path, response.ID)
 		q, cn := context.WithTimeout(context.Background(), 8*time.Second)
 		if err := p.Client.DeleteSourceSnapshot(q, p.RemoteSnapshot); err != nil {
 			a.Log("传输完成但删除对端快照失败：" + err.Error())

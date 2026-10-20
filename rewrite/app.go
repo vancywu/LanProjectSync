@@ -58,17 +58,19 @@ type Pairing struct {
 }
 
 type TransferResume struct {
-	ID          string              `json:"id"`
-	PeerID      string              `json:"peer_id"`
-	PeerAddress string              `json:"peer_address"`
-	Project     string              `json:"project"`
-	Remote      string              `json:"remote"`
-	Direction   string              `json:"direction"`
-	Grant       string              `json:"grant"`
-	SourceRoot  string              `json:"source_root"`
-	Plan        engine.Plan         `json:"plan"`
-	Snapshot    *engine.VSSSnapshot `json:"snapshot,omitempty"`
-	Created     float64             `json:"created"`
+	ID             string              `json:"id"`
+	PeerID         string              `json:"peer_id"`
+	PeerAddress    string              `json:"peer_address"`
+	Project        string              `json:"project"`
+	Remote         string              `json:"remote"`
+	Direction      string              `json:"direction"`
+	Grant          string              `json:"grant"`
+	SourceRoot     string              `json:"source_root"`
+	Plan           engine.Plan         `json:"plan"`
+	Rules          []string            `json:"rules,omitempty"`
+	Snapshot       *engine.VSSSnapshot `json:"snapshot,omitempty"`
+	RemoteSnapshot string              `json:"remote_snapshot,omitempty"`
+	Created        float64             `json:"created"`
 }
 
 type App struct {
