@@ -350,7 +350,12 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 	if len(header) > Chunk {
 		return fmt.Errorf("批次清单过大")
 	}
-	body := make([]byte, 4+len(header)+int(size))
+	if int64(4+len(header))+size > 9*Chunk {
+		return fmt.Errorf("批次总大小无效")
+	}
+	buffer := batchBuffers.Get().(*[]byte)
+	defer batchBuffers.Put(buffer)
+	body := (*buffer)[:4+len(header)+int(size)]
 	binary.BigEndian.PutUint32(body[:4], uint32(len(header)))
 	copy(body[4:], header)
 	offset := 4 + len(header)

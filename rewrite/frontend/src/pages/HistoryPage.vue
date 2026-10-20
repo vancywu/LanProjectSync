@@ -84,6 +84,46 @@ const {
 
 <template>
       <section v-show="page === 'history'">
+        <div v-if="s.retries?.length" class="card retry-card">
+          <div class="card-head">
+            <div>
+              <h2>未应用文件</h2>
+              <small>目标文件被其他程序占用或权限不足；已应用的文件不会回滚</small>
+            </div>
+          </div>
+          <div v-for="r in s.retries" :key="r.id" class="retry-item">
+            <div class="retry-summary">
+              <strong>{{ r.root }}</strong>
+              <small>
+                {{ r.count }} 个文件 · {{ new Date(r.updated * 1000).toLocaleString() }}
+              </small>
+            </div>
+            <ul v-if="r.failures.length" class="retry-files">
+              <li v-for="f in r.failures.slice(0, 5)" :key="r.id + f.path">
+                <span class="path">{{ f.path }}</span>
+                <small>{{ f.error }}（{{ f.attempts }} 次尝试）</small>
+              </li>
+            </ul>
+            <small v-if="r.count > 5" class="retry-more">还有 {{ r.count - 5 }} 个文件未展开</small>
+            <footer>
+              <button class="primary" :disabled="active" @click="command({ action: 'retry-failed', id: r.id })">
+                重试失败文件
+              </button>
+              <button
+                :disabled="active"
+                @click="
+                  ask(
+                    '放弃未应用文件',
+                    '将删除这些文件的暂存副本，不再重试；已经应用的文件保持不变。',
+                    () => command({ action: 'discard-failed', id: r.id }),
+                  )
+                "
+              >
+                放弃
+              </button>
+            </footer>
+          </div>
+        </div>
         <div class="card">
           <div class="card-head">
             <h2>传输记录</h2>

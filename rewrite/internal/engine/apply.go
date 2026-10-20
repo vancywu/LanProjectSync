@@ -19,6 +19,26 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 
 // Disabled backups use same-volume renames for temporary rollback.
 func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules []string, standalone bool, verified map[string]string, cache *Cache, report Reporter, backup bool) (string, error) {
+	return applyWithBackup(ctx, root, data, id, p, rules, standalone, verified, cache, report, backup, nil)
+}
+
+// ApplyWithBackupPartial applies every action it can and returns the files
+// that remain blocked by a sharing violation or permission error. Unlike the
+// strict variants, a blocked target does not roll back already-applied files;
+// its staged file is kept for a later RetryApply.
+func ApplyWithBackupPartial(ctx context.Context, root, data, id string, p Plan, rules []string, standalone bool, verified map[string]string, cache *Cache, report Reporter, backup bool) (string, []ApplyFailure, error) {
+	failures := []ApplyFailure{}
+	record, err := applyWithBackup(ctx, root, data, id, p, rules, standalone, verified, cache, report, backup, &failures)
+	return record, failures, err
+}
+
+func applyWithBackup(ctx context.Context, root, data, id string, p Plan, rules []string, standalone bool, verified map[string]string, cache *Cache, report Reporter, backup bool, failuresOut *[]ApplyFailure) (string, error) {
+	partial := failuresOut != nil
+	retryBudget := newRetryBudget()
+	failures := []ApplyFailure{}
+	if failuresOut != nil {
+		defer func() { *failuresOut = failures }()
+	}
 	if e := ValidatePlan(p, false); e != nil {
 		return "", e
 	}
@@ -75,7 +95,9 @@ func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 			if safe {
 				oldFS.Close()
 				_ = projectFS.RemoveAll(rollbackName)
-				_ = os.RemoveAll(folder)
+				if !RetryExists(data, id) {
+					_ = os.RemoveAll(folder)
+				}
 			}
 		}()
 	}
@@ -121,6 +143,9 @@ func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 	// used to make large trees pay for two target walks.
 	candidate := ""
 	for name, entry := range p.Source {
+		if p.NoBulk {
+			break
+		}
 		if entry.Kind != "dir" {
 			continue
 		}
@@ -393,71 +418,120 @@ func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 					preserveStageACL(root, stage, a.Path, a.Before)
 				}
 				movedOld := false
+				attempts := 0
+				var opErr error
 				if !backup && a.Before != nil && a.Before.Kind == "file" {
 					if dir := filepath.Dir(to); dir != "." && !oldDirs[dir] {
-						if e = oldFS.MkdirAll(dir, 0700); e != nil {
-							return e
-						}
-						oldDirs[dir] = true
-					}
-					if e = projectFS.Rename(to, filepath.Join(rollbackName, to)); e != nil {
-						return e
-					}
-					movedOld = true
-				}
-				switch a.Op {
-				case "mkdir":
-					if !ensuredDirs[to] {
-						e = projectFS.MkdirAll(to, 0700)
-						if e == nil {
-							ensuredDirs[to] = true
+						n, err := retryFileAction(ctx, retryBudget, func() error { return oldFS.MkdirAll(dir, 0700) })
+						attempts += n
+						opErr = err
+						if err == nil {
+							oldDirs[dir] = true
 						}
 					}
-				case "copy":
-					if dir := filepath.Dir(to); dir != "." && !ensuredDirs[dir] {
-						e = projectFS.MkdirAll(dir, 0700)
-						if e == nil {
-							ensuredDirs[dir] = true
-						}
-					}
-					from := filepath.Join(stageRootName, to)
-					if e == nil {
-						e = projectFS.Rename(from, to)
-					}
-					if e == nil {
-						mt := time.Unix(0, a.After.MTime)
-						e = projectFS.Chtimes(to, mt, mt)
-					}
-				case "delete":
-					if a.Before.Kind == "dir" {
-						dir, err := projectFS.OpenRoot(to)
-						if err != nil {
-							return err
-						}
-						f, err := dir.Open(".")
-						if err != nil {
-							dir.Close()
-							return err
-						}
-						children, err := f.ReadDir(1)
-						f.Close()
-						dir.Close()
-						if err != nil && err != io.EOF {
-							return err
-						}
-						if len(children) == 0 {
-							e = projectFS.Remove(to)
-						} else {
-							e = nil
-						}
-					} else {
-						if !movedOld {
-							e = projectFS.Remove(to)
+					if opErr == nil {
+						n, err := retryFileAction(ctx, retryBudget, func() error {
+							return projectFS.Rename(to, filepath.Join(rollbackName, to))
+						})
+						attempts += n
+						opErr = err
+						if err == nil {
+							movedOld = true
 						}
 					}
 				}
-				if e != nil {
-					return e
+				if opErr == nil {
+					switch a.Op {
+					case "mkdir":
+						if !ensuredDirs[to] {
+							n, err := retryFileAction(ctx, retryBudget, func() error { return projectFS.MkdirAll(to, 0700) })
+							attempts += n
+							opErr = err
+							if err == nil {
+								ensuredDirs[to] = true
+							}
+						}
+					case "copy":
+						if dir := filepath.Dir(to); dir != "." && !ensuredDirs[dir] {
+							n, err := retryFileAction(ctx, retryBudget, func() error { return projectFS.MkdirAll(dir, 0700) })
+							attempts += n
+							opErr = err
+							if err == nil {
+								ensuredDirs[dir] = true
+							}
+						}
+						if opErr == nil {
+							from := filepath.Join(stageRootName, to)
+							n, err := retryFileAction(ctx, retryBudget, func() error { return projectFS.Rename(from, to) })
+							attempts += n
+							opErr = err
+							if err == nil {
+								mt := time.Unix(0, a.After.MTime)
+								// mtime is best-effort: the file content is already
+								// in place and must not be reported as unapplied.
+								_, _ = retryFileAction(ctx, retryBudget, func() error { return projectFS.Chtimes(to, mt, mt) })
+							}
+						}
+					case "delete":
+						if a.Before.Kind == "dir" {
+							empty := false
+							n, err := retryFileAction(ctx, retryBudget, func() error {
+								dir, openErr := projectFS.OpenRoot(to)
+								if openErr != nil {
+									return openErr
+								}
+								f, openErr := dir.Open(".")
+								if openErr != nil {
+									dir.Close()
+									return openErr
+								}
+								children, readErr := f.ReadDir(1)
+								f.Close()
+								dir.Close()
+								if readErr != nil && readErr != io.EOF {
+									return readErr
+								}
+								empty = len(children) == 0
+								return nil
+							})
+							attempts += n
+							opErr = err
+							if opErr == nil && empty {
+								n, err = retryFileAction(ctx, retryBudget, func() error { return projectFS.Remove(to) })
+								attempts += n
+								opErr = err
+							}
+						} else if !movedOld {
+							n, err := retryFileAction(ctx, retryBudget, func() error { return projectFS.Remove(to) })
+							attempts += n
+							opErr = err
+						}
+					}
+				}
+				if opErr != nil {
+					// If the old file was renamed away before the copy failed,
+					// put it back immediately. Leaving the target missing would
+					// be worse than leaving the old version in place.
+					if movedOld {
+						_, restoreErr := retryFileAction(context.Background(), newRetryBudget(), func() error {
+							return projectFS.Rename(filepath.Join(rollbackName, to), to)
+						})
+						if restoreErr != nil {
+							return fmt.Errorf("文件被占用且旧版本恢复失败：%s：%v", a.Path, restoreErr)
+						}
+					}
+					if !partial || !retryableFileError(opErr) {
+						return opErr
+					}
+					message := opErr.Error()
+					if len(message) > 512 {
+						message = message[:512]
+					}
+					failures = append(failures, ApplyFailure{Path: a.Path, Op: a.Op, Error: message, Attempts: attempts, Retryable: true})
+					if t.allow(true) {
+						Report(report, "apply", int64(applied), int64(len(p.Actions)), a.Path)
+					}
+					continue
 				}
 				applied = i + 1
 				if t.allow(applied == 1 || applied == len(p.Actions)) {
@@ -489,15 +563,37 @@ func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 	if e = AtomicJSON(record, j); e != nil {
 		return record, e
 	}
-	cleanupStage(data, root, id)
+	retrySaved := false
+	if partial && len(failures) > 0 {
+		if plan, ok := retryPlan(p, failures); ok {
+			payload := RetryRecord{ID: id, Root: root, Backup: backup, Standalone: standalone, Plan: plan, Failures: failures}
+			if saveErr := saveRetryRecord(data, payload); saveErr == nil {
+				if detachErr := detachStageRegistry(data, id); detachErr == nil {
+					retrySaved = true
+				} else {
+					_ = os.Remove(retryPath(data, id))
+					failures = append(failures, ApplyFailure{Op: "retry", Error: "无法保存失败文件暂存状态：" + detachErr.Error()})
+				}
+			} else {
+				failures = append(failures, ApplyFailure{Op: "retry", Error: "无法保存失败文件记录：" + saveErr.Error()})
+			}
+		} else {
+			failures = append(failures, ApplyFailure{Op: "retry", Error: "失败文件无法组成可重试计划，请重新同步"})
+		}
+	}
+	if !retrySaved {
+		cleanupStage(data, root, id)
+	}
 	if !backup {
 		stream.Close()
 		oldFS.Close()
-		if e = projectFS.RemoveAll(rollbackName); e != nil {
+		if e = projectFS.RemoveAll(rollbackName); e != nil && !retrySaved {
 			return record, e
 		}
-		if e = os.RemoveAll(folder); e != nil {
-			return record, e
+		if !retrySaved {
+			if e = os.RemoveAll(folder); e != nil {
+				return record, e
+			}
 		}
 	}
 	Report(report, "complete", int64(len(p.Actions)), int64(len(p.Actions)), "")

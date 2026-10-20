@@ -230,6 +230,26 @@ func (a *App) Action(cmd Command) error {
 		return a.background("正在恢复冲突版本", func(ctx context.Context) error { return a.restoreConflict(ctx, cmd.ID) })
 	case "conflict-clear":
 		return a.clearConflictHistory()
+	case "retry-failed":
+		if e := a.idle(); e != nil {
+			return e
+		}
+		return a.background("正在重试未应用文件", func(ctx context.Context) error { return a.retryFailed(ctx, cmd.ID) })
+	case "discard-failed":
+		if e := a.idle(); e != nil {
+			return e
+		}
+		return a.background("正在放弃未应用文件", func(ctx context.Context) error {
+			if err := engine.DiscardRetry(a.data, cmd.ID); err != nil {
+				return err
+			}
+			a.mu.Lock()
+			a.retriesAt = time.Time{}
+			a.message = "已放弃未应用文件"
+			a.mu.Unlock()
+			a.Log("已放弃未应用文件批次 " + cmd.ID)
+			return nil
+		})
 	case "send":
 		return a.background("正在申请批准", func(ctx context.Context) error { return a.submit(ctx, cmd.ID) })
 	case "approve":
@@ -396,7 +416,7 @@ func (a *App) idle() error {
 func (a *App) manage(ctx context.Context, cmd Command) error {
 	switch cmd.Action {
 	case "settings":
-		if strings.TrimSpace(cmd.Name) == "" || len([]rune(cmd.Name)) > 80 || len(cmd.Code) < 16 || len(cmd.Code) > 128 || cmd.Parallel < 1 || cmd.Parallel > 16 {
+		if strings.TrimSpace(cmd.Name) == "" || len([]rune(cmd.Name)) > 80 || len(cmd.Code) < 16 || len(cmd.Code) > 128 || cmd.Parallel < 1 || cmd.Parallel > engine.MaxParallelFiles {
 			return fmt.Errorf("设置无效")
 		}
 		port := cmd.Port
@@ -624,4 +644,49 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 	a.scanKey = ""
 	a.mu.Unlock()
 	return nil
+}
+
+func (a *App) retryFailed(ctx context.Context, id string) error {
+	record, failures, err := engine.RetryApply(ctx, a.data, id, a.cache, a.report)
+	a.mu.Lock()
+	a.retriesAt = time.Time{}
+	a.mu.Unlock()
+	a.changed()
+	if err != nil {
+		return err
+	}
+	pending := 0
+	for _, failure := range failures {
+		if failure.Op != "retry" && failure.Retryable {
+			pending++
+		}
+	}
+	if pending > 0 {
+		a.Log(fmt.Sprintf("仍有 %d 个文件未应用，请关闭占用这些文件的程序后重试", pending))
+		return fmt.Errorf("仍有 %d 个文件未应用，请关闭占用程序后重试", pending)
+	}
+	a.markRetryResolved(id)
+	a.Log("未应用文件已全部重试成功：" + record)
+	return nil
+}
+
+func (a *App) markRetryResolved(id string) {
+	message := "失败文件已全部重试完成"
+	a.mu.Lock()
+	if job, ok := a.outgoing[id]; ok {
+		job.Message = message
+		a.outgoing[id] = job
+	}
+	a.mu.Unlock()
+	a.service.Mu.Lock()
+	for i := range a.service.Completed {
+		if a.service.Completed[i].ID == id {
+			a.service.Completed[i].Message = message
+		}
+	}
+	completed := append([]engine.JobView(nil), a.service.Completed...)
+	a.service.Mu.Unlock()
+	a.diskMu.Lock()
+	_ = engine.AtomicJSON(filepath.Join(a.data, "incoming.json"), completed)
+	a.diskMu.Unlock()
 }

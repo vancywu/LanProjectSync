@@ -361,6 +361,22 @@ func (a *App) startAutoSync(projectID, reason string) {
 			return
 		}
 	}
+	if reason != "手动" && hasRetryForRoot(a.data, project.Path) {
+		a.autoMu.Lock()
+		a.autoSuppress[projectID] = time.Now().Add(25 * time.Second)
+		a.autoMu.Unlock()
+		a.service.Mu.Lock()
+		if p, ok := a.cfg.AutoSync[projectID]; ok {
+			p.LastRun = float64(time.Now().Unix())
+			p.LastResult = reason + " · 有未应用文件待重试"
+			p.LastError = ""
+			a.cfg.AutoSync[projectID] = p
+			a.save()
+		}
+		a.service.Mu.Unlock()
+		a.changed()
+		return
+	}
 	a.mu.Lock()
 	busy := a.busy
 	a.mu.Unlock()
@@ -639,4 +655,14 @@ func (a *App) clearConflictHistory() error {
 	}
 	a.changed()
 	return nil
+}
+
+func hasRetryForRoot(data, root string) bool {
+	root = filepath.Clean(root)
+	for _, retry := range engine.ListRetryViews(data) {
+		if strings.EqualFold(filepath.Clean(retry.Root), root) {
+			return true
+		}
+	}
+	return false
 }

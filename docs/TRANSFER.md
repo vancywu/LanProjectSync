@@ -30,6 +30,7 @@
 
   单位统一为秒。RTT 来自认证探测和轻量控制请求，吞吐来自完成流的 EWMA 采样。
 - 首次采样前使用 Windows `GetIfEntry2` 的链路速率作为先验，并取两端速率的较小值作为该路径的瓶颈估计。这样“本地有线 100M + 本地无线 1G、对端只有无线”会优先走无线，而不是因为控制连接碰巧在有线上就一直跑 100M。
+- **无线优先权重**：任一端识别为 Wi-Fi/WLAN 的路径，ECF 分数乘以 `0.5`。无线链路在完成时间约为有线链路 2 倍以内时会优先；若无线明显劣化（超过约 2 倍）仍会回退到有线。无线接口候选也优先探测。
 - 不同本地网卡可以同时连接同一个远端无线接口；远端无线是共享瓶颈，但两条本地链路可并行供给。只去重完全相同的本地/远端四元组。
 - VPN、WSL、Hyper-V、Docker、Tailscale 等虚拟接口不进入候选，避免其虚高链路速率污染调度；真实测量值始终覆盖速率先验。
 - 未采样路径有少量探索奖励，避免 RTT 略好的已测量路径把新发现的高吞吐路径永久饿死。
@@ -56,7 +57,7 @@
 4. 文本文件补丁先 gzip；接收端解压后按旧文件块拼装到暂存区，校验最终 SHA-256，再进入原有 commit/journal/备份流程。
 5. 任何一步失败（旧文件变化、对端不支持、补丁无收益、网络错误）都回退到原有整文件/并行分块路径；最多尝试一次增量，避免反复失败。
 
-**边界**：增量目前只支持 push（接收端已有旧文件）。pull 仍走整文件下载；把签名反向上传、远端生成补丁作为下一阶段工作。
+**边界**：增量目前只支持 push（接收端已有旧文件）。pull 的大文件仍走整文件下载，小文件走 `batch_download` 批次包；把签名反向上传、远端生成补丁作为下一阶段工作。
 
 ### 文本压缩
 
@@ -64,6 +65,15 @@
 - 单个大文本（>= 1 MiB）：先压缩到临时文件；只有压缩后更小才发送 gzip，否则回退原始文件。
 - 增量补丁：文本文件名使用 gzip；二进制补丁保持原始字节。
 - 所有压缩传输仍使用原文件 SHA-256 做最终校验；压缩不是信任边界。
+
+### 小文件批次包
+
+- push 与 pull 都会把可打包的 copy 动作优先装入“批次包”：单包最多 8 MiB、1024 个文件、单文件最多 1 MiB（`batch_v2`），超出后自动切分多个包。
+- 发送端先把所有小文件包排入传输队列，再发送大文件；因此大文件不会阻塞小文件批次的启动。并发包数量有上限，避免同时构造过多 8 MiB 包。
+- 文本包单独成组并整包 gzip；二进制包保持原始字节，避免混合内容让文本压缩失效。
+- push 包格式是 `4 字节名称表长度 + JSON 名称表 + 各文件原始字节`；pull 使用相同格式的流式响应。每包仍逐文件校验大小和 SHA-256。
+- 包不落盘：发送端复用有界内存缓冲，接收端直接流式写入暂存区/逐文件落盘；服务端 pull 包也是边读源文件边写 HTTP 响应。因此不会出现“打包生成大归档后磁盘不足”的中间文件。
+- 接收端每包最多 8 个并行写入者；包完成后包体立即释放，项目文件由既有 commit/cleanup 流程清理。失败时客户端会删除本包已写但未成功的暂存文件。
 
 ### 超大文件压力测试
 
@@ -82,7 +92,10 @@ go test ./internal/engine -run TestHugeFileTransferStress -v -timeout 30m
 
 - `TestDeltaPatchRoundTripWithInsertion`：插入文本导致后续内容平移，补丁仍可重建源文件。
 - `TestDeltaTransferEndToEnd`：真实作业审批/传输/提交，并断言 `Job.Delta` 为真。
-- `TestSingleTextCompressionEndToEnd`、`TestBatchTextCompressionEndToEnd`：压缩后内容一致，并断言 `Job.Compressed`。
+- `TestSingleTextCompressionEndToEnd`、`TestBatchTextCompressionEndToEnd`：压缩后内容一致，并断言 `Job.Compressed` / 批次包实际启用。
+- `TestBatchDownloadEndToEnd`：pull 方向的文本/二进制小文件批次包，包含响应证明、逐文件校验和 apply。
+- `TestPackBatchActionsRespectsBounds`：单包字节数、文件数、名称表上限和自动分批。
+- `TestQuickProjectPushPullMirrorAndRestore`：quick 模式下 pull 批次包下载后仍能通过应用前的 SHA-256 校验。
 - `TestTransferPathSchedulerUsesLatencyForShortJobs`：短任务在低 RTT 路径上的最早完成选择。
 - `TestHugeFileTransferStress`：可选超大文件端到端压测。
 - `go test ./...`、`go vet ./...`、`gofmt` 全量通过。

@@ -518,6 +518,57 @@ func TestTransferPathSchedulerPrefersHigherMeasuredThroughput(t *testing.T) {
 	}
 }
 
+func TestTransferPathSchedulerPrefersComparableWirelessPath(t *testing.T) {
+	control := newClient("127.0.0.1:31415", Key("test"), nil)
+	wired := newClient("10.0.0.2:31415", Key("test"), net.ParseIP("10.0.0.1"))
+	wifi := newClient("192.168.2.2:31415", Key("test"), net.ParseIP("192.168.2.1"))
+	defer control.Close()
+	defer wired.Close()
+	defer wifi.Close()
+	pool := &TransferPaths{
+		control: control,
+		slots:   make(chan struct{}, 2),
+		paths: []*transferPath{
+			{client: wired, active: true, eligible: true, bytesPerSecond: 100 * 1024 * 1024, local: NetworkPath{InterfaceName: "Ethernet"}},
+			{client: wifi, active: true, eligible: true, bytesPerSecond: 60 * 1024 * 1024, local: NetworkPath{InterfaceName: "Wi-Fi", Wireless: true}},
+		},
+	}
+	client, release, err := pool.AcquireBytes(context.Background(), 8*1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client != wifi {
+		release(nil)
+		t.Fatal("wireless path did not receive its scheduling preference")
+	}
+	release(nil)
+
+	pool.paths[1].bytesPerSecond = 10 * 1024 * 1024
+	client, release, err = pool.AcquireBytes(context.Background(), 8*1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client != wired {
+		release(nil)
+		t.Fatal("badly degraded wireless path should fall back to wired")
+	}
+	release(nil)
+}
+
+func TestWirelessInterfaceDetection(t *testing.T) {
+	for _, name := range []string{"Wi-Fi", "WLAN", "Wireless LAN adapter", "无线网络连接"} {
+		if networkNameRank(name) <= networkNameRank("Ethernet") {
+			t.Fatalf("wireless interface %q was not ranked above wired", name)
+		}
+		if !wirelessInterfaceName(name) {
+			t.Fatalf("wireless interface %q was not detected", name)
+		}
+	}
+	if wirelessInterfaceName("Ethernet 2") {
+		t.Fatal("wired interface classified as wireless")
+	}
+}
+
 func TestTransferPathSchedulerUsesLatencyForShortJobs(t *testing.T) {
 	control := newClient("127.0.0.1:31415", Key("test"), nil)
 	fast := newClient("10.0.0.2:31415", Key("test"), net.ParseIP("10.0.0.1"))

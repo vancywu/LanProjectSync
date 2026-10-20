@@ -52,7 +52,7 @@ func DiscoverTransferPaths(ctx context.Context, control *Client) (*TransferPaths
 	if control == nil || !control.Info.Capabilities["multipath"] || !control.Info.Capabilities["parallel_chunks"] {
 		return nil, nil
 	}
-	pool := &TransferPaths{control: control, remoteID: control.Info.ID, known: map[string]bool{}, slots: make(chan struct{}, min(16, max(1, control.Info.Parallel)))}
+	pool := &TransferPaths{control: control, remoteID: control.Info.ID, known: map[string]bool{}, slots: make(chan struct{}, min(MaxParallelFiles, max(1, control.Info.Parallel)))}
 	localIP := control.localAddress()
 	localPaths := availableNetworkPaths()
 	primaryLocal := pathForIP(localPaths, localIP)
@@ -163,7 +163,7 @@ func (p *TransferPaths) SetConcurrency(workers int) {
 	if p == nil {
 		return
 	}
-	workers = min(16, max(1, workers))
+	workers = min(MaxParallelFiles, max(1, workers))
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if cap(p.slots) == workers {

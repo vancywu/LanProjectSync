@@ -273,6 +273,7 @@ func availableNetworkPaths() []NetworkPath {
 				InterfaceName:  iface.Name,
 				Address:        ip.String(),
 				Prefix:         fmt.Sprintf("%s/%d", network.IP.Mask(network.Mask).To4(), prefix),
+				Wireless:       wirelessInterfaceName(iface.Name) || interfaceWireless(iface.Index),
 				SpeedBits:      interfaceLinkSpeed(iface.Index),
 			})
 		}

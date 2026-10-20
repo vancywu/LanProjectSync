@@ -22,7 +22,7 @@ func (s *Service) Commit(j *Job) error {
 	s.emit("state", nil)
 	report := func(p Progress) { p.TaskID = j.ID; s.Mu.Lock(); j.Progress = p; s.Mu.Unlock(); s.Report(p) }
 	verified := j.Verified
-	_, e := ApplyWithBackup(j.Ctx, j.Root, s.Data, j.ID, j.Req.Plan, j.Req.Excludes, j.Req.Kind != "project", verified, s.Cache, report, j.BackupEnabled)
+	_, failures, e := ApplyWithBackupPartial(j.Ctx, j.Root, s.Data, j.ID, j.Req.Plan, j.Req.Excludes, j.Req.Kind != "project", verified, s.Cache, report, j.BackupEnabled)
 	s.Mu.Lock()
 	j.Applying = false
 	s.Mu.Unlock()
@@ -37,6 +37,9 @@ func (s *Service) Commit(j *Job) error {
 	message := "同步完成"
 	if j.BackupEnabled {
 		message += "，旧版本已保留"
+	}
+	if n := failureCount(failures); n > 0 {
+		message += fmt.Sprintf("，%d 个文件未应用（可能被占用或无权限），可在历史页重试", n)
 	}
 	if n := len(j.Req.Plan.Skipped); n > 0 {
 		message += fmt.Sprintf("，跳过 %d 项链接/无效名称（未完全一致）", n)
@@ -126,10 +129,14 @@ func (s *Service) Finish(j *Job, state, message string) {
 		s.closeJobRanges(j)
 	}
 	if !busy && j.Root != "" {
-		cleanupStage(s.Data, j.Root, j.ID)
+		if !RetryExists(s.Data, j.ID) {
+			cleanupStage(s.Data, j.Root, j.ID)
+		}
 		folder := filepath.Join(s.Data, "backups", j.ID)
-		if _, e := os.Stat(filepath.Join(folder, "journal.json")); os.IsNotExist(e) {
-			os.RemoveAll(folder)
+		if _, err := os.Stat(filepath.Join(folder, "journal.json")); os.IsNotExist(err) {
+			if !RetryExists(s.Data, j.ID) {
+				os.RemoveAll(folder)
+			}
 		}
 	}
 	s.Report(Progress{Phase: "idle"})

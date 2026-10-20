@@ -85,6 +85,12 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if r.Method == "POST" && len(parts) == 3 && parts[0] == "jobs" && parts[2] == "batch-download" {
+		if e := s.sendBatch(w, r, parts[1], sha); e != nil {
+			fail(e)
+		}
+		return
+	}
 	if route == "/jobs" && r.Method == http.MethodPost {
 		encoding := strings.TrimSpace(strings.ToLower(r.Header.Get("Content-Encoding")))
 		if encoding != "" && encoding != "gzip" {

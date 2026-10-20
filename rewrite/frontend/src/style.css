@@ -872,3 +872,42 @@ header .connection {
 .gitee-fallback small {
   margin: 0;
 }
+.retry-card {
+  border-left: 3px solid var(--warning, #c98924);
+}
+.retry-item {
+  padding: 12px 0;
+  border-top: 1px solid var(--border, #e3e8e6);
+}
+.retry-item:first-of-type {
+  border-top: 0;
+}
+.retry-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.retry-summary strong {
+  overflow-wrap: anywhere;
+}
+.retry-files {
+  margin: 8px 0 4px;
+  padding-left: 18px;
+}
+.retry-files li {
+  margin: 4px 0;
+}
+.retry-files li small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.retry-more {
+  display: block;
+  margin: 4px 0 8px;
+}
+.retry-item footer {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}

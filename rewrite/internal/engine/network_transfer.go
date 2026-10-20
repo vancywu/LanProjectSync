@@ -126,13 +126,16 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 			return e
 		}
 		defer s.release(j, names)
-		// Four batches and at most four writers each bound memory and disk work.
-		// Each file still reaches stable storage before acknowledging its batch.
+		s.Mu.Lock()
+		j.Batches++
+		s.Mu.Unlock()
 		workerCtx, cancel := context.WithCancel(r.Context())
 		defer cancel()
+		// Several batches share the bounded BatchSlots pool; within one packet,
+		// up to eight files reach stable storage concurrently.
 		s.Mu.Lock()
 		limit := max(1, s.Config.Parallel)
-		workers := min(4, max(1, limit/min(4, limit)))
+		workers := min(8, max(1, limit))
 		s.Mu.Unlock()
 		indices := make(chan int)
 		var wg sync.WaitGroup

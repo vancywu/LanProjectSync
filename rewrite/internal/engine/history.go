@@ -39,6 +39,14 @@ func Backups(data, legacy string) []BackupRecord {
 			if base == legacy {
 				id = "legacy:" + id
 			}
+			// A backup-disabled partial apply keeps its journal for crash
+			// recovery but has no old-version tree; it is a retry batch, not a
+			// user-visible backup.
+			if base != legacy && RetryExists(data, id) {
+				if _, err := os.Stat(filepath.Join(filepath.Dir(record), "old")); os.IsNotExist(err) {
+					continue
+				}
+			}
 			out = append(out, BackupRecord{id, j.Root, j.State, j.Time, j.Summary, record, base == legacy})
 		}
 	}
@@ -51,6 +59,11 @@ func CleanBackups(data, root string) error {
 	for _, folder := range records {
 		fi, e := os.Lstat(folder)
 		if e != nil || linked(folder, fi) {
+			continue
+		}
+		if RetryExists(data, filepath.Base(folder)) {
+			// Keep the journal/stage of a pending retry, even if the user
+			// clears ordinary backup history.
 			continue
 		}
 		var value struct {
@@ -93,6 +106,11 @@ func CleanupStaleStages(data string) {
 		}
 		root, err := filepath.Abs(pointer.Root)
 		if err != nil || root != pointer.Root || rootValid(root) != nil {
+			continue
+		}
+		// A partial apply owns its stage through retry.json. Do not sweep it
+		// even if the process exited before detaching the staging registry.
+		if RetryExists(data, pointer.ID) {
 			continue
 		}
 		cleanupStage(data, root, pointer.ID)

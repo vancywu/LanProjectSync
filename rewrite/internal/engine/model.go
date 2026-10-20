@@ -19,6 +19,11 @@ const Port = 47831
 const DiscoveryPort = 47832
 const Chunk = 1024 * 1024
 
+const (
+	DefaultParallelFiles = 32
+	MaxParallelFiles     = 32
+)
+
 var ErrCancelled = errors.New("操作已取消")
 var ErrPaused = errors.New("传输已暂停")
 var ErrPairingRequired = errors.New("配对码不一致，请输入对方设备的配对码")
@@ -168,6 +173,7 @@ type Action struct {
 }
 type Plan struct {
 	Quick      bool     `json:"quick,omitempty"`
+	NoBulk     bool     `json:"no_bulk,omitempty"`
 	Source     Manifest `json:"source"`
 	Target     Manifest `json:"target"`
 	Selections []string `json:"selections"`
@@ -258,7 +264,7 @@ type Config struct {
 
 func LoadConfig(data, legacy string) (Config, error) {
 	hostname, _ := os.Hostname()
-	c := Config{ID: ID(), Name: hostname, Code: ID(), Port: Port, Parallel: 16, Projects: map[string]Project{}, AutoSync: map[string]AutoSync{}, Peers: []string{}, Favorites: []string{}, DeviceNames: map[string]string{}, Mappings: map[string]map[string]string{}}
+	c := Config{ID: ID(), Name: hostname, Code: ID(), Port: Port, Parallel: DefaultParallelFiles, Projects: map[string]Project{}, AutoSync: map[string]AutoSync{}, Peers: []string{}, Favorites: []string{}, DeviceNames: map[string]string{}, Mappings: map[string]map[string]string{}}
 	p := filepath.Join(data, "settings.json")
 	raw, e := os.ReadFile(p)
 	if os.IsNotExist(e) && legacy != "" {
@@ -297,8 +303,13 @@ func LoadConfig(data, legacy string) (Config, error) {
 	} else {
 		c.Code = code
 	}
-	if c.Parallel < 1 || c.Parallel > 16 {
-		c.Parallel = 16
+	// Older default configurations used 16. A custom setting is preserved,
+	// while untouched installs move to the new default maximum.
+	if !c.Custom && c.Parallel < DefaultParallelFiles {
+		c.Parallel = DefaultParallelFiles
+	}
+	if c.Parallel < 1 || c.Parallel > MaxParallelFiles {
+		c.Parallel = DefaultParallelFiles
 	}
 	if c.Port < 1024 || c.Port > 65535 {
 		c.Port = Port
@@ -385,6 +396,9 @@ type NetworkPath struct {
 	InterfaceName  string `json:"interface_name"`
 	Address        string `json:"address"`
 	Prefix         string `json:"prefix"`
+	// Wireless is advisory metadata for multipath scheduling. It is reported
+	// by new peers and can also be inferred from the interface name.
+	Wireless bool `json:"wireless,omitempty"`
 	// SpeedBits is the negotiated link speed in bits per second. It is only a
 	// scheduling prior (Wi-Fi and shared links deliver less in practice);
 	// measured throughput replaces it as soon as samples arrive.

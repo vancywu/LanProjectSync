@@ -9,6 +9,11 @@ import (
 
 // A common buffer budget bounds RAM even when many large files fan out into
 // parallel chunks. Control requests never wait on these data buffers.
+// A wireless path gets a strong but not absolute ECF preference: a Wi-Fi link
+// that is more than about 2x slower than a wired alternative still yields to
+// the wired path, while comparable links favor Wi-Fi.
+const wirelessPathWeight = 0.5
+
 func (p *TransferPaths) acquireBuffer(ctx context.Context) (*[]byte, func(), error) {
 	var slots chan struct{}
 	if p != nil {
@@ -103,6 +108,13 @@ func (p *TransferPaths) AcquireBytes(ctx context.Context, bytes int64) (*Client,
 			// starve a newly discovered high-capacity path forever, so it
 			// never gets a throughput sample.
 			score *= .85
+		}
+		// Prefer a usable wireless route when its estimated completion time is
+		// reasonably close to a wired route. The measured score is still the
+		// base, so a badly degraded Wi-Fi link falls back to wired once it is
+		// more than roughly 2x slower.
+		if transferPathIsWireless(candidate) {
+			score *= wirelessPathWeight
 		}
 		if selected == nil || score < bestScore {
 			selected = candidate

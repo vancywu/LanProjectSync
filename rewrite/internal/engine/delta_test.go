@@ -203,6 +203,12 @@ func TestBatchTextCompressionEndToEnd(t *testing.T) {
 	if _, err := Transfer(context.Background(), client, response.ID, source, data, p, "push", grant, nil, 16, nil, nil); err != nil {
 		t.Fatal(err)
 	}
+	service.Mu.Lock()
+	batches := service.Jobs[response.ID] != nil && service.Jobs[response.ID].Batches > 0
+	service.Mu.Unlock()
+	if !batches {
+		t.Fatal("small text files did not use packed transfer")
+	}
 	for i := 0; i < 12; i++ {
 		name := fmt.Sprintf("docs/file%02d.txt", i)
 		want, err := os.ReadFile(filepath.Join(source, filepath.FromSlash(name)))

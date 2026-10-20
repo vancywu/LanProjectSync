@@ -282,15 +282,36 @@ func sameNetworkSegment(local, remote NetworkPath) bool {
 
 func networkNameRank(name string) int {
 	name = strings.ToLower(name)
-	for _, virtual := range []string{"virtual", "vmware", "virtualbox", "hyper-v", "vEthernet", "vethernet", "wsl", "vpn", "loopback", "bridge", "docker", "tailscale", "zerotier"} {
+	for _, virtual := range []string{"virtual", "vmware", "virtualbox", "hyper-v", "vethernet", "wsl", "vpn", "loopback", "bridge", "docker", "tailscale", "zerotier"} {
 		if strings.Contains(name, virtual) {
 			return 0
 		}
 	}
-	for _, physical := range []string{"ethernet", "wi-fi", "wifi", "wlan", "wireless", "以太网", "无线"} {
+	if wirelessInterfaceName(name) {
+		return 3
+	}
+	for _, physical := range []string{"ethernet", "以太网"} {
 		if strings.Contains(name, physical) {
 			return 2
 		}
 	}
 	return 1
+}
+
+func wirelessInterfaceName(name string) bool {
+	name = strings.ToLower(name)
+	for _, wireless := range []string{"wi-fi", "wifi", "wlan", "wireless", "802.11", "无线"} {
+		if strings.Contains(name, wireless) {
+			return true
+		}
+	}
+	return false
+}
+
+func pathIsWireless(path NetworkPath) bool {
+	return path.Wireless || wirelessInterfaceName(path.InterfaceName)
+}
+
+func transferPathIsWireless(path *transferPath) bool {
+	return path != nil && (pathIsWireless(path.local) || pathIsWireless(path.remote))
 }

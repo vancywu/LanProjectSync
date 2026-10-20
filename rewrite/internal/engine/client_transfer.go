@@ -74,6 +74,9 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 	parentCtx := ctx
 	if direction == "pull" {
 		defer func() {
+			if RetryExists(data, id) {
+				return
+			}
 			cleanupStage(data, root, id)
 			folder := filepath.Join(data, "backups", id)
 			if _, e := os.Stat(filepath.Join(folder, "journal.json")); os.IsNotExist(e) {
@@ -109,12 +112,12 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 	if paths != nil {
 		limit := workers
 		if limit < 1 {
-			limit = 16
+			limit = DefaultParallelFiles
 		}
 		// A shared budget covers chunks across all files and all interfaces.
 		// Otherwise four large files could each create their own full worker set.
 		paths.mu.Lock()
-		paths.slots = make(chan struct{}, min(16, limit, max(1, c.Info.Parallel)))
+		paths.slots = make(chan struct{}, min(MaxParallelFiles, limit, max(1, c.Info.Parallel)))
 		paths.mu.Unlock()
 		c.BindTransferPaths(paths)
 		defer func() {
@@ -205,13 +208,16 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 			report(value)
 		}
 	}
-	type unit struct{ actions []Action }
+	type unit struct {
+		actions []Action
+		release func()
+	}
 	units := make(chan unit)
 	ctx = transferCtx
 	if workers < 1 {
-		workers = 16
+		workers = DefaultParallelFiles
 	}
-	workers = min(workers, max(1, c.Info.Parallel))
+	workers = min(MaxParallelFiles, workers, max(1, c.Info.Parallel))
 	if paths != nil {
 		paths.SetConcurrency(workers)
 	}
@@ -224,6 +230,9 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 			defer wg.Done()
 			for unit := range units {
 				if ctx.Err() != nil {
+					if unit.release != nil {
+						unit.release()
+					}
 					continue
 				}
 				var e error
@@ -248,7 +257,14 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 						tick(n, unit.actions[len(unit.actions)-1].Path)
 					}
 					if len(unit.actions) > 1 {
-						e = c.Batch(attemptCtx, id, root, unit.actions, grant, c.Info.Capabilities["fast_send"] && unit.actions[0].After.SHA == nil, progress, paths)
+						if direction == "pull" {
+							e = c.BatchDownload(attemptCtx, id, root, unit.actions, grant, progress, paths)
+							if e == nil {
+								e = recordStagedActions(root, id, unit.actions, p, verified, &mu)
+							}
+						} else {
+							e = c.Batch(attemptCtx, id, root, unit.actions, grant, c.Info.Capabilities["fast_send"] && unit.actions[0].After.SHA == nil, progress, paths)
+						}
 					} else {
 						a := unit.actions[0]
 						if direction == "push" {
@@ -341,47 +357,79 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 					}
 					mu.Unlock()
 				}
+				if unit.release != nil {
+					unit.release()
+				}
 			}
 		}()
 	}
-	batch := []Action{}
-	batchBytes := int64(0)
 	maxBatchFiles, maxBatchFileBytes := batchLimits(c.Info.Capabilities["batch_v2"])
-	if c.Info.Capabilities["batch_v2"] {
-		// Keep four packets available on modest transfers instead of collapsing
-		// everything into one large packet and underusing receiver disk workers.
-		groups := min(4, max(1, workers))
-		maxBatchFiles = min(maxBatchFiles, max(32, (Summary(p).Copy+groups-1)/groups))
-	}
-	flush := func() {
-		if len(batch) > 0 {
-			select {
-			case units <- unit{batch}:
-			case <-ctx.Done():
+	canPack := direction == "push" && c.Info.Capabilities["batch_files"] ||
+		direction == "pull" && c.Info.Capabilities["batch_download"]
+	var packs [][]Action
+	singles := []Action{}
+	if canPack {
+		var text, binary []Action
+		for _, action := range p.Actions {
+			if action.Op != "copy" || action.After == nil {
+				continue
 			}
-			batch = nil
-			batchBytes = 0
-		}
-	}
-	for _, a := range p.Actions {
-		if a.Op != "copy" {
-			continue
-		}
-		if direction == "push" && c.Info.Capabilities["batch_files"] && a.After.Size <= maxBatchFileBytes {
-			if len(batch) >= maxBatchFiles || batchBytes+a.After.Size > batchPayloadBytes {
-				flush()
+			if action.After.Size > maxBatchFileBytes {
+				singles = append(singles, action)
+				continue
 			}
-			batch = append(batch, a)
-			batchBytes += a.After.Size
-		} else {
-			flush()
-			select {
-			case units <- unit{[]Action{a}}:
-			case <-ctx.Done():
+			if c.Info.Capabilities["text_gzip"] && textLike(action.Path) {
+				text = append(text, action)
+			} else {
+				binary = append(binary, action)
 			}
 		}
+		textPacks, textSingles := packBatchActions(text, maxBatchFiles, batchPayloadBytes, maxBatchHeaderBytes)
+		binaryPacks, binarySingles := packBatchActions(binary, maxBatchFiles, batchPayloadBytes, maxBatchHeaderBytes)
+		packs = append(packs, textPacks...)
+		packs = append(packs, binaryPacks...)
+		singles = append(singles, textSingles...)
+		singles = append(singles, binarySingles...)
+	} else {
+		for _, action := range p.Actions {
+			if action.Op == "copy" && action.After != nil {
+				singles = append(singles, action)
+			}
+		}
 	}
-	flush()
+	// Send every small-file packet before large files. Workers consume packets
+	// first, so a large file at the front of plan order cannot delay batching.
+	// The slot limit bounds both RAM and receiver write pressure.
+	packSlots := make(chan struct{}, min(maxConcurrentBatchPacks, max(1, workers)))
+	enqueue := func(u unit) bool {
+		select {
+		case units <- u:
+			return true
+		case <-ctx.Done():
+			if u.release != nil {
+				u.release()
+			}
+			return false
+		}
+	}
+	for _, pack := range packs {
+		select {
+		case packSlots <- struct{}{}:
+		case <-ctx.Done():
+			close(units)
+			wg.Wait()
+			return fail(ContextError(ctx))
+		}
+		release := func() { <-packSlots }
+		if !enqueue(unit{actions: pack, release: release}) {
+			break
+		}
+	}
+	for _, action := range singles {
+		if !enqueue(unit{actions: []Action{action}}) {
+			break
+		}
+	}
 	close(units)
 	wg.Wait()
 	if e := remoteErr(); e != nil {
@@ -398,7 +446,7 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 		if e := control.Wait(ctx); e != nil {
 			return fail(e)
 		}
-		_, e := ApplyWithBackup(ctx, root, data, id, p, rules, false, verified, cache, report, backup)
+		_, failures, e := ApplyWithBackupPartial(ctx, root, data, id, p, rules, false, verified, cache, report, backup)
 		if e != nil {
 			return fail(e)
 		}
@@ -439,6 +487,9 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 		message := "同步完成"
 		if backup {
 			message += "，旧版本已保留"
+		}
+		if n := failureCount(failures); n > 0 {
+			message += fmt.Sprintf("，%d 个文件未应用（可能被占用或无权限），可在历史页重试", n)
 		}
 		if n := len(p.Skipped); n > 0 {
 			message += fmt.Sprintf("，跳过 %d 项链接/无效名称（未完全一致）", n)

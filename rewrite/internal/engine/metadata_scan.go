@@ -14,9 +14,9 @@ import (
 // recursively enqueue work, so even wide/deep trees cannot deadlock the queue.
 func scanMetadata(ctx context.Context, root *os.Root, prefix string, rules []string, workers int, report Reporter) (Manifest, []string, error) {
 	if workers < 1 {
-		workers = 16
+		workers = DefaultParallelFiles
 	}
-	workers = min(16, max(1, workers))
+	workers = min(MaxParallelFiles, max(1, workers))
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type result struct {

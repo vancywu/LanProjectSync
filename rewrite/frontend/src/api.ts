@@ -67,6 +67,21 @@ export type ConflictRecord = {
   size: number;
   restored?: boolean;
 };
+export type FailedFile = {
+  path: string;
+  op: string;
+  error: string;
+  attempts: number;
+  retryable: boolean;
+};
+export type RetryItem = {
+  id: string;
+  root: string;
+  created: number;
+  updated: number;
+  count: number;
+  failures: FailedFile[];
+};
 export type AutoSyncProfile = {
   project: string;
   project_name: string;
@@ -129,6 +144,7 @@ export type State = {
   jobs: Job[];
   backups: Backup[];
   conflicts: ConflictRecord[];
+  retries: RetryItem[];
   auto_sync: AutoSyncProfile[];
   parallel: number;
   backup_enabled: boolean;

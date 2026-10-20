@@ -172,8 +172,9 @@ const {
                 v-model="settings.parallel"
                 @change="settingsDirty = true"
               >
-                <option v-for="n in 16" :key="n" :value="n">{{ n }} 个</option>
+                <option v-for="n in 32" :key="n" :value="n">{{ n }} 个</option>
               </select>
+              <small>1–32；默认 32；小文件会优先走批次包</small>
             </div>
             <div>
               <label>传输端口</label

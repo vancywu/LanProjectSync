@@ -28,6 +28,14 @@ var chunkBuffers = sync.Pool{New: func() any {
 
 var transferWriters = sync.Pool{New: func() any { return bufio.NewWriterSize(io.Discard, Chunk) }}
 
+// batchBuffers reuses one bounded packet buffer per in-flight sender worker.
+// The buffer is returned only after the HTTP response, so a packet never
+// becomes a leftover archive on disk.
+var batchBuffers = sync.Pool{New: func() any {
+	buffer := make([]byte, 9*Chunk)
+	return &buffer
+}}
+
 // TLS reads often arrive a record at a time. Coalesce those records into MiB
 // writes; the caller explicitly flushes and validates before checkpoint/ack.
 func bufferedTransferWriter(target io.Writer) (*bufio.Writer, func()) {

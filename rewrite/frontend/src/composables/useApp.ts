@@ -25,8 +25,9 @@ const s = reactive<State>({
   active_job: null,
   backups: [],
   conflicts: [],
+  retries: [],
   auto_sync: [],
-  parallel: 16,
+  parallel: 32,
   backup_enabled: false, full_check: false,
   code: "",
   port: 47831,
@@ -151,7 +152,7 @@ const reviewSummary = computed(
 const confirmText = ref(""),
   confirmTitle = ref("");
 let confirmAction = () => {};
-const settings = reactive({ name: "", code: "", parallel: 16, backup_enabled: false, full_check: false, port: 47831 });
+const settings = reactive({ name: "", code: "", parallel: 32, backup_enabled: false, full_check: false, port: 47831 });
 const autoForm = reactive({
   enabled: false,
   watch: false,
@@ -447,7 +448,7 @@ function ingest(value: State) {
       if (job.state === "approved") {
         notify(job.outgoing ? `对方已批准：${job.name}` : `已批准，开始传输：${job.name}`);
       } else if (job.state === "complete") {
-        notify(`传输完成：${job.name}`);
+        notify(job.message?.includes("未应用") ? `同步完成，但有文件未应用：${job.name}` : `传输完成：${job.name}`);
       } else if (job.state === "failed") {
         notify(`传输失败：${job.message || job.name}`);
         terminalFailureNotified = true;

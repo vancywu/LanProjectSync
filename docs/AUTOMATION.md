@@ -42,6 +42,18 @@
 
 没有基线版本库时，无法精确判断“只有一端改过”；双向运行会把“本机 mtime 晚于上一次成功自动运行”的本地文件视为潜在冲突并保留副本，首次运行则保守地对所有被覆盖的本地文件保留副本。`.lps-conflicts` 不参与扫描/传输。自动同步强制关闭镜像删除，避免后台任务误删两端内容；需要删除传播时使用手动同步并明确勾选镜像。
 
+## 文件占用与失败重试
+
+应用阶段遇到目标文件被 Office、编译器、杀毒软件或其他进程占用时，会进行 4 次有界退避重试。仍被占用/无权限的文件不会让整次同步失败：
+
+- 其他文件继续应用；
+- 失败文件的暂存副本和 `retry.json` 保留在数据目录；
+- 历史页显示失败路径、错误和尝试次数；
+- 关闭占用程序后可“重试失败文件”，只重试这批文件，不重新传输已成功的文件；
+- 也可“放弃”该批次，只删除暂存副本，不改动已经应用的文件。
+
+如果源暂存文件缺失、目标在应用前已被第三方修改，或重试计划不完整，系统仍会按事务回滚并报告错误，不会静默覆盖。
+
 ## 长路径与 ACL
 
 - 项目相对路径限制保持 32760 UTF-16 单元、最多 512 层；Go 文件 API 在 Windows 上使用长路径支持。
@@ -72,6 +84,9 @@
 ## 验证
 - `TestAutoNextRunPresets`：定时/每日到期计算
 - `TestConflictCopyAndRestore`：冲突副本保存与恢复
+- `TestPartialApplyRetriesLockedTargetAfterRelease`：真实 Windows 文件锁下，其他文件继续应用、锁定文件保留，解锁后只重试该文件
+- `TestRetryPlanNarrowsFailedCopy` / `TestRetryPlanNarrowsFailedDelete`：失败文件重试计划只包含失败动作
+- `TestCleanupStaleStagesKeepsRetryStage`：重启清理不会删除待重试暂存区
 - `TestWatchDirectoryWaitReportsChange`：Windows 目录通知实际触发
 - `TestCopyWindowsACLPreservesDACL`：DACL 复制
 - `TestLongPathPrefixAndDeepTree`：超过 260 字符的深路径

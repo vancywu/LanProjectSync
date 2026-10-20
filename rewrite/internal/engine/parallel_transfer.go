@@ -94,5 +94,5 @@ func parallelWorkerCount(paths *TransferPaths) int {
 	}
 	paths.mu.Lock()
 	defer paths.mu.Unlock()
-	return min(16, max(1, cap(paths.slots)))
+	return min(MaxParallelFiles, max(1, cap(paths.slots)))
 }

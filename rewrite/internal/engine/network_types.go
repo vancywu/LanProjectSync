@@ -42,6 +42,7 @@ type Job struct {
 	Locks         []string
 	Busy          int
 	Applying      bool
+	Batches       int
 	Delta         bool
 	Compressed    bool
 	Active        map[string]bool

@@ -1,0 +1,335 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// ApplyFailure describes one target file that could not be applied after the
+// bounded retries. It is deliberately separate from transfer failures: the
+// file is already staged and verified, only the final local rename/delete was
+// blocked (normally by another process holding the target open).
+type ApplyFailure struct {
+	Path      string `json:"path"`
+	Op        string `json:"op"`
+	Error     string `json:"error"`
+	Attempts  int    `json:"attempts"`
+	Retryable bool   `json:"retryable"`
+}
+
+// RetryRecord keeps the remaining actions and the staged files needed to retry
+// them after the user closes the program holding the target. It lives in the
+// data directory rather than in the project, so project scans never see it.
+type RetryRecord struct {
+	ID         string         `json:"id"`
+	Root       string         `json:"root"`
+	Created    float64        `json:"created"`
+	Updated    float64        `json:"updated"`
+	Backup     bool           `json:"backup"`
+	Standalone bool           `json:"standalone"`
+	Plan       Plan           `json:"plan"`
+	Failures   []ApplyFailure `json:"failures"`
+}
+
+// RetryView is the compact form exposed to the UI; it never includes the full
+// plan or file contents.
+type RetryView struct {
+	ID       string         `json:"id"`
+	Root     string         `json:"root"`
+	Created  float64        `json:"created"`
+	Updated  float64        `json:"updated"`
+	Count    int            `json:"count"`
+	Failures []ApplyFailure `json:"failures"`
+}
+
+func retryPath(data, id string) string {
+	return filepath.Join(data, "retries", id+".json")
+}
+
+func validRetryID(id string) bool {
+	return len(id) == 32 && strings.Trim(id, "0123456789abcdef") == ""
+}
+
+// RetryExists reports whether a job has a preserved retry batch. Callers use
+// this before deleting the staging directory.
+func RetryExists(data, id string) bool {
+	if !validRetryID(id) {
+		return false
+	}
+	_, err := os.Stat(retryPath(data, id))
+	return err == nil
+}
+
+func failureCount(failures []ApplyFailure) int {
+	count := 0
+	for _, failure := range failures {
+		if failure.Op != "retry" && failure.Retryable {
+			count++
+		}
+	}
+	return count
+}
+
+func saveRetryRecord(data string, record RetryRecord) error {
+	if len(record.Plan.Actions) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Join(data, "retries"), 0700); err != nil {
+		return err
+	}
+	var old RetryRecord
+	if raw, err := os.ReadFile(retryPath(data, record.ID)); err == nil {
+		if json.Unmarshal(raw, &old) == nil && old.Created > 0 {
+			record.Created = old.Created
+		}
+	}
+	if record.Created == 0 {
+		record.Created = Now()
+	}
+	record.Updated = Now()
+	return AtomicJSON(retryPath(data, record.ID), record)
+}
+
+func loadRetryRecord(data, id string) (RetryRecord, error) {
+	var record RetryRecord
+	if !validRetryID(id) {
+		return record, fmt.Errorf("失败文件批次编号无效")
+	}
+	raw, err := os.ReadFile(retryPath(data, id))
+	if err != nil {
+		return record, err
+	}
+	if err = json.Unmarshal(raw, &record); err != nil {
+		return record, err
+	}
+	if record.ID == "" {
+		record.ID = id
+	}
+	if record.ID != id || record.Root == "" || len(record.Plan.Actions) == 0 {
+		return record, fmt.Errorf("失败文件记录无效")
+	}
+	return record, nil
+}
+
+// ListRetryViews lists preserved failed batches. It is intentionally
+// read-only and tolerates records left by an interrupted older version.
+func ListRetryViews(data string) []RetryView {
+	entries, err := os.ReadDir(filepath.Join(data, "retries"))
+	if err != nil {
+		return []RetryView{}
+	}
+	out := make([]RetryView, 0)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(entry.Name(), ".json")
+		record, err := loadRetryRecord(data, id)
+		if err != nil || len(record.Failures) == 0 {
+			continue
+		}
+		view := RetryView{ID: record.ID, Root: record.Root, Created: record.Created, Updated: record.Updated, Count: len(record.Failures)}
+		limit := len(record.Failures)
+		if limit > 100 {
+			limit = 100
+		}
+		view.Failures = append([]ApplyFailure(nil), record.Failures[:limit]...)
+		out = append(out, view)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Updated > out[j].Updated })
+	if len(out) > 100 {
+		out = out[:100]
+	}
+	return out
+}
+
+// retryPlan keeps only actions that failed while still producing a plan that
+// passes ValidatePlan. Source/Target are narrowed to the failed paths so the
+// validator does not expect the already-applied files again.
+func retryPlan(p Plan, failures []ApplyFailure) (Plan, bool) {
+	failed := map[string]bool{}
+	for _, failure := range failures {
+		if failure.Retryable && failure.Op != "retry" && failure.Path != "" {
+			failed[failure.Path] = true
+		}
+	}
+	if len(failed) == 0 {
+		return Plan{}, false
+	}
+	out := Plan{
+		Quick:      p.Quick,
+		NoBulk:     true,
+		Source:     Manifest{},
+		Target:     Manifest{},
+		Selections: append([]string(nil), p.Selections...),
+		Mirror:     p.Mirror,
+		Skipped:    append([]string(nil), p.Skipped...),
+		Actions:    make([]Action, 0, len(failed)),
+	}
+	for _, action := range p.Actions {
+		if !failed[action.Path] {
+			continue
+		}
+		if entry, ok := p.Source[action.Path]; ok && (action.Op == "copy" || action.Op == "mkdir") {
+			out.Source[action.Path] = entry
+		}
+		if entry, ok := p.Target[action.Path]; ok {
+			out.Target[action.Path] = entry
+		}
+		out.Actions = append(out.Actions, action)
+	}
+	if len(out.Actions) == 0 || ValidatePlan(out, false) != nil {
+		return Plan{}, false
+	}
+	return out, true
+}
+
+// RetryApply retries only the preserved failed actions, reusing the staging
+// files that were never applied. A successful retry removes the retry record;
+// another failure updates it and keeps the remaining files staged.
+func RetryApply(ctx context.Context, data, id string, cache *Cache, report Reporter) (string, []ApplyFailure, error) {
+	record, err := loadRetryRecord(data, id)
+	if err != nil {
+		return "", nil, err
+	}
+	if _, err := retryJournalState(data, id); err != nil {
+		return "", nil, err
+	}
+	stage, err := StageDir(record.Root, id)
+	if err != nil {
+		return "", nil, err
+	}
+	if info, statErr := os.Stat(stage); statErr != nil || !info.IsDir() {
+		return "", nil, fmt.Errorf("失败文件暂存区已不存在，请重新同步")
+	}
+	result, failures, err := ApplyWithBackupPartial(ctx, record.Root, data, id, record.Plan, nil, record.Standalone, nil, cache, report, record.Backup)
+	if err != nil {
+		return result, nil, err
+	}
+	if len(failures) == 0 {
+		_ = os.Remove(retryPath(data, id))
+	}
+	return result, failures, nil
+}
+
+// DiscardRetry removes the preserved retry batch and its staging files. It
+// does not touch project files or a retained old-version backup.
+func DiscardRetry(data, id string) error {
+	record, err := loadRetryRecord(data, id)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := retryJournalState(data, id); err != nil {
+		return err
+	}
+	cleanupStage(data, record.Root, id)
+	if err = os.Remove(retryPath(data, id)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	// Without backup history the journal has no value after a safe discard.
+	// Keep it when backups are enabled so the old versions remain recoverable.
+	if !record.Backup {
+		_ = os.RemoveAll(filepath.Join(data, "backups", id))
+	}
+	return nil
+}
+
+func retryJournalState(data, id string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(data, "backups", id, "journal.json"))
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var journal Journal
+	if err := json.Unmarshal(raw, &journal); err != nil {
+		return "", fmt.Errorf("失败文件恢复记录损坏：%w", err)
+	}
+	switch journal.State {
+	case "applying", "restoring", "recovery_required":
+		return journal.State, fmt.Errorf("该批次仍在恢复中，请先处理历史页的恢复项")
+	default:
+		return journal.State, nil
+	}
+}
+
+// detachStageRegistry keeps a partial stage from being swept by
+// CleanupStaleStages after a restart. The retry record is now the owner.
+func detachStageRegistry(data, id string) error {
+	return os.RemoveAll(filepath.Join(data, "staging", id))
+}
+
+// Wait for a short bounded interval before retrying a locked target. The
+// caller still records a failure after these attempts so the user can close
+// the holding program and retry later. The budget is shared by the whole apply
+// so a tree full of locked Office files cannot spend a second on every file.
+var applyRetryDelays = []time.Duration{120 * time.Millisecond, 300 * time.Millisecond, 600 * time.Millisecond}
+
+const applyRetryBudget = 3 * time.Second
+
+type retryBudget struct {
+	remaining time.Duration
+}
+
+func newRetryBudget() *retryBudget {
+	return &retryBudget{remaining: applyRetryBudget}
+}
+
+func (b *retryBudget) wait(ctx context.Context, delay time.Duration) error {
+	if b == nil {
+		delay = 0
+	} else {
+		if b.remaining <= 0 {
+			return nil
+		}
+		if delay > b.remaining {
+			delay = b.remaining
+		}
+		b.remaining -= delay
+	}
+	if delay <= 0 {
+		return ContextError(ctx)
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ContextError(ctx)
+	case <-timer.C:
+		return nil
+	}
+}
+
+func retryFileAction(ctx context.Context, budget *retryBudget, action func() error) (int, error) {
+	attempts := 0
+	for {
+		if err := ContextError(ctx); err != nil {
+			return attempts, err
+		}
+		attempts++
+		err := action()
+		if err == nil {
+			return attempts, nil
+		}
+		if !retryableFileError(err) || attempts > len(applyRetryDelays) {
+			return attempts, err
+		}
+		if budget != nil && budget.remaining <= 0 {
+			return attempts, err
+		}
+		delay := applyRetryDelays[attempts-1]
+		if err := budget.wait(ctx, delay); err != nil {
+			return attempts, err
+		}
+	}
+}

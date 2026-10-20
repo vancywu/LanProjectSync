@@ -130,3 +130,18 @@ func interfaceLinkSpeed(index int) int64 {
 	}
 	return int64(speed)
 }
+
+// interfaceWireless uses the Windows interface type (IEEE 802.11) so renamed
+// adapters such as "Local Area Connection" still receive wireless scheduling
+// preference. Interface-name matching remains a fallback for peers that only
+// advertise a name.
+func interfaceWireless(index int) bool {
+	if index < 0 {
+		return false
+	}
+	const ifTypeIEEE80211 = 71
+	var row windows.MibIfRow2
+	row.InterfaceIndex = uint32(index)
+	result, _, _ := procGetIfEntry2.Call(uintptr(unsafe.Pointer(&row)))
+	return result == 0 && row.Type == ifTypeIEEE80211
+}

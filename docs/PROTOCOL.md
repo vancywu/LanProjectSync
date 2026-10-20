@@ -36,7 +36,7 @@ UDP 端口 `47832`，IPv4 广播加已保存地址。报文为：
 | `X-Digest` | 请求体的 SHA-256 十六进制摘要；空体使用空串摘要 |
 | `X-Auth` | 请求 HMAC |
 | `X-Grant` | 作业级能力令牌；仅部分路由需要 |
-| `Content-Encoding` | 仅 `/jobs` 支持 `gzip` |
+| `Content-Encoding` | 请求仅 `/jobs` 支持 `gzip`；`batch-download` 响应可返回 gzip |
 | `X-Large-Manifests` | 客户端声明支持大清单/紧凑作业 |
 
 签名文本：
@@ -74,6 +74,7 @@ HMAC-SHA256(key, nonce + "|" + status + "|" + SHA-256(responseBody) + "|" + peer
 | `PUT` | `/jobs/<id>/file?path=...&offset=&total=&range=1` | 上传分块 |
 | `GET` | `/jobs/<id>/file?path=...&offset=&total=&range=1` | 下载分块 |
 | `PUT` | `/jobs/<id>/batch` | 批量上传小文件；全部为文本时可 gzip |
+| `POST` | `/jobs/<id>/batch-download` | 按名称列表流式下载小文件批次包；响应体为批次格式，支持 gzip 和 `X-Proof` trailer |
 | `GET` | `/jobs/<id>/delta-signature?path=...` | 获取旧版本 FastCDC 分块签名（push） |
 | `PUT` | `/jobs/<id>/delta?path=...` | 应用发送端生成的增量补丁（push） |
 | `GET` | `/jobs/<id>/offset?path=...` | 查询断点续传偏移 |
@@ -128,6 +129,8 @@ waiting ──批准──> checking ──> approved ──> transferring ─�
 | `idempotent_jobs` | 作业创建可安全重试 |
 | `fast_send` | 独立文件/文件夹快速发送 |
 | `batch_files` | 小文件批量接口 |
+| `batch_v2` | 新版批量协议（1024 文件、单文件 1 MiB、单包 8 MiB） |
+| `batch_download` | pull 方向的小文件批次包下载 |
 | `phase_progress` | 分阶段进度 |
 | `resume_large` | 大文件断点续传 |
 | `multipath` | 多网卡传输 |
@@ -155,6 +158,7 @@ waiting ──批准──> checking ──> approved ──> transferring ─�
 | 请求体 | 最大 1 GiB |
 | 终端请求体 | 最大 32 KiB |
 | 清单条目 | 单端 2,000,000；计划 3,000,000 |
+| 小文件包 | 最多 8 MiB、1024 个文件、单文件 1 MiB；名称表最大 1 MiB |
 | 更新资产 | 最大 512 MiB |
 
 服务端对路径使用 `os.Root` 语义，拒绝 `..`、绝对路径、链接/junction 和 Windows 保留名；接收端只应用已批准的计划，并在应用前重新校验目标。
