@@ -109,7 +109,7 @@ func vssDeleteScript(id string) string {
 	id = strings.ReplaceAll(id, "'", "''")
 	return fmt.Sprintf(`$ErrorActionPreference='Stop'
 $s=Get-WmiObject Win32_ShadowCopy | Where-Object {$_.ID -eq '%s'} | Select-Object -First 1
-if($s){ $r=$s.Delete(); if($r -ne 0){ throw "VSS delete failed: $r" } }`, id)
+if($s){ try { $s.Delete() } catch { throw "VSS delete failed: $($_.Exception.Message)" } }`, id)
 }
 
 func runVSSPowerShell(script string) ([]byte, error) {
