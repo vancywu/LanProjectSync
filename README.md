@@ -69,7 +69,7 @@
 正式发布构建需要带更新验签公钥：
 
 ```powershell
-.\build.ps1 -Version 0.2.2 -ReleaseSequence 10 -UpdatePublicKeyPath C:\keys\update-signing.public.pem -Destination ..\release-0.2.2
+.\build.ps1 -Version 0.2.3 -ReleaseSequence 11 -UpdatePublicKeyPath C:\keys\update-signing.public.pem -Destination ..\release-0.2.3
 ```
 
 完整流程见 [发布流程](docs/RELEASE.md)。

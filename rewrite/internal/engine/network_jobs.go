@@ -177,6 +177,13 @@ func (s *Service) Status(id string) (map[string]any, error) {
 	if j == nil {
 		return nil, fmt.Errorf("任务不存在")
 	}
+	// The requester polls status while it is applying a large pull locally.
+	// During that phase the source side has no data requests and Busy is zero,
+	// so without this heartbeat maintain() could cancel a healthy job as idle
+	// just before its finish request arrives.
+	if !Terminal(j.State) {
+		j.Touched = time.Now()
+	}
 	out := map[string]any{"id": id, "state": j.State, "message": j.Message, "grant": j.Grant, "direction": j.Req.Direction, "project": j.Req.Project, "created": j.Created, "apply_progress": j.Progress, "paused_by": j.PausedBy}
 	if (j.State == "approved" || j.State == "paused") && j.Req.Kind == "single-directory" {
 		out["skip_paths"] = j.Skip
