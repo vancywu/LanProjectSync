@@ -140,6 +140,9 @@ func (s *Service) Finish(j *Job, state, message string) {
 			}
 		}
 	}
+	if !busy && j.SnapshotID != "" {
+		_ = s.deleteSourceSnapshot(j.SnapshotID)
+	}
 	s.Report(Progress{Phase: "idle"})
 	s.emit("state", nil)
 }

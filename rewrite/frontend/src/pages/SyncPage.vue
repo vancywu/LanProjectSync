@@ -150,11 +150,11 @@ const {
               <input
                 v-model="snapshotSync"
                 type="checkbox"
-                :disabled="active || direction !== 'push' || !s.snapshot_available"
+                :disabled="active || (direction === 'push' && !s.snapshot_available)"
               />一致性快照（实验继续写入时可安全同步）</label
             >
-            <small v-if="snapshotSync && direction === 'push'">需要以管理员身份运行；同步读取快照，不要求暂停实验。修改和新增文件会在下一次快照同步中体现。</small>
-            <small v-if="!s.snapshot_available">当前不是管理员权限，无法创建快照。</small>
+            <small v-if="snapshotSync && direction === 'push'">需要以管理员身份运行；同步读取快照，不要求暂停实验。修改和新增文件会在下一次快照同步中体现。</small>\n            <small v-if="snapshotSync && direction === 'pull'">由对端创建源快照；对端必须以管理员身份运行。</small>
+            <small v-if="!s.snapshot_available && direction === 'push'">当前不是管理员权限，无法创建快照。</small>
             <div v-if="s.snapshot?.length" class="snapshot-bar">
               <span>待处理快照 {{ s.snapshot.length }} 个</span>
               <span v-for="snap in s.snapshot" :key="snap.id" class="snapshot-item">

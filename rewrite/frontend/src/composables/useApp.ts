@@ -562,7 +562,7 @@ function prepare() {
     remote: remote.value,
     direction: direction.value,
     mirror: mirror.value,
-    snapshot: snapshotSync.value && s.snapshot_available && direction.value === "push",
+    snapshot: snapshotSync.value && (direction.value === "pull" || s.snapshot_available),
   });
 }
 function selected() {
@@ -574,7 +574,7 @@ function selected() {
     remote: remote.value,
     direction: direction.value,
     mirror: mirror.value,
-    snapshot: snapshotSync.value && s.snapshot_available && direction.value === "push",
+    snapshot: snapshotSync.value && (direction.value === "pull" || s.snapshot_available),
     selections: [...selection.value],
     reuse: true,
   });

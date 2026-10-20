@@ -201,17 +201,23 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 	if direction != "push" && direction != "pull" {
 		return fmt.Errorf("同步方向无效")
 	}
-	if cmd.Snapshot && (kind != "project" || direction != "push") {
-		return fmt.Errorf("一致性快照当前仅支持项目发送；从对端取回需要两端快照支持")
+	if cmd.Snapshot && kind != "project" {
+		return fmt.Errorf("一致性快照仅支持项目同步")
 	}
 	if err := a.discardSnapshot(); err != nil {
 		return err
 	}
 	var pendingSnapshot *engine.VSSSnapshot
+	var pendingRemoteSnapshot string
 	defer func() {
 		// If scanning or planning failed, do not leave an unreferenced shadow.
 		if pendingSnapshot != nil {
 			_ = engine.DeleteVSSSnapshot(pendingSnapshot.ID)
+		}
+		if pendingRemoteSnapshot != "" {
+			q, cn := context.WithTimeout(context.Background(), 8*time.Second)
+			_ = client.DeleteSourceSnapshot(q, pendingRemoteSnapshot)
+			cn()
 		}
 	}()
 	p := &Preview{ID: engine.ID(), Kind: kind, PID: cmd.Project, RID: cmd.Remote, Direction: direction, Client: client}
@@ -318,7 +324,17 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 		p.Project = project
 		p.Name = project.Name
 		scanRoot := project.Path
-		if cmd.Snapshot {
+		if cmd.Snapshot && direction == "pull" {
+			if !client.Info.Capabilities["snapshot_vss"] {
+				return fmt.Errorf("对端版本不支持一致性快照")
+			}
+			snapshotID, snapshotErr := client.CreateSourceSnapshot(ctx, cmd.Remote)
+			if snapshotErr != nil {
+				return snapshotErr
+			}
+			pendingRemoteSnapshot = snapshotID
+			p.RemoteSnapshot = snapshotID
+		} else if cmd.Snapshot {
 			snapshot, snapshotErr := engine.CreateVSSSnapshot(project.Path)
 			if snapshotErr != nil {
 				return snapshotErr
@@ -329,7 +345,7 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 			scanRoot = snapshot.Root
 		}
 		quick := !a.cfg.FullCheck && client.Info.Capabilities["quick_sync"]
-		snapshotKey := ""
+		snapshotKey := p.RemoteSnapshot
 		if pendingSnapshot != nil {
 			snapshotKey = pendingSnapshot.ID
 		}
@@ -355,7 +371,7 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 			}()
 			go func() {
 				defer wg.Done()
-				remoteM, remoteSkipped, re = client.ManifestMode(ctx, cmd.Remote, rules, quick)
+				remoteM, remoteSkipped, re = client.ManifestSnapshot(ctx, cmd.Remote, rules, quick, p.RemoteSnapshot)
 			}()
 			wg.Wait()
 			if le != nil {
@@ -434,14 +450,23 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 	}
 	sort.Slice(p.Rows, func(i, j int) bool { return keys[p.Rows[i].Path] < keys[p.Rows[j].Path] })
 	var unusedSnapshot *engine.VSSSnapshot
+	var unusedRemoteSnapshot string
 	if len(plan.Actions) == 0 && pendingSnapshot != nil {
 		unusedSnapshot = pendingSnapshot
 		pendingSnapshot = nil
 		p.Snapshot = nil
 		p.SourceRoot = ""
 	}
+	if len(plan.Actions) == 0 && pendingRemoteSnapshot != "" {
+		unusedRemoteSnapshot = pendingRemoteSnapshot
+		pendingRemoteSnapshot = ""
+		p.RemoteSnapshot = ""
+	}
 	a.mu.Lock()
 	a.preview = p
+	if pendingRemoteSnapshot != "" {
+		pendingRemoteSnapshot = ""
+	}
 	a.message = "请确认传输内容"
 	if len(plan.Actions) == 0 {
 		a.message = "所选内容已同步"
@@ -462,6 +487,13 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 		if err := engine.DeleteVSSSnapshot(unusedSnapshot.ID); err != nil {
 			a.Log("删除空快照失败：" + err.Error())
 		}
+	}
+	if unusedRemoteSnapshot != "" {
+		q, cn := context.WithTimeout(context.Background(), 8*time.Second)
+		if err := client.DeleteSourceSnapshot(q, unusedRemoteSnapshot); err != nil {
+			a.Log("删除对端空快照失败：" + err.Error())
+		}
+		cn()
 	}
 	if len(warnings) > 0 {
 		limit := len(warnings)
@@ -664,7 +696,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 		}
 		a.service.Mu.Unlock()
 	}()
-	req := engine.Request{Kind: "project", Direction: p.Direction, Project: p.RID, Requester: a.cfg.Name, RequesterID: a.cfg.ID, RequestID: requestID, Plan: p.Plan, Excludes: p.Project.Excludes, Snapshot: p.Snapshot != nil}
+	req := engine.Request{Kind: "project", Direction: p.Direction, Project: p.RID, Requester: a.cfg.Name, RequesterID: a.cfg.ID, RequestID: requestID, Plan: p.Plan, Excludes: p.Project.Excludes, Snapshot: p.Snapshot != nil || p.RemoteSnapshot != "", SnapshotID: p.RemoteSnapshot}
 	if p.Kind != "file" && p.Kind != "directory" && p.Client.Info.Capabilities["auto_approval"] {
 		a.mu.Lock()
 		vault := a.terminalVault
@@ -834,6 +866,13 @@ func (a *App) submit(ctx context.Context, id string) error {
 		if err := a.discardSnapshot(); err != nil {
 			a.Log("传输完成但删除快照失败：" + err.Error())
 		}
+	}
+	if p.Direction == "pull" && p.RemoteSnapshot != "" {
+		q, cn := context.WithTimeout(context.Background(), 8*time.Second)
+		if err := p.Client.DeleteSourceSnapshot(q, p.RemoteSnapshot); err != nil {
+			a.Log("传输完成但删除对端快照失败：" + err.Error())
+		}
+		cn()
 	}
 	a.mu.Lock()
 	a.message = result.Message

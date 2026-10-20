@@ -23,6 +23,7 @@ type Request struct {
 	PlanFormat  string   `json:"plan_format,omitempty"`
 	Fast        bool     `json:"fast_send"`
 	Snapshot    bool     `json:"snapshot,omitempty"`
+	SnapshotID  string   `json:"snapshot_id,omitempty"`
 	Plan        Plan     `json:"plan"`
 	Excludes    []string `json:"excludes"`
 }
@@ -32,6 +33,7 @@ type Job struct {
 	AutoApproved  bool
 	Resumable     bool
 	ID            string
+	SnapshotID    string
 	Req           Request
 	State         string
 	Message       string
@@ -110,6 +112,7 @@ type Service struct {
 	JobSlots       chan struct{}
 	BatchSlots     chan struct{}
 	DataSlots      chan struct{}
+	Snapshots      map[string]*VSSSnapshot
 	RemoteTerminal *terminal.Manager
 }
 

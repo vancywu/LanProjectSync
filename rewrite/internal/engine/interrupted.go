@@ -9,16 +9,17 @@ import (
 )
 
 type interruptedJob struct {
-	ID       string            `json:"id"`
-	Req      Request           `json:"request"`
-	Message  string            `json:"message"`
-	Grant    string            `json:"grant"`
-	Root     string            `json:"root"`
-	Created  float64           `json:"created"`
-	Touched  time.Time         `json:"touched"`
-	Summary  Metrics           `json:"summary"`
-	Skip     []string          `json:"skip,omitempty"`
-	Verified map[string]string `json:"verified,omitempty"`
+	ID         string            `json:"id"`
+	Req        Request           `json:"request"`
+	Message    string            `json:"message"`
+	Grant      string            `json:"grant"`
+	Root       string            `json:"root"`
+	SnapshotID string            `json:"snapshot_id,omitempty"`
+	Created    float64           `json:"created"`
+	Touched    time.Time         `json:"touched"`
+	Summary    Metrics           `json:"summary"`
+	Skip       []string          `json:"skip,omitempty"`
+	Verified   map[string]string `json:"verified,omitempty"`
 }
 
 func (s *Service) interruptedPath() string {
@@ -34,7 +35,8 @@ func (s *Service) persistInterrupted() {
 		}
 		records = append(records, interruptedJob{
 			ID: j.ID, Req: j.Req, Message: j.Message, Grant: j.Grant, Root: j.Root,
-			Created: j.Created, Touched: j.Touched, Summary: j.Summary, Skip: j.Skip,
+			SnapshotID: j.SnapshotID,
+			Created:    j.Created, Touched: j.Touched, Summary: j.Summary, Skip: j.Skip,
 			Verified: j.Verified,
 		})
 	}
@@ -83,7 +85,7 @@ func (s *Service) loadInterrupted() {
 		}
 		s.Jobs[record.ID] = &Job{
 			ID: record.ID, Req: record.Req, State: "interrupted", Message: record.Message,
-			Grant: record.Grant, Root: record.Root, Created: record.Created, Touched: record.Touched,
+			Grant: record.Grant, Root: record.Root, SnapshotID: record.SnapshotID, Created: record.Created, Touched: record.Touched,
 			Ctx: ctx, Cancel: cancel, Active: map[string]bool{}, Verified: record.Verified,
 			Copy: copyMap, RangeStates: map[string]*parallelChunkState{},
 			RangeActive: map[string]map[int64]bool{}, Cancels: map[string]context.CancelFunc{},

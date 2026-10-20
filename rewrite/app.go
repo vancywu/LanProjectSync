@@ -20,20 +20,21 @@ import (
 )
 
 type Preview struct {
-	ID         string
-	Kind       string
-	Name       string
-	Plan       engine.Plan
-	Project    engine.Project
-	PID        string
-	RID        string
-	Direction  string
-	SourcePath string
-	SourceRoot string
-	Snapshot   *engine.VSSSnapshot
-	Client     *engine.Client
-	Rows       []FileRow
-	Metrics    engine.Metrics
+	ID             string
+	Kind           string
+	Name           string
+	Plan           engine.Plan
+	Project        engine.Project
+	PID            string
+	RID            string
+	Direction      string
+	SourcePath     string
+	SourceRoot     string
+	Snapshot       *engine.VSSSnapshot
+	RemoteSnapshot string
+	Client         *engine.Client
+	Rows           []FileRow
+	Metrics        engine.Metrics
 }
 type FileRow struct {
 	Path  string `json:"path"`

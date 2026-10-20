@@ -143,6 +143,27 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if len(parts) == 2 && parts[0] == "snapshot" {
+		switch r.Method {
+		case http.MethodPost:
+			id, createErr := s.SnapshotProject(parts[1])
+			if createErr != nil {
+				fail(createErr)
+				return
+			}
+			s.reply(w, r, 200, map[string]string{"id": id})
+		case http.MethodDelete:
+			if deleteErr := s.DeleteProjectSnapshot(parts[1]); deleteErr != nil {
+				fail(deleteErr)
+				return
+			}
+			s.reply(w, r, 200, map[string]string{"state": "deleted"})
+		default:
+			w.Header().Set("Allow", "POST, DELETE")
+			http.Error(w, "请求方法无效", http.StatusMethodNotAllowed)
+		}
+		return
+	}
 	switch {
 	case route == "/terminal" && r.Method == http.MethodPost:
 		s.Mu.Lock()
@@ -285,6 +306,15 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			fail(e)
 			return
 		}
+		scanRoot := project.Path
+		if snapshotID := r.URL.Query().Get("snapshot"); snapshotID != "" {
+			snapshot, snapshotErr := s.snapshotForProject(snapshotID, parts[1])
+			if snapshotErr != nil {
+				fail(snapshotErr)
+				return
+			}
+			scanRoot = snapshot.Root
+		}
 		s.Mu.Lock()
 		if s.Reconfiguring {
 			s.Mu.Unlock()
@@ -294,7 +324,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		s.Scanning++
 		s.Mu.Unlock()
 		defer func() { s.Mu.Lock(); s.Scanning--; s.Mu.Unlock(); s.emit("state", nil) }()
-		m, skipped, e := Scan(r.Context(), project.Path, rules, r.URL.Query().Get("quick") == "1", s.Config.Parallel, s.Cache, s.Report)
+		m, skipped, e := Scan(r.Context(), scanRoot, rules, r.URL.Query().Get("quick") == "1", s.Config.Parallel, s.Cache, s.Report)
 		if e != nil {
 			fail(e)
 			return
