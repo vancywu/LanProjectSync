@@ -527,7 +527,7 @@ const {
           <footer>
             <button @click="modal = ''">关闭</button
             ><button
-              v-if="!incoming || ((review as Job).state === 'waiting' && !(review as Job).auto_approved)"
+              v-if="!incoming || (['waiting','resume-waiting'].includes((review as Job).state) && !(review as Job).auto_approved)"
               class="primary"
               :disabled="
                 (!incoming && active) ||

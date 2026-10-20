@@ -288,6 +288,9 @@ func (a *App) Action(cmd Command) error {
 			if j == nil {
 				return fmt.Errorf("申请不存在")
 			}
+			if j.State == "resume-waiting" {
+				return a.service.ApproveResume(cmd.ID)
+			}
 			dest := cmd.Path
 			if j.Req.Kind != "project" && dest == "" {
 				var e error

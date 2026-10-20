@@ -446,13 +446,24 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.reply(w, r, 200, state)
-		case "resume-transfer":
+		case "resume-request":
 			if r.Method != http.MethodPost {
 				w.Header().Set("Allow", http.MethodPost)
 				http.Error(w, "请求方法无效", http.StatusMethodNotAllowed)
 				return
 			}
-			reply, resumeErr := s.ResumeJob(id, r.Header.Get("X-Grant"))
+			if resumeErr := s.RequestResume(id, r.Header.Get("X-Grant")); resumeErr != nil {
+				fail(resumeErr)
+				return
+			}
+			s.reply(w, r, 200, map[string]string{"state": "resume-waiting"})
+		case "resume-info":
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", http.MethodPost)
+				http.Error(w, "请求方法无效", http.StatusMethodNotAllowed)
+				return
+			}
+			reply, resumeErr := s.ResumeInfo(id, r.Header.Get("X-Grant"))
 			if resumeErr != nil {
 				fail(resumeErr)
 				return

@@ -55,28 +55,56 @@ func (s *Service) DiscardInterrupted(id, grant string) error {
 	return nil
 }
 
-func (s *Service) ResumeJob(id, grant string) (ResumeReply, error) {
+// RequestResume turns an interrupted task into a waiting approval. The sender
+// still needs the receiver to approve, so an old grant cannot silently restart
+// a long transfer.
+func (s *Service) RequestResume(id, grant string) error {
 	s.Mu.Lock()
 	j := s.Jobs[id]
-	if j == nil || j.State != "interrupted" || j.Busy > 0 || !hmac.Equal([]byte(grant), []byte(j.Grant)) {
+	if j == nil || j.State != "interrupted" || !hmac.Equal([]byte(grant), []byte(j.Grant)) {
 		s.Mu.Unlock()
-		return ResumeReply{}, fmt.Errorf("续传已失效，请重新检查")
+		return fmt.Errorf("续传已失效，请重新检查")
+	}
+	j.State = "resume-waiting"
+	j.Message = "等待对端同意续传"
+	j.Touched = time.Now()
+	s.Mu.Unlock()
+	s.emit("state", nil)
+	return nil
+}
+
+// ApproveResume is called by the receiving app after the user confirms. It
+// issues a fresh grant but does not re-run approval stage preparation: the
+// interrupted task already owns its plan and staging area.
+func (s *Service) ApproveResume(id string) error {
+	s.Mu.Lock()
+	j := s.Jobs[id]
+	if j == nil || j.State != "resume-waiting" {
+		s.Mu.Unlock()
+		return fmt.Errorf("续传申请已失效")
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	j.Ctx = ctx
 	j.Cancel = cancel
 	j.Grant = ID() + ID()
 	j.State = "approved"
-	j.Message = "继续传输"
-	j.PausedBy = ""
+	j.Message = "已同意续传"
 	j.Touched = time.Now()
+	s.Mu.Unlock()
+	s.emit("state", nil)
+	return nil
+}
+
+func (s *Service) ResumeInfo(id, grant string) (ResumeReply, error) {
+	s.Mu.Lock()
+	defer s.Mu.Unlock()
+	j := s.Jobs[id]
+	if j == nil || (j.State != "approved" && j.State != "transferring") || !hmac.Equal([]byte(grant), []byte(j.Grant)) {
+		return ResumeReply{}, fmt.Errorf("续传授权已失效")
+	}
 	completed := make([]string, 0, len(j.Verified))
 	for name := range j.Verified {
 		completed = append(completed, name)
 	}
-	reply := ResumeReply{Grant: j.Grant, Completed: completed}
-	s.Mu.Unlock()
-	s.removeInterrupted(id)
-	s.emit("state", nil)
-	return reply, nil
+	return ResumeReply{Grant: j.Grant, Completed: completed}, nil
 }

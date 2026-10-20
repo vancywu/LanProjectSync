@@ -643,6 +643,8 @@ const states: Record<string, string> = {
   complete: "已完成",
   failed: "失败",
   cancelled: "已取消",
+  "resume-waiting": "等待同意续传",
+  interrupted: "传输已中断",
   rejected: "已拒绝",
   expired: "已过期",
   restored: "已恢复",

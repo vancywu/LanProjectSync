@@ -573,7 +573,38 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 		return fmt.Errorf("源快照已不可用，请重新检查并开始新的同步")
 	}
 	var reply engine.ResumeReply
-	if err := client.Call(ctx, "POST", "/jobs/"+id+"/resume-transfer", nil, &reply, resume.Grant); err != nil {
+	if err := client.Call(ctx, "POST", "/jobs/"+id+"/resume-request", nil, nil, resume.Grant); err != nil {
+		return err
+	}
+	var state engine.Status
+	deadline := time.Now().Add(10 * time.Minute)
+	for time.Now().Before(deadline) {
+		if err := client.Call(ctx, "GET", "/jobs/"+id, nil, &state, ""); err != nil {
+			return err
+		}
+		switch state.State {
+		case "approved", "transferring":
+		case "resume-waiting":
+			select {
+			case <-ctx.Done():
+				return engine.ContextError(ctx)
+			case <-time.After(time.Second):
+			}
+			continue
+		case "cancelled", "rejected", "expired", "failed":
+			if state.Message != "" {
+				return fmt.Errorf("%s", state.Message)
+			}
+			return fmt.Errorf("对端未同意续传")
+		default:
+			return fmt.Errorf("续传状态异常")
+		}
+		break
+	}
+	if state.Grant == "" {
+		return fmt.Errorf("等待对端同意续传超时")
+	}
+	if err := client.Call(ctx, "POST", "/jobs/"+id+"/resume-info", nil, &reply, state.Grant); err != nil {
 		return err
 	}
 	completed := make(map[string]bool, len(reply.Completed))

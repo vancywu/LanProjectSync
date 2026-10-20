@@ -114,14 +114,14 @@ const {
             <button
               @click="
                 command({
-                  action: j.state === 'waiting' ? 'reject' : 'cancel-job',
+                  action: ['waiting','resume-waiting'].includes(j.state) ? 'reject' : 'cancel-job',
                   id: j.id,
                 })
               "
             >
-              {{ j.state === "waiting" ? "拒绝" : "取消" }}</button
+              {{ ['waiting','resume-waiting'].includes(j.state) ? "拒绝" : "取消" }}</button
             ><button class="primary" @click="reviewJob(j)">
-              查看{{ j.state === "waiting" ? "并确认" : "详情" }}
+              查看{{ ['waiting','resume-waiting'].includes(j.state) ? "并确认" : "详情" }}
             </button>
             <button
               v-if="['approved', 'transferring'].includes(j.state)"

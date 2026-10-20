@@ -38,12 +38,21 @@ func TestInterruptedSnapshotJobSurvivesServiceRestart(t *testing.T) {
 	if loaded == nil || loaded.State != "interrupted" || !loaded.Resumable {
 		t.Fatalf("interrupted job was not restored: %+v", loaded)
 	}
-	reply, err := restarted.ResumeJob(job.ID, "old-grant")
+	if err := restarted.RequestResume(job.ID, "old-grant"); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.ApproveResume(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	restarted.Mu.Lock()
+	newGrant := restarted.Jobs[job.ID].Grant
+	restarted.Mu.Unlock()
+	info, err := restarted.ResumeInfo(job.ID, newGrant)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reply.Completed) != 1 {
-		t.Fatalf("completed list lost after restart: %+v", reply.Completed)
+	if len(info.Completed) != 1 {
+		t.Fatalf("completed list lost after restart: %+v", info.Completed)
 	}
 }
 
@@ -71,20 +80,23 @@ func TestSnapshotTransferInterruptCanResume(t *testing.T) {
 	if state != "interrupted" {
 		t.Fatalf("state = %s, want interrupted", state)
 	}
-	reply, err := service.ResumeJob(job.ID, "old-grant")
-	if err != nil {
+	if err := service.RequestResume(job.ID, "old-grant"); err != nil {
 		t.Fatal(err)
 	}
-	if reply.Grant == "" || reply.Grant == "old-grant" {
-		t.Fatalf("grant was not renewed: %q", reply.Grant)
-	}
-	if len(reply.Completed) != 1 || reply.Completed[0] != "done.txt" {
-		t.Fatalf("completed list lost: %+v", reply.Completed)
+	if err := service.ApproveResume(job.ID); err != nil {
+		t.Fatal(err)
 	}
 	service.Mu.Lock()
 	state, grant := job.State, job.Grant
 	service.Mu.Unlock()
-	if state != "approved" || grant != reply.Grant {
+	if state != "approved" || grant == "" || grant == "old-grant" {
 		t.Fatalf("resume state = %s grant=%q", state, grant)
+	}
+	reply, err := service.ResumeInfo(job.ID, grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reply.Completed) != 1 || reply.Completed[0] != "done.txt" {
+		t.Fatalf("completed list lost: %+v", reply.Completed)
 	}
 }

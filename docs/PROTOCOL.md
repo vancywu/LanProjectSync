@@ -76,7 +76,8 @@ HMAC-SHA256(key, nonce + "|" + status + "|" + SHA-256(responseBody) + "|" + peer
 | `PUT` | `/jobs/<id>/file?path=...&offset=&total=&range=1` | 上传分块 |
 | `GET` | `/jobs/<id>/file?path=...&offset=&total=&range=1` | 下载分块 |
 | `PUT` | `/jobs/<id>/batch` | 批量上传小文件；新客户端发送未压缩包，服务端仍兼容 gzip |
-| `POST` | `/jobs/<id>/resume-transfer` | 旧 grant 恢复 interrupted 任务，返回新 grant 和已完成文件 |
+| `POST` | `/jobs/<id>/resume-request` | 旧 grant 将 interrupted 任务转为 resume-waiting，等待接收端批准 |
+| `POST` | `/jobs/<id>/resume-info` | 新 grant 获取已完成文件列表 |
 | `POST` | `/jobs/<id>/discard` | 放弃 interrupted 任务并清理暂存区 |
 | `POST` | `/jobs/<id>/batch-download` | 按名称列表流式下载小文件批次包；响应体为批次格式，带 `X-Proof` trailer，兼容旧版 gzip 响应 |
 | `GET` | `/jobs/<id>/delta-signature?path=...` | 获取旧版本 FastCDC 分块签名（push） |
