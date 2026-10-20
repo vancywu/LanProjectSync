@@ -79,7 +79,7 @@ watch(active, (isActive, wasActive) => {
   if (isActive && !wasActive) progressCollapsed.value = false;
 });
 const pending = computed(() =>
-  s.jobs.filter((j) => !j.outgoing && j.state === "waiting" && !j.auto_approved),
+  s.jobs.filter((j) => !j.outgoing && ["waiting", "resume-waiting"].includes(j.state) && !j.auto_approved),
 );
 const activeOutgoing = computed(() =>
   s.active_job ? s.jobs.find((j) => j.id === s.active_job?.id) || null : null,
