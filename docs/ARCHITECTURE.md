@@ -74,6 +74,12 @@ App 编排层 (app.go, app_state.go, app_peers.go, app_sync.go, app_actions.go, 
 - 覆盖已有文件时，把目标旧文件的 owner/group/DACL 复制到暂存文件后再 rename；长路径通过 `\\?\` 前缀交给 Win32 ACL/监听 API。ACL 复制失败不阻断传输。
 - 应用阶段对占用/权限错误做 4 次有界重试；仍失败的文件不阻断其他文件应用，暂存副本和 `retry.json` 保留在数据目录，历史页可关闭占用程序后仅重试失败文件。重试不会重传已成功的文件。
 
+### 实验快照与续传
+
+- 管理员运行时，push 在扫描前创建源卷 VSS 快照，pull 由对端通过 `POST /snapshot/<project>` 创建；清单、文件和批次都从只读快照读取。
+- 快照记录持久化到 `pending-snapshots.json` / `source-snapshots.json`，支持管理员删除。
+- 快照传输失败进入 `interrupted`：保留计划、暂存区、已完成文件和分块标记；任务记录写入 `interrupted-jobs.json`。发送端续传会话写入 `transfer-resumes.json`，历史页可继续或删除；重启后服务端重建 interrupted 任务。
+
 ### 增量与压缩
 
 - 小文件优先打成有界批次包：单包最多 2 MiB、1024 个文件、单文件 1 MiB；批次默认不压缩，避免两端 gzip 成为吞吐瓶颈。

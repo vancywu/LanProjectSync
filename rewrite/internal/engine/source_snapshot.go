@@ -98,3 +98,30 @@ func (s *Service) SnapshotProject(projectID string) (string, error) {
 func (s *Service) DeleteProjectSnapshot(id string) error {
 	return s.deleteSourceSnapshot(id)
 }
+
+// Drop source snapshots that no interrupted job references. Snapshots created
+// during a failed prepare and then abandoned would otherwise stay until reboot.
+func (s *Service) cleanupUnreferencedSnapshots() {
+	s.Mu.Lock()
+	referenced := map[string]bool{}
+	for _, j := range s.Jobs {
+		if j.SnapshotID != "" {
+			referenced[j.SnapshotID] = true
+		}
+	}
+	unreferenced := make([]string, 0)
+	for id := range s.Snapshots {
+		if !referenced[id] {
+			unreferenced = append(unreferenced, id)
+		}
+	}
+	s.Mu.Unlock()
+	for _, id := range unreferenced {
+		if DeleteVSSSnapshot(id) == nil {
+			s.Mu.Lock()
+			delete(s.Snapshots, id)
+			s.persistSnapshotsLocked()
+			s.Mu.Unlock()
+		}
+	}
+}

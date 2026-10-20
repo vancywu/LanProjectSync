@@ -63,7 +63,9 @@ HMAC-SHA256(key, nonce + "|" + status + "|" + SHA-256(responseBody) + "|" + peer
 | `GET` | `/progress` | 读取共享进度；`?task=<id>` 指定作业 |
 | `POST` | `/progress` | 上报进度（需要已认证连接） |
 | `GET` | `/manifest/<project>` | 扫描对端项目并返回清单；`?excludes=<json>&quick=1` |
-| `POST` | `/jobs` | 创建同步/发送申请；支持 gzip 和紧凑格式 |
+| `POST` | `/snapshot/<project>` | 为 pull 创建源 VSS 快照，返回快照 ID；需管理员 |
+| `DELETE` | `/snapshot/<id>` | 删除源快照 |
+| `POST` | `/jobs` | 创建同步/发送申请；`snapshot_id` 指定 pull 源快照；支持 gzip 和紧凑格式 |
 | `GET` | `/jobs/<id>` | 查询作业状态、摘要、进度、授权状态 |
 | `POST` | `/jobs/<id>/cancel` | 取消作业或拒绝申请 |
 | `POST` | `/jobs/<id>/pause` | 暂停传输；需要 `X-Grant` |
@@ -74,6 +76,8 @@ HMAC-SHA256(key, nonce + "|" + status + "|" + SHA-256(responseBody) + "|" + peer
 | `PUT` | `/jobs/<id>/file?path=...&offset=&total=&range=1` | 上传分块 |
 | `GET` | `/jobs/<id>/file?path=...&offset=&total=&range=1` | 下载分块 |
 | `PUT` | `/jobs/<id>/batch` | 批量上传小文件；新客户端发送未压缩包，服务端仍兼容 gzip |
+| `POST` | `/jobs/<id>/resume-transfer` | 旧 grant 恢复 interrupted 任务，返回新 grant 和已完成文件 |
+| `POST` | `/jobs/<id>/discard` | 放弃 interrupted 任务并清理暂存区 |
 | `POST` | `/jobs/<id>/batch-download` | 按名称列表流式下载小文件批次包；响应体为批次格式，带 `X-Proof` trailer，兼容旧版 gzip 响应 |
 | `GET` | `/jobs/<id>/delta-signature?path=...` | 获取旧版本 FastCDC 分块签名（push） |
 | `PUT` | `/jobs/<id>/delta?path=...` | 应用发送端生成的增量补丁（push） |
@@ -130,6 +134,7 @@ waiting ──批准──> checking ──> approved ──> transferring ─�
 | `fast_send` | 独立文件/文件夹快速发送 |
 | `batch_files` | 小文件批量接口 |
 | `batch_v2` | 新版批量协议（1024 文件、单文件 1 MiB、单包 2 MiB） |
+| `snapshot_vss` | 对端支持 VSS 源快照（管理员运行） |
 | `batch_download` | pull 方向的小文件批次包下载 |
 | `phase_progress` | 分阶段进度 |
 | `resume_large` | 大文件断点续传 |

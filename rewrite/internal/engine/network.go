@@ -72,6 +72,7 @@ func NewService(data string, cfg *Config, cache *Cache, port int, discovery bool
 	}
 	s.loadInterrupted()
 	s.loadSnapshots()
+	s.cleanupUnreferencedSnapshots()
 	limited := &connectionLimitListener{Listener: listener, slots: make(chan struct{}, maxActiveConnections)}
 	s.Listener = tls.NewListener(limited, &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12})
 	s.Server = &http.Server{Handler: http.HandlerFunc(s.handle), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 * 1024}
