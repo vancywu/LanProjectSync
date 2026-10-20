@@ -29,6 +29,8 @@ type Preview struct {
 	RID        string
 	Direction  string
 	SourcePath string
+	SourceRoot string
+	Snapshot   *engine.VSSSnapshot
 	Client     *engine.Client
 	Rows       []FileRow
 	Metrics    engine.Metrics
@@ -83,6 +85,9 @@ type App struct {
 	generation         int
 	progress           engine.Progress
 	preview            *Preview
+	snapshot           *engine.VSSSnapshot
+	snapshots          []engine.VSSSnapshot
+	snapshotFile       string
 	scanKey            string
 	local              engine.Manifest
 	remote             engine.Manifest
@@ -162,6 +167,8 @@ func NewApp(args Args) (*App, error) {
 	a.loadConflicts()
 	a.retries = engine.ListRetryViews(data)
 	a.retriesAt = time.Now()
+	a.snapshotFile = filepath.Join(data, "pending-snapshots.json")
+	a.loadSnapshots()
 	a.networkAuth = campus.New(data)
 	ctx, stop := context.WithCancel(context.Background())
 	a.task = ctx

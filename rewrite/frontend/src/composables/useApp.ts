@@ -26,6 +26,8 @@ const s = reactive<State>({
   backups: [],
   conflicts: [],
   retries: [],
+  snapshot: [],
+  snapshot_available: false,
   auto_sync: [],
   parallel: 32,
   backup_enabled: false, full_check: false,
@@ -108,7 +110,8 @@ const terminal = computed(() =>
 const local = ref(""),
   remote = ref(""),
   direction = ref("push"),
-  mirror = ref(false);
+  mirror = ref(false),
+  snapshotSync = ref(true);
 const terminalApproval = ref<api.TerminalPermission | null>(null);
 const seenTerminalRequests = new Set<string>();
 watch(() => s.terminal?.requests || [], requests => {
@@ -558,6 +561,7 @@ function prepare() {
     remote: remote.value,
     direction: direction.value,
     mirror: mirror.value,
+    snapshot: snapshotSync.value && s.snapshot_available && direction.value === "push",
   });
 }
 function selected() {
@@ -569,6 +573,7 @@ function selected() {
     remote: remote.value,
     direction: direction.value,
     mirror: mirror.value,
+    snapshot: snapshotSync.value && s.snapshot_available && direction.value === "push",
     selections: [...selection.value],
     reuse: true,
   });
@@ -661,6 +666,7 @@ const states: Record<string, string> = {
     remote,
     direction,
     mirror,
+    snapshotSync,
     terminalApproval,
     decideTerminal,
     ready,

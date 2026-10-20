@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -28,6 +29,89 @@ func (a *App) Pick(kind string) (string, error) {
 	return wr.OpenDirectoryDialog(a.ctx, wr.OpenDialogOptions{Title: "选择文件夹", CanCreateDirectories: true})
 }
 
+func (a *App) loadSnapshots() {
+	raw, err := os.ReadFile(a.snapshotFile)
+	if err != nil {
+		return
+	}
+	var snapshots []engine.VSSSnapshot
+	if json.Unmarshal(raw, &snapshots) != nil {
+		return
+	}
+	a.mu.Lock()
+	a.snapshots = snapshots
+	a.mu.Unlock()
+}
+
+// Caller holds a.mu when saving through saveSnapshotsLocked.
+func (a *App) saveSnapshotsLocked() error {
+	return engine.AtomicJSON(a.snapshotFile, a.snapshots)
+}
+
+func (a *App) addSnapshot(snapshot *engine.VSSSnapshot) error {
+	a.mu.Lock()
+	a.snapshots = append(a.snapshots, *snapshot)
+	a.snapshot = snapshot
+	err := a.saveSnapshotsLocked()
+	a.mu.Unlock()
+	return err
+}
+
+func (a *App) discardSnapshotID(id string) error {
+	a.mu.Lock()
+	var target *engine.VSSSnapshot
+	for i := range a.snapshots {
+		if a.snapshots[i].ID == id {
+			copyOfSnapshot := a.snapshots[i]
+			target = &copyOfSnapshot
+			break
+		}
+	}
+	if target == nil && a.snapshot != nil && a.snapshot.ID == id {
+		target = a.snapshot
+	}
+	a.mu.Unlock()
+	if target == nil {
+		return nil
+	}
+	if err := engine.DeleteVSSSnapshot(id); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	kept := a.snapshots[:0]
+	for _, snapshot := range a.snapshots {
+		if snapshot.ID != id {
+			kept = append(kept, snapshot)
+		}
+	}
+	a.snapshots = kept
+	if a.snapshot != nil && a.snapshot.ID == id {
+		a.snapshot = nil
+	}
+	err := a.saveSnapshotsLocked()
+	a.mu.Unlock()
+	return err
+}
+
+func (a *App) discardSnapshot() error {
+	a.mu.Lock()
+	snapshot := a.snapshot
+	a.mu.Unlock()
+	if snapshot == nil {
+		return nil
+	}
+	return a.discardSnapshotID(snapshot.ID)
+}
+
+func (a *App) snapshotView() any {
+	// Caller holds a.mu.
+	out := make([]map[string]any, 0, len(a.snapshots))
+	for _, snapshot := range a.snapshots {
+		out = append(out, map[string]any{"id": snapshot.ID, "project": snapshot.Project, "root": snapshot.Root, "created": snapshot.Created})
+	}
+	return out
+}
+
 func (a *App) prepare(ctx context.Context, cmd Command) error {
 	a.mu.Lock()
 	client, peer := a.client, a.peer
@@ -48,6 +132,19 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 	if direction != "push" && direction != "pull" {
 		return fmt.Errorf("同步方向无效")
 	}
+	if cmd.Snapshot && (kind != "project" || direction != "push") {
+		return fmt.Errorf("一致性快照当前仅支持项目发送；从对端取回需要两端快照支持")
+	}
+	if err := a.discardSnapshot(); err != nil {
+		return err
+	}
+	var pendingSnapshot *engine.VSSSnapshot
+	defer func() {
+		// If scanning or planning failed, do not leave an unreferenced shadow.
+		if pendingSnapshot != nil {
+			_ = engine.DeleteVSSSnapshot(pendingSnapshot.ID)
+		}
+	}()
 	p := &Preview{ID: engine.ID(), Kind: kind, PID: cmd.Project, RID: cmd.Remote, Direction: direction, Client: client}
 	var source, target engine.Manifest
 	var sourceSkipped, targetSkipped []string
@@ -151,10 +248,25 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 		project.Excludes = rules
 		p.Project = project
 		p.Name = project.Name
+		scanRoot := project.Path
+		if cmd.Snapshot {
+			snapshot, snapshotErr := engine.CreateVSSSnapshot(project.Path)
+			if snapshotErr != nil {
+				return snapshotErr
+			}
+			pendingSnapshot = snapshot
+			p.Snapshot = snapshot
+			p.SourceRoot = snapshot.Root
+			scanRoot = snapshot.Root
+		}
 		quick := !a.cfg.FullCheck && client.Info.Capabilities["quick_sync"]
-		key := fmt.Sprintf("%s|%s|%s|%t", cmd.Project, cmd.Remote, client.Address, quick)
+		snapshotKey := ""
+		if pendingSnapshot != nil {
+			snapshotKey = pendingSnapshot.ID
+		}
+		key := fmt.Sprintf("%s|%s|%s|%t|%s", cmd.Project, cmd.Remote, client.Address, quick, snapshotKey)
 		a.mu.Lock()
-		cached := cmd.Reuse && a.scanKey == key && a.local != nil && a.remote != nil
+		cached := !cmd.Snapshot && cmd.Reuse && a.scanKey == key && a.local != nil && a.remote != nil
 		local, remoteM := a.local, a.remote
 		localSkipped, remoteSkipped := a.localSkipped, a.remoteSkipped
 		a.mu.Unlock()
@@ -165,7 +277,7 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 			var le, re error
 			go func() {
 				defer wg.Done()
-				local, localSkipped, le = engine.Scan(ctx, project.Path, rules, quick, a.cfg.Parallel, a.cache, func(p engine.Progress) {
+				local, localSkipped, le = engine.Scan(ctx, scanRoot, rules, quick, a.cfg.Parallel, a.cache, func(p engine.Progress) {
 					if p.Phase == "complete" {
 						p.Phase = "peer-wait"
 					}
@@ -252,6 +364,13 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 		keys[row.Path] = strings.ReplaceAll(row.Path, "/", "\x00")
 	}
 	sort.Slice(p.Rows, func(i, j int) bool { return keys[p.Rows[i].Path] < keys[p.Rows[j].Path] })
+	var unusedSnapshot *engine.VSSSnapshot
+	if len(plan.Actions) == 0 && pendingSnapshot != nil {
+		unusedSnapshot = pendingSnapshot
+		pendingSnapshot = nil
+		p.Snapshot = nil
+		p.SourceRoot = ""
+	}
 	a.mu.Lock()
 	a.preview = p
 	a.message = "请确认传输内容"
@@ -264,6 +383,17 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 		a.message = fmt.Sprintf("请确认传输内容（已跳过 %d 项链接、保留名称或无效路径）", len(plan.Skipped))
 	}
 	a.mu.Unlock()
+	if pendingSnapshot != nil {
+		if err := a.addSnapshot(pendingSnapshot); err != nil {
+			a.Log("保存快照记录失败：" + err.Error())
+		}
+		pendingSnapshot = nil
+	}
+	if unusedSnapshot != nil {
+		if err := engine.DeleteVSSSnapshot(unusedSnapshot.ID); err != nil {
+			a.Log("删除空快照失败：" + err.Error())
+		}
+	}
 	if len(warnings) > 0 {
 		limit := len(warnings)
 		if limit > 10 {
@@ -493,12 +623,21 @@ func (a *App) submit(ctx context.Context, id string) error {
 	a.outgoing[out.ID] = out
 	a.mu.Unlock()
 	a.changed()
-	result, e := engine.TransferControlled(ctx, p.Client, response.ID, p.Project.Path, a.data, plan, p.Direction, state.Grant, p.Project.Excludes, a.cfg.Parallel, a.cache, transferCtl, report, engine.TransferOptions{BackupEnabled: a.cfg.BackupEnabled})
+	sourceRoot := p.Project.Path
+	if p.Direction == "push" && p.SourceRoot != "" {
+		sourceRoot = p.SourceRoot
+	}
+	result, e := engine.TransferControlled(ctx, p.Client, response.ID, sourceRoot, a.data, plan, p.Direction, state.Grant, p.Project.Excludes, a.cfg.Parallel, a.cache, transferCtl, report, engine.TransferOptions{BackupEnabled: a.cfg.BackupEnabled})
 	if e != nil {
 		cancelled = errors.Is(e, engine.ErrCancelled)
 		return e
 	}
 	failed = false
+	if p.Direction == "push" && p.Snapshot != nil {
+		if err := a.discardSnapshot(); err != nil {
+			a.Log("传输完成但删除快照失败：" + err.Error())
+		}
+	}
 	a.mu.Lock()
 	a.message = result.Message
 	a.preview = nil

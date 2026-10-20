@@ -17,6 +17,7 @@ const {
   remote,
   direction,
   mirror,
+  snapshotSync,
   terminalApproval,
   decideTerminal,
   ready,
@@ -145,6 +146,22 @@ const {
                 :disabled="active"
               />移除目标端多余内容</label
             >
+            <label class="check">
+              <input
+                v-model="snapshotSync"
+                type="checkbox"
+                :disabled="active || direction !== 'push' || !s.snapshot_available"
+              />一致性快照（实验继续写入时可安全同步）</label
+            >
+            <small v-if="snapshotSync && direction === 'push'">需要以管理员身份运行；同步读取快照，不要求暂停实验。修改和新增文件会在下一次快照同步中体现。</small>
+            <small v-if="!s.snapshot_available">当前不是管理员权限，无法创建快照。</small>
+            <div v-if="s.snapshot?.length" class="snapshot-bar">
+              <span>待处理快照 {{ s.snapshot.length }} 个</span>
+              <span v-for="snap in s.snapshot" :key="snap.id" class="snapshot-item">
+                {{ snap.project }}
+                <button class="quiet" :disabled="active" @click="command({ action: 'discard-snapshot', id: snap.id })">删除</button>
+              </span>
+            </div>
           </div>
           <button class="primary wide" :disabled="!ready" @click="prepare">
             检查并同步

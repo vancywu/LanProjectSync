@@ -236,6 +236,23 @@ input[type="checkbox"] {
   width: 17px;
   height: 17px;
 }
+.snapshot-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid #d6e5e1;
+  border-radius: 10px;
+  background: #f2faf7;
+  color: #315b55;
+  font-size: 13px;
+}
+.snapshot-bar button {
+  margin-left: auto;
+  min-height: 30px;
+  padding: 4px 10px;
+}
 .send-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;

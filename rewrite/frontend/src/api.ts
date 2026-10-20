@@ -145,6 +145,8 @@ export type State = {
   backups: Backup[];
   conflicts: ConflictRecord[];
   retries: RetryItem[];
+  snapshot: { id: string; project: string; root: string; created: number }[];
+  snapshot_available: boolean;
   auto_sync: AutoSyncProfile[];
   parallel: number;
   backup_enabled: boolean;

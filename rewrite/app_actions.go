@@ -26,6 +26,7 @@ type Command struct {
 	Remote           string          `json:"remote"`
 	Direction        string          `json:"direction"`
 	Mirror           bool            `json:"mirror"`
+	Snapshot         bool            `json:"snapshot"`
 	Selections       []string        `json:"selections"`
 	Reuse            bool            `json:"reuse"`
 	Path             string          `json:"path"`
@@ -230,6 +231,20 @@ func (a *App) Action(cmd Command) error {
 		return a.background("正在恢复冲突版本", func(ctx context.Context) error { return a.restoreConflict(ctx, cmd.ID) })
 	case "conflict-clear":
 		return a.clearConflictHistory()
+	case "discard-snapshot":
+		if cmd.ID != "" {
+			if err := a.discardSnapshotID(cmd.ID); err != nil {
+				return err
+			}
+		} else if err := a.discardSnapshot(); err != nil {
+			return err
+		}
+		a.mu.Lock()
+		a.preview = nil
+		a.message = "已删除一致性快照"
+		a.mu.Unlock()
+		a.changed()
+		return nil
 	case "retry-failed":
 		if e := a.idle(); e != nil {
 			return e
