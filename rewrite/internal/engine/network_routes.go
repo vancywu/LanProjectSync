@@ -416,6 +416,29 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.reply(w, r, 200, state)
+		case "resume-transfer":
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", http.MethodPost)
+				http.Error(w, "请求方法无效", http.StatusMethodNotAllowed)
+				return
+			}
+			reply, resumeErr := s.ResumeJob(id, r.Header.Get("X-Grant"))
+			if resumeErr != nil {
+				fail(resumeErr)
+				return
+			}
+			s.reply(w, r, 200, reply)
+		case "discard":
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", http.MethodPost)
+				http.Error(w, "请求方法无效", http.StatusMethodNotAllowed)
+				return
+			}
+			if discardErr := s.DiscardInterrupted(id, r.Header.Get("X-Grant")); discardErr != nil {
+				fail(discardErr)
+				return
+			}
+			s.reply(w, r, 200, map[string]string{"state": "cancelled"})
 		case "commit":
 			if r.Method != http.MethodPost {
 				w.Header().Set("Allow", http.MethodPost)

@@ -29,6 +29,69 @@ func (a *App) Pick(kind string) (string, error) {
 	return wr.OpenDirectoryDialog(a.ctx, wr.OpenDialogOptions{Title: "选择文件夹", CanCreateDirectories: true})
 }
 
+func (a *App) loadResumes() {
+	raw, err := os.ReadFile(a.resumeFile)
+	if err != nil {
+		return
+	}
+	var resumes []TransferResume
+	if json.Unmarshal(raw, &resumes) != nil {
+		return
+	}
+	a.mu.Lock()
+	a.resumes = resumes
+	a.mu.Unlock()
+}
+
+func (a *App) saveResumesLocked() error {
+	return engine.AtomicJSON(a.resumeFile, a.resumes)
+}
+
+func (a *App) upsertResume(resume TransferResume) error {
+	a.mu.Lock()
+	replaced := false
+	for i := range a.resumes {
+		if a.resumes[i].ID == resume.ID {
+			a.resumes[i] = resume
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		a.resumes = append(a.resumes, resume)
+	}
+	err := a.saveResumesLocked()
+	a.mu.Unlock()
+	return err
+}
+
+func (a *App) removeResume(id string) error {
+	a.mu.Lock()
+	kept := a.resumes[:0]
+	for _, resume := range a.resumes {
+		if resume.ID != id {
+			kept = append(kept, resume)
+		}
+	}
+	a.resumes = kept
+	err := a.saveResumesLocked()
+	a.mu.Unlock()
+	return err
+}
+
+func (a *App) resumeViews() any {
+	// Caller holds a.mu.
+	out := make([]map[string]any, 0, len(a.resumes))
+	for _, resume := range a.resumes {
+		out = append(out, map[string]any{
+			"id": resume.ID, "project": resume.Project, "remote": resume.Remote,
+			"direction": resume.Direction, "created": resume.Created,
+			"bytes": engine.Summary(resume.Plan).Bytes, "files": len(resume.Plan.Actions),
+		})
+	}
+	return out
+}
+
 func (a *App) loadSnapshots() {
 	raw, err := os.ReadFile(a.snapshotFile)
 	if err != nil {
@@ -59,6 +122,12 @@ func (a *App) addSnapshot(snapshot *engine.VSSSnapshot) error {
 
 func (a *App) discardSnapshotID(id string) error {
 	a.mu.Lock()
+	for _, resume := range a.resumes {
+		if resume.Snapshot != nil && resume.Snapshot.ID == id {
+			a.mu.Unlock()
+			return fmt.Errorf("该快照属于一个可续传会话，请先在历史页删除续传会话")
+		}
+	}
 	var target *engine.VSSSnapshot
 	for i := range a.snapshots {
 		if a.snapshots[i].ID == id {
@@ -449,6 +518,116 @@ func (a *App) Files(id string, page int) map[string]any {
 	return map[string]any{"rows": rows, "total": len(j.Req.Plan.Actions)}
 }
 
+func (a *App) resumeTransfer(ctx context.Context, id string) error {
+	a.mu.Lock()
+	client := a.client
+	var resume TransferResume
+	found := false
+	for _, candidate := range a.resumes {
+		if candidate.ID == id {
+			resume = candidate
+			found = true
+			break
+		}
+	}
+	a.mu.Unlock()
+	if !found || client == nil {
+		return fmt.Errorf("续传会话不存在或设备未连接")
+	}
+	if resume.Direction != "push" || resume.Snapshot == nil {
+		return fmt.Errorf("当前仅支持快照发送续传")
+	}
+	if info, err := os.Stat(resume.Snapshot.Root); err != nil || !info.IsDir() {
+		return fmt.Errorf("源快照已不可用，请重新检查并开始新的同步")
+	}
+	var reply engine.ResumeReply
+	if err := client.Call(ctx, "POST", "/jobs/"+id+"/resume-transfer", nil, &reply, resume.Grant); err != nil {
+		return err
+	}
+	completed := make(map[string]bool, len(reply.Completed))
+	for _, name := range reply.Completed {
+		completed[name] = true
+	}
+	remaining := resume.Plan
+	remaining.Actions = make([]engine.Action, 0, len(resume.Plan.Actions))
+	for _, action := range resume.Plan.Actions {
+		if !completed[action.Path] {
+			remaining.Actions = append(remaining.Actions, action)
+		}
+	}
+	resume.Grant = reply.Grant
+	if err := a.upsertResume(resume); err != nil {
+		a.Log("更新续传记录失败：" + err.Error())
+	}
+	ctl := engine.NewTransferControl()
+	a.mu.Lock()
+	a.transferID = id
+	a.transferCtl = ctl
+	a.transferGrant = reply.Grant
+	a.mu.Unlock()
+	a.changed()
+	report, finish := a.relay(ctx, client, "transfer", false)
+	defer finish()
+	result, err := engine.TransferControlled(ctx, client, id, resume.SourceRoot, a.data, remaining, "push", reply.Grant, []string{}, a.cfg.Parallel, a.cache, ctl, report, engine.TransferOptions{BackupEnabled: a.cfg.BackupEnabled})
+	a.mu.Lock()
+	if a.transferID == id {
+		a.transferID = ""
+		a.transferCtl = nil
+		a.transferGrant = ""
+	}
+	a.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if err := a.removeResume(id); err != nil {
+		a.Log("清理续传记录失败：" + err.Error())
+	}
+	if err := a.discardSnapshotID(resume.Snapshot.ID); err != nil {
+		a.Log("续传完成但删除快照失败：" + err.Error())
+	}
+	a.mu.Lock()
+	a.message = result.Message
+	a.mu.Unlock()
+	a.changed()
+	return nil
+}
+
+func (a *App) discardTransferSession(ctx context.Context, id string) error {
+	a.mu.Lock()
+	client := a.client
+	var resume TransferResume
+	found := false
+	for _, candidate := range a.resumes {
+		if candidate.ID == id {
+			resume = candidate
+			found = true
+			break
+		}
+	}
+	a.mu.Unlock()
+	if !found {
+		return nil
+	}
+	if client != nil {
+		q, cn := context.WithTimeout(ctx, 8*time.Second)
+		_ = client.Call(q, "POST", "/jobs/"+id+"/discard", nil, nil, resume.Grant)
+		cn()
+	}
+	if err := a.removeResume(id); err != nil {
+		return err
+	}
+	if resume.Snapshot != nil {
+		if err := a.discardSnapshotID(resume.Snapshot.ID); err != nil {
+			return err
+		}
+	}
+	a.mu.Lock()
+	a.message = "已放弃续传"
+	a.mu.Unlock()
+	a.changed()
+	return nil
+}
+
 func (a *App) submit(ctx context.Context, id string) error {
 	a.mu.Lock()
 	p := a.preview
@@ -485,7 +664,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 		}
 		a.service.Mu.Unlock()
 	}()
-	req := engine.Request{Kind: "project", Direction: p.Direction, Project: p.RID, Requester: a.cfg.Name, RequesterID: a.cfg.ID, RequestID: requestID, Plan: p.Plan, Excludes: p.Project.Excludes}
+	req := engine.Request{Kind: "project", Direction: p.Direction, Project: p.RID, Requester: a.cfg.Name, RequesterID: a.cfg.ID, RequestID: requestID, Plan: p.Plan, Excludes: p.Project.Excludes, Snapshot: p.Snapshot != nil}
 	if p.Kind != "file" && p.Kind != "directory" && p.Client.Info.Capabilities["auto_approval"] {
 		a.mu.Lock()
 		vault := a.terminalVault
@@ -565,6 +744,11 @@ func (a *App) submit(ctx context.Context, id string) error {
 		a.diskMu.Unlock()
 		a.changed()
 		if failed {
+			if !cancelled && p.Snapshot != nil {
+				// Keep the remote stage and grant so an explicit resume can reuse it.
+				a.changed()
+				return
+			}
 			q, cn := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cn()
 			p.Client.Call(q, "POST", "/jobs/"+response.ID+"/cancel", nil, nil, "")
@@ -603,6 +787,16 @@ func (a *App) submit(ctx context.Context, id string) error {
 	transferCtl.Observe(state.PausedBy)
 	a.mu.Unlock()
 	a.changed()
+	if p.Direction == "push" && p.Snapshot != nil {
+		if err := a.upsertResume(TransferResume{
+			ID: response.ID, PeerID: p.Client.Info.ID, PeerAddress: p.Client.Address,
+			Project: p.PID, Remote: p.RID, Direction: p.Direction,
+			Grant: state.Grant, SourceRoot: p.SourceRoot, Plan: p.Plan,
+			Snapshot: p.Snapshot, Created: engine.Now(),
+		}); err != nil {
+			a.Log("保存续传记录失败：" + err.Error())
+		}
+	}
 	plan := p.Plan
 	if p.Kind == "directory" && len(state.Skip) > 0 {
 		skipped := map[string]bool{}
@@ -634,6 +828,9 @@ func (a *App) submit(ctx context.Context, id string) error {
 	}
 	failed = false
 	if p.Direction == "push" && p.Snapshot != nil {
+		if err := a.removeResume(response.ID); err != nil {
+			a.Log("清理续传记录失败：" + err.Error())
+		}
 		if err := a.discardSnapshot(); err != nil {
 			a.Log("传输完成但删除快照失败：" + err.Error())
 		}

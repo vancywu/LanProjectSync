@@ -245,6 +245,16 @@ func (a *App) Action(cmd Command) error {
 		a.mu.Unlock()
 		a.changed()
 		return nil
+	case "resume-transfer-session":
+		if e := a.idle(); e != nil {
+			return e
+		}
+		return a.background("正在继续传输", func(ctx context.Context) error { return a.resumeTransfer(ctx, cmd.ID) })
+	case "discard-transfer-session":
+		if e := a.idle(); e != nil {
+			return e
+		}
+		return a.background("正在放弃续传", func(ctx context.Context) error { return a.discardTransferSession(ctx, cmd.ID) })
 	case "retry-failed":
 		if e := a.idle(); e != nil {
 			return e

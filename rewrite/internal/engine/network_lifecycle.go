@@ -122,6 +122,7 @@ func (s *Service) Finish(j *Job, state, message string) {
 		j.Active = nil
 	}
 	s.Mu.Unlock()
+	s.removeInterrupted(j.ID)
 	for _, cancel := range cancels {
 		cancel()
 	}
@@ -214,7 +215,7 @@ func (s *Service) maintain() {
 					delete(s.Jobs, id)
 					continue
 				}
-				if !Terminal(j.State) && !j.Applying && j.Busy == 0 && time.Since(j.Touched) > 10*time.Minute {
+				if !Terminal(j.State) && j.State != "interrupted" && !j.Applying && j.Busy == 0 && time.Since(j.Touched) > 10*time.Minute {
 					expired = append(expired, j)
 				}
 			}

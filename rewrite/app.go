@@ -56,6 +56,20 @@ type Pairing struct {
 	Name    string `json:"name"`
 }
 
+type TransferResume struct {
+	ID          string              `json:"id"`
+	PeerID      string              `json:"peer_id"`
+	PeerAddress string              `json:"peer_address"`
+	Project     string              `json:"project"`
+	Remote      string              `json:"remote"`
+	Direction   string              `json:"direction"`
+	Grant       string              `json:"grant"`
+	SourceRoot  string              `json:"source_root"`
+	Plan        engine.Plan         `json:"plan"`
+	Snapshot    *engine.VSSSnapshot `json:"snapshot,omitempty"`
+	Created     float64             `json:"created"`
+}
+
 type App struct {
 	approvals          sync.Map
 	approvalPicker     sync.Mutex
@@ -118,6 +132,8 @@ type App struct {
 	conflicts          []ConflictRecord
 	retries            []engine.RetryView
 	retriesAt          time.Time
+	resumes            []TransferResume
+	resumeFile         string
 }
 type Args struct {
 	Data              string
@@ -169,6 +185,8 @@ func NewApp(args Args) (*App, error) {
 	a.retriesAt = time.Now()
 	a.snapshotFile = filepath.Join(data, "pending-snapshots.json")
 	a.loadSnapshots()
+	a.resumeFile = filepath.Join(data, "transfer-resumes.json")
+	a.loadResumes()
 	a.networkAuth = campus.New(data)
 	ctx, stop := context.WithCancel(context.Background())
 	a.task = ctx

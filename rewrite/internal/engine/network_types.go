@@ -22,6 +22,7 @@ type Request struct {
 	RequestID   string   `json:"request_id"`
 	PlanFormat  string   `json:"plan_format,omitempty"`
 	Fast        bool     `json:"fast_send"`
+	Snapshot    bool     `json:"snapshot,omitempty"`
 	Plan        Plan     `json:"plan"`
 	Excludes    []string `json:"excludes"`
 }
@@ -29,6 +30,7 @@ type Request struct {
 type Job struct {
 	BackupEnabled bool
 	AutoApproved  bool
+	Resumable     bool
 	ID            string
 	Req           Request
 	State         string

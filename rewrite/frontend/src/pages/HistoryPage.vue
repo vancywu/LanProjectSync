@@ -124,6 +124,22 @@ const {
             </footer>
           </div>
         </div>
+        <div v-if="s.resumes?.length" class="card">
+          <div class="card-head">
+            <div>
+              <h2>可续传</h2>
+              <small>快照仍保留；继续时只补未完成文件，删除会清理暂存区和快照。</small>
+            </div>
+          </div>
+          <div v-for="r in s.resumes" :key="r.id" class="row">
+            <div class="grow">
+              <strong>{{ r.project }} → {{ r.remote }}</strong>
+              <small>{{ human(r.bytes) }} · {{ r.files }} 个动作 · {{ new Date(r.created * 1000).toLocaleString() }}</small>
+            </div>
+            <button class="primary" :disabled="active" @click="command({ action: 'resume-transfer-session', id: r.id })">继续传输</button>
+            <button :disabled="active" @click="ask('删除续传会话', '将放弃未完成传输，并删除暂存区和一致性快照。', () => command({ action: 'discard-transfer-session', id: r.id }))">删除</button>
+          </div>
+        </div>
         <div class="card">
           <div class="card-head">
             <h2>传输记录</h2>

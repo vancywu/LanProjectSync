@@ -65,7 +65,7 @@ func (s *Service) releaseRange(j *Job, name string, offset int64) {
 		}
 	}
 	j.Busy--
-	finish := j.Ctx.Err() != nil && j.Busy == 0 && !j.Applying
+	finish := j.Ctx.Err() != nil && j.Busy == 0 && !j.Applying && j.State != "interrupted"
 	s.Mu.Unlock()
 	if finish {
 		s.Finish(j, "cancelled", "操作已取消")
@@ -92,7 +92,7 @@ func (s *Service) release(j *Job, names []string) {
 		delete(j.Active, name)
 	}
 	j.Busy--
-	finish := j.Ctx.Err() != nil && j.Busy == 0 && !j.Applying
+	finish := j.Ctx.Err() != nil && j.Busy == 0 && !j.Applying && j.State != "interrupted"
 	s.Mu.Unlock()
 	if finish {
 		s.Finish(j, "cancelled", "操作已取消")
