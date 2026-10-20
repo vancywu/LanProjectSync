@@ -18,8 +18,8 @@ import (
 	"lanprojectsync/internal/updater"
 )
 
-var appVersion = "0.3.0"
-var releaseSequence = "1"
+var appVersion = "0.3.1"
+var releaseSequence = "2"
 var updatePublicKey = ""
 
 //go:embed all:frontend/dist
@@ -71,6 +71,9 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	}
+	if !args.Serve && !args.Web && !args.Smoke {
+		maybeElevate()
 	}
 	app, e := NewApp(args)
 	if e != nil {

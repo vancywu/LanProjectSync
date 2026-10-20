@@ -155,7 +155,7 @@ const {
             >
             <small v-if="snapshotSync && direction === 'push'">需要以管理员身份运行；同步读取快照，不要求暂停实验。修改和新增文件会在下一次快照同步中体现。</small>
             <small v-if="snapshotSync && direction === 'pull'">由对端创建源快照；对端必须以管理员身份运行。</small>
-            <small v-if="!s.snapshot_available && direction === 'push'">当前不是管理员权限，无法创建快照。</small>
+            <small v-if="!s.snapshot_available && direction === 'push'">当前不是管理员权限，无法创建快照；重启并在 UAC 提示中选择“是”即可。</small>
             <div v-if="s.snapshot?.length" class="snapshot-bar">
               <span>待处理快照 {{ s.snapshot.length }} 个</span>
               <span v-for="snap in s.snapshot" :key="snap.id" class="snapshot-item">

@@ -217,6 +217,7 @@ select:disabled {
 .segments button {
   border-radius: 0;
   background: white;
+  white-space: nowrap;
 }
 .segments button.selected {
   background: var(--teal);
@@ -819,10 +820,34 @@ header .connection {
 
 .sync-options {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 18px;
+  justify-content: flex-start;
+  gap: 12px 18px;
   margin: 22px 0;
+}
+.sync-options > .segments {
+  flex: 0 0 auto;
+}
+.sync-options > .check {
+  margin: 0;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.sync-options > small {
+  flex: 1 0 100%;
+  margin: -4px 0 0;
+  line-height: 1.55;
+}
+.sync-options > .snapshot-bar {
+  flex: 1 0 100%;
+  margin: 0;
+  flex-wrap: wrap;
+}
+@media (max-width: 760px) {
+  .sync-options > .check {
+    white-space: normal;
+  }
 }
 .segments button.selected {
   background: var(--teal);
