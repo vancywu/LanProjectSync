@@ -18,7 +18,7 @@
 - 双方实时显示扫描、审批、备份、传输和应用进度；传输阶段显示速度与预计剩余时间
 - 小文件按有界批次包传输：单包最多 2 MiB、1024 个文件，超出自动分批；优先于单个大文件发送，push/pull 两个方向都支持
 - 小文件批次优先使用打包传输，默认 32 路并发；批次不再二次 gzip，减少两端 CPU 与解压等待
-- 多网卡并行传输与断点续传；按链路速率先验、实测吞吐和 RTT 选择路径，无线偏好跟随多网卡一侧（pull 看本地，push 看接收端），在未测量或达到同侧有线吞吐约 75% 时获得约 2 倍调度权重；单网卡无线作为共享瓶颈处理；传输并行数最高 32
+- 多网卡并行传输与断点续传；按链路速率先验、实测吞吐和 RTT 选择路径，无线偏好跟随多网卡一侧（pull 看本地，push 看接收端），只在未测量时获得一次探索权重，测得吞吐后按实测竞争；单网卡无线作为共享瓶颈处理；传输并行数最高 32
 - 自动同步：可定时（15 分钟/每小时/每天）或监听项目目录变化；首次批准后可无人值守
 - 双向同步默认“保留双方”：覆盖本机前保存冲突副本，历史页可恢复
 - 长路径（超过 260 字符）和覆盖文件的 Windows DACL 权限尽量保留
@@ -69,7 +69,7 @@
 正式发布构建需要带更新验签公钥：
 
 ```powershell
-.\build.ps1 -Version 0.2.6 -ReleaseSequence 14 -UpdatePublicKeyPath C:\keys\update-signing.public.pem -Destination ..\release-0.2.6
+.\build.ps1 -Version 0.2.7 -ReleaseSequence 15 -UpdatePublicKeyPath C:\keys\update-signing.public.pem -Destination ..\release-0.2.7
 ```
 
 完整流程见 [发布流程](docs/RELEASE.md)。

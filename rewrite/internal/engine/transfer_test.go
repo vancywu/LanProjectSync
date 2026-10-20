@@ -518,7 +518,7 @@ func TestTransferPathSchedulerPrefersHigherMeasuredThroughput(t *testing.T) {
 	}
 }
 
-func TestTransferPathSchedulerPrefersComparableWirelessPath(t *testing.T) {
+func TestUnmeasuredWirelessPathGetsExploration(t *testing.T) {
 	control := newClient("127.0.0.1:31415", Key("test"), nil)
 	wired := newClient("10.0.0.2:31415", Key("test"), net.ParseIP("10.0.0.1"))
 	wifi := newClient("192.168.2.2:31415", Key("test"), net.ParseIP("192.168.2.1"))
@@ -530,7 +530,7 @@ func TestTransferPathSchedulerPrefersComparableWirelessPath(t *testing.T) {
 		slots:   make(chan struct{}, 2),
 		paths: []*transferPath{
 			{client: wired, active: true, eligible: true, bytesPerSecond: 100 * 1024 * 1024, local: NetworkPath{InterfaceName: "Ethernet"}},
-			{client: wifi, active: true, eligible: true, bytesPerSecond: 80 * 1024 * 1024, local: NetworkPath{InterfaceName: "Wi-Fi", Wireless: true}},
+			{client: wifi, active: true, eligible: true, bytesPerSecond: 0, local: NetworkPath{InterfaceName: "Wi-Fi", Wireless: true}},
 		},
 	}
 	client, release, err := pool.AcquireBytes(context.Background(), 8*1024*1024)
@@ -582,7 +582,7 @@ func TestRemoteWirelessDoesNotCancelLocalWirelessPreference(t *testing.T) {
 		slots:   make(chan struct{}, 2),
 		paths: []*transferPath{
 			{client: wired, active: true, eligible: true, bytesPerSecond: 100 * 1024 * 1024, local: NetworkPath{InterfaceName: "Ethernet"}, remote: remoteWiFi},
-			{client: wifi, active: true, eligible: true, bytesPerSecond: 80 * 1024 * 1024, local: NetworkPath{InterfaceName: "Wi-Fi", Wireless: true}, remote: remoteWiFi},
+			{client: wifi, active: true, eligible: true, bytesPerSecond: 0, local: NetworkPath{InterfaceName: "Wi-Fi", Wireless: true}, remote: remoteWiFi},
 		},
 	}
 	client, release, err := pool.AcquireBytes(context.Background(), 8*1024*1024)
@@ -610,7 +610,7 @@ func TestRemoteMultiHomedWirelessGetsPreference(t *testing.T) {
 		preferRemoteWireless: true,
 		paths: []*transferPath{
 			{client: wired, active: true, eligible: true, bytesPerSecond: 100 * 1024 * 1024, local: localWiFi, remote: NetworkPath{InterfaceName: "Ethernet"}},
-			{client: wifi, active: true, eligible: true, bytesPerSecond: 80 * 1024 * 1024, local: localWiFi, remote: NetworkPath{InterfaceName: "Wi-Fi", Wireless: true}},
+			{client: wifi, active: true, eligible: true, bytesPerSecond: 0, local: localWiFi, remote: NetworkPath{InterfaceName: "Wi-Fi", Wireless: true}},
 		},
 	}
 	client, release, err := pool.AcquireBytes(context.Background(), 8*1024*1024)
