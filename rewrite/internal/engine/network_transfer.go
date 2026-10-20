@@ -59,13 +59,13 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 		}
 		maxFiles, maxFileBytes := batchLimits(r.URL.Query().Get("v") == "2")
 		var body []byte
-		if r.ContentLength >= 4 && r.ContentLength <= 9*Chunk {
+		if r.ContentLength >= 4 && r.ContentLength <= legacyMaxBatchPacketBytes {
 			body = make([]byte, int(r.ContentLength))
 			_, e = io.ReadFull(r.Body, body)
 		} else {
 			return fmt.Errorf("批次长度无效")
 		}
-		if e != nil || len(body) < 4 || len(body) > 9*Chunk || Digest(body) != sha {
+		if e != nil || len(body) < 4 || len(body) > legacyMaxBatchPacketBytes || Digest(body) != sha {
 			return fmt.Errorf("批次校验失败")
 		}
 		if encoding == "gzip" {
@@ -73,9 +73,9 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 			if err != nil {
 				return fmt.Errorf("批次解压失败")
 			}
-			body, err = io.ReadAll(io.LimitReader(gz, 9*Chunk+1))
+			body, err = io.ReadAll(io.LimitReader(gz, legacyMaxBatchPacketBytes+1))
 			gz.Close()
-			if err != nil || len(body) > 9*Chunk {
+			if err != nil || len(body) > legacyMaxBatchPacketBytes {
 				return fmt.Errorf("批次解压失败或过大")
 			}
 			s.Mu.Lock()
@@ -131,12 +131,10 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 		s.Mu.Unlock()
 		workerCtx, cancel := context.WithCancel(r.Context())
 		defer cancel()
-		// Several batches share the bounded BatchSlots pool; within one packet,
-		// up to sixteen files reach stable storage concurrently.
-		s.Mu.Lock()
-		limit := max(1, s.Config.Parallel)
-		workers := min(16, max(1, limit))
-		s.Mu.Unlock()
+		// Packet-level concurrency carries the 32-way budget: up to 32 packets
+		// are in flight, each writing one file at a time. This avoids turning 32
+		// packets into hundreds of simultaneous fsyncs.
+		workers := 1
 		indices := make(chan int)
 		var wg sync.WaitGroup
 		var failureMu sync.Mutex
@@ -149,7 +147,7 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 					if ContextError(workerCtx) != nil {
 						continue
 					}
-					if err := RootWrite(workerCtx, stageRoot, names[index], bytes.NewReader(contents[index]), 0600); err != nil {
+					if err := RootWriteStage(workerCtx, stageRoot, names[index], bytes.NewReader(contents[index]), 0600); err != nil {
 						failureMu.Lock()
 						if failure == nil {
 							failure = err

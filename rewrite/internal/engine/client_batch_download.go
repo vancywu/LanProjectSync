@@ -140,7 +140,7 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 				}
 			},
 		}
-		if err = RootWrite(ctx, stageRoot, action.Path, reader, 0600); err != nil {
+		if err = RootWriteStage(ctx, stageRoot, action.Path, reader, 0600); err != nil {
 			return err
 		}
 		written = append(written, action.Path)

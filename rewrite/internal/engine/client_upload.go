@@ -350,7 +350,7 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 	if len(header) > Chunk {
 		return fmt.Errorf("批次清单过大")
 	}
-	if int64(4+len(header))+size > 9*Chunk {
+	if int64(4+len(header))+size > maxBatchPacketBytes {
 		return fmt.Errorf("批次总大小无效")
 	}
 	buffer := batchBuffers.Get().(*[]byte)
@@ -394,22 +394,6 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 		}
 		offset += len(payload)
 	}
-	encoding := ""
-	if c.Info.Capabilities["text_gzip"] && batchTextLike(actions) {
-		var compressed bytes.Buffer
-		gz, gzipErr := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
-		if gzipErr == nil {
-			_, writeErr := gz.Write(body)
-			closeErr := gz.Close()
-			if writeErr == nil {
-				writeErr = closeErr
-			}
-			if writeErr == nil && compressed.Len() < len(body) {
-				body = compressed.Bytes()
-				encoding = "gzip"
-			}
-		}
-	}
 	wire := int64(0)
 	counted := int64(0)
 	reader := &countedReader{bytes.NewReader(body), ctx, nil, func(n int64) {
@@ -425,7 +409,7 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 	if c.Info.Capabilities["batch_v2"] {
 		route += "?v=2"
 	}
-	res, nonce, e := c.request(ctx, "PUT", route, reader, int64(len(body)), Digest(body), grant, encoding)
+	res, nonce, e := c.request(ctx, "PUT", route, reader, int64(len(body)), Digest(body), grant, "")
 	if e != nil {
 		return e
 	}

@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"compress/gzip"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -102,34 +101,14 @@ func (s *Service) sendBatch(w http.ResponseWriter, r *http.Request, id, sha stri
 	j.Batches++
 	s.Mu.Unlock()
 
-	compress := len(request.Names) > 1
-	for _, name := range request.Names {
-		if !textLike(name) {
-			compress = false
-			break
-		}
-	}
-	if compress {
-		w.Header().Set("Content-Encoding", "gzip")
-	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-LPS-Batch", "1")
 	w.Header().Set("Trailer", "X-Proof")
 	w.WriteHeader(http.StatusOK)
-	var out io.Writer
-	var gz *gzip.Writer
 	packHash := sha256.New()
-	// Hash the uncompressed packet so the client can validate the trailer after
-	// decompression, regardless of whether text compression was used.
-	if compress {
-		gz, err = gzip.NewWriterLevel(w, gzip.BestSpeed)
-		if err != nil {
-			return err
-		}
-		out = io.MultiWriter(gz, packHash)
-	} else {
-		out = io.MultiWriter(w, packHash)
-	}
+	// The packet is deliberately sent uncompressed. At LAN speeds the gzip
+	// cost on both ends outweighed the wire savings for small mixed trees.
+	out := io.MultiWriter(w, packHash)
 	var length [4]byte
 	binary.BigEndian.PutUint32(length[:], uint32(len(header)))
 	if _, err = out.Write(length[:]); err == nil {
@@ -183,12 +162,6 @@ func (s *Service) sendBatch(w http.ResponseWriter, r *http.Request, id, sha stri
 			err = checkTransferSource(projectRoot, f, local, initial, identity, name)
 		}
 		f.Close()
-	}
-	if gz != nil {
-		closeErr := gz.Close()
-		if err == nil {
-			err = closeErr
-		}
 	}
 	if err != nil {
 		// Status 200 is already committed. Returning the error closes the

@@ -170,7 +170,7 @@ func TestSingleTextCompressionEndToEnd(t *testing.T) {
 	}
 }
 
-func TestBatchTextCompressionEndToEnd(t *testing.T) {
+func TestBatchTextPackedEndToEnd(t *testing.T) {
 	source, target, data, service, client := fixture(t)
 	if !client.Info.Capabilities["text_gzip"] {
 		t.Fatal("text_gzip capability missing")

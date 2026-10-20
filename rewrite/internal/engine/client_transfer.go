@@ -369,7 +369,7 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 	var packs [][]Action
 	singles := []Action{}
 	if canPack {
-		var text, binary []Action
+		small := []Action{}
 		for _, action := range p.Actions {
 			if action.Op != "copy" || action.After == nil {
 				continue
@@ -378,27 +378,19 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 				singles = append(singles, action)
 				continue
 			}
-			if c.Info.Capabilities["text_gzip"] && textLike(action.Path) {
-				text = append(text, action)
-			} else {
-				binary = append(binary, action)
-			}
+			small = append(small, action)
 		}
 		targetFiles := maxBatchFiles
-		// Do not collapse a modest tree into one huge HTTP request. Keep enough
-		// packets for the receiver's write workers and the sender's packet slots
-		// to overlap; large trees still fall back to the byte cap above.
-		totalBatch := len(text) + len(binary)
+		// Spread a modest tree over up to 32 packets so packet-level
+		// concurrency, not one giant request, carries the parallel budget.
+		totalBatch := len(small)
 		groups := min(maxConcurrentBatchPacks, max(1, workers))
 		if totalBatch > 0 && groups > 1 {
-			targetFiles = min(maxBatchFiles, max(32, (totalBatch+groups-1)/groups))
+			targetFiles = min(maxBatchFiles, max(4, (totalBatch+groups-1)/groups))
 		}
-		textPacks, textSingles := packBatchActions(text, targetFiles, batchPayloadBytes, maxBatchHeaderBytes)
-		binaryPacks, binarySingles := packBatchActions(binary, targetFiles, batchPayloadBytes, maxBatchHeaderBytes)
-		packs = append(packs, textPacks...)
-		packs = append(packs, binaryPacks...)
-		singles = append(singles, textSingles...)
-		singles = append(singles, binarySingles...)
+		packed, packedSingles := packBatchActions(small, targetFiles, batchPayloadBytes, maxBatchHeaderBytes)
+		packs = append(packs, packed...)
+		singles = append(singles, packedSingles...)
 	} else {
 		for _, action := range p.Actions {
 			if action.Op == "copy" && action.After != nil {

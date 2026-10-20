@@ -362,6 +362,52 @@ func RootWrite(ctx context.Context, root *os.Root, name string, source io.Reader
 	return nil
 }
 
+// RootWriteStage writes directly to an application-owned staging path. Unlike
+// RootWrite it does not create a temporary file and rename it: a bulk transfer
+// of thousands of tiny files spends most of its time in the temp-file create +
+// rename path. Staging files are not user-visible and are only recorded as
+// verified after this call returns, so direct replacement is safe there.
+func RootWriteStage(ctx context.Context, root *os.Root, name string, source io.Reader, mode os.FileMode) error {
+	local, err := RootSafe(root, name)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(local)
+	if dir != "." {
+		if err = root.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+	}
+	// Remove a stale partial/symlink by name before creating the real file.
+	if _, statErr := root.Lstat(local); statErr == nil {
+		if err = root.Remove(local); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(statErr) {
+		return statErr
+	}
+	out, err := root.OpenFile(local, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	buffer := copyBuffers.Get().(*[]byte)
+	defer copyBuffers.Put(buffer)
+	_, copyErr := io.CopyBuffer(out, source, *buffer)
+	syncErr := out.Sync()
+	closeErr := out.Close()
+	if copyErr != nil || syncErr != nil || closeErr != nil {
+		_ = root.Remove(local)
+		if copyErr != nil {
+			return copyErr
+		}
+		if syncErr != nil {
+			return syncErr
+		}
+		return closeErr
+	}
+	return nil
+}
+
 func RootCopy(ctx context.Context, sourceRoot *os.Root, sourceName string, targetRoot *os.Root, targetName string) error {
 	local, err := RootSafe(sourceRoot, sourceName)
 	if err != nil {

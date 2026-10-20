@@ -73,8 +73,8 @@ HMAC-SHA256(key, nonce + "|" + status + "|" + SHA-256(responseBody) + "|" + peer
 | `GET` | `/jobs/<id>/file?path=...` | 下载整个文件 |
 | `PUT` | `/jobs/<id>/file?path=...&offset=&total=&range=1` | 上传分块 |
 | `GET` | `/jobs/<id>/file?path=...&offset=&total=&range=1` | 下载分块 |
-| `PUT` | `/jobs/<id>/batch` | 批量上传小文件；全部为文本时可 gzip |
-| `POST` | `/jobs/<id>/batch-download` | 按名称列表流式下载小文件批次包；响应体为批次格式，支持 gzip 和 `X-Proof` trailer |
+| `PUT` | `/jobs/<id>/batch` | 批量上传小文件；新客户端发送未压缩包，服务端仍兼容 gzip |
+| `POST` | `/jobs/<id>/batch-download` | 按名称列表流式下载小文件批次包；响应体为批次格式，带 `X-Proof` trailer，兼容旧版 gzip 响应 |
 | `GET` | `/jobs/<id>/delta-signature?path=...` | 获取旧版本 FastCDC 分块签名（push） |
 | `PUT` | `/jobs/<id>/delta?path=...` | 应用发送端生成的增量补丁（push） |
 | `GET` | `/jobs/<id>/offset?path=...` | 查询断点续传偏移 |
@@ -129,7 +129,7 @@ waiting ──批准──> checking ──> approved ──> transferring ─�
 | `idempotent_jobs` | 作业创建可安全重试 |
 | `fast_send` | 独立文件/文件夹快速发送 |
 | `batch_files` | 小文件批量接口 |
-| `batch_v2` | 新版批量协议（1024 文件、单文件 1 MiB、单包 8 MiB） |
+| `batch_v2` | 新版批量协议（1024 文件、单文件 1 MiB、单包 2 MiB） |
 | `batch_download` | pull 方向的小文件批次包下载 |
 | `phase_progress` | 分阶段进度 |
 | `resume_large` | 大文件断点续传 |
@@ -141,7 +141,7 @@ waiting ──批准──> checking ──> approved ──> transferring ─�
 | `skip_links` | 支持计划中的 `skipped` 路径与链接跳过语义 |
 | `skip_invalid_names` | `skipped` 可携带 Windows 无法表示的非法名称/大小写冲突，旧端会收到升级提示 |
 | `delta_cdc` | 大文件推送支持 FastCDC 分块增量补丁 |
-| `text_gzip` | 全文本小文件批次和单个大文本文件支持 gzip 压缩 |
+| `text_gzip` | 单个大文本文件支持 gzip；批次默认不压缩 |
 | `remote_terminal` | 远程终端可用 |
 
 兼容规则：只能新增能力键；已有能力的行为变化必须通过新键区分；旧端必须忽略未知键。没有显式协议版本号，能力表就是版本协商机制。
@@ -158,7 +158,7 @@ waiting ──批准──> checking ──> approved ──> transferring ─�
 | 请求体 | 最大 1 GiB |
 | 终端请求体 | 最大 32 KiB |
 | 清单条目 | 单端 2,000,000；计划 3,000,000 |
-| 小文件包 | 最多 8 MiB、1024 个文件、单文件 1 MiB；名称表最大 1 MiB |
+| 小文件包 | 最多 2 MiB、1024 个文件、单文件 1 MiB；名称表最大 1 MiB；最多 32 个包并行 |
 | 更新资产 | 最大 512 MiB |
 
 服务端对路径使用 `os.Root` 语义，拒绝 `..`、绝对路径、链接/junction 和 Windows 保留名；接收端只应用已批准的计划，并在应用前重新校验目标。

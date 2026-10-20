@@ -16,7 +16,7 @@
 ### 压缩
 
 - Zstandard 在压缩比和速度上通常优于 gzip，RFC 8878 是标准格式；参考：[RFC 8878](https://www.rfc-editor.org/rfc/rfc8878)。
-- 本轮为了不引入额外 Go 依赖，压缩基线使用标准库 **gzip/DEFLATE**；压缩只在文本批次、单个大文本文件和文本增量补丁上启用，并且“压缩后不更小”时回退原始传输。后续可通过新能力键切换 zstd，不影响现有协议。
+- 本轮为了不引入额外 Go 依赖，压缩基线使用标准库 **gzip/DEFLATE**；压缩只在单个大文本文件和文本增量补丁上启用，并且“压缩后不更小”时回退原始传输。后续可通过新能力键切换 zstd，不影响现有协议。
 
 ### 多路径调度
 
@@ -68,12 +68,12 @@
 
 ### 小文件批次包
 
-- push 与 pull 都会把可打包的 copy 动作优先装入“批次包”：单包最多 8 MiB、1024 个文件、单文件最多 1 MiB（`batch_v2`），超出后自动切分多个包。
-- 发送端先把所有小文件包排入传输队列，再发送大文件；因此大文件不会阻塞小文件批次的启动。并发包数量有上限，避免同时构造过多 8 MiB 包。
-- 文本包单独成组并整包 gzip；二进制包保持原始字节，避免混合内容让文本压缩失效。
+- push 与 pull 都会把可打包的 copy 动作优先装入“批次包”：单包最多 2 MiB、1024 个文件、单文件最多 1 MiB（`batch_v2`），超出后自动切分多个包。
+- 发送端先把所有小文件包排入传输队列，再发送大文件；因此大文件不会阻塞小文件批次的启动。并发包数量最多 32，单包 2 MiB，避免同时构造过多包造成内存峰值。
+- 批次默认不压缩，文本和二进制混合组包；单文件文本仍只在 gzip 后更小时才压缩。这样 LAN 上不会再为小文件批次支付两端压缩/解压成本。
 - push 包格式是 `4 字节名称表长度 + JSON 名称表 + 各文件原始字节`；pull 使用相同格式的流式响应。每包仍逐文件校验大小和 SHA-256。
 - 包不落盘：发送端复用有界内存缓冲，接收端直接流式写入暂存区/逐文件落盘；服务端 pull 包也是边读源文件边写 HTTP 响应。因此不会出现“打包生成大归档后磁盘不足”的中间文件。
-- 接收端每包最多 16 个并行写入者；包完成后包体立即释放，项目文件由既有 commit/cleanup 流程清理。失败时客户端会删除本包已写但未成功的暂存文件。
+- 接收端最多 32 个批次并行，每包写一个文件，避免数百个 fsync 同时争抢；包完成后包体立即释放，项目文件由既有 commit/cleanup 流程清理。失败时客户端会删除本包已写但未成功的暂存文件。
 
 ### 超大文件压力测试
 
@@ -92,7 +92,7 @@ go test ./internal/engine -run TestHugeFileTransferStress -v -timeout 30m
 
 - `TestDeltaPatchRoundTripWithInsertion`：插入文本导致后续内容平移，补丁仍可重建源文件。
 - `TestDeltaTransferEndToEnd`：真实作业审批/传输/提交，并断言 `Job.Delta` 为真。
-- `TestSingleTextCompressionEndToEnd`、`TestBatchTextCompressionEndToEnd`：压缩后内容一致，并断言 `Job.Compressed` / 批次包实际启用。
+- `TestSingleTextCompressionEndToEnd`：单文件文本压缩后内容一致。\n- `TestBatchTextPackedEndToEnd`：文本小文件走批次包且内容一致。
 - `TestBatchDownloadEndToEnd`：pull 方向的文本/二进制小文件批次包，包含响应证明、逐文件校验和 apply。
 - `TestPackBatchActionsRespectsBounds`：单包字节数、文件数、名称表上限和自动分批。
 - `TestQuickProjectPushPullMirrorAndRestore`：quick 模式下 pull 批次包下载后仍能通过应用前的 SHA-256 校验。

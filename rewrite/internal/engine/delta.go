@@ -399,18 +399,6 @@ func textLike(name string) bool {
 	}
 }
 
-func batchTextLike(actions []Action) bool {
-	if len(actions) == 0 {
-		return false
-	}
-	for _, action := range actions {
-		if action.After == nil || !textLike(action.Path) {
-			return false
-		}
-	}
-	return true
-}
-
 var errDeltaFallback = errors.New("增量传输不可用")
 
 // deltaEligible decides whether a push action can use the CDC patch. It is

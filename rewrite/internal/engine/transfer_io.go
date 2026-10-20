@@ -7,11 +7,16 @@ import (
 )
 
 const (
-	batchPayloadBytes    = 8 * Chunk
-	legacyBatchFiles     = 256
-	legacyBatchFileBytes = 256 * 1024
-	largeBatchFiles      = 1024
-	largeBatchFileBytes  = Chunk
+	// Smaller packets keep 32-way small-file transfer bounded in RAM while
+	// still carrying thousands of tiny files per packet.
+	batchPayloadBytes   = 2 * Chunk
+	maxBatchPacketBytes = batchPayloadBytes + Chunk
+	// Older peers can still send the previous 8 MiB payload + 1 MiB header.
+	legacyMaxBatchPacketBytes = 9 * Chunk
+	legacyBatchFiles          = 256
+	legacyBatchFileBytes      = 256 * 1024
+	largeBatchFiles           = 1024
+	largeBatchFileBytes       = Chunk
 )
 
 func batchLimits(large bool) (int, int64) {
@@ -32,7 +37,7 @@ var transferWriters = sync.Pool{New: func() any { return bufio.NewWriterSize(io.
 // The buffer is returned only after the HTTP response, so a packet never
 // becomes a leftover archive on disk.
 var batchBuffers = sync.Pool{New: func() any {
-	buffer := make([]byte, 9*Chunk)
+	buffer := make([]byte, maxBatchPacketBytes)
 	return &buffer
 }}
 

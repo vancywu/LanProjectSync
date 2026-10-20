@@ -4,9 +4,9 @@ package engine
 // The payload itself is bounded separately by batchPayloadBytes.
 const maxBatchHeaderBytes = Chunk - 4096
 
-// maxConcurrentBatchPacks bounds simultaneous 8 MiB packet construction and
-// receiver staging work; large files still use the remaining transfer workers.
-const maxConcurrentBatchPacks = 8
+// maxConcurrentBatchPacks matches the configurable 32-way transfer budget.
+// Packet payload is capped separately, so 32 in-flight packets stay bounded.
+const maxConcurrentBatchPacks = 32
 
 // packBatchActions groups small files into bounded packets. A one-file group is
 // returned as a single so it still uses the normal upload/download path instead
