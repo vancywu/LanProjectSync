@@ -73,6 +73,7 @@
 - 快照记录持久化在 `pending-snapshots.json`（本机）或 `source-snapshots.json`（对端），用户可在同步页/历史页删除；快照属于续传会话时禁止单独删除。
 - 批次/大文件传输失败但计划来自快照时，任务进入 `interrupted`，保留计划、暂存区、已完成文件、分块标记和 grant；记录写入 `data/interrupted-jobs.json`，重启后恢复。
 - 发送端记录写入 `data/transfer-resumes.json`。历史页“继续传输”会重新获取对端已完成清单，只补缺失文件；大文件继续使用原分块标记。“删除”会放弃任务、清理暂存区并删除快照。
+- pull 续传保留本地 `.lps-transfer-<id>`，重新哈希已完整文件，只下载缺失项，但 apply 使用完整计划；成功后清理暂存区并删除对端源快照。
 - 续传不会自动复用旧授权：发送端先用旧 grant 发起续传请求，接收端在“接收”页确认后生成新 grant，发送端再拉取已完成清单并继续。
 
 ### 小文件批次包
@@ -101,7 +102,8 @@ go test ./internal/engine -run TestHugeFileTransferStress -v -timeout 30m
 
 - `TestDeltaPatchRoundTripWithInsertion`：插入文本导致后续内容平移，补丁仍可重建源文件。
 - `TestDeltaTransferEndToEnd`：真实作业审批/传输/提交，并断言 `Job.Delta` 为真。
-- `TestSingleTextCompressionEndToEnd`：单文件文本压缩后内容一致。\n- `TestBatchTextPackedEndToEnd`：文本小文件走批次包且内容一致。
+- `TestSingleTextCompressionEndToEnd`：单文件文本压缩后内容一致。
+- `TestBatchTextPackedEndToEnd`：文本小文件走批次包且内容一致。
 - `TestBatchDownloadEndToEnd`：pull 方向的文本/二进制小文件批次包，包含响应证明、逐文件校验和 apply。
 - `TestPackBatchActionsRespectsBounds`：单包字节数、文件数、名称表上限和自动分批。
 - `TestQuickProjectPushPullMirrorAndRestore`：quick 模式下 pull 批次包下载后仍能通过应用前的 SHA-256 校验。

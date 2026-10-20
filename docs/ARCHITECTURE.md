@@ -79,6 +79,7 @@ App 编排层 (app.go, app_state.go, app_peers.go, app_sync.go, app_actions.go, 
 - 管理员运行时，push 在扫描前创建源卷 VSS 快照，pull 由对端通过 `POST /snapshot/<project>` 创建；清单、文件和批次都从只读快照读取。
 - 快照记录持久化到 `pending-snapshots.json` / `source-snapshots.json`，支持管理员删除。
 - 快照传输失败进入 `interrupted`：保留计划、暂存区、已完成文件和分块标记；任务记录写入 `interrupted-jobs.json`。发送端续传会话写入 `transfer-resumes.json`，历史页可继续或删除；重启后服务端重建 interrupted 任务。
+- push 续传由接收端重新批准后只补缺失文件，服务端用完整计划 apply；pull 续传在本地重哈希暂存区，只下载缺失文件，但使用独立 apply plan 应用完整内容。
 
 ### 增量与压缩
 
