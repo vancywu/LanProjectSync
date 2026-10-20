@@ -6,6 +6,36 @@ import (
 	"time"
 )
 
+func TestUserCancelSuspendsSnapshotJob(t *testing.T) {
+	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	job := &Job{
+		ID: ID(), State: "transferring", Resumable: true, Grant: "old-grant",
+		Ctx: ctx, Cancel: cancel, Touched: time.Now(),
+		Verified: map[string]string{"done.txt": "stamp"},
+	}
+	service.Mu.Lock()
+	service.Jobs[job.ID] = job
+	service.Mu.Unlock()
+	if !service.Suspend(job.ID, "用户取消") {
+		t.Fatal("snapshot job was not suspended")
+	}
+	service.Mu.Lock()
+	state := job.State
+	service.Mu.Unlock()
+	if state != "interrupted" {
+		t.Fatalf("state after user cancel = %s, want interrupted", state)
+	}
+	if err := service.RequestResume(job.ID, "old-grant"); err != nil {
+		t.Fatalf("cancelled snapshot cannot be resumed: %v", err)
+	}
+}
+
 func TestInterruptedSnapshotJobSurvivesServiceRestart(t *testing.T) {
 	data := t.TempDir()
 	cfg := &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", Parallel: 32, Projects: map[string]Project{}}

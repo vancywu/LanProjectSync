@@ -14,6 +14,9 @@ func TestVSSScriptsEscapeInputs(t *testing.T) {
 	if !strings.Contains(remove, `{00000000-0000-0000-0000-000000000000}`) {
 		t.Fatalf("snapshot id was not embedded in delete script: %s", remove)
 	}
+	if !strings.Contains(remove, `if($r -ne 0)`) || strings.Contains(remove, `$r.ReturnValue`) {
+		t.Fatalf("delete return value must be treated as a scalar uint32: %s", remove)
+	}
 }
 
 func TestVSSSnapshotRequiresElevation(t *testing.T) {

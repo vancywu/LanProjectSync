@@ -365,7 +365,9 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "请求方法无效", http.StatusMethodNotAllowed)
 				return
 			}
-			s.Cancel(id, false)
+			if !s.Suspend(id, "用户取消，可从历史继续") {
+				s.Cancel(id, false)
+			}
 			s.reply(w, r, 200, map[string]bool{"ok": true})
 		case "pause", "resume":
 			if r.Method != http.MethodPost {

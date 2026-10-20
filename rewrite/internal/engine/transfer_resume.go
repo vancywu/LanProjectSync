@@ -12,6 +12,26 @@ type ResumeReply struct {
 	Completed []string `json:"completed"`
 }
 
+// Suspend keeps a snapshot transfer resumable when the sender cancels. A
+// receiver-side rejection remains terminal and must use Cancel.
+func (s *Service) Suspend(id, message string) bool {
+	s.Mu.Lock()
+	j := s.Jobs[id]
+	if j == nil || Terminal(j.State) || !j.Resumable {
+		s.Mu.Unlock()
+		return false
+	}
+	switch j.State {
+	case "approved", "transferring", "paused", "interrupted", "resume-waiting":
+	default:
+		s.Mu.Unlock()
+		return false
+	}
+	s.Mu.Unlock()
+	s.Interrupt(j, message)
+	return true
+}
+
 // Interrupt keeps a snapshot-backed transfer's stage, plan, verified files and
 // large-file chunk markers alive for an explicit user resume. It is deliberately
 // not terminal, so regular failure cleanup must not remove the stage.
