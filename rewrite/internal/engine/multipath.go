@@ -43,18 +43,23 @@ type TransferPaths struct {
 	known       map[string]bool
 	slots       chan struct{}
 	bufferSlots chan struct{}
-	next        int
-	closed      bool
-	lastSweep   time.Time
+	// Wireless preference follows the multi-homed side. For a local pull that
+	// is the local endpoint; for a remote push the sender only has Wi-Fi while
+	// the receiver advertises both Wi-Fi and Ethernet, so the receiver's
+	// wireless route should get the preference.
+	preferRemoteWireless bool
+	next                 int
+	closed               bool
+	lastSweep            time.Time
 }
 
 func DiscoverTransferPaths(ctx context.Context, control *Client) (*TransferPaths, error) {
 	if control == nil || !control.Info.Capabilities["multipath"] || !control.Info.Capabilities["parallel_chunks"] {
 		return nil, nil
 	}
-	pool := &TransferPaths{control: control, remoteID: control.Info.ID, known: map[string]bool{}, slots: make(chan struct{}, min(MaxParallelFiles, max(1, control.Info.Parallel)))}
 	localIP := control.localAddress()
 	localPaths := availableNetworkPaths()
+	pool := &TransferPaths{control: control, remoteID: control.Info.ID, known: map[string]bool{}, slots: make(chan struct{}, min(MaxParallelFiles, max(1, control.Info.Parallel))), preferRemoteWireless: len(localPaths) < len(control.Info.NetworkPaths)}
 	primaryLocal := pathForIP(localPaths, localIP)
 	primaryRemote := pathForAddress(control.Info.NetworkPaths, remoteHost(control.Address))
 	primary := &transferPath{client: control, local: primaryLocal, remote: primaryRemote, eligible: primaryLocal.InterfaceIndex >= 0 && primaryRemote.InterfaceIndex >= 0, active: true, lastProbe: time.Now(), capacity: pathCapacity(primaryLocal, primaryRemote)}

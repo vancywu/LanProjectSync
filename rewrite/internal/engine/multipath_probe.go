@@ -312,10 +312,12 @@ func pathIsWireless(path NetworkPath) bool {
 	return path.Wireless || wirelessInterfaceName(path.InterfaceName)
 }
 
-func transferPathIsWireless(path *transferPath) bool {
-	// Wireless preference is about the local egress interface. A remote Wi-Fi
-	// endpoint is a shared bottleneck for every local path, so it must not make
-	// a local wired path look wireless too; otherwise both paths get the same
-	// bonus and the preference cancels itself out.
-	return path != nil && pathIsWireless(path.local)
+func (p *TransferPaths) pathHasWirelessPreference(path *transferPath) bool {
+	if path == nil {
+		return false
+	}
+	if p != nil && p.preferRemoteWireless {
+		return pathIsWireless(path.remote)
+	}
+	return pathIsWireless(path.local)
 }

@@ -596,6 +596,34 @@ func TestRemoteWirelessDoesNotCancelLocalWirelessPreference(t *testing.T) {
 	release(nil)
 }
 
+func TestRemoteMultiHomedWirelessGetsPreference(t *testing.T) {
+	control := newClient("127.0.0.1:31415", Key("test"), nil)
+	wifi := newClient("10.0.0.2:31415", Key("test"), net.ParseIP("10.0.0.1"))
+	wired := newClient("192.168.2.2:31415", Key("test"), net.ParseIP("192.168.2.1"))
+	defer control.Close()
+	defer wifi.Close()
+	defer wired.Close()
+	localWiFi := NetworkPath{InterfaceName: "Wi-Fi", Wireless: true}
+	pool := &TransferPaths{
+		control:              control,
+		slots:                make(chan struct{}, 2),
+		preferRemoteWireless: true,
+		paths: []*transferPath{
+			{client: wired, active: true, eligible: true, bytesPerSecond: 100 * 1024 * 1024, local: localWiFi, remote: NetworkPath{InterfaceName: "Ethernet"}},
+			{client: wifi, active: true, eligible: true, bytesPerSecond: 80 * 1024 * 1024, local: localWiFi, remote: NetworkPath{InterfaceName: "Wi-Fi", Wireless: true}},
+		},
+	}
+	client, release, err := pool.AcquireBytes(context.Background(), 8*1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client != wifi {
+		release(nil)
+		t.Fatal("multi-homed receiver's Wi-Fi route did not receive preference")
+	}
+	release(nil)
+}
+
 func TestTransferPathSchedulerUsesLatencyForShortJobs(t *testing.T) {
 	control := newClient("127.0.0.1:31415", Key("test"), nil)
 	fast := newClient("10.0.0.2:31415", Key("test"), net.ParseIP("10.0.0.1"))

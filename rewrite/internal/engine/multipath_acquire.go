@@ -73,7 +73,7 @@ func (p *TransferPaths) AcquireBytes(ctx context.Context, bytes int64) (*Client,
 		if path.active && path.bytesPerSecond > 0 {
 			prior += path.bytesPerSecond
 			measured++
-			if !transferPathIsWireless(path) && path.bytesPerSecond > bestWiredRate {
+			if !p.pathHasWirelessPreference(path) && path.bytesPerSecond > bestWiredRate {
 				bestWiredRate = path.bytesPerSecond
 			}
 		}
@@ -118,7 +118,7 @@ func (p *TransferPaths) AcquireBytes(ctx context.Context, bytes int64) (*Client,
 		// that threshold, do not keep paying a 2x ECF penalty for it: the user
 		// asked for wireless preference, not for sending data over a degraded
 		// link just because it is wireless.
-		if transferPathIsWireless(candidate) && (unmeasured || bestWiredRate <= 0 || rate >= wirelessCompetitiveFraction*bestWiredRate) {
+		if p.pathHasWirelessPreference(candidate) && (unmeasured || bestWiredRate <= 0 || rate >= wirelessCompetitiveFraction*bestWiredRate) {
 			score *= wirelessPathWeight
 		}
 		if selected == nil || score < bestScore {
