@@ -143,6 +143,10 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if route == "/fs/list" && r.Method == http.MethodGet {
+		s.handleFileList(w, r)
+		return
+	}
 	if len(parts) == 2 && parts[0] == "snapshot" {
 		switch r.Method {
 		case http.MethodPost:

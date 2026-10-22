@@ -170,6 +170,10 @@ export type FileRow = {
   count?: number;
   depth?: number;
 };
+export type FileRoot = { id: string; name: string; path: string; kind: string; writable: boolean };
+export type FileEntry = { name: string; path: string; dir: boolean; link: boolean; size: number; modified: number; mode: string };
+export type FileListing = { path: string; parent: string; entries: FileEntry[]; truncated: boolean; read_only: boolean };
+
 export type Command = { action: string; [key: string]: unknown };
 declare global {
   interface Window {
@@ -184,6 +188,9 @@ declare global {
           ): Promise<{ rows: FileRow[]; total: number }>;
           OpenBrowser(): Promise<void>;
 		  Terminal(c: TerminalCommand): Promise<TerminalReply>;
+          FileRoots(): Promise<FileRoot[]>;
+          LocalFiles(path: string): Promise<FileListing>;
+          RemoteFiles(project: string, path: string): Promise<FileListing>;
         };
       };
     };
@@ -227,6 +234,18 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
 }
 export async function state(): Promise<State> {
   return window.go ? window.go.main.App.State() : request<State>("/api/state");
+}
+export async function fileRoots(): Promise<FileRoot[]> {
+  if (window.go) return window.go.main.App.FileRoots();
+  return request<FileRoot[]>("/api/fs/roots");
+}
+export async function localFiles(path: string): Promise<FileListing> {
+  if (window.go) return window.go.main.App.LocalFiles(path);
+  return request<FileListing>("/api/fs/local?path=" + encodeURIComponent(path));
+}
+export async function remoteFiles(project: string, path: string): Promise<FileListing> {
+  if (window.go) return window.go.main.App.RemoteFiles(project, path);
+  return request<FileListing>("/api/fs/remote?project=" + encodeURIComponent(project) + "&path=" + encodeURIComponent(path));
 }
 export async function action(c: Command): Promise<void> {
   if (window.go) return window.go.main.App.Action(c);

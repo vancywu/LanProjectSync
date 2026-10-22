@@ -73,6 +73,22 @@ func NewControl(app *App) (*Control, error) {
 			case "/api/files":
 				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 				json.NewEncoder(w).Encode(app.Files(r.URL.Query().Get("id"), page))
+			case "/api/fs/roots":
+				json.NewEncoder(w).Encode(app.FileRoots())
+			case "/api/fs/local":
+				listing, err := app.LocalFiles(r.URL.Query().Get("path"))
+				if err != nil {
+					http.Error(w, err.Error(), 400)
+					return
+				}
+				json.NewEncoder(w).Encode(listing)
+			case "/api/fs/remote":
+				listing, err := app.RemoteFiles(r.URL.Query().Get("project"), r.URL.Query().Get("path"))
+				if err != nil {
+					http.Error(w, err.Error(), 400)
+					return
+				}
+				json.NewEncoder(w).Encode(listing)
 			case "/api/action":
 				if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
 					http.Error(w, "请求格式无效", http.StatusUnsupportedMediaType)

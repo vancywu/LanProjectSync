@@ -353,6 +353,85 @@ input[type="checkbox"] {
 .quick-addresses button {
   text-align: left;
 }
+.files-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin: 16px 0;
+}
+.file-pane {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  background: white;
+}
+.file-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.file-path {
+  display: block;
+  margin: 6px 0 10px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-list {
+  max-height: 460px;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+}
+.file-head,
+.file-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 80px 145px;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+}
+.file-head {
+  position: sticky;
+  top: 0;
+  padding: 8px 6px;
+  color: var(--muted);
+  background: white;
+  border-bottom: 1px solid var(--line);
+}
+.file-row {
+  padding: 7px 6px;
+  border-bottom: 1px solid #eef2f0;
+  cursor: default;
+  user-select: none;
+}
+.file-row:hover {
+  background: #f5faf8;
+}
+.file-row.selected {
+  background: #dff1eb;
+}
+.file-row.directory .file-name {
+  cursor: pointer;
+  font-weight: 600;
+}
+.file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-warning {
+  display: block;
+  padding: 8px;
+  color: #8a5a00;
+}
+@media (max-width: 900px) {
+  .files-grid {
+    grid-template-columns: 1fr;
+  }
+}
 .send-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -3,6 +3,7 @@ import { provide } from "vue";
 import type { Job } from "./api";
 import { useApp } from "./composables/useApp";
 import SyncPage from "./pages/SyncPage.vue";
+import FilesPage from "./pages/FilesPage.vue";
 import SendPage from "./pages/SendPage.vue";
 import ReceivePage from "./pages/ReceivePage.vue";
 import HistoryPage from "./pages/HistoryPage.vue";
@@ -130,6 +131,7 @@ const {
         }}</span>
       </header>
       <SyncPage />
+      <FilesPage />
       <SendPage />
 	  <section v-show="page === 'terminal'">
 		<TerminalPanel v-if="terminalVisited" :state="s" :visible="page === 'terminal'" :project="remote" @notice="notify" @connect="modal='connect'" />

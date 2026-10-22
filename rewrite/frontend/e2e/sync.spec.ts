@@ -78,6 +78,21 @@ test.beforeEach(async ({ page }) => {
           Files: async () => ({ rows: [], total: 0 }),
           OpenBrowser: async () => undefined,
           Terminal: async () => ({ sessions: [] }),
+          FileRoots: async () => [{ id: "project:p1", name: "项目 · DMSFusion", path: "C:\\Demo", kind: "project", writable: true }],
+          LocalFiles: async (path: string) => ({
+            path,
+            parent: "",
+            entries: [{ name: "demo.txt", path: path + "\\demo.txt", dir: false, link: false, size: 12, modified: 0, mode: "-rw" }],
+            truncated: false,
+            read_only: false,
+          }),
+          RemoteFiles: async (_project: string, path: string) => ({
+            path,
+            parent: "",
+            entries: [{ name: "remote.txt", path: path + "/remote.txt", dir: false, link: false, size: 24, modified: 0, mode: "-rw" }],
+            truncated: false,
+            read_only: true,
+          }),
         },
       },
     };
@@ -133,4 +148,12 @@ test("first run guide offers project and device steps", async ({ page }) => {
   await expect(page.getByText("三步开始同步")).toBeVisible();
   await expect(page.locator(".welcome-card").getByRole("button", { name: "添加项目" })).toBeVisible();
   await expect(page.locator(".welcome-card").getByRole("button", { name: "连接设备" })).toBeVisible();
+});
+
+test("files page browses local and remote roots", async ({ page }) => {
+  await page.getByRole("button", { name: "文件" }).click();
+  await expect(page.getByText("本机", { exact: true })).toBeVisible();
+  await expect(page.getByText("对端共享", { exact: true })).toBeVisible();
+  await expect(page.getByText("demo.txt")).toBeVisible();
+  await expect(page.getByText("remote.txt")).toBeVisible();
 });
