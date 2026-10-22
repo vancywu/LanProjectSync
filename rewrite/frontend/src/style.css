@@ -413,6 +413,11 @@ input[type="checkbox"] {
 .file-row.selected {
   background: #dff1eb;
 }
+.file-row.drag-over {
+  outline: 2px dashed var(--teal);
+  outline-offset: -2px;
+  background: #eefaf5;
+}
 .file-row.directory .file-name {
   cursor: pointer;
   font-weight: 600;

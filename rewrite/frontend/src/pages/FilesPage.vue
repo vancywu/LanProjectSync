@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from "vue";
 import { usePage } from "../composables/usePage";
-import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, type FileEntry, type FileListing, type FileRoot } from "../api";
+import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, localCopy, localMove, remoteCopy, remoteMove, type FileEntry, type FileListing, type FileRoot } from "../api";
 
 const { s, page, human, notify, active } = usePage();
 const roots = ref<FileRoot[]>([]);
@@ -18,6 +18,9 @@ const loadingRemote = ref(false);
 const transferring = ref(false);
 const transferMessage = ref("");
 const editor = ref<{ side: "local" | "remote"; path: string; name: string; content: string; original: string; hash: string; saving: boolean } | null>(null);
+const clipboard = ref<{ side: "local" | "remote"; mode: "copy" | "cut"; entries: FileEntry[] } | null>(null);
+const drag = ref<{ side: "local" | "remote"; entries: FileEntry[]; copy: boolean } | null>(null);
+const dragOver = ref("");
 const menu = ref<{ x: number; y: number; side: "local" | "remote"; entry: FileEntry | null } | null>(null);
 const textExtensions = new Set(["txt", "md", "py", "js", "ts", "json", "yaml", "yml", "toml", "ini", "cfg", "sh", "ps1", "c", "h", "cpp", "java", "go", "rs", "sql", "csv", "log"]);
 let localLast = -1;
@@ -274,6 +277,103 @@ function downloadOne(entry: FileEntry) {
   void downloadEntries([entry]);
 }
 
+function copySelection(side: "local" | "remote", mode: "copy" | "cut", entry?: FileEntry | null) {
+  let entries = selectedEntries(side);
+  if (entry && !entries.some((item) => item.path === entry.path)) entries = [entry];
+  if (!entries.length) return;
+  clipboard.value = { side, mode, entries: entries.map((item) => ({ ...item })) };
+  menu.value = null;
+  notify(`${mode === "copy" ? "已复制" : "已剪切"} ${entries.length} 项`);
+}
+
+async function pasteClipboard(side: "local" | "remote") {
+  const clip = clipboard.value;
+  menu.value = null;
+  if (!clip || !clip.entries.length) return;
+  const targetDir = side === "local" ? localPath.value : remotePath.value;
+  if (!window.confirm(`${clip.mode === "cut" ? "移动" : "复制"} ${clip.entries.length} 项到当前目录？同名项会报错。`)) return;
+  await transferItems(clip.side, clip.mode, clip.entries, side, targetDir);
+  if (clip.mode === "cut") clipboard.value = null;
+}
+
+function targetJoin(side: "local" | "remote", dir: string, name: string) {
+  return side === "remote" ? (dir ? `${dir}/${name}` : name) : `${dir.replace(/[\\/]+$/, "")}\\${name}`;
+}
+
+function startDrag(side: "local" | "remote", entry: FileEntry, event: DragEvent) {
+  let entries = selectedEntries(side);
+  if (!entries.some((item) => item.path === entry.path)) entries = [entry];
+  drag.value = { side, entries: entries.map((item) => ({ ...item })), copy: event.ctrlKey };
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = "copyMove";
+    event.dataTransfer.setData("text/plain", entry.name);
+  }
+}
+
+async function dropOn(side: "local" | "remote", entry: FileEntry | null) {
+  const current = drag.value;
+  dragOver.value = "";
+  if (!current) return;
+  if (entry && !entry.dir) {
+    notify("请拖到目录或空白处");
+    return;
+  }
+  const targetDir = entry ? entry.path : side === "local" ? localPath.value : remotePath.value;
+  const mode = current.side === side ? (current.copy ? "copy" : "cut") : "copy";
+  drag.value = null;
+  if (mode === "cut" && !window.confirm(`移动 ${current.entries.length} 项到 ${targetDir}？`)) return;
+  await transferItems(current.side, mode, current.entries, side, targetDir);
+}
+
+async function transferItems(
+  sourceSide: "local" | "remote",
+  mode: "copy" | "cut",
+  entries: FileEntry[],
+  targetSide: "local" | "remote",
+  targetDir: string,
+) {  if (!entries.length) return;
+  if (targetSide === "remote" && !remoteProject.value) {
+    notify("请先连接设备");
+    return;
+  }
+  if (targetSide === "remote" && !remoteWritable()) {
+    notify("该共享目录未开启完全控制，不能写入");
+    return;
+  }
+  transferring.value = true;
+  try {
+    for (const entry of entries) {
+      transferMessage.value = `${mode === "cut" ? "移动" : "复制"} ${entry.name}…`;
+      const destination = targetJoin(targetSide, targetDir, entry.name);
+      if (sourceSide === targetSide) {
+        if (targetSide === "local") {
+          if (mode === "cut") await localMove(entry.path, destination);
+          else await localCopy(entry.path, destination);
+        } else {
+          if (mode === "cut") await remoteMove(remoteProject.value, entry.path, destination);
+          else await remoteCopy(remoteProject.value, entry.path, destination);
+        }
+      } else if (sourceSide === "local") {
+        if (entry.dir) await uploadPath(remoteProject.value, targetDir, entry.path, true);
+        else await uploadFile(remoteProject.value, destination, entry.path, true);
+        if (mode === "cut") await localDelete(entry.path);
+      } else {
+        if (entry.dir) await downloadPath(remoteProject.value, entry.path, targetDir, true, true);
+        else await downloadFile(remoteProject.value, entry.path, destination, true);
+        if (mode === "cut") await remoteFileOp(remoteProject.value, "delete", entry.path);
+      }
+    }
+    notify("操作完成");
+    await loadLocal(localPath.value);
+    if (remoteProject.value) await loadRemote(remotePath.value);
+  } catch (e) {
+    notify(String(e));
+  } finally {
+    transferring.value = false;
+    transferMessage.value = "";
+  }
+}
+
 async function newFolder(side: "local" | "remote") {  menu.value = null;
   if (!canWrite(side)) {
     notify("该共享目录未开启文件写入");
@@ -384,16 +484,21 @@ watch(
           </select>
           <small class="file-path">{{ localPath || "选择位置" }}</small>
           <div v-if="loadingLocal" class="empty">正在读取…</div>
-          <div v-else-if="localListing" class="file-list" @contextmenu.prevent="openMenu('local', null, $event)">
+          <div v-else-if="localListing" class="file-list" @contextmenu.prevent="openMenu('local', null, $event)" @dragover.prevent="dragOver = ''" @drop.prevent="dropOn('local', null)">
             <div class="file-head"><span>名称</span><span>大小</span><span>修改时间</span></div>
             <div
               v-for="(entry, index) in localListing.entries"
               :key="entry.path"
               class="file-row"
-              :class="{ selected: localSelection.includes(entry.path), directory: entry.dir }"
+              :class="{ selected: localSelection.includes(entry.path), directory: entry.dir, 'drag-over': dragOver === entry.path }"
+              draggable="true"
               @click="selectEntry(localListing.entries, index, $event, 'local')"
               @dblclick="openEntry(entry, 'local')"
               @contextmenu.prevent.stop="openMenu('local', entry, $event)"
+              @dragstart="startDrag('local', entry, $event)"
+              @dragover.prevent.stop="dragOver = entry.path"
+              @dragleave="dragOver = ''"
+              @drop.prevent.stop="dropOn('local', entry)"
             >
               <span class="file-name">{{ entry.dir ? "📁" : "📄" }} {{ entry.name }}</span>
               <span>{{ entry.dir ? "—" : human(entry.size) }}</span>
@@ -421,16 +526,21 @@ watch(
           <small class="file-path">{{ remotePath || "共享根目录" }}</small>
           <div v-if="!s.peer" class="empty">先连接另一台设备</div>
           <div v-else-if="loadingRemote" class="empty">正在读取…</div>
-          <div v-else-if="remoteListing" class="file-list" @contextmenu.prevent="openMenu('remote', null, $event)">
+          <div v-else-if="remoteListing" class="file-list" @contextmenu.prevent="openMenu('remote', null, $event)" @dragover.prevent="dragOver = ''" @drop.prevent="dropOn('remote', null)">
             <div class="file-head"><span>名称</span><span>大小</span><span>修改时间</span></div>
             <div
               v-for="(entry, index) in remoteListing.entries"
               :key="entry.path"
               class="file-row"
-              :class="{ selected: remoteSelection.includes(entry.path), directory: entry.dir }"
+              :class="{ selected: remoteSelection.includes(entry.path), directory: entry.dir, 'drag-over': dragOver === entry.path }"
+              draggable="true"
               @click="selectEntry(remoteListing.entries, index, $event, 'remote')"
               @dblclick="openEntry(entry, 'remote')"
               @contextmenu.prevent.stop="openMenu('remote', entry, $event)"
+              @dragstart="startDrag('remote', entry, $event)"
+              @dragover.prevent.stop="dragOver = entry.path"
+              @dragleave="dragOver = ''"
+              @drop.prevent.stop="dropOn('remote', entry)"
             >
               <span class="file-name">{{ entry.dir ? "📁" : "📄" }} {{ entry.name }}</span>
               <span>{{ entry.dir ? "—" : human(entry.size) }}</span>
@@ -448,8 +558,11 @@ watch(
     <div v-if="menu" class="file-menu-overlay" @click="menu = null" @contextmenu.prevent="menu = null"></div>
     <div v-if="menu" class="file-context" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @click.stop>
       <button v-if="!menu.entry" @click="newFolder(menu.side)">新建文件夹</button>
+      <button v-if="!menu.entry && clipboard" @click="pasteClipboard(menu.side)">粘贴</button>
       <button v-if="menu.entry?.dir" @click="openEntry(menu.entry, menu.side); menu = null">打开</button>
       <button v-if="menu.entry && !menu.entry.dir" @click="openEntry(menu.entry, menu.side); menu = null">编辑</button>
+      <button v-if="menu.entry" @click="copySelection(menu.side, 'copy', menu.entry)">复制</button>
+      <button v-if="menu.entry" @click="copySelection(menu.side, 'cut', menu.entry)">剪切</button>
       <button v-if="menu.entry && !menu.entry.dir && menu.side === 'local'" :disabled="!remoteProject || !remoteWritable()" @click="uploadOne(menu.entry)">上传到对端</button>
       <button v-if="menu.entry && !menu.entry.dir && menu.side === 'remote'" @click="downloadOne(menu.entry)">下载到本机</button>
       <button v-if="menu.entry" :disabled="!canWrite(menu.side)" @click="renameEntry(menu.side, menu.entry)">重命名</button>

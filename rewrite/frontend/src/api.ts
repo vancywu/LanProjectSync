@@ -205,6 +205,10 @@ declare global {
           WriteLocalText(path: string, content: string, hash: string): Promise<void>;
           ReadRemoteText(project: string, path: string): Promise<TextFile>;
           WriteRemoteText(project: string, path: string, content: string, hash: string): Promise<void>;
+          LocalCopy(src: string, dst: string): Promise<void>;
+          LocalMove(src: string, dst: string): Promise<void>;
+          RemoteCopy(project: string, src: string, dst: string): Promise<void>;
+          RemoteMove(project: string, src: string, dst: string): Promise<void>;
         };
       };
     };
@@ -308,6 +312,22 @@ export async function readRemoteText(project: string, path: string): Promise<Tex
 export async function writeRemoteText(project: string, path: string, content: string, hash: string): Promise<void> {
   if (!window.go) throw new Error("文本编辑需要桌面客户端");
   return window.go.main.App.WriteRemoteText(project, path, content, hash);
+}
+export async function localCopy(src: string, dst: string): Promise<void> {
+  if (!window.go) throw new Error("文件操作需要桌面客户端");
+  return window.go.main.App.LocalCopy(src, dst);
+}
+export async function localMove(src: string, dst: string): Promise<void> {
+  if (!window.go) throw new Error("文件操作需要桌面客户端");
+  return window.go.main.App.LocalMove(src, dst);
+}
+export async function remoteCopy(project: string, src: string, dst: string): Promise<void> {
+  if (!window.go) throw new Error("文件操作需要桌面客户端");
+  return window.go.main.App.RemoteCopy(project, src, dst);
+}
+export async function remoteMove(project: string, src: string, dst: string): Promise<void> {
+  if (!window.go) throw new Error("文件操作需要桌面客户端");
+  return window.go.main.App.RemoteMove(project, src, dst);
 }
 export async function action(c: Command): Promise<void> {
   if (window.go) return window.go.main.App.Action(c);

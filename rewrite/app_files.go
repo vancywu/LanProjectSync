@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -438,6 +439,95 @@ func (a *App) WriteLocalText(path, content, expectedHash string) error {
 	}
 	_ = os.Remove(backup)
 	return nil
+}
+
+func copyLocalTree(src, dst string) error {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("不复制符号链接")
+	}
+	if info.IsDir() {
+		if err := os.Mkdir(dst, 0700); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(src)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if err := copyLocalTree(filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name())); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	source, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	target, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(target, source); err != nil {
+		target.Close()
+		return err
+	}
+	return target.Close()
+}
+
+func (a *App) LocalCopy(src, dst string) error {
+	if strings.EqualFold(filepath.Clean(src), filepath.Clean(dst)) || strings.HasPrefix(strings.ToLower(filepath.Clean(dst)), strings.ToLower(filepath.Clean(src))+string(filepath.Separator)) {
+		return fmt.Errorf("目标不能是源目录自身或子目录")
+	}
+	if _, err := os.Lstat(dst); err == nil {
+		return fmt.Errorf("目标已存在")
+	}
+	return copyLocalTree(src, dst)
+}
+
+func (a *App) LocalMove(src, dst string) error {
+	if strings.EqualFold(filepath.Clean(src), filepath.Clean(dst)) {
+		return fmt.Errorf("目标与源相同")
+	}
+	if _, err := os.Lstat(dst); err == nil {
+		return fmt.Errorf("目标已存在")
+	}
+	return os.Rename(src, dst)
+}
+
+func (a *App) RemoteCopy(project, src, dst string) error {
+	a.mu.Lock()
+	client := a.client
+	a.mu.Unlock()
+	if client == nil {
+		return fmt.Errorf("请先连接设备")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	var reply map[string]any
+	return client.Call(ctx, "POST", "/fs/op", map[string]string{
+		"project": project, "op": "copy", "path": src, "target": dst,
+	}, &reply, "")
+}
+
+func (a *App) RemoteMove(project, src, dst string) error {
+	a.mu.Lock()
+	client := a.client
+	a.mu.Unlock()
+	if client == nil {
+		return fmt.Errorf("请先连接设备")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var reply map[string]any
+	return client.Call(ctx, "POST", "/fs/op", map[string]string{
+		"project": project, "op": "move", "path": src, "target": dst,
+	}, &reply, "")
 }
 
 func (a *App) ReadRemoteText(project, path string) (engine.TextFile, error) {

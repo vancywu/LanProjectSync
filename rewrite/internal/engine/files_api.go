@@ -116,12 +116,13 @@ type fileOpRequest struct {
 	Project string `json:"project"`
 	Op      string `json:"op"`
 	Path    string `json:"path"`
+	Target  string `json:"target"`
 	Name    string `json:"name"`
 }
 
-// handleFileOp is intentionally limited to mkdir/rename/delete. It requires the
-// owner to opt a project into Files-panel writes; paired-device presence alone
-// never grants delete/rename rights.
+// handleFileOp handles the small set of single-root file operations used by the
+// Files panel. It requires the owner to opt a project into Files-panel writes;
+// paired-device presence alone never grants delete/rename rights.
 func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []byte) {
 	var req fileOpRequest
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -194,11 +195,77 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 			s.reply(w, r, 400, map[string]string{"error": err.Error()})
 			return
 		}
+	case "copy", "move":
+		if rel == "" {
+			s.reply(w, r, 400, map[string]string{"error": "不能操作共享根"})
+			return
+		}
+		target, err := Relative(strings.TrimSpace(req.Target))
+		if err != nil {
+			s.reply(w, r, 400, map[string]string{"error": "目标路径无效"})
+			return
+		}
+		if target == rel || strings.HasPrefix(target, rel+"/") {
+			s.reply(w, r, 400, map[string]string{"error": "目标不能是源目录自身或子目录"})
+			return
+		}
+		if _, statErr := root.Stat(target); statErr == nil {
+			s.reply(w, r, 409, map[string]string{"error": "目标已存在"})
+			return
+		}
+		if req.Op == "move" {
+			if err := root.Rename(rel, target); err != nil {
+				s.reply(w, r, 400, map[string]string{"error": err.Error()})
+				return
+			}
+		} else if err := copyFileTree(root, rel, target); err != nil {
+			s.reply(w, r, 400, map[string]string{"error": err.Error()})
+			return
+		}
 	default:
 		s.reply(w, r, 400, map[string]string{"error": "不支持的文件操作"})
 		return
 	}
 	s.reply(w, r, 200, map[string]any{"ok": true, "path": rel})
+}
+
+func copyFileTree(root *os.Root, src, dst string) error {
+	source, err := root.Open(src)
+	if err != nil {
+		return err
+	}
+	info, err := source.Stat()
+	if err != nil {
+		source.Close()
+		return err
+	}
+	if info.IsDir() {
+		entries, err := source.ReadDir(-1)
+		source.Close()
+		if err != nil {
+			return err
+		}
+		if err := root.Mkdir(dst, 0700); err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			if err := copyFileTree(root, path.Join(src, entry.Name()), path.Join(dst, entry.Name())); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	defer source.Close()
+	target, err := root.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer target.Close()
+	_, err = io.Copy(target, source)
+	return err
 }
 
 func (s *Service) handleFileDownload(w http.ResponseWriter, r *http.Request) error {
