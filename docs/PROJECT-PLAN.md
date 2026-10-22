@@ -715,3 +715,15 @@ LanProjectSync 已经不是一个“Demo”：
 - VSS 错误：2026-10-22 02:17 的 `VSS create failed: 9`；
 - 发布流程：`build.ps1`、`docs/RELEASE.md`；
 - CI：`.github/workflows/windows-ci.yml`、`scripts/verify.ps1`。
+
+
+---
+
+## 14. 新增需求：文件面板（Files）
+
+2026-10-22 新增需求：双栏文件管理器、授权共享根、拖放/右键/多选、在线文本编辑、选定目录同步。
+
+- 需求与设计：[FILES-PANEL-PRD.md](FILES-PANEL-PRD.md)
+- 建议版本：0.7.0 Files MVP；0.8.0 编辑 + 目录同步。
+- 安全修正：目录授权不能自动推导终端授权；对端只显示显式共享根；本机全盘操作需保护路径和回收站。
+- 该需求插入 1.0 之前，优先于跨平台/云协作等非目标。

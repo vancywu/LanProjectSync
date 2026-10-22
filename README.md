@@ -98,6 +98,7 @@ EXE、生成文件和开发依赖均不会提交到 Git 仓库。Python 代码�
 
 ## 文档
 
+- [文件面板需求与设计](docs/FILES-PANEL-PRD.md)
 - [安装与卸载](docs/INSTALL.md)
 - [支持手册与故障树](docs/SUPPORT.md)
 - [项目接管与维护计划](docs/PROJECT-PLAN.md)
