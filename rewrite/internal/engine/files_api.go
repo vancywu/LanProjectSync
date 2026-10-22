@@ -359,6 +359,17 @@ func (s *Service) handleFileTransfer(w http.ResponseWriter, r *http.Request, bod
 		return
 	}
 	defer dstRoot.Close()
+	srcAbs, _ := filepath.Abs(sourceProject.Path)
+	dstAbs, _ := filepath.Abs(targetProject.Path)
+	if relative, relErr := filepath.Rel(srcAbs, dstAbs); relErr == nil && relative != "." && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		s.reply(w, r, 400, map[string]string{"error": "目标项目不能位于源项目目录内"})
+		return
+	}
+	if strings.EqualFold(filepath.Clean(sourceProject.Path), filepath.Clean(targetProject.Path)) &&
+		(dst == src || strings.HasPrefix(dst, src+"/")) {
+		s.reply(w, r, 400, map[string]string{"error": "目标不能是源目录自身或子目录"})
+		return
+	}
 	if _, err := dstRoot.Stat(dst); err == nil {
 		s.reply(w, r, 409, map[string]string{"error": "目标已存在"})
 		return
@@ -488,7 +499,7 @@ func (s *Service) handleFileUpload(w http.ResponseWriter, r *http.Request, expec
 	backup := ""
 	if overwrite {
 		if _, err := root.Stat(rel); err == nil {
-			backup = path.Join(path.Dir(rel), ".lps-old-"+path.Base(tmpName))
+			backup = path.Join(path.Dir(rel), ".lps-old-"+filepath.Base(tmpName))
 			_ = root.Remove(backup)
 			if err := root.Rename(rel, backup); err != nil {
 				s.reply(w, r, 400, map[string]string{"error": "无法替换目标文件"})
@@ -548,9 +559,15 @@ func (s *Service) handleFileReadText(w http.ResponseWriter, r *http.Request) {
 		s.reply(w, r, 413, map[string]string{"error": "文本文件超过 2 MiB，请下载后编辑"})
 		return
 	}
-	raw, err := root.ReadFile(rel)
+	file, err := root.Open(rel)
 	if err != nil {
 		s.reply(w, r, 400, map[string]string{"error": "文件不可读"})
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, maxTextFile+1))
+	file.Close()
+	if err != nil || len(raw) > maxTextFile {
+		s.reply(w, r, 413, map[string]string{"error": "文本文件超过 2 MiB，请下载后编辑"})
 		return
 	}
 	s.reply(w, r, 200, textFile{Content: string(raw), Hash: Digest(raw), Size: int64(len(raw)), Modified: float64(info.ModTime().UnixNano()) / 1e9})
@@ -593,9 +610,24 @@ func (s *Service) handleFileWriteText(w http.ResponseWriter, r *http.Request, bo
 		return
 	}
 	defer root.Close()
-	current, err := root.ReadFile(rel)
+	info, err := root.Stat(rel)
+	if err != nil || info.IsDir() {
+		s.reply(w, r, 400, map[string]string{"error": "文件不存在"})
+		return
+	}
+	if info.Size() > maxTextFile {
+		s.reply(w, r, 413, map[string]string{"error": "原文件超过 2 MiB，不能在线保存"})
+		return
+	}
+	file, err := root.Open(rel)
 	if err != nil {
 		s.reply(w, r, 400, map[string]string{"error": "文件不存在"})
+		return
+	}
+	current, err := io.ReadAll(io.LimitReader(file, maxTextFile+1))
+	file.Close()
+	if err != nil || len(current) > maxTextFile {
+		s.reply(w, r, 413, map[string]string{"error": "原文件超过 2 MiB，不能在线保存"})
 		return
 	}
 	if req.Hash != "" && Digest(current) != req.Hash {
@@ -618,7 +650,7 @@ func (s *Service) handleFileWriteText(w http.ResponseWriter, r *http.Request, bo
 		s.reply(w, r, 400, map[string]string{"error": "写入失败"})
 		return
 	}
-	backup := path.Join(path.Dir(rel), ".lps-old-"+path.Base(tmpName))
+	backup := path.Join(path.Dir(rel), ".lps-old-"+filepath.Base(tmpName))
 	_ = root.Remove(backup)
 	if err := root.Rename(rel, backup); err != nil {
 		s.reply(w, r, 400, map[string]string{"error": "无法替换目标文件"})

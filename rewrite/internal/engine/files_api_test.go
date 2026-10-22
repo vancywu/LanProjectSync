@@ -8,6 +8,22 @@ import (
 	"testing"
 )
 
+func TestFileListIsRootConfined(t *testing.T) {
+	_, remote, _, _, client := fixture(t)
+	put(t, remote, "visible.txt", "hello")
+	put(t, remote, "sub/nested.txt", "nested")
+	var listing FileListing
+	if err := client.Call(context.Background(), "GET", "/fs/list?project=project&path=", nil, &listing, ""); err != nil {
+		t.Fatal(err)
+	}
+	if listing.ReadOnly != true || len(listing.Entries) != 2 {
+		t.Fatalf("unexpected root listing: %+v", listing)
+	}
+	if err := client.Call(context.Background(), "GET", "/fs/list?project=project&path=../", nil, &listing, ""); err == nil || !strings.Contains(err.Error(), "非法") {
+		t.Fatalf("path traversal was not rejected: %v", err)
+	}
+}
+
 func TestFileWritesRequireExplicitSharePermission(t *testing.T) {
 	_, remote, _, service, client := fixture(t)
 	var reply map[string]any
@@ -68,12 +84,77 @@ func TestFileUploadDownloadRoundTrip(t *testing.T) {
 	if _, err := client.UploadFS(context.Background(), "project", "uploaded.txt", local, false); err == nil {
 		t.Fatal("upload overwrite without flag was accepted")
 	}
+	if err := os.WriteFile(local, []byte("file panel overwrite"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.UploadFS(context.Background(), "project", "uploaded.txt", local, true); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(filepath.Join(remote, "uploaded.txt"))
+	if err != nil || string(raw) != "file panel overwrite" {
+		t.Fatalf("overwrite upload mismatch: %q %v", raw, err)
+	}
 	downloaded := filepath.Join(t.TempDir(), "downloaded.txt")
 	if _, err := client.DownloadFS(context.Background(), "project", "uploaded.txt", downloaded, false); err != nil {
 		t.Fatal(err)
 	}
 	raw, err = os.ReadFile(downloaded)
-	if err != nil || string(raw) != "file panel transfer" {
+	if err != nil || string(raw) != "file panel overwrite" {
 		t.Fatalf("download content mismatch: %q %v", raw, err)
+	}
+}
+
+func TestFileTextLimit(t *testing.T) {
+	_, remote, _, _, client := fixture(t)
+	large := make([]byte, maxTextFile+1)
+	put(t, remote, "large.txt", string(large))
+	var text TextFile
+	if err := client.Call(context.Background(), "GET", "/fs/read-text?project=project&path=large.txt", nil, &text, ""); err == nil || !strings.Contains(err.Error(), "2 MiB") {
+		t.Fatalf("oversized text was accepted: %v", err)
+	}
+}
+
+func TestFileEditorRejectsStaleHash(t *testing.T) {
+	_, remote, _, service, client := fixture(t)
+	put(t, remote, "edit.txt", "old")
+	service.Mu.Lock()
+	project := service.Config.Projects["project"]
+	project.FileWrite = true
+	service.Config.Projects["project"] = project
+	service.Mu.Unlock()
+	file, err := client.ReadFS(context.Background(), "project", "edit.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.WriteFS(context.Background(), "project", "edit.txt", "new", "bad-hash"); err == nil || !strings.Contains(err.Error(), "修改") {
+		t.Fatalf("stale hash was accepted: %v", err)
+	}
+	if err := client.WriteFS(context.Background(), "project", "edit.txt", "new", file.Hash); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(remote, "edit.txt"))
+	if err != nil || string(raw) != "new" {
+		t.Fatalf("editor save mismatch: %q %v", raw, err)
+	}
+}
+
+func TestFileTransferRejectsNestedProjectRoot(t *testing.T) {
+	_, remote, _, service, client := fixture(t)
+	inside := filepath.Join(remote, "inside")
+	if err := os.MkdirAll(inside, 0700); err != nil {
+		t.Fatal(err)
+	}
+	service.Mu.Lock()
+	service.Config.Projects["other"] = Project{Name: "Other", Path: inside, FileWrite: true}
+	project := service.Config.Projects["project"]
+	project.FileWrite = true
+	service.Config.Projects["project"] = project
+	service.Mu.Unlock()
+	var reply map[string]any
+	err := client.Call(context.Background(), "POST", "/fs/transfer", map[string]any{
+		"source_project": "project", "source_path": "inside", "target_project": "other", "target_path": "copy", "move": false,
+	}, &reply, "")
+	if err == nil || !strings.Contains(err.Error(), "源项目") {
+		t.Fatalf("nested target project was accepted: %v", err)
 	}
 }

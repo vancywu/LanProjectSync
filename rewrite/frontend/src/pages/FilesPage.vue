@@ -559,6 +559,7 @@ function openSyncDialog() {
 }
 
 async function runSync() {
+  if (transferring.value) return;
   if (!remoteProject.value) {
     notify("请先选择对端项目");
     return;
@@ -862,7 +863,7 @@ watch(
         <small v-else>快速同步不生成事务/备份，不提供回滚；镜像删除本机项会进入回收站，远端删除不可恢复。</small>
         <footer>
           <button @click="syncOpen = false">取消</button>
-          <button class="primary" @click="runSync">进入预览</button>
+          <button class="primary" :disabled="transferring" @click="runSync">进入预览</button>
         </footer>
       </div>
     </div>

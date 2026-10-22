@@ -20,6 +20,8 @@ type QuickSyncPlan struct {
 	Deletes   []string `json:"deletes"`
 }
 
+const maxQuickSyncFiles = 100000
+
 func remoteTree(client *engine.Client, project, rel string, out map[string]engine.FileEntry) error {
 	rel = strings.Trim(strings.ReplaceAll(rel, "\\", "/"), "/")
 	listCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -42,6 +44,9 @@ func remoteTree(client *engine.Client, project, rel string, out map[string]engin
 			continue
 		}
 		out[child] = entry
+		if len(out) > maxQuickSyncFiles {
+			return fmt.Errorf("快速同步单次超过 %d 个文件，请缩小目录", maxQuickSyncFiles)
+		}
 	}
 	return nil
 }
@@ -63,6 +68,9 @@ func localTree(root string, out map[string]engine.FileEntry) error {
 			return err
 		}
 		out[filepath.ToSlash(rel)] = engine.FileEntry{Name: entry.Name(), Dir: entry.IsDir(), Size: info.Size()}
+		if len(out) > maxQuickSyncFiles {
+			return fmt.Errorf("快速同步单次超过 %d 个文件，请缩小目录", maxQuickSyncFiles)
+		}
 		return nil
 	})
 }
@@ -95,6 +103,9 @@ func (a *App) QuickSyncPreview(project, localPath, remotePath, direction string,
 	if client == nil {
 		return QuickSyncPlan{}, fmt.Errorf("请先连接设备")
 	}
+	if direction != "push" && protectedLocalPath(localPath) {
+		return QuickSyncPlan{}, fmt.Errorf("不能向系统目录或用户目录同步")
+	}
 	local := map[string]engine.FileEntry{}
 	if err := localTree(localPath, local); err != nil {
 		return QuickSyncPlan{}, err
@@ -104,6 +115,8 @@ func (a *App) QuickSyncPreview(project, localPath, remotePath, direction string,
 		return QuickSyncPlan{}, err
 	}
 	plan := QuickSyncPlan{}
+	localNames := topLevelNames(local)
+	remoteNames := topLevelNames(remote)
 	if direction == "push" {
 		for _, entry := range local {
 			if entry.Dir {
@@ -113,8 +126,8 @@ func (a *App) QuickSyncPreview(project, localPath, remotePath, direction string,
 			plan.CopyBytes += entry.Size
 		}
 		if mirror {
-			for name := range topLevelNames(remote) {
-				if !topLevelNames(local)[name] {
+			for name := range remoteNames {
+				if !localNames[name] {
 					plan.Deletes = append(plan.Deletes, name)
 				}
 			}
@@ -128,8 +141,8 @@ func (a *App) QuickSyncPreview(project, localPath, remotePath, direction string,
 			plan.CopyBytes += entry.Size
 		}
 		if mirror {
-			for name := range topLevelNames(local) {
-				if !topLevelNames(remote)[name] {
+			for name := range localNames {
+				if !remoteNames[name] {
 					plan.Deletes = append(plan.Deletes, name)
 				}
 			}
@@ -144,6 +157,9 @@ func (a *App) QuickSync(project, localPath, remotePath, direction string, mirror
 	a.mu.Unlock()
 	if client == nil {
 		return fmt.Errorf("请先连接设备")
+	}
+	if direction != "push" && protectedLocalPath(localPath) {
+		return fmt.Errorf("不能向系统目录或用户目录同步")
 	}
 	local := map[string]engine.FileEntry{}
 	if err := localTree(localPath, local); err != nil {
@@ -180,20 +196,25 @@ func (a *App) QuickSync(project, localPath, remotePath, direction string, mirror
 		return nil
 	}
 	if direction == "push" {
+		localNames := topLevelNames(local)
+		remoteNames := topLevelNames(remote)
 		for rel, entry := range local {
 			if entry.Dir {
 				continue
 			}
-			if err := a.ensureRemoteDir(client, project, joinRemote(remotePath, path.Dir(rel))); err != nil {
-				return err
+			parent := path.Dir(rel)
+			if parent != "." {
+				if err := a.ensureRemoteDir(client, project, joinRemote(remotePath, parent)); err != nil {
+					return err
+				}
 			}
 			if err := copyFile(rel, entry.Size, true); err != nil {
 				return err
 			}
 		}
 		if mirror {
-			for _, name := range sortedNames(topLevelNames(remote)) {
-				if topLevelNames(local)[name] {
+			for _, name := range sortedNames(remoteNames) {
+				if localNames[name] {
 					continue
 				}
 				var reply map[string]any
@@ -209,6 +230,8 @@ func (a *App) QuickSync(project, localPath, remotePath, direction string, mirror
 		}
 		return nil
 	}
+	localNames := topLevelNames(local)
+	remoteNames := topLevelNames(remote)
 	for rel, entry := range remote {
 		if entry.Dir {
 			continue
@@ -222,8 +245,8 @@ func (a *App) QuickSync(project, localPath, remotePath, direction string, mirror
 		}
 	}
 	if mirror {
-		for _, name := range sortedNames(topLevelNames(local)) {
-			if topLevelNames(remote)[name] {
+		for _, name := range sortedNames(localNames) {
+			if remoteNames[name] {
 				continue
 			}
 			if err := recycleLocalPath(filepath.Join(localPath, name)); err != nil {

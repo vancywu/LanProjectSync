@@ -42,6 +42,9 @@ func protectedLocalPath(path string) bool {
 		return true
 	}
 	protected := []string{`c:\windows`, `c:\program files`, `c:\program files (x86)`, `c:\programdata`}
+	if clean == `c:\users` {
+		return true
+	}
 	for _, root := range protected {
 		if clean == root || strings.HasPrefix(clean, root+`\`) {
 			return true
