@@ -1,8 +1,8 @@
 ﻿param(
     [string]$Destination = (Join-Path $PSScriptRoot '..'),
     [switch]$SkipChecks,
-    [string]$Version = '0.3.4',
-    [UInt64]$ReleaseSequence = 5,
+    [string]$Version = '0.4.0',
+    [UInt64]$ReleaseSequence = 6,
     [string]$UpdatePublicKeyPath = ''
 )
 $ErrorActionPreference = 'Stop'
