@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
+import { onMounted, onUnmounted, ref, watch } from "vue";
 import { usePage } from "../composables/usePage";
+import FileTreeNode from "../components/FileTreeNode.vue";
 import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, localCopy, localMove, remoteCopy, remoteMove, type FileEntry, type FileListing, type FileRoot } from "../api";
 
-const { s, page, human, notify, active } = usePage();
+const { s, page, human, notify, active, command } = usePage();
 const roots = ref<FileRoot[]>([]);
 const localRoot = ref("");
 const localPath = ref("");
@@ -21,6 +22,11 @@ const editor = ref<{ side: "local" | "remote"; path: string; name: string; conte
 const clipboard = ref<{ side: "local" | "remote"; mode: "copy" | "cut"; entries: FileEntry[] } | null>(null);
 const drag = ref<{ side: "local" | "remote"; entries: FileEntry[]; copy: boolean } | null>(null);
 const dragOver = ref("");
+const focusedSide = ref<"local" | "remote">("local");
+const syncOpen = ref(false);
+const syncDirection = ref("push");
+const syncMirror = ref(false);
+const syncSnapshot = ref(false);
 const menu = ref<{ x: number; y: number; side: "local" | "remote"; entry: FileEntry | null } | null>(null);
 const textExtensions = new Set(["txt", "md", "py", "js", "ts", "json", "yaml", "yml", "toml", "ini", "cfg", "sh", "ps1", "c", "h", "cpp", "java", "go", "rs", "sql", "csv", "log"]);
 let localLast = -1;
@@ -61,6 +67,15 @@ function chooseRoot(root: FileRoot) {
   void loadLocal(root.path);
 }
 
+function remoteTreeLoad(projectId: string) {
+  return (path: string) => remoteFiles(projectId, path);
+}
+
+function remoteTreeOpen(projectId: string, path: string) {
+  remoteProject.value = projectId;
+  void loadRemote(path);
+}
+
 function upLocal() {
   if (localListing.value?.parent) void loadLocal(localListing.value.parent);
 }
@@ -72,6 +87,7 @@ function upRemote() {
 }
 
 function selectEntry(entries: FileEntry[], index: number, event: MouseEvent, side: "local" | "remote") {
+  focusedSide.value = side;
   const selected = side === "local" ? localSelection : remoteSelection;
   const last = side === "local" ? localLast : remoteLast;
   const all = entries.map((entry) => entry.path);
@@ -423,6 +439,95 @@ async function deleteEntry(side: "local" | "remote", entry: FileEntry) {
   }
 }
 
+function onKeydown(event: KeyboardEvent) {
+  if (page.value !== "files" || editor.value) return;
+  const target = event.target as HTMLElement | null;
+  if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+  if (!(event.ctrlKey || event.metaKey)) return;
+  const side = focusedSide.value;
+  if (event.key.toLowerCase() === "a") {
+    const listing = side === "local" ? localListing.value : remoteListing.value;
+    if (!listing) return;
+    const paths = listing.entries.map((entry) => entry.path);
+    if (side === "local") localSelection.value = paths;
+    else remoteSelection.value = paths;
+    event.preventDefault();
+  } else if (event.key.toLowerCase() === "c") {
+    copySelection(side, "copy");
+    event.preventDefault();
+  } else if (event.key.toLowerCase() === "x") {
+    copySelection(side, "cut");
+    event.preventDefault();
+  } else if (event.key.toLowerCase() === "v" && clipboard.value) {
+    void pasteClipboard(side);
+    event.preventDefault();
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", onKeydown);
+});
+onUnmounted(() => {
+  window.removeEventListener("keydown", onKeydown);
+});
+
+function relativeTo(root: string, target: string) {
+  const base = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  const path = target.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (path === base) return "";
+  if (!path.startsWith(base + "/")) return null;
+  return path.slice(base.length + 1);
+}
+
+function currentLocalProject() {
+  let best: { id: string; name: string; path: string } | null = null;
+  for (const project of s.projects || []) {
+    const rel = relativeTo(project.path, localPath.value);
+    if (rel === null) continue;
+    if (!best || project.path.length > best.path.length) best = project;
+  }
+  return best;
+}
+
+function openSyncDialog() {
+  syncOpen.value = true;
+  syncSnapshot.value = !!s.snapshot_available;
+  syncMirror.value = false;
+}
+
+function runSync() {
+  const project = currentLocalProject();
+  if (!project) {
+    notify("请先在本机项目目录内选择要同步的目录");
+    return;
+  }
+  if (!remoteProject.value) {
+    notify("请先选择对端项目");
+    return;
+  }
+  const rel = relativeTo(project.path, localPath.value);
+  if (rel === null) {
+    notify("当前目录不在项目内");
+    return;
+  }
+  const remoteRel = remotePath.value.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (remoteRel !== rel) {
+    notify(`请先让对端进入对应目录：${rel || "项目根目录"}`);
+    return;
+  }
+  syncOpen.value = false;
+  command({
+    action: "prepare",
+    kind: "project",
+    project: project.id,
+    remote: remoteProject.value,
+    direction: syncDirection.value,
+    mirror: syncMirror.value,
+    snapshot: syncSnapshot.value && (syncDirection.value === "pull" || s.snapshot_available),
+    selections: rel ? [rel] : [],
+  });
+}
+
 onMounted(async () => {
   try {
     roots.value = await fileRoots();
@@ -467,6 +572,7 @@ watch(
         </div>
         <button :disabled="active || loadingLocal" @click="loadLocal(localPath)">刷新本机</button>
         <button :disabled="active || loadingRemote || !remoteProject" @click="loadRemote(remotePath)">刷新对端</button>
+        <button :disabled="active || !s.peer || !remoteProject" @click="openSyncDialog">同步此目录</button>
       </div>
 
       <div class="files-grid">
@@ -483,6 +589,16 @@ watch(
             <option v-for="root in roots" :key="root.id" :value="root.path">{{ root.name }}</option>
           </select>
           <small class="file-path">{{ localPath || "选择位置" }}</small>
+          <div class="file-tree">
+            <FileTreeNode
+              v-for="root in roots"
+              :key="root.id"
+              :label="root.name"
+              :path="root.path"
+              :load="localFiles"
+              :open="loadLocal"
+            />
+          </div>
           <div v-if="loadingLocal" class="empty">正在读取…</div>
           <div v-else-if="localListing" class="file-list" @contextmenu.prevent="openMenu('local', null, $event)" @dragover.prevent="dragOver = ''" @drop.prevent="dropOn('local', null)">
             <div class="file-head"><span>名称</span><span>大小</span><span>修改时间</span></div>
@@ -524,6 +640,16 @@ watch(
             <option v-for="project in s.peer?.projects || []" :key="project.id" :value="project.id">{{ project.name }}</option>
           </select>
           <small class="file-path">{{ remotePath || "共享根目录" }}</small>
+          <div v-if="s.peer?.projects.length" class="file-tree">
+            <FileTreeNode
+              v-for="project in s.peer.projects"
+              :key="project.id"
+              :label="project.name"
+              path=""
+              :load="remoteTreeLoad(project.id)"
+              :open="(path) => remoteTreeOpen(project.id, path)"
+            />
+          </div>
           <div v-if="!s.peer" class="empty">先连接另一台设备</div>
           <div v-else-if="loadingRemote" class="empty">正在读取…</div>
           <div v-else-if="remoteListing" class="file-list" @contextmenu.prevent="openMenu('remote', null, $event)" @dragover.prevent="dragOver = ''" @drop.prevent="dropOn('remote', null)">
@@ -591,6 +717,29 @@ watch(
           <button class="primary" :disabled="editor.saving || !editorDirty() || (editor.side === 'remote' && !remoteWritable())" @click="saveEditor">
             {{ editor.saving ? "保存中…" : "保存" }}
           </button>
+        </footer>
+      </div>
+    </div>
+    <div v-if="syncOpen" class="file-editor-overlay" @click.self="syncOpen = false">
+      <div class="sync-dialog">
+        <div class="card-head">
+          <div>
+            <h2>同步当前目录</h2>
+            <small>同步的是本机项目根内的相对目录，目标为对端项目内同相对路径。</small>
+          </div>
+          <button class="icon" aria-label="关闭" @click="syncOpen = false">×</button>
+        </div>
+        <label>方向</label>
+        <select v-model="syncDirection">
+          <option value="push">本机 → 对端</option>
+          <option value="pull">对端 → 本机</option>
+        </select>
+        <label class="check"><input v-model="syncMirror" type="checkbox" /> 镜像（删除对端多余项，执行前会显示预览/审批）</label>
+        <label class="check"><input v-model="syncSnapshot" type="checkbox" /> 使用一致性快照</label>
+        <small>任意目标路径将在后续版本支持；当前要求两侧进入相同相对目录。</small>
+        <footer>
+          <button @click="syncOpen = false">取消</button>
+          <button class="primary" @click="runSync">进入预览</button>
         </footer>
       </div>
     </div>
