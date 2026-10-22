@@ -483,6 +483,24 @@ input[type="checkbox"] {
   padding: 8px;
   color: #8a5a00;
 }
+.file-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--pale);
+  font-size: 13px;
+}
+.file-progress progress {
+  flex: 1;
+  height: 8px;
+}
+.file-progress small {
+  color: var(--muted);
+  white-space: nowrap;
+}
 @media (max-width: 900px) {
   .files-grid {
     grid-template-columns: 1fr;

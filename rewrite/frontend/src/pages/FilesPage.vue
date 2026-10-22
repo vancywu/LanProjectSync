@@ -678,6 +678,14 @@ watch(
           <div v-else class="empty">对方尚未授权共享目录</div>
         </div>
       </div>
+      <div v-if="s.file_transfer?.active" class="file-progress">
+        <span>{{ s.file_transfer.op }} {{ s.file_transfer.current }}</span>
+        <progress :value="s.file_transfer.done" :max="s.file_transfer.total || Math.max(s.file_transfer.done, 1)"></progress>
+        <small>
+          {{ s.file_transfer.done }}<template v-if="s.file_transfer.total"> / {{ s.file_transfer.total }}</template>
+          项 · {{ human(s.file_transfer.bytes) }}
+        </small>
+      </div>
       <small v-if="transferMessage" class="file-warning">{{ transferMessage }}</small>
       <small>双击目录进入；右键可新建、重命名、删除；选中文件后可上传/下载。传输队列、目录批量、拖拽、编辑和目录同步仍在后续切片。</small>
     </div>

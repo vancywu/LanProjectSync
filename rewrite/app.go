@@ -110,6 +110,8 @@ type App struct {
 	snapshotStorageAt  time.Time
 	snapshotQueryMu    sync.Mutex
 	snapshotQuerying   bool
+	fileTransferMu     sync.Mutex
+	fileTransfer       FileTransfer
 	scanKey            string
 	local              engine.Manifest
 	remote             engine.Manifest
