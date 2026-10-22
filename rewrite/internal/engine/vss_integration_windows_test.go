@@ -41,3 +41,40 @@ func TestVSSSnapshotIntegration(t *testing.T) {
 		t.Fatalf("snapshot root still exists after delete: %v", err)
 	}
 }
+
+func TestVSSConcurrentCreateSerialized(t *testing.T) {
+	if os.Getenv("LPS_VSS_INTEGRATION") != "1" {
+		t.Skip("set LPS_VSS_INTEGRATION=1 on an elevated machine")
+	}
+	if !VSSElevated() {
+		t.Skip("requires an elevated process")
+	}
+	rootA := t.TempDir()
+	rootB := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	type creation struct {
+		snapshot *VSSSnapshot
+		err      error
+	}
+	results := make(chan creation, 2)
+	create := func(root string) {
+		snapshot, err := CreateVSSSnapshotContext(ctx, root)
+		results <- creation{snapshot, err}
+	}
+	go create(rootA)
+	go create(rootB)
+	var snapshots []*VSSSnapshot
+	for i := 0; i < 2; i++ {
+		created := <-results
+		if created.err != nil {
+			t.Fatal(created.err)
+		}
+		snapshots = append(snapshots, created.snapshot)
+	}
+	for _, snapshot := range snapshots {
+		if err := DeleteVSSSnapshot(snapshot.ID); err != nil {
+			t.Error(err)
+		}
+	}
+}
