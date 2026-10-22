@@ -86,7 +86,7 @@ PowerShell 7 用户可以把命令中的 `powershell` 换成 `pwsh`。
 | WebView2/门户集成 | `$env:LPS_INTEGRATION='1'; go test ./internal/campus` | 需要交互式桌面、WebView2 和网络 |
 | 真实 VSS 快照 | `$env:LPS_VSS_INTEGRATION='1'; go test ./internal/engine -run TestVSSSnapshotIntegration -v` | 必须在管理员 Windows 机器运行，执行创建/读取/删除 |
 | Python 旧协议互通 | `$env:LPS_TEST_PYTHON='python'; go test ./internal/engine -run TestPythonProtocolInteroperability` | 需要 `pip install -r requirements.txt` |
-| 前端类型 | `vue-tsc --noEmit` | 检查 `.vue` / `.ts` 类型 |
+| 前端类型 | `vue-tsc --noEmit` | 检查 `.vue` / `.ts` 类型 |`r`n| 前端 E2E | `cd frontend; npm run test:e2e` | Playwright + Edge；覆盖同步布局和快照清理确认 |
 | EXE 自检 | `LanProjectSync.exe --self-test report.json` | 在隔离目录启动双端内核，执行完整传输 |
 
 真实 WebView2 测试默认跳过，这是为了让无桌面 CI 也能通过 `go test ./...`。需要真实门户回归时显式设置 `LPS_INTEGRATION=1`。

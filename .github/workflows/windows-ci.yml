@@ -51,6 +51,10 @@ jobs:
         shell: pwsh
         run: ./scripts/verify.ps1
 
+      - name: Frontend E2E
+        working-directory: rewrite/frontend
+        run: npm run test:e2e
+
       - name: Vulnerability scan
         working-directory: rewrite
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
