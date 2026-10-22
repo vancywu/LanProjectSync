@@ -6,7 +6,9 @@ param(
     [Parameter(Mandatory = $true)][string]$PrivateKeyPath,
     [string]$Notes = '',
     [switch]$SkipBuild,
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [string]$CodeSignThumbprint = '',
+    [string]$TimestampUrl = 'http://timestamp.digicert.com'
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -21,7 +23,7 @@ $notesPath = Join-Path $destinationPath 'RELEASE-NOTES.md'
 $zip = Join-Path $destinationPath ("LanProjectSync-$Version-win64.zip")
 
 if (-not $SkipBuild) {
-    & (Join-Path $repo 'build.ps1') -Version $Version -ReleaseSequence $Sequence -UpdatePublicKeyPath $PublicKeyPath -Destination $destinationPath -SkipTests:$SkipTests
+    & (Join-Path $repo 'build.ps1') -Version $Version -ReleaseSequence $Sequence -UpdatePublicKeyPath $PublicKeyPath -Destination $destinationPath -SkipTests:$SkipTests -CodeSignThumbprint $CodeSignThumbprint -TimestampUrl $TimestampUrl
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 }
 if (-not (Test-Path -LiteralPath $exe)) { throw "missing $exe" }

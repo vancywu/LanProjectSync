@@ -221,3 +221,23 @@ go run ./cmd/release `
 - 公钥通过 `-UpdatePublicKeyPath` 嵌入 EXE。
 - 轮换公钥意味着旧客户端无法验证新清单；需要保留旧公钥或走一次带旧签名的过渡发布。
 - 不要把私钥、口令或证书提交到 Git；`.gitignore` 已排除常见私钥文件名，但不能替代人工检查。
+
+## Authenticode 代码签名
+
+如果已有代码签名证书，可在构建/发布时传入证书指纹：
+
+```powershell
+.\\build.ps1 -Version 0.9.0 -ReleaseSequence 13 `r
+  -UpdatePublicKeyPath C:\keys\update-signing.public.pem `r
+  -Destination ..\release-0.9.0 `r
+  -CodeSignThumbprint <CERT_SHA1_THUMBPRINT>
+```r
+
+构建脚本会：
+
+1. 用 signtool 对 EXE 做 SHA-256 Authenticode 签名；
+2. 使用 RFC3161 时间戳；
+3. 运行 signtool verify /pa；
+4. 通过后才复制到发布目录。
+
+不传证书指纹时保持未签名构建，仅用于内部测试。

@@ -4,7 +4,9 @@ param(
     [switch]$SkipTests,
     [string]$Version = '0.8.0',
     [UInt64]$ReleaseSequence = 12,
-    [string]$UpdatePublicKeyPath = ''
+    [string]$UpdatePublicKeyPath = '',
+    [string]$CodeSignThumbprint = '',
+    [string]$TimestampUrl = 'http://timestamp.digicert.com'
 )
 $ErrorActionPreference = 'Stop'
 $rewriteRoot = Join-Path $PSScriptRoot 'rewrite'
@@ -66,6 +68,22 @@ try {
             Remove-Item -LiteralPath $checkDir -Recurse -Force -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $checkReport -Force -ErrorAction SilentlyContinue
         }
+    }
+    if ($CodeSignThumbprint) {
+        $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
+        if (-not $signtool) {
+            $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+            $signtool = Get-ChildItem -Path $kits -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match '\\x64\\' } |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1 -ExpandProperty FullName
+        }
+        if (-not $signtool) { throw 'signtool.exe not found; install Windows SDK or omit CodeSignThumbprint' }
+        $builtExe = Join-Path $rewriteRoot 'build\bin\LanProjectSync.exe'
+        & $signtool sign /sha1 $CodeSignThumbprint /fd SHA256 /tr $TimestampUrl /td SHA256 $builtExe
+        if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing failed' }
+        & $signtool verify /pa /v $builtExe
+        if ($LASTEXITCODE -ne 0) { throw 'Authenticode verification failed' }
     }
     New-Item -ItemType Directory -Path $Destination -Force | Out-Null
     $target = Join-Path $Destination 'LanProjectSync.exe'
