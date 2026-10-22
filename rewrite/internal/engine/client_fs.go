@@ -111,3 +111,24 @@ func (c *Client) UploadFS(ctx context.Context, project, remotePath, localPath st
 	}
 	return reply.Size, nil
 }
+
+type TextFile struct {
+	Content  string  `json:"content"`
+	Hash     string  `json:"hash"`
+	Size     int64   `json:"size"`
+	Modified float64 `json:"modified"`
+}
+
+func (c *Client) ReadFS(ctx context.Context, project, remotePath string) (TextFile, error) {
+	route := "/fs/read-text?project=" + url.QueryEscape(project) + "&path=" + url.QueryEscape(remotePath)
+	var file TextFile
+	err := c.Call(ctx, "GET", route, nil, &file, "")
+	return file, err
+}
+
+func (c *Client) WriteFS(ctx context.Context, project, remotePath, content, hash string) error {
+	var reply map[string]any
+	return c.Call(ctx, "POST", "/fs/write-text", map[string]string{
+		"project": project, "path": remotePath, "content": content, "hash": hash,
+	}, &reply, "")
+}

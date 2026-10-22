@@ -93,6 +93,10 @@ test.beforeEach(async ({ page }) => {
             truncated: false,
             read_only: true,
           }),
+          ReadLocalText: async () => ({ content: "hello from local", hash: "hash", size: 16, modified: 0 }),
+          WriteLocalText: async () => undefined,
+          ReadRemoteText: async () => ({ content: "hello from remote", hash: "hash", size: 17, modified: 0 }),
+          WriteRemoteText: async () => undefined,
         },
       },
     };
@@ -156,4 +160,11 @@ test("files page browses local and remote roots", async ({ page }) => {
   await expect(page.getByText("对端共享", { exact: false }).first()).toBeVisible();
   await expect(page.getByText("demo.txt")).toBeVisible();
   await expect(page.getByText("remote.txt")).toBeVisible();
+});
+
+test("text file opens in the built-in editor", async ({ page }) => {
+  await page.getByRole("button", { name: "文件" }).click();
+  await page.getByText("demo.txt").dblclick();
+  await expect(page.locator(".file-editor")).toBeVisible();
+  await expect(page.locator(".file-editor textarea")).toHaveValue("hello from local");
 });

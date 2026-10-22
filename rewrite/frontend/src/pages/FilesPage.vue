@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from "vue";
 import { usePage } from "../composables/usePage";
-import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, type FileEntry, type FileListing, type FileRoot } from "../api";
+import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, type FileEntry, type FileListing, type FileRoot } from "../api";
 
 const { s, page, human, notify, active } = usePage();
 const roots = ref<FileRoot[]>([]);
@@ -17,7 +17,9 @@ const loadingLocal = ref(false);
 const loadingRemote = ref(false);
 const transferring = ref(false);
 const transferMessage = ref("");
+const editor = ref<{ side: "local" | "remote"; path: string; name: string; content: string; original: string; hash: string; saving: boolean } | null>(null);
 const menu = ref<{ x: number; y: number; side: "local" | "remote"; entry: FileEntry | null } | null>(null);
+const textExtensions = new Set(["txt", "md", "py", "js", "ts", "json", "yaml", "yml", "toml", "ini", "cfg", "sh", "ps1", "c", "h", "cpp", "java", "go", "rs", "sql", "csv", "log"]);
 let localLast = -1;
 let remoteLast = -1;
 
@@ -86,9 +88,78 @@ function selectEntry(entries: FileEntry[], index: number, event: MouseEvent, sid
 }
 
 function openEntry(entry: FileEntry, side: "local" | "remote") {
-  if (!entry.dir) return;
-  if (side === "local") void loadLocal(entry.path);
-  else void loadRemote(entry.path);
+  if (entry.dir) {
+    if (side === "local") void loadLocal(entry.path);
+    else void loadRemote(entry.path);
+    return;
+  }
+  void openFile(entry, side);
+}
+
+function isTextFile(entry: FileEntry) {
+  const ext = entry.name.toLowerCase().split(".").pop() || "";
+  return textExtensions.has(ext);
+}
+
+async function openFile(entry: FileEntry, side: "local" | "remote") {
+  if (!isTextFile(entry)) {
+    notify("该文件不是支持的文本类型，可下载后用外部编辑器打开");
+    return;
+  }
+  if (entry.size > 2 * 1024 * 1024) {
+    notify("文本文件超过 2 MiB，请下载后编辑");
+    return;
+  }
+  try {
+    const file = side === "local" ? await readLocalText(entry.path) : await readRemoteText(remoteProject.value, entry.path);
+    editor.value = {
+      side,
+      path: entry.path,
+      name: entry.name,
+      content: file.content,
+      original: file.content,
+      hash: file.hash,
+      saving: false,
+    };
+  } catch (e) {
+    notify(String(e));
+  }
+}
+
+function editorDirty() {
+  return !!editor.value && editor.value.content !== editor.value.original;
+}
+
+function closeEditor() {
+  if (!editor.value) return;
+  if (editorDirty() && !window.confirm("放弃未保存的修改？")) return;
+  editor.value = null;
+}
+
+async function saveEditor() {
+  const current = editor.value;
+  if (!current || current.saving) return;
+  if (current.side === "remote" && !remoteWritable()) {
+    notify("该共享目录未开启完全控制，不能保存");
+    return;
+  }
+  if (current.content === current.original) return;
+  current.saving = true;
+  try {
+    if (current.side === "local") await writeLocalText(current.path, current.content, current.hash);
+    else await writeRemoteText(remoteProject.value, current.path, current.content, current.hash);
+    const file = current.side === "local" ? await readLocalText(current.path) : await readRemoteText(remoteProject.value, current.path);
+    current.content = file.content;
+    current.original = file.content;
+    current.hash = file.hash;
+    current.saving = false;
+    notify("已保存");
+    if (current.side === "local") await loadLocal(localPath.value);
+    else await loadRemote(remotePath.value);
+  } catch (e) {
+    current.saving = false;
+    notify(String(e));
+  }
 }
 
 function remoteWritable() {
@@ -378,11 +449,37 @@ watch(
     <div v-if="menu" class="file-context" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @click.stop>
       <button v-if="!menu.entry" @click="newFolder(menu.side)">新建文件夹</button>
       <button v-if="menu.entry?.dir" @click="openEntry(menu.entry, menu.side); menu = null">打开</button>
+      <button v-if="menu.entry && !menu.entry.dir" @click="openEntry(menu.entry, menu.side); menu = null">编辑</button>
       <button v-if="menu.entry && !menu.entry.dir && menu.side === 'local'" :disabled="!remoteProject || !remoteWritable()" @click="uploadOne(menu.entry)">上传到对端</button>
       <button v-if="menu.entry && !menu.entry.dir && menu.side === 'remote'" @click="downloadOne(menu.entry)">下载到本机</button>
       <button v-if="menu.entry" :disabled="!canWrite(menu.side)" @click="renameEntry(menu.side, menu.entry)">重命名</button>
       <button v-if="menu.entry" :disabled="!canWrite(menu.side)" @click="deleteEntry(menu.side, menu.entry)">删除</button>
       <button @click="refreshSide(menu.side)">刷新</button>
+    </div>
+    <div v-if="editor" class="file-editor-overlay" @click.self="closeEditor">
+      <div class="file-editor">
+        <div class="card-head">
+          <div>
+            <h2>{{ editor.name }}</h2>
+            <small>{{ editor.side === "local" ? "本机" : "对端" }} · {{ editor.path }}</small>
+          </div>
+          <button class="icon" aria-label="关闭" @click="closeEditor">×</button>
+        </div>
+        <textarea
+          v-model="editor.content"
+          spellcheck="false"
+          :readonly="editor.saving"
+          @keydown.ctrl.s.prevent="saveEditor"
+        ></textarea>
+        <footer>
+          <small v-if="editorDirty()">未保存</small>
+          <small v-else>Ctrl+S 保存</small>
+          <button @click="closeEditor">关闭</button>
+          <button class="primary" :disabled="editor.saving || !editorDirty() || (editor.side === 'remote' && !remoteWritable())" @click="saveEditor">
+            {{ editor.saving ? "保存中…" : "保存" }}
+          </button>
+        </footer>
+      </div>
     </div>
   </section>
 </template>

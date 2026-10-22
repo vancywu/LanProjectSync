@@ -174,6 +174,7 @@ export type FileRow = {
 export type FileRoot = { id: string; name: string; path: string; kind: string; writable: boolean };
 export type FileEntry = { name: string; path: string; dir: boolean; link: boolean; size: number; modified: number; mode: string };
 export type FileListing = { path: string; parent: string; entries: FileEntry[]; truncated: boolean; read_only: boolean };
+export type TextFile = { content: string; hash: string; size: number; modified: number };
 
 export type Command = { action: string; [key: string]: unknown };
 declare global {
@@ -200,6 +201,10 @@ declare global {
           DownloadFile(project: string, remotePath: string, localPath: string, overwrite: boolean): Promise<number>;
           UploadPath(project: string, remoteBase: string, localPath: string, overwrite: boolean): Promise<number>;
           DownloadPath(project: string, remotePath: string, localBase: string, isDir: boolean, overwrite: boolean): Promise<number>;
+          ReadLocalText(path: string): Promise<TextFile>;
+          WriteLocalText(path: string, content: string, hash: string): Promise<void>;
+          ReadRemoteText(project: string, path: string): Promise<TextFile>;
+          WriteRemoteText(project: string, path: string, content: string, hash: string): Promise<void>;
         };
       };
     };
@@ -287,6 +292,22 @@ export async function uploadPath(project: string, remoteBase: string, localPath:
 export async function downloadPath(project: string, remotePath: string, localBase: string, isDir: boolean, overwrite: boolean): Promise<number> {
   if (!window.go) throw new Error("文件传输需要桌面客户端");
   return window.go.main.App.DownloadPath(project, remotePath, localBase, isDir, overwrite);
+}
+export async function readLocalText(path: string): Promise<TextFile> {
+  if (!window.go) throw new Error("文本编辑需要桌面客户端");
+  return window.go.main.App.ReadLocalText(path);
+}
+export async function writeLocalText(path: string, content: string, hash: string): Promise<void> {
+  if (!window.go) throw new Error("文本编辑需要桌面客户端");
+  return window.go.main.App.WriteLocalText(path, content, hash);
+}
+export async function readRemoteText(project: string, path: string): Promise<TextFile> {
+  if (!window.go) throw new Error("文本编辑需要桌面客户端");
+  return window.go.main.App.ReadRemoteText(project, path);
+}
+export async function writeRemoteText(project: string, path: string, content: string, hash: string): Promise<void> {
+  if (!window.go) throw new Error("文本编辑需要桌面客户端");
+  return window.go.main.App.WriteRemoteText(project, path, content, hash);
 }
 export async function action(c: Command): Promise<void> {
   if (window.go) return window.go.main.App.Action(c);

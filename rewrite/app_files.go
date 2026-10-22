@@ -380,3 +380,86 @@ func sortFileEntries(entries []FileEntry) {
 		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
 	})
 }
+
+func (a *App) ReadLocalText(path string) (engine.TextFile, error) {
+	if protectedLocalPath(path) {
+		return engine.TextFile{}, fmt.Errorf("系统目录禁止编辑")
+	}
+	info, err := os.Lstat(path)
+	if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return engine.TextFile{}, fmt.Errorf("文件不可读")
+	}
+	if info.Size() > 2<<20 {
+		return engine.TextFile{}, fmt.Errorf("文本文件超过 2 MiB")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return engine.TextFile{}, err
+	}
+	return engine.TextFile{Content: string(raw), Hash: engine.Digest(raw), Size: int64(len(raw)), Modified: float64(info.ModTime().UnixNano()) / 1e9}, nil
+}
+
+func (a *App) WriteLocalText(path, content, expectedHash string) error {
+	if protectedLocalPath(path) {
+		return fmt.Errorf("系统目录禁止编辑")
+	}
+	if len(content) > 2<<20 {
+		return fmt.Errorf("文本文件超过 2 MiB")
+	}
+	current, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if expectedHash != "" && engine.Digest(current) != expectedHash {
+		return fmt.Errorf("文件已被修改，请重新打开后再保存")
+	}
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".lps-edit-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.WriteString(content); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	backup := path + ".lps-old"
+	_ = os.Remove(backup)
+	if err := os.Rename(path, backup); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Rename(backup, path)
+		return err
+	}
+	_ = os.Remove(backup)
+	return nil
+}
+
+func (a *App) ReadRemoteText(project, path string) (engine.TextFile, error) {
+	a.mu.Lock()
+	client := a.client
+	a.mu.Unlock()
+	if client == nil {
+		return engine.TextFile{}, fmt.Errorf("请先连接设备")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return client.ReadFS(ctx, project, path)
+}
+
+func (a *App) WriteRemoteText(project, path, content, hash string) error {
+	a.mu.Lock()
+	client := a.client
+	a.mu.Unlock()
+	if client == nil {
+		return fmt.Errorf("请先连接设备")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return client.WriteFS(ctx, project, path, content, hash)
+}

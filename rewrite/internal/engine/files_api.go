@@ -310,13 +310,150 @@ func (s *Service) handleFileUpload(w http.ResponseWriter, r *http.Request, expec
 		s.reply(w, r, 400, map[string]string{"error": "上传内容校验失败"})
 		return nil
 	}
+	backup := ""
 	if overwrite {
-		_ = root.Remove(rel)
+		if _, err := root.Stat(rel); err == nil {
+			backup = path.Join(path.Dir(rel), ".lps-old-"+path.Base(tmpName))
+			_ = root.Remove(backup)
+			if err := root.Rename(rel, backup); err != nil {
+				s.reply(w, r, 400, map[string]string{"error": "无法替换目标文件"})
+				return nil
+			}
+		}
 	}
 	if err := root.Rename(filepath.Base(tmpName), rel); err != nil {
+		if backup != "" {
+			_ = root.Rename(backup, rel)
+		}
 		s.reply(w, r, 400, map[string]string{"error": "保存上传文件失败"})
 		return nil
 	}
+	if backup != "" {
+		_ = root.Remove(backup)
+	}
 	s.reply(w, r, 200, map[string]any{"ok": true, "path": rel, "size": n})
 	return nil
+}
+
+type textFile struct {
+	Content  string  `json:"content"`
+	Hash     string  `json:"hash"`
+	Size     int64   `json:"size"`
+	Modified float64 `json:"modified"`
+}
+
+const maxTextFile = 2 << 20
+
+func (s *Service) handleFileReadText(w http.ResponseWriter, r *http.Request) {
+	projectID := r.URL.Query().Get("project")
+	s.Mu.Lock()
+	project, ok := s.Config.Projects[projectID]
+	s.Mu.Unlock()
+	if !ok {
+		s.reply(w, r, 404, map[string]string{"error": "项目不存在"})
+		return
+	}
+	rel, err := Relative(strings.TrimSpace(r.URL.Query().Get("path")))
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	root, err := OpenSafeRoot(project.Path)
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	defer root.Close()
+	info, err := root.Stat(rel)
+	if err != nil || info.IsDir() {
+		s.reply(w, r, 400, map[string]string{"error": "文件不可读"})
+		return
+	}
+	if info.Size() > maxTextFile {
+		s.reply(w, r, 413, map[string]string{"error": "文本文件超过 2 MiB，请下载后编辑"})
+		return
+	}
+	raw, err := root.ReadFile(rel)
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": "文件不可读"})
+		return
+	}
+	s.reply(w, r, 200, textFile{Content: string(raw), Hash: Digest(raw), Size: int64(len(raw)), Modified: float64(info.ModTime().UnixNano()) / 1e9})
+}
+
+func (s *Service) handleFileWriteText(w http.ResponseWriter, r *http.Request, body []byte) {
+	var req struct {
+		Project string `json:"project"`
+		Path    string `json:"path"`
+		Content string `json:"content"`
+		Hash    string `json:"hash"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		s.reply(w, r, 400, map[string]string{"error": "请求格式无效"})
+		return
+	}
+	s.Mu.Lock()
+	project, ok := s.Config.Projects[req.Project]
+	s.Mu.Unlock()
+	if !ok {
+		s.reply(w, r, 404, map[string]string{"error": "项目不存在"})
+		return
+	}
+	if !project.FileWrite {
+		s.reply(w, r, 403, map[string]string{"error": "该共享目录未开启文件写入"})
+		return
+	}
+	if len(req.Content) > maxTextFile {
+		s.reply(w, r, 413, map[string]string{"error": "文本文件超过 2 MiB"})
+		return
+	}
+	rel, err := Relative(strings.TrimSpace(req.Path))
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	root, err := OpenSafeRoot(project.Path)
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	defer root.Close()
+	current, err := root.ReadFile(rel)
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": "文件不存在"})
+		return
+	}
+	if req.Hash != "" && Digest(current) != req.Hash {
+		s.reply(w, r, 409, map[string]string{"error": "文件已被修改，请重新打开后再保存"})
+		return
+	}
+	tmp, err := os.CreateTemp(project.Path, ".lps-edit-*")
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": "无法创建临时文件"})
+		return
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.WriteString(req.Content); err != nil {
+		tmp.Close()
+		s.reply(w, r, 400, map[string]string{"error": "写入失败"})
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		s.reply(w, r, 400, map[string]string{"error": "写入失败"})
+		return
+	}
+	backup := path.Join(path.Dir(rel), ".lps-old-"+path.Base(tmpName))
+	_ = root.Remove(backup)
+	if err := root.Rename(rel, backup); err != nil {
+		s.reply(w, r, 400, map[string]string{"error": "无法替换目标文件"})
+		return
+	}
+	if err := root.Rename(filepath.Base(tmpName), rel); err != nil {
+		_ = root.Rename(backup, rel)
+		s.reply(w, r, 400, map[string]string{"error": "保存失败"})
+		return
+	}
+	_ = root.Remove(backup)
+	s.reply(w, r, 200, map[string]any{"ok": true, "hash": Digest([]byte(req.Content))})
 }

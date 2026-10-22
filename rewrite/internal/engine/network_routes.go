@@ -70,6 +70,10 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if route == "/fs/read-text" && r.Method == http.MethodGet {
+		s.handleFileReadText(w, r)
+		return
+	}
 	if route == "/jobs" {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
@@ -132,6 +136,9 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 	if route == "/terminal" {
 		limit = 32 * 1024
 	}
+	if route == "/fs/write-text" {
+		limit = 4 * 1024 * 1024
+	}
 	body, e := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if e != nil || int64(len(body)) > limit || Digest(body) != sha {
 		fail(fmt.Errorf("请求校验失败"))
@@ -157,6 +164,10 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if route == "/fs/list" && r.Method == http.MethodGet {
 		s.handleFileList(w, r)
+		return
+	}
+	if route == "/fs/write-text" && r.Method == http.MethodPost {
+		s.handleFileWriteText(w, r, body)
 		return
 	}
 	if route == "/fs/op" && r.Method == http.MethodPost {
