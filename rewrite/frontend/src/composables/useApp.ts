@@ -63,7 +63,7 @@ const s = reactive<State>({
 const page = ref("sync"),
   nav = [
     ["sync", "同步", "folder-sync"],
-    ["files", "文件", "folder"],
+    ["files", "文件", "folder-open"],
     ["send", "发送", "send"],
     ["receive", "接收", "inbox"],
 	["terminal", "终端", "terminal-square"],

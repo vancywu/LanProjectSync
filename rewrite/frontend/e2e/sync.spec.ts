@@ -154,6 +154,13 @@ test("first run guide offers project and device steps", async ({ page }) => {
   await expect(page.locator(".welcome-card").getByRole("button", { name: "连接设备" })).toBeVisible();
 });
 
+test("navigation icons load", async ({ page }) => {
+  const broken = await page.locator("nav img").evaluateAll((images) =>
+    images.filter((image) => !(image as HTMLImageElement).complete || (image as HTMLImageElement).naturalWidth === 0).map((image) => image.getAttribute("src")),
+  );
+  expect(broken).toEqual([]);
+});
+
 test("files page browses local and remote roots", async ({ page }) => {
   await page.getByRole("button", { name: "文件" }).click();
   await expect(page.getByText("本机", { exact: true })).toBeVisible();
