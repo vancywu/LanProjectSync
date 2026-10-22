@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -208,6 +210,157 @@ func (a *App) DownloadFile(project, remotePath, localPath string, overwrite bool
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
 	return client.DownloadFS(ctx, project, remotePath, localPath, overwrite)
+}
+
+func joinRemote(base, name string) string {
+	base = strings.Trim(strings.ReplaceAll(base, "\\", "/"), "/")
+	name = strings.Trim(strings.ReplaceAll(name, "\\", "/"), "/")
+	if base == "" {
+		return name
+	}
+	if name == "" {
+		return base
+	}
+	return path.Join(base, name)
+}
+
+func (a *App) ensureRemoteDir(client *engine.Client, project, remotePath string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var reply map[string]any
+	return client.Call(ctx, "POST", "/fs/op", map[string]string{
+		"project": project, "op": "mkdir", "path": remotePath,
+	}, &reply, "")
+}
+
+func (a *App) UploadPath(project, remoteBase, localPath string, overwrite bool) (int, error) {
+	a.mu.Lock()
+	client := a.client
+	a.mu.Unlock()
+	if client == nil {
+		return 0, fmt.Errorf("请先连接设备")
+	}
+	clean, err := filepath.Abs(localPath)
+	if err != nil {
+		return 0, err
+	}
+	info, err := os.Lstat(clean)
+	if err != nil {
+		return 0, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return 0, fmt.Errorf("不传输符号链接")
+	}
+	if !info.IsDir() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+		defer cancel()
+		_, err := client.UploadFS(ctx, project, joinRemote(remoteBase, filepath.Base(clean)), clean, overwrite)
+		if err != nil {
+			return 0, err
+		}
+		return 1, nil
+	}
+	targetRoot := joinRemote(remoteBase, filepath.Base(clean))
+	if err := a.ensureRemoteDir(client, project, targetRoot); err != nil {
+		return 0, err
+	}
+	count := 0
+	err = filepath.WalkDir(clean, func(itemPath string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if itemPath == clean {
+			return nil
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		rel, err := filepath.Rel(clean, itemPath)
+		if err != nil {
+			return err
+		}
+		remoteRel := joinRemote(targetRoot, filepath.ToSlash(rel))
+		if entry.IsDir() {
+			return a.ensureRemoteDir(client, project, remoteRel)
+		}
+		if count >= 50000 {
+			return fmt.Errorf("单次目录上传超过 50000 个文件")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+		_, err = client.UploadFS(ctx, project, remoteRel, itemPath, overwrite)
+		cancel()
+		if err != nil {
+			return err
+		}
+		count++
+		return nil
+	})
+	return count, err
+}
+
+func (a *App) DownloadPath(project, remotePath, localBase string, isDir, overwrite bool) (int, error) {
+	a.mu.Lock()
+	client := a.client
+	a.mu.Unlock()
+	if client == nil {
+		return 0, fmt.Errorf("请先连接设备")
+	}
+	remotePath = strings.Trim(strings.ReplaceAll(remotePath, "\\", "/"), "/")
+	if !isDir {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+		defer cancel()
+		target := filepath.Join(localBase, path.Base(remotePath))
+		_, err := client.DownloadFS(ctx, project, remotePath, target, overwrite)
+		if err != nil {
+			return 0, err
+		}
+		return 1, nil
+	}
+	targetRoot := filepath.Join(localBase, path.Base(remotePath))
+	if err := os.MkdirAll(targetRoot, 0700); err != nil {
+		return 0, err
+	}
+	count := 0
+	var walk func(rel, localDir string) error
+	walk = func(rel, localDir string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		route := "/fs/list?project=" + url.QueryEscape(project) + "&path=" + url.QueryEscape(rel)
+		var listing FileListing
+		err := client.Call(ctx, "GET", route, nil, &listing, "")
+		cancel()
+		if err != nil {
+			return err
+		}
+		for _, entry := range listing.Entries {
+			if entry.Link {
+				continue
+			}
+			if entry.Dir {
+				if err := os.MkdirAll(filepath.Join(localDir, entry.Name), 0700); err != nil {
+					return err
+				}
+				if err := walk(entry.Path, filepath.Join(localDir, entry.Name)); err != nil {
+					return err
+				}
+				continue
+			}
+			if count >= 50000 {
+				return fmt.Errorf("单次目录下载超过 50000 个文件")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+			_, err := client.DownloadFS(ctx, project, entry.Path, filepath.Join(localDir, entry.Name), overwrite)
+			cancel()
+			if err != nil {
+				return err
+			}
+			count++
+		}
+		return nil
+	}
+	if err := walk(remotePath, targetRoot); err != nil {
+		return count, err
+	}
+	return count, nil
 }
 
 func localParent(path string) string {

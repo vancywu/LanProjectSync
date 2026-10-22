@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from "vue";
 import { usePage } from "../composables/usePage";
-import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, type FileEntry, type FileListing, type FileRoot } from "../api";
+import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, type FileEntry, type FileListing, type FileRoot } from "../api";
 
 const { s, page, human, notify, active } = usePage();
 const roots = ref<FileRoot[]>([]);
@@ -132,19 +132,21 @@ async function uploadEntries(entries: FileEntry[]) {
     notify("该共享目录未开启完全控制，不能上传");
     return;
   }
-  const files = entries.filter((entry) => !entry.dir);
-  if (files.length !== entries.length) {
-    notify("目录上传将在批量传输阶段支持；本次已跳过目录");
-  }
-  if (!files.length) return;
-  if (!window.confirm(`上传 ${files.length} 个文件到 ${remotePath.value || "共享根"}？同名文件会被覆盖。`)) return;
+  if (!entries.length) return;
+  if (!window.confirm(`上传 ${entries.length} 项到 ${remotePath.value || "共享根"}？同名文件会被覆盖。`)) return;
   transferring.value = true;
   try {
-    for (const file of files) {
-      transferMessage.value = `上传 ${file.name}…`;
-      await uploadFile(remoteProject.value, remoteTarget(file.name), file.path, true);
+    let files = 0;
+    for (const entry of entries) {
+      transferMessage.value = `上传 ${entry.name}…`;
+      if (entry.dir) {
+        files += await uploadPath(remoteProject.value, remotePath.value, entry.path, true);
+      } else {
+        await uploadFile(remoteProject.value, remoteTarget(entry.name), entry.path, true);
+        files++;
+      }
     }
-    notify(`已上传 ${files.length} 个文件`);
+    notify(`已上传 ${files} 个文件`);
     await loadRemote(remotePath.value);
   } catch (e) {
     notify(String(e));
@@ -159,19 +161,21 @@ async function downloadEntries(entries: FileEntry[]) {
     notify("请先连接设备");
     return;
   }
-  const files = entries.filter((entry) => !entry.dir);
-  if (files.length !== entries.length) {
-    notify("目录下载将在批量传输阶段支持；本次已跳过目录");
-  }
-  if (!files.length) return;
-  if (!window.confirm(`下载 ${files.length} 个文件到 ${localPath.value}？同名文件会被覆盖。`)) return;
+  if (!entries.length) return;
+  if (!window.confirm(`下载 ${entries.length} 项到 ${localPath.value}？同名文件会被覆盖。`)) return;
   transferring.value = true;
   try {
-    for (const file of files) {
-      transferMessage.value = `下载 ${file.name}…`;
-      await downloadFile(remoteProject.value, file.path, localTarget(file.name), true);
+    let files = 0;
+    for (const entry of entries) {
+      transferMessage.value = `下载 ${entry.name}…`;
+      if (entry.dir) {
+        files += await downloadPath(remoteProject.value, entry.path, localPath.value, true, true);
+      } else {
+        await downloadFile(remoteProject.value, entry.path, localTarget(entry.name), true);
+        files++;
+      }
     }
-    notify(`已下载 ${files.length} 个文件`);
+    notify(`已下载 ${files} 个文件`);
     await loadLocal(localPath.value);
   } catch (e) {
     notify(String(e));

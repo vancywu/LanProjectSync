@@ -159,6 +159,14 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 			s.reply(w, r, 400, map[string]string{"error": "目录名不能为空"})
 			return
 		}
+		if existing, statErr := root.Stat(rel); statErr == nil {
+			if existing.IsDir() {
+				s.reply(w, r, 200, map[string]any{"ok": true, "path": rel})
+				return
+			}
+			s.reply(w, r, 400, map[string]string{"error": "同名文件已存在"})
+			return
+		}
 		if err := root.Mkdir(rel, 0700); err != nil {
 			s.reply(w, r, 400, map[string]string{"error": err.Error()})
 			return

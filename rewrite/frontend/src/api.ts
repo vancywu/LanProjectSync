@@ -198,6 +198,8 @@ declare global {
           RemoteFileOp(project: string, op: string, path: string, name: string): Promise<void>;
           UploadFile(project: string, remotePath: string, localPath: string, overwrite: boolean): Promise<number>;
           DownloadFile(project: string, remotePath: string, localPath: string, overwrite: boolean): Promise<number>;
+          UploadPath(project: string, remoteBase: string, localPath: string, overwrite: boolean): Promise<number>;
+          DownloadPath(project: string, remotePath: string, localBase: string, isDir: boolean, overwrite: boolean): Promise<number>;
         };
       };
     };
@@ -277,6 +279,14 @@ export async function uploadFile(project: string, remotePath: string, localPath:
 export async function downloadFile(project: string, remotePath: string, localPath: string, overwrite: boolean): Promise<number> {
   if (!window.go) throw new Error("文件传输需要桌面客户端");
   return window.go.main.App.DownloadFile(project, remotePath, localPath, overwrite);
+}
+export async function uploadPath(project: string, remoteBase: string, localPath: string, overwrite: boolean): Promise<number> {
+  if (!window.go) throw new Error("文件传输需要桌面客户端");
+  return window.go.main.App.UploadPath(project, remoteBase, localPath, overwrite);
+}
+export async function downloadPath(project: string, remotePath: string, localBase: string, isDir: boolean, overwrite: boolean): Promise<number> {
+  if (!window.go) throw new Error("文件传输需要桌面客户端");
+  return window.go.main.App.DownloadPath(project, remotePath, localBase, isDir, overwrite);
 }
 export async function action(c: Command): Promise<void> {
   if (window.go) return window.go.main.App.Action(c);
