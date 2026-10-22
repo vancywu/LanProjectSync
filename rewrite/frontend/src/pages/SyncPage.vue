@@ -87,10 +87,52 @@ const {
   TerminalPanel,
   NetworkPanel,
 } = usePage();
+
+function autoErrorHint(message: string) {
+  const text = (message || "").toLowerCase();
+  if (text.includes("管理员") || text.includes("权限") || text.includes("access is denied")) {
+    return "检查目标目录权限，或重启并在 UAC 中选择“是”。";
+  }
+  if (text.includes("连接") || text.includes("network") || text.includes("timeout") || text.includes("i/o")) {
+    return "检查两台设备网络、防火墙和默认端口 47831；必要时重新连接。";
+  }
+  if (text.includes("版本") || text.includes("不支持")) {
+    return "两端升级到同一版本后重试。";
+  }
+  if (text.includes("占用") || text.includes("使用中")) {
+    return "关闭占用目标文件的程序，然后在历史页重试失败文件。";
+  }
+  return "可在历史页查看失败文件并重试；诊断包位于设置页。";
+}
 </script>
 
 <template>
       <section v-show="page === 'sync'">
+        <div v-if="!s.projects.length || !s.peer" class="card welcome-card">
+          <div class="card-head">
+            <div>
+              <h2>三步开始同步</h2>
+              <small>添加项目、连接另一台设备，然后检查并同步。</small>
+            </div>
+          </div>
+          <ol>
+            <li :class="{ done: s.projects.length > 0 }">
+              <span>添加本机项目文件夹</span>
+              <button v-if="!s.projects.length" :disabled="active" @click="command({ action: 'add-project' })">添加项目</button>
+              <span v-else class="welcome-done">已完成</span>
+            </li>
+            <li :class="{ done: s.peer }">
+              <span>连接实验室/另一台设备</span>
+              <button v-if="!s.peer" :disabled="active" @click="modal = 'connect'">连接设备</button>
+              <span v-else class="welcome-done">已连接 {{ s.peer.name }}</span>
+            </li>
+            <li :class="{ done: s.snapshot_available }">
+              <span>一致性快照需要管理员权限</span>
+              <span v-if="s.snapshot_available" class="welcome-done">管理员权限已就绪</span>
+              <span v-else class="welcome-hint">重启并在 UAC 中选择“是”，或继续使用普通同步</span>
+            </li>
+          </ol>
+        </div>
         <div class="card">
           <div class="card-head">
             <h2>项目</h2>
@@ -223,7 +265,10 @@ const {
             <button :disabled="active || !autoForLocal" @click="runAuto">立即运行一次</button>
             <button v-if="autoForLocal" :disabled="active" @click="removeAuto">关闭</button>
           </footer>
-          <small v-if="autoForLocal?.last_error" class="error-text">{{ autoForLocal.last_error }}</small>
+          <template v-if="autoForLocal?.last_error">
+            <small class="error-text">{{ autoForLocal.last_error }}</small>
+            <small class="auto-hint">{{ autoErrorHint(autoForLocal.last_error) }}</small>
+          </template>
           <small v-else-if="autoForLocal?.last_result">上次：{{ autoForLocal.last_result }}</small>
           <small v-if="autoForm.direction === 'both'">双向同步先取回对端版本，再发送本机独有文件；发现两边都有改动时会保留本机副本，可在“历史”页恢复。</small>
           <small>首次运行需要在对端点一次“批准”，勾选“始终允许”后即可全自动；自动同步在软件运行时生效。</small>

@@ -116,3 +116,21 @@ test("stale snapshot cleanup asks for confirmation", async ({ page }) => {
   await page.getByRole("button", { name: "清理7天前" }).click();
   await expect(page.getByText("只删除超过 7 天且不属于续传会话的快照")).toBeVisible();
 });
+
+test("first run guide offers project and device steps", async ({ page }) => {
+  await page.addInitScript(() => {
+    const empty = {
+      projects: [],
+      devices: [],
+      peer: null,
+      snapshot: [],
+      snapshot_available: false,
+    };
+    const original = (window as any).go.main.App.State;
+    (window as any).go.main.App.State = async () => ({ ...(await original()), ...empty });
+  });
+  await page.reload();
+  await expect(page.getByText("三步开始同步")).toBeVisible();
+  await expect(page.locator(".welcome-card").getByRole("button", { name: "添加项目" })).toBeVisible();
+  await expect(page.locator(".welcome-card").getByRole("button", { name: "连接设备" })).toBeVisible();
+});

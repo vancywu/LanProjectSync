@@ -263,6 +263,41 @@ input[type="checkbox"] {
   color: var(--muted);
   white-space: nowrap;
 }
+.welcome-card ol {
+  display: grid;
+  gap: 12px;
+  margin: 12px 0 0;
+  padding-left: 22px;
+}
+.welcome-card li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  color: var(--muted);
+}
+.welcome-card li.done {
+  color: var(--ink);
+}
+.welcome-card li button {
+  flex: 0 0 auto;
+}
+.welcome-done {
+  color: var(--teal);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.welcome-hint {
+  color: var(--muted);
+  font-size: 13px;
+  text-align: right;
+}
+.auto-hint {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
 .send-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;
