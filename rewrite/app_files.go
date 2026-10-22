@@ -160,6 +160,9 @@ func (a *App) LocalRename(path, name string) (string, error) {
 		return "", fmt.Errorf("系统目录禁止重命名")
 	}
 	target := filepath.Join(filepath.Dir(path), name)
+	if protectedLocalPath(target) {
+		return "", fmt.Errorf("系统目录禁止写入")
+	}
 	if err := os.Rename(path, target); err != nil {
 		return "", err
 	}
@@ -481,6 +484,9 @@ func copyLocalTree(src, dst string) error {
 }
 
 func (a *App) LocalCopy(src, dst string) error {
+	if protectedLocalPath(dst) {
+		return fmt.Errorf("系统目录禁止写入")
+	}
 	if strings.EqualFold(filepath.Clean(src), filepath.Clean(dst)) || strings.HasPrefix(strings.ToLower(filepath.Clean(dst)), strings.ToLower(filepath.Clean(src))+string(filepath.Separator)) {
 		return fmt.Errorf("目标不能是源目录自身或子目录")
 	}
@@ -491,6 +497,9 @@ func (a *App) LocalCopy(src, dst string) error {
 }
 
 func (a *App) LocalMove(src, dst string) error {
+	if protectedLocalPath(src) || protectedLocalPath(dst) {
+		return fmt.Errorf("系统目录禁止移动")
+	}
 	if strings.EqualFold(filepath.Clean(src), filepath.Clean(dst)) {
 		return fmt.Errorf("目标与源相同")
 	}
