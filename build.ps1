@@ -1,8 +1,9 @@
-﻿param(
+param(
     [string]$Destination = (Join-Path $PSScriptRoot '..'),
     [switch]$SkipChecks,
-    [string]$Version = '0.6.0',
-    [UInt64]$ReleaseSequence = 10,
+    [switch]$SkipTests,
+    [string]$Version = '0.7.0',
+    [UInt64]$ReleaseSequence = 11,
     [string]$UpdatePublicKeyPath = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -10,11 +11,11 @@ $rewriteRoot = Join-Path $PSScriptRoot 'rewrite'
 $privateGo = Join-Path $env:USERPROFILE 'Documents\Codex\.tools\lan-project-sync\go\bin\go.exe'
 if (Test-Path -LiteralPath $privateGo) { . (Join-Path $rewriteRoot 'toolchain.ps1') }
 foreach ($command in @('go','npm.cmd')) {
-    if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "缺少开发工具 $command" }
+    if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "missing tool $command" }
 }
 if (-not (Get-Command wails -ErrorAction SilentlyContinue)) {
     & go install github.com/wailsapp/wails/v2/cmd/wails@v2.15.0
-    if ($LASTEXITCODE -ne 0) { throw 'Wails 安装失败' }
+    if ($LASTEXITCODE -ne 0) { throw 'Wails install failed' }
     $goBin = Join-Path (& go env GOPATH) 'bin'
     $env:Path = "$goBin;$env:Path"
 }
@@ -29,18 +30,20 @@ Push-Location $rewriteRoot
 try {
     $ldflags = "-X main.appVersion=$Version -X main.releaseSequence=$ReleaseSequence"
     if ($UpdatePublicKeyPath) {
-        if (-not (Test-Path -LiteralPath $UpdatePublicKeyPath -PathType Leaf)) { throw "找不到更新验签公钥 $UpdatePublicKeyPath" }
+        if (-not (Test-Path -LiteralPath $UpdatePublicKeyPath -PathType Leaf)) { throw "missing update public key $UpdatePublicKeyPath" }
         $keyBytes = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $UpdatePublicKeyPath).Path)
         $keyValue = [Convert]::ToBase64String($keyBytes)
         $ldflags += " -X main.updatePublicKey=$keyValue"
     }
     & wails build -clean -o LanProjectSync.exe -ldflags $ldflags
-    if ($LASTEXITCODE -ne 0) { throw '编译失败' }
+    if ($LASTEXITCODE -ne 0) { throw 'build failed' }
     if (-not $SkipChecks) {
-        & go test ./...
-        if ($LASTEXITCODE -ne 0) { throw '功能测试失败' }
+        if (-not $SkipTests) {
+            & go test ./...
+            if ($LASTEXITCODE -ne 0) { throw 'checks failed' }
+        }
         & go vet ./...
-        if ($LASTEXITCODE -ne 0) { throw '静态检查失败' }
+        if ($LASTEXITCODE -ne 0) { throw 'checks failed' }
         $checkReport = Join-Path $env:TEMP ('LanProjectSync-check-' + [guid]::NewGuid().ToString('N') + '.json')
         # Running the freshly built EXE directly from the workspace can be
         # blocked by the workspace's low-integrity/ACL context and can leave
@@ -54,11 +57,11 @@ try {
             $checkProcess = Start-Process -FilePath $checkExe -ArgumentList @('--self-test',('"'+$checkReport+'"')) -WindowStyle Hidden -PassThru
             if (-not $checkProcess.WaitForExit(180000)) {
                 Stop-Process -Id $checkProcess.Id -Force -ErrorAction SilentlyContinue
-                throw '可执行文件自检超时'
+                throw 'self-test failed'
             }
-            if ($checkProcess.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $checkReport)) { throw '可执行文件自检失败' }
+            if ($checkProcess.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $checkReport)) { throw 'self-test failed' }
             $result = Get-Content -LiteralPath $checkReport -Raw | ConvertFrom-Json
-            if (-not $result.ok) { throw '可执行文件自检失败' }
+            if (-not $result.ok) { throw 'self-test failed' }
         } finally {
             Remove-Item -LiteralPath $checkDir -Recurse -Force -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $checkReport -Force -ErrorAction SilentlyContinue
@@ -67,5 +70,5 @@ try {
     New-Item -ItemType Directory -Path $Destination -Force | Out-Null
     $target = Join-Path $Destination 'LanProjectSync.exe'
     Copy-Item -LiteralPath (Join-Path $rewriteRoot 'build\bin\LanProjectSync.exe') -Destination $target -Force
-    Write-Host "已更新 $target"
+    Write-Host "Built $target"
 } finally { Pop-Location }

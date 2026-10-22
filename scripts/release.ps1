@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory = $true)][string]$PublicKeyPath,
     [Parameter(Mandatory = $true)][string]$PrivateKeyPath,
     [string]$Notes = '',
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$SkipTests
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -20,7 +21,7 @@ $notesPath = Join-Path $destinationPath 'RELEASE-NOTES.md'
 $zip = Join-Path $destinationPath ("LanProjectSync-$Version-win64.zip")
 
 if (-not $SkipBuild) {
-    & (Join-Path $repo 'build.ps1') -Version $Version -ReleaseSequence $Sequence -UpdatePublicKeyPath $PublicKeyPath -Destination $destinationPath
+    & (Join-Path $repo 'build.ps1') -Version $Version -ReleaseSequence $Sequence -UpdatePublicKeyPath $PublicKeyPath -Destination $destinationPath -SkipTests:$SkipTests
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 }
 if (-not (Test-Path -LiteralPath $exe)) { throw "missing $exe" }
