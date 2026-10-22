@@ -269,20 +269,22 @@ export async function remoteFiles(project: string, path: string): Promise<FileLi
   return request<FileListing>("/api/fs/remote?project=" + encodeURIComponent(project) + "&path=" + encodeURIComponent(path));
 }
 export async function localMkdir(parent: string, name: string): Promise<string> {
-  if (!window.go) throw new Error("文件写入需要桌面客户端");
-  return window.go.main.App.LocalMkdir(parent, name);
+  if (window.go) return window.go.main.App.LocalMkdir(parent, name);
+  await request("/api/fs/local-op", { action: "mkdir", path: parent, name });
+  return parent.replace(/[\\/]+$/, "") + "\\" + name;
 }
 export async function localRename(path: string, name: string): Promise<string> {
-  if (!window.go) throw new Error("文件写入需要桌面客户端");
-  return window.go.main.App.LocalRename(path, name);
+  if (window.go) return window.go.main.App.LocalRename(path, name);
+  await request("/api/fs/local-op", { action: "rename", path, name });
+  return path.replace(/[\\/][^\\/]+$/, "") + "\\" + name;
 }
 export async function localDelete(path: string): Promise<void> {
-  if (!window.go) throw new Error("文件写入需要桌面客户端");
-  return window.go.main.App.LocalDelete(path);
+  if (window.go) return window.go.main.App.LocalDelete(path);
+  await request("/api/fs/local-op", { action: "delete", path });
 }
 export async function remoteFileOp(project: string, op: string, path: string, name = ""): Promise<void> {
-  if (!window.go) throw new Error("文件写入需要桌面客户端");
-  return window.go.main.App.RemoteFileOp(project, op, path, name);
+  if (window.go) return window.go.main.App.RemoteFileOp(project, op, path, name);
+  await request("/api/fs/remote-op", { project, op, path, name });
 }
 export async function uploadFile(project: string, remotePath: string, localPath: string, overwrite: boolean): Promise<number> {
   if (!window.go) throw new Error("文件传输需要桌面客户端");
@@ -301,36 +303,36 @@ export async function downloadPath(project: string, remotePath: string, localBas
   return window.go.main.App.DownloadPath(project, remotePath, localBase, isDir, overwrite);
 }
 export async function readLocalText(path: string): Promise<TextFile> {
-  if (!window.go) throw new Error("文本编辑需要桌面客户端");
-  return window.go.main.App.ReadLocalText(path);
+  if (window.go) return window.go.main.App.ReadLocalText(path);
+  return request<TextFile>("/api/fs/read-local-text?path=" + encodeURIComponent(path));
 }
 export async function writeLocalText(path: string, content: string, hash: string): Promise<void> {
-  if (!window.go) throw new Error("文本编辑需要桌面客户端");
-  return window.go.main.App.WriteLocalText(path, content, hash);
+  if (window.go) return window.go.main.App.WriteLocalText(path, content, hash);
+  await request("/api/fs/write-local-text", { path, content, hash });
 }
 export async function readRemoteText(project: string, path: string): Promise<TextFile> {
-  if (!window.go) throw new Error("文本编辑需要桌面客户端");
-  return window.go.main.App.ReadRemoteText(project, path);
+  if (window.go) return window.go.main.App.ReadRemoteText(project, path);
+  return request<TextFile>("/api/fs/read-remote-text?project=" + encodeURIComponent(project) + "&path=" + encodeURIComponent(path));
 }
 export async function writeRemoteText(project: string, path: string, content: string, hash: string): Promise<void> {
-  if (!window.go) throw new Error("文本编辑需要桌面客户端");
-  return window.go.main.App.WriteRemoteText(project, path, content, hash);
+  if (window.go) return window.go.main.App.WriteRemoteText(project, path, content, hash);
+  await request("/api/fs/write-remote-text", { project, path, content, hash });
 }
 export async function localCopy(src: string, dst: string): Promise<void> {
-  if (!window.go) throw new Error("文件操作需要桌面客户端");
-  return window.go.main.App.LocalCopy(src, dst);
+  if (window.go) return window.go.main.App.LocalCopy(src, dst);
+  await request("/api/fs/local-copy", { src, dst });
 }
 export async function localMove(src: string, dst: string): Promise<void> {
-  if (!window.go) throw new Error("文件操作需要桌面客户端");
-  return window.go.main.App.LocalMove(src, dst);
+  if (window.go) return window.go.main.App.LocalMove(src, dst);
+  await request("/api/fs/local-move", { src, dst });
 }
 export async function remoteCopy(project: string, src: string, dst: string): Promise<void> {
-  if (!window.go) throw new Error("文件操作需要桌面客户端");
-  return window.go.main.App.RemoteCopy(project, src, dst);
+  if (window.go) return window.go.main.App.RemoteCopy(project, src, dst);
+  await request("/api/fs/remote-copy", { project, src, dst });
 }
 export async function remoteMove(project: string, src: string, dst: string): Promise<void> {
-  if (!window.go) throw new Error("文件操作需要桌面客户端");
-  return window.go.main.App.RemoteMove(project, src, dst);
+  if (window.go) return window.go.main.App.RemoteMove(project, src, dst);
+  await request("/api/fs/remote-move", { project, src, dst });
 }
 export async function remoteTransfer(sourceProject: string, sourcePath: string, targetProject: string, targetPath: string, move: boolean): Promise<void> {
   if (!window.go) throw new Error("文件操作需要桌面客户端");

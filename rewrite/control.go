@@ -53,13 +53,13 @@ func NewControl(app *App) (*Control, error) {
 				token = r.URL.Query().Get("token")
 			}
 			origin := r.Header.Get("Origin")
-			if !hmac.Equal([]byte(token), []byte(c.token)) || (origin != "" && origin != c.origin) || (r.URL.Path == "/api/action" || r.URL.Path == "/api/terminal") && origin != c.origin {
+			if !hmac.Equal([]byte(token), []byte(c.token)) || (origin != "" && origin != c.origin) || (controlWritePath(r.URL.Path) && origin != c.origin) {
 				http.Error(w, "请从软件重新打开网页版", 403)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			expectedMethod := http.MethodGet
-			if r.URL.Path == "/api/action" || r.URL.Path == "/api/terminal" {
+			if controlWritePath(r.URL.Path) {
 				expectedMethod = http.MethodPost
 			}
 			if r.Method != expectedMethod {
@@ -89,6 +89,108 @@ func NewControl(app *App) (*Control, error) {
 					return
 				}
 				json.NewEncoder(w).Encode(listing)
+			case "/api/fs/local-op":
+				var req struct {
+					Action string `json:"action"`
+					Path   string `json:"path"`
+					Name   string `json:"name"`
+				}
+				if !controlDecode(w, r, &req) {
+					return
+				}
+				var err error
+				switch req.Action {
+				case "mkdir":
+					_, err = app.LocalMkdir(req.Path, req.Name)
+				case "rename":
+					_, err = app.LocalRename(req.Path, req.Name)
+				case "delete":
+					err = app.LocalDelete(req.Path)
+				default:
+					err = fmt.Errorf("不支持的操作")
+				}
+				controlResult(w, err)
+			case "/api/fs/remote-op":
+				var req struct {
+					Project string `json:"project"`
+					Op      string `json:"op"`
+					Path    string `json:"path"`
+					Name    string `json:"name"`
+					Target  string `json:"target"`
+				}
+				if !controlDecode(w, r, &req) {
+					return
+				}
+				var err error
+				switch req.Op {
+				case "mkdir", "rename", "delete":
+					err = app.RemoteFileOp(req.Project, req.Op, req.Path, req.Name)
+				case "copy":
+					err = app.RemoteCopy(req.Project, req.Path, req.Target)
+				case "move":
+					err = app.RemoteMove(req.Project, req.Path, req.Target)
+				default:
+					err = fmt.Errorf("不支持的操作")
+				}
+				controlResult(w, err)
+			case "/api/fs/local-copy", "/api/fs/local-move":
+				var req struct {
+					Src string `json:"src"`
+					Dst string `json:"dst"`
+				}
+				if !controlDecode(w, r, &req) {
+					return
+				}
+				var err error
+				if r.URL.Path == "/api/fs/local-copy" {
+					err = app.LocalCopy(req.Src, req.Dst)
+				} else {
+					err = app.LocalMove(req.Src, req.Dst)
+				}
+				controlResult(w, err)
+			case "/api/fs/remote-copy", "/api/fs/remote-move":
+				var req struct {
+					Project string `json:"project"`
+					Src     string `json:"src"`
+					Dst     string `json:"dst"`
+				}
+				if !controlDecode(w, r, &req) {
+					return
+				}
+				var err error
+				if r.URL.Path == "/api/fs/remote-copy" {
+					err = app.RemoteCopy(req.Project, req.Src, req.Dst)
+				} else {
+					err = app.RemoteMove(req.Project, req.Src, req.Dst)
+				}
+				controlResult(w, err)
+			case "/api/fs/read-local-text":
+				file, err := app.ReadLocalText(r.URL.Query().Get("path"))
+				controlResultValue(w, file, err)
+			case "/api/fs/read-remote-text":
+				file, err := app.ReadRemoteText(r.URL.Query().Get("project"), r.URL.Query().Get("path"))
+				controlResultValue(w, file, err)
+			case "/api/fs/write-local-text":
+				var req struct {
+					Path    string `json:"path"`
+					Content string `json:"content"`
+					Hash    string `json:"hash"`
+				}
+				if !controlDecode(w, r, &req) {
+					return
+				}
+				controlResult(w, app.WriteLocalText(req.Path, req.Content, req.Hash))
+			case "/api/fs/write-remote-text":
+				var req struct {
+					Project string `json:"project"`
+					Path    string `json:"path"`
+					Content string `json:"content"`
+					Hash    string `json:"hash"`
+				}
+				if !controlDecode(w, r, &req) {
+					return
+				}
+				controlResult(w, app.WriteRemoteText(req.Project, req.Path, req.Content, req.Hash))
 			case "/api/action":
 				if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
 					http.Error(w, "请求格式无效", http.StatusUnsupportedMediaType)
@@ -175,4 +277,52 @@ func (c *Control) Close() {
 	ctx, cn := context.WithTimeout(context.Background(), time.Second)
 	defer cn()
 	c.server.Shutdown(ctx)
+}
+
+func controlWritePath(path string) bool {
+	switch path {
+	case "/api/action", "/api/terminal",
+		"/api/fs/local-op", "/api/fs/remote-op",
+		"/api/fs/local-copy", "/api/fs/local-move",
+		"/api/fs/remote-copy", "/api/fs/remote-move",
+		"/api/fs/write-local-text", "/api/fs/write-remote-text":
+		return true
+	}
+	return false
+}
+
+func controlDecode(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
+		http.Error(w, "请求格式无效", http.StatusUnsupportedMediaType)
+		return false
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024*1024))
+	if err := decoder.Decode(dst); err != nil {
+		http.Error(w, "请求格式无效", 400)
+		return false
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		http.Error(w, "请求格式无效", 400)
+		return false
+	}
+	return true
+}
+
+func controlResult(w http.ResponseWriter, err error) {
+	if err != nil {
+		w.WriteHeader(400)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+}
+
+func controlResultValue(w http.ResponseWriter, value any, err error) {
+	if err != nil {
+		w.WriteHeader(400)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	json.NewEncoder(w).Encode(value)
 }
