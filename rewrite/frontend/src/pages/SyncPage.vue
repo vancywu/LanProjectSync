@@ -200,6 +200,10 @@ function autoErrorHint(message: string) {
             <small v-if="!s.snapshot_available && direction === 'push'">当前不是管理员权限，无法创建快照；重启并在 UAC 提示中选择“是”即可。</small>
             <div v-if="s.snapshot?.length" class="snapshot-bar">
               <span>待处理快照 {{ s.snapshot.length }} 个</span>
+              <span v-if="s.snapshot_storage?.used || s.snapshot_storage?.max" class="snapshot-storage">
+                卷影占用 {{ human(s.snapshot_storage.used) }}
+                <template v-if="s.snapshot_storage.max"> / {{ human(s.snapshot_storage.max) }}</template>
+              </span>
               <button class="quiet" :disabled="active" @click="ask('清理过期快照', '只删除超过 7 天且不属于续传会话的快照，确定继续？', () => command({ action: 'discard-stale-snapshots' }))">清理7天前</button>
               <span v-for="snap in s.snapshot" :key="snap.id" class="snapshot-item">
                 {{ snap.project }}

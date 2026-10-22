@@ -263,6 +263,10 @@ input[type="checkbox"] {
   color: var(--muted);
   white-space: nowrap;
 }
+.snapshot-storage {
+  color: var(--muted);
+  font-size: 12px;
+}
 .welcome-card ol {
   display: grid;
   gap: 12px;

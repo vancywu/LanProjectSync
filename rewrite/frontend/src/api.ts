@@ -147,6 +147,7 @@ export type State = {
   retries: RetryItem[];
   snapshot: { id: string; project: string; root: string; created: number }[];
   snapshot_available: boolean;
+  snapshot_storage: { used: number; allocated: number; max: number; volumes: number; checked: number };
   resumes: { id: string; project: string; remote: string; direction: string; created: number; bytes: number; files: number }[];
   auto_sync: AutoSyncProfile[];
   parallel: number;

@@ -28,6 +28,7 @@ const s = reactive<State>({
   retries: [],
   snapshot: [],
   snapshot_available: false,
+  snapshot_storage: { used: 0, allocated: 0, max: 0, volumes: 0, checked: 0 },
   resumes: [],
   auto_sync: [],
   parallel: 32,

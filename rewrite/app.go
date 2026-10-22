@@ -106,6 +106,10 @@ type App struct {
 	snapshot           *engine.VSSSnapshot
 	snapshots          []engine.VSSSnapshot
 	snapshotFile       string
+	snapshotStorage    engine.VSSStorageSummary
+	snapshotStorageAt  time.Time
+	snapshotQueryMu    sync.Mutex
+	snapshotQuerying   bool
 	scanKey            string
 	local              engine.Manifest
 	remote             engine.Manifest
@@ -241,6 +245,11 @@ func NewApp(args Args) (*App, error) {
 	go a.events(ctx)
 	go a.heartbeat(ctx)
 	go a.autoSyncLoop(ctx)
+	go func() {
+		storageCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		a.refreshSnapshotStorage(storageCtx)
+	}()
 	return a, nil
 }
 func (a *App) startup(ctx context.Context) {

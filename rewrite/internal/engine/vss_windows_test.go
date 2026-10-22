@@ -71,4 +71,7 @@ func TestVSSSnapshotRequiresElevation(t *testing.T) {
 	if err != nil || !strings.Contains(diagnostics, "管理员") {
 		t.Fatalf("non-admin diagnostics should explain the permission boundary: %q %v", diagnostics, err)
 	}
+	if _, err := VSSStorage(context.Background()); err == nil || !strings.Contains(err.Error(), "管理员") {
+		t.Fatalf("non-admin storage query should be rejected, got %v", err)
+	}
 }

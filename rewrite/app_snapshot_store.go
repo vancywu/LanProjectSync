@@ -55,7 +55,16 @@ func (a *App) addSnapshot(snapshot *engine.VSSSnapshot) error {
 	a.snapshot = snapshot
 	err := a.saveSnapshotsLocked()
 	a.mu.Unlock()
+	a.scheduleSnapshotStorageRefresh()
 	return err
+}
+
+func (a *App) scheduleSnapshotStorageRefresh() {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		a.refreshSnapshotStorage(ctx)
+	}()
 }
 
 func (a *App) discardSnapshotID(id string) error {
@@ -99,6 +108,7 @@ func (a *App) discardSnapshotID(id string) error {
 	}
 	err := a.saveSnapshotsLocked()
 	a.mu.Unlock()
+	a.scheduleSnapshotStorageRefresh()
 	return err
 }
 
@@ -159,6 +169,7 @@ func (a *App) discardStaleSnapshots(ctx context.Context) error {
 	}
 	a.mu.Unlock()
 	a.LogEvent("info", "snapshot.cleanup_stale", a.message, map[string]any{"candidates": len(stale), "failed": failed})
+	a.scheduleSnapshotStorageRefresh()
 	a.changed()
 	return nil
 }
@@ -170,4 +181,41 @@ func (a *App) snapshotView() any {
 		out = append(out, map[string]any{"id": snapshot.ID, "project": snapshot.Project, "root": snapshot.Root, "created": snapshot.Created})
 	}
 	return out
+}
+
+func (a *App) snapshotStorageView() map[string]any {
+	// Caller holds a.mu.
+	return map[string]any{
+		"used": a.snapshotStorage.Used, "allocated": a.snapshotStorage.Allocated,
+		"max": a.snapshotStorage.Max, "volumes": a.snapshotStorage.Volumes,
+		"checked": a.snapshotStorageAt.Unix(),
+	}
+}
+
+func (a *App) refreshSnapshotStorage(ctx context.Context) {
+	if !engine.VSSElevated() {
+		return
+	}
+	a.snapshotQueryMu.Lock()
+	if a.snapshotQuerying {
+		a.snapshotQueryMu.Unlock()
+		return
+	}
+	a.snapshotQuerying = true
+	a.snapshotQueryMu.Unlock()
+	defer func() {
+		a.snapshotQueryMu.Lock()
+		a.snapshotQuerying = false
+		a.snapshotQueryMu.Unlock()
+	}()
+	storage, err := engine.VSSStorage(ctx)
+	if err != nil {
+		a.LogEvent("warn", "snapshot.storage_query_failed", err.Error(), nil)
+		return
+	}
+	a.mu.Lock()
+	a.snapshotStorage = storage
+	a.snapshotStorageAt = time.Now()
+	a.mu.Unlock()
+	a.changed()
 }
