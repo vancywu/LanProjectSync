@@ -546,6 +546,22 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 			return engine.CleanBackups(a.legacy, root)
 		}
 		return nil
+	case "export-diagnostics":
+		if e := a.idle(); e != nil {
+			return e
+		}
+		return a.background("正在导出诊断信息", func(ctx context.Context) error {
+			path, e := a.ExportDiagnostics(ctx)
+			if e != nil {
+				return e
+			}
+			a.mu.Lock()
+			a.message = "诊断包已导出：" + path
+			a.mu.Unlock()
+			a.Log("诊断包已导出：" + path)
+			a.changed()
+			return nil
+		})
 	case "clear-logs":
 		a.diskMu.Lock()
 		for _, base := range []string{a.data, a.legacy} {

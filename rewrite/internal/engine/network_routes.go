@@ -146,14 +146,14 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 2 && parts[0] == "snapshot" {
 		switch r.Method {
 		case http.MethodPost:
-			id, createErr := s.SnapshotProject(parts[1])
+			id, createErr := s.SnapshotProject(r.Context(), parts[1])
 			if createErr != nil {
 				fail(createErr)
 				return
 			}
 			s.reply(w, r, 200, map[string]string{"id": id})
 		case http.MethodDelete:
-			if deleteErr := s.DeleteProjectSnapshot(parts[1]); deleteErr != nil {
+			if deleteErr := s.DeleteProjectSnapshot(r.Context(), parts[1]); deleteErr != nil {
 				fail(deleteErr)
 				return
 			}

@@ -1,10 +1,12 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 func (s *Service) sourceSnapshotsPath() string {
@@ -35,14 +37,14 @@ func (s *Service) persistSnapshotsLocked() {
 	_ = AtomicJSON(s.sourceSnapshotsPath(), s.Snapshots)
 }
 
-func (s *Service) createProjectSnapshot(projectID string) (*VSSSnapshot, error) {
+func (s *Service) createProjectSnapshot(ctx context.Context, projectID string) (*VSSSnapshot, error) {
 	s.Mu.Lock()
 	project, ok := s.Config.Projects[projectID]
 	s.Mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("对端项目不存在")
 	}
-	snapshot, err := CreateVSSSnapshot(project.Path)
+	snapshot, err := CreateVSSSnapshotContext(ctx, project.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -67,14 +69,14 @@ func (s *Service) snapshotForProject(id, projectID string) (*VSSSnapshot, error)
 	return snapshot, nil
 }
 
-func (s *Service) deleteSourceSnapshot(id string) error {
+func (s *Service) deleteSourceSnapshot(ctx context.Context, id string) error {
 	s.Mu.Lock()
 	snapshot := s.Snapshots[id]
 	s.Mu.Unlock()
 	if snapshot == nil {
 		return nil
 	}
-	if err := DeleteVSSSnapshot(id); err != nil {
+	if err := DeleteVSSSnapshotContext(ctx, id); err != nil {
 		return err
 	}
 	s.Mu.Lock()
@@ -87,16 +89,16 @@ func (s *Service) deleteSourceSnapshot(id string) error {
 // SnapshotProject creates a source snapshot for a remote pull. The caller has
 // already authenticated the paired peer; this is read-only project metadata,
 // similar to asking for a manifest.
-func (s *Service) SnapshotProject(projectID string) (string, error) {
-	snapshot, err := s.createProjectSnapshot(projectID)
+func (s *Service) SnapshotProject(ctx context.Context, projectID string) (string, error) {
+	snapshot, err := s.createProjectSnapshot(ctx, projectID)
 	if err != nil {
 		return "", err
 	}
 	return snapshot.ID, nil
 }
 
-func (s *Service) DeleteProjectSnapshot(id string) error {
-	return s.deleteSourceSnapshot(id)
+func (s *Service) DeleteProjectSnapshot(ctx context.Context, id string) error {
+	return s.deleteSourceSnapshot(ctx, id)
 }
 
 // Drop source snapshots that no interrupted job references. Snapshots created
@@ -117,7 +119,10 @@ func (s *Service) cleanupUnreferencedSnapshots() {
 	}
 	s.Mu.Unlock()
 	for _, id := range unreferenced {
-		if DeleteVSSSnapshot(id) == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err := DeleteVSSSnapshotContext(ctx, id)
+		cancel()
+		if err == nil {
 			s.Mu.Lock()
 			delete(s.Snapshots, id)
 			s.persistSnapshotsLocked()

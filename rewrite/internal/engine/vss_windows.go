@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,9 +10,26 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sys/windows"
 )
+
+// VSS operations are serialized machine-wide. Concurrent Create/Delete calls
+// against the same volume are a known source of provider failures and orphaned
+// shadow copies, and the app can receive pull snapshot requests concurrently.
+var vssOperationSlot = make(chan struct{}, 1)
+
+func acquireVSSOperation(ctx context.Context) error {
+	select {
+	case vssOperationSlot <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("一致性快照操作已取消：%w", ctx.Err())
+	}
+}
+
+func releaseVSSOperation() { <-vssOperationSlot }
 
 // VSSSnapshot describes a Windows Volume Shadow Copy holding one project.
 // The snapshot is immutable: files created, appended or overwritten after its
@@ -35,10 +53,14 @@ func VSSElevated() bool {
 	return windows.GetCurrentProcessToken().IsElevated()
 }
 
-// CreateVSSSnapshot creates a client-accessible shadow copy of the volume that
-// contains projectPath. The calling process must be elevated; the shadow copy
-// itself is created without pausing the experiment.
 func CreateVSSSnapshot(projectPath string) (*VSSSnapshot, error) {
+	return CreateVSSSnapshotContext(context.Background(), projectPath)
+}
+
+// CreateVSSSnapshotContext is the cancellable form used by request handling.
+// A cancelled PowerShell process can still race with WMI, so callers should
+// treat a cancelled create as "unknown until reconciled".
+func CreateVSSSnapshotContext(ctx context.Context, projectPath string) (*VSSSnapshot, error) {
 	if !VSSElevated() {
 		return nil, fmt.Errorf("一致性快照需要管理员权限，请以管理员身份运行本软件")
 	}
@@ -55,9 +77,29 @@ func CreateVSSSnapshot(projectPath string) (*VSSSnapshot, error) {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, `..\`) {
 		return nil, fmt.Errorf("项目路径不在可快照卷内")
 	}
-	result, err := runVSSPowerShell(vssCreateScript(volumeRoot))
-	if err != nil {
+	if err := acquireVSSOperation(ctx); err != nil {
 		return nil, err
+	}
+	defer releaseVSSOperation()
+	resultFile, tempErr := os.CreateTemp("", "lps-vss-result-*.json")
+	if tempErr != nil {
+		return nil, tempErr
+	}
+	resultPath := resultFile.Name()
+	_ = resultFile.Close()
+	_ = os.Remove(resultPath)
+	defer os.Remove(resultPath)
+	result, err := runVSSPowerShellContext(ctx, vssCreateScriptResult(volumeRoot, resultPath))
+	if err != nil {
+		// The PowerShell process may have been killed after WMI created the
+		// shadow but before it printed JSON. The script writes a side-channel
+		// result first so that cancellation can still clean up that shadow.
+		if id := readVSSResultID(resultPath); id != "" {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			_ = deleteVSSSnapshotLocked(cleanupCtx, id)
+			cancel()
+		}
+		return nil, explainVSSFailure(err)
 	}
 	first, last := strings.IndexByte(string(result), '{'), strings.LastIndexByte(string(result), '}')
 	if first < 0 || last < first {
@@ -74,7 +116,7 @@ func CreateVSSSnapshot(projectPath string) (*VSSSnapshot, error) {
 	snapshot := &VSSSnapshot{ID: created.ID, Device: created.Device, Volume: created.Volume, Project: abs, Root: root, Created: float64(time.Now().Unix())}
 	// Fail before exposing a snapshot that the app cannot actually read.
 	if info, statErr := os.Stat(root); statErr != nil || !info.IsDir() {
-		_ = DeleteVSSSnapshot(snapshot.ID)
+		_ = deleteVSSSnapshotLocked(ctx, snapshot.ID)
 		if statErr != nil {
 			return nil, fmt.Errorf("VSS 快照无法读取：%w", statErr)
 		}
@@ -84,25 +126,83 @@ func CreateVSSSnapshot(projectPath string) (*VSSSnapshot, error) {
 }
 
 func DeleteVSSSnapshot(id string) error {
+	return DeleteVSSSnapshotContext(context.Background(), id)
+}
+
+func DeleteVSSSnapshotContext(ctx context.Context, id string) error {
 	if strings.TrimSpace(id) == "" {
 		return nil
 	}
 	if !VSSElevated() {
 		return fmt.Errorf("删除一致性快照需要管理员权限")
 	}
-	_, err := runVSSPowerShell(vssDeleteScript(id))
+	if err := acquireVSSOperation(ctx); err != nil {
+		return err
+	}
+	defer releaseVSSOperation()
+	return deleteVSSSnapshotLocked(ctx, id)
+}
+
+// deleteVSSSnapshotLocked is called while the VSS slot is held.
+func deleteVSSSnapshotLocked(ctx context.Context, id string) error {
+	if strings.TrimSpace(id) == "" {
+		return nil
+	}
+	_, err := runVSSPowerShellContext(ctx, vssDeleteScript(id))
+	return err
+}
+
+func explainVSSFailure(err error) error {
+	message := err.Error()
+	for _, code := range []string{
+		"VSS create failed: 9",
+		"VSS create failed: 8",
+		"VSS create failed: 5",
+		"VSS create failed: 6",
+	} {
+		if strings.Contains(message, code) {
+			return fmt.Errorf("一致性快照创建失败（%s）。请确认项目位于本地 NTFS/ReFS 卷、卷影复制服务和磁盘空间正常，并导出诊断信息；原始错误：%w", code, err)
+		}
+	}
 	return err
 }
 
 func vssCreateScript(volume string) string {
+	return vssCreateScriptResult(volume, "")
+}
+
+func vssCreateScriptResult(volume, resultPath string) string {
 	volume = strings.ReplaceAll(volume, "'", "''")
+	resultPath = strings.ReplaceAll(resultPath, "'", "''")
+	writeResult := ""
+	if resultPath != "" {
+		writeResult = fmt.Sprintf(`[IO.File]::WriteAllText('%s',$json)
+`, resultPath)
+	}
 	return fmt.Sprintf(`$ErrorActionPreference='Stop'
 $class=[wmiclass]'Win32_ShadowCopy'
 $r=$class.Create('%s','ClientAccessible')
 if($r.ReturnValue -ne 0){ throw "VSS create failed: $($r.ReturnValue)" }
 $s=Get-WmiObject Win32_ShadowCopy | Where-Object {$_.ID -eq $r.ShadowID} | Select-Object -First 1
 if(-not $s){ throw 'VSS shadow not found' }
-[pscustomobject]@{id=$s.ID;device=$s.DeviceObject;volume=$s.VolumeName} | ConvertTo-Json -Compress`, volume)
+$json=[pscustomobject]@{id=$s.ID;device=$s.DeviceObject;volume=$s.VolumeName} | ConvertTo-Json -Compress
+%s$json`, volume, writeResult)
+}
+
+func readVSSResultID(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	first, last := strings.IndexByte(string(raw), '{'), strings.LastIndexByte(string(raw), '}')
+	if first < 0 || last < first {
+		return ""
+	}
+	var created vssCreateResult
+	if json.Unmarshal(raw[first:last+1], &created) != nil {
+		return ""
+	}
+	return created.ID
 }
 
 func vssDeleteScript(id string) string {
@@ -113,19 +213,77 @@ if($s){ try { $s.Delete() } catch { throw "VSS delete failed: $($_.Exception.Mes
 }
 
 func runVSSPowerShell(script string) ([]byte, error) {
+	return runVSSPowerShellContext(context.Background(), script)
+}
+
+func runVSSPowerShellContext(ctx context.Context, script string) ([]byte, error) {
 	powershell := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
 	if _, err := os.Stat(powershell); err != nil {
 		powershell = "powershell.exe"
 	}
-	cmd := exec.Command(powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+	cmd := exec.CommandContext(ctx, powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("VSS 操作已取消：%w", ctx.Err())
+	}
 	if err != nil {
 		message := strings.TrimSpace(string(out))
 		if message == "" {
 			message = err.Error()
 		}
-		return nil, fmt.Errorf("VSS 操作失败：%s", message)
+		return nil, fmt.Errorf("VSS 操作失败：%s", cleanVSSOutput(message))
 	}
 	return out, nil
+}
+
+func cleanVSSOutput(message string) string {
+	for _, marker := range []string{"VSS create failed:", "VSS delete failed:"} {
+		if index := strings.Index(message, marker); index >= 0 {
+			line := message[index:]
+			if end := strings.IndexAny(line, "\r\n"); end >= 0 {
+				line = line[:end]
+			}
+			return strings.TrimSpace(line)
+		}
+	}
+	// Windows PowerShell error formatting is localized and can be emitted in a
+	// non-UTF-8 console code page. Keep the raw text only when it is readable.
+	if !utf8.ValidString(message) {
+		return "PowerShell 错误输出编码不可读，请导出诊断信息"
+	}
+	return message
+}
+
+// VSSDiagnostics gathers the state support needs to distinguish a broken
+// provider from a permissions or capacity problem. It is read-only except for
+// starting no services and never deletes shadows.
+func VSSDiagnostics(ctx context.Context) (string, error) {
+	if !VSSElevated() {
+		return "当前进程不是管理员，无法查询 VSS 详细信息。", nil
+	}
+	if err := acquireVSSOperation(ctx); err != nil {
+		return "", err
+	}
+	defer releaseVSSOperation()
+	script := `$ErrorActionPreference='SilentlyContinue'
+"== VSS service =="
+Get-Service VSS | Format-List Name,Status,StartType
+"== providers =="
+vssadmin list providers
+"== writers =="
+vssadmin list writers
+"== shadows =="
+vssadmin list shadows
+"== storage =="
+vssadmin list shadowstorage`
+	out, err := runVSSPowerShellContext(ctx, script)
+	if err != nil {
+		return string(out), err
+	}
+	if len(out) > 256*1024 {
+		out = out[:256*1024]
+	}
+	return string(out), nil
 }

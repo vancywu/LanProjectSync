@@ -141,7 +141,9 @@ func (s *Service) Finish(j *Job, state, message string) {
 		}
 	}
 	if !busy && j.SnapshotID != "" {
-		_ = s.deleteSourceSnapshot(j.SnapshotID)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		_ = s.deleteSourceSnapshot(ctx, j.SnapshotID)
+		cancel()
 	}
 	s.Report(Progress{Phase: "idle"})
 	s.emit("state", nil)

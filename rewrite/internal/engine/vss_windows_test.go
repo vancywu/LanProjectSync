@@ -1,8 +1,13 @@
 package engine
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestVSSScriptsEscapeInputs(t *testing.T) {
@@ -16,6 +21,42 @@ func TestVSSScriptsEscapeInputs(t *testing.T) {
 	}
 	if !strings.Contains(remove, `.Delete()`) || strings.Contains(remove, `$r`) || strings.Contains(remove, `ReturnValue`) {
 		t.Fatalf("delete must call the void WMI object method without inspecting a return value: %s", remove)
+	}
+}
+
+func TestVSSOperationSerializationHonorsContext(t *testing.T) {
+	vssOperationSlot <- struct{}{}
+	defer func() { <-vssOperationSlot }()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := acquireVSSOperation(ctx); err == nil {
+		releaseVSSOperation()
+		t.Fatal("acquired a busy VSS slot instead of honoring cancellation")
+	}
+}
+
+func TestVSSFailureOutputIsActionable(t *testing.T) {
+	cleaned := cleanVSSOutput("VSS create failed: 9\r\n所在位置 行:4")
+	if cleaned != "VSS create failed: 9" {
+		t.Fatalf("unexpected clean output: %q", cleaned)
+	}
+	wrapped := explainVSSFailure(errors.New("VSS 操作失败：" + cleaned))
+	if !strings.Contains(wrapped.Error(), "VSS create failed: 9") || !strings.Contains(wrapped.Error(), "诊断") {
+		t.Fatalf("failure was not explained: %v", wrapped)
+	}
+}
+
+func TestVSSResultSideChannel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "result.json")
+	script := vssCreateScriptResult(`C:\`, path)
+	if !strings.Contains(script, "WriteAllText") || !strings.Contains(script, path) {
+		t.Fatalf("result path was not embedded: %s", script)
+	}
+	if err := os.WriteFile(path, []byte(`{"id":"{ABC}","device":"\\\\?\\GLOBALROOT\\Device\\HarddiskVolumeShadowCopy1","volume":"C:\\"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if id := readVSSResultID(path); id != "{ABC}" {
+		t.Fatalf("side-channel ID = %q", id)
 	}
 }
 

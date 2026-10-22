@@ -38,9 +38,31 @@ func (a *App) loadResumes() {
 	if json.Unmarshal(raw, &resumes) != nil {
 		return
 	}
+	keep := resumes
+	if engine.VSSElevated() {
+		keep = make([]TransferResume, 0, len(resumes))
+		for _, resume := range resumes {
+			if resume.Direction == "push" {
+				if resume.Snapshot == nil {
+					continue
+				}
+				if info, statErr := os.Stat(resume.Snapshot.Root); statErr != nil || !info.IsDir() {
+					continue
+				}
+			}
+			keep = append(keep, resume)
+		}
+	}
 	a.mu.Lock()
-	a.resumes = resumes
+	a.resumes = keep
+	saveErr := a.saveResumesLocked()
 	a.mu.Unlock()
+	if saveErr != nil {
+		a.Log("保存清理后的续传记录失败：" + saveErr.Error())
+	}
+	if len(keep) != len(resumes) {
+		a.Log(fmt.Sprintf("启动对账：清理了 %d 个源快照已不存在的续传记录", len(resumes)-len(keep)))
+	}
 }
 
 func (a *App) saveResumesLocked() error {
@@ -101,9 +123,22 @@ func (a *App) loadSnapshots() {
 	if json.Unmarshal(raw, &snapshots) != nil {
 		return
 	}
+	keep := snapshots
+	if engine.VSSElevated() {
+		keep = make([]engine.VSSSnapshot, 0, len(snapshots))
+		for _, snapshot := range snapshots {
+			if info, statErr := os.Stat(snapshot.Root); statErr == nil && info.IsDir() {
+				keep = append(keep, snapshot)
+			}
+		}
+	}
 	a.mu.Lock()
-	a.snapshots = snapshots
+	a.snapshots = keep
+	err = a.saveSnapshotsLocked()
 	a.mu.Unlock()
+	if err == nil && len(keep) != len(snapshots) {
+		a.Log(fmt.Sprintf("启动对账：清理了 %d 个已不存在的快照记录", len(snapshots)-len(keep)))
+	}
 }
 
 // Caller holds a.mu when saving through saveSnapshotsLocked.
@@ -335,7 +370,7 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 			pendingRemoteSnapshot = snapshotID
 			p.RemoteSnapshot = snapshotID
 		} else if cmd.Snapshot {
-			snapshot, snapshotErr := engine.CreateVSSSnapshot(project.Path)
+			snapshot, snapshotErr := engine.CreateVSSSnapshotContext(ctx, project.Path)
 			if snapshotErr != nil {
 				return snapshotErr
 			}
@@ -565,6 +600,9 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	a.mu.Unlock()
 	if !found || client == nil {
 		return fmt.Errorf("续传会话不存在或设备未连接")
+	}
+	if !client.Info.Capabilities["snapshot_vss"] {
+		return fmt.Errorf("对端版本不支持一致性快照续传，请先把两台设备升级到同一版本")
 	}
 	if resume.Direction == "push" {
 		if resume.Snapshot == nil {

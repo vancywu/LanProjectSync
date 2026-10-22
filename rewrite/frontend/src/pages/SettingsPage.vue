@@ -262,9 +262,12 @@ const {
         <div class="card">
           <div class="card-head">
             <h2>日志</h2>
-            <button @click="ask('清空日志', '清除已保存的活动日志', clearLogs)">
-              清空日志
-            </button>
+            <div>
+              <button :disabled="active" @click="command({ action: 'export-diagnostics' })">导出诊断</button>
+              <button @click="ask('清空日志', '清除已保存的活动日志', clearLogs)">
+                清空日志
+              </button>
+            </div>
           </div>
           <pre>{{ s.logs.join("\n") }}</pre>
         </div>
