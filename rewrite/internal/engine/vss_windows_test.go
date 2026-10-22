@@ -67,4 +67,8 @@ func TestVSSSnapshotRequiresElevation(t *testing.T) {
 	if _, err := CreateVSSSnapshot(t.TempDir()); err == nil || !strings.Contains(err.Error(), "管理员") {
 		t.Fatalf("non-admin snapshot should be rejected, got %v", err)
 	}
+	diagnostics, err := VSSDiagnostics(context.Background())
+	if err != nil || !strings.Contains(diagnostics, "管理员") {
+		t.Fatalf("non-admin diagnostics should explain the permission boundary: %q %v", diagnostics, err)
+	}
 }

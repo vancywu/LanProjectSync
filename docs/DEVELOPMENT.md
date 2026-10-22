@@ -82,6 +82,7 @@ PowerShell 7 用户可以把命令中的 `powershell` 换成 `pwsh`。
 |---|---|---|
 | 单元/组件测试 | `go test ./...` | 默认套件；不依赖真实 WebView2 或外网 |
 | WebView2/门户集成 | `$env:LPS_INTEGRATION='1'; go test ./internal/campus` | 需要交互式桌面、WebView2 和网络 |
+| 真实 VSS 快照 | `$env:LPS_VSS_INTEGRATION='1'; go test ./internal/engine -run TestVSSSnapshotIntegration -v` | 必须在管理员 Windows 机器运行，执行创建/读取/删除 |
 | Python 旧协议互通 | `$env:LPS_TEST_PYTHON='python'; go test ./internal/engine -run TestPythonProtocolInteroperability` | 需要 `pip install -r requirements.txt` |
 | 前端类型 | `vue-tsc --noEmit` | 检查 `.vue` / `.ts` 类型 |
 | EXE 自检 | `LanProjectSync.exe --self-test report.json` | 在隔离目录启动双端内核，执行完整传输 |
