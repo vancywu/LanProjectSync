@@ -38,7 +38,8 @@ try {
     Pop-Location
 }
 
-Compress-Archive -LiteralPath $exe, $manifest, $notesPath -DestinationPath $zip -CompressionLevel Optimal -Force
+Compress-Archive -LiteralPath $exe, $manifest, $notesPath, (Join-Path $PSScriptRoot 'install.ps1'), (Join-Path $PSScriptRoot 'uninstall.ps1') -DestinationPath $zip -CompressionLevel Optimal -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install.ps1'), (Join-Path $PSScriptRoot 'uninstall.ps1') -Destination $destinationPath -Force
 Get-FileHash -Algorithm SHA256 -LiteralPath $zip, $exe, $manifest | ForEach-Object {
     Write-Host ("{0}  {1}" -f $_.Hash, $_.Path)
 }
