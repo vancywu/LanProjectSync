@@ -35,13 +35,16 @@ func releaseVSSOperation() { <-vssOperationSlot }
 // The snapshot is immutable: files created, appended or overwritten after its
 // creation are not visible through Root.
 type VSSSnapshot struct {
-	ID      string  `json:"id"`
-	Device  string  `json:"device"`
-	Volume  string  `json:"volume"`
-	Project string  `json:"project"`
-	Root    string  `json:"root"`
-	Created float64 `json:"created"`
+	SchemaVersion int     `json:"schema_version,omitempty"`
+	ID            string  `json:"id"`
+	Device        string  `json:"device"`
+	Volume        string  `json:"volume"`
+	Project       string  `json:"project"`
+	Root          string  `json:"root"`
+	Created       float64 `json:"created"`
 }
+
+const SnapshotSchemaVersion = 1
 
 type vssCreateResult struct {
 	ID     string `json:"id"`
@@ -113,7 +116,7 @@ func CreateVSSSnapshotContext(ctx context.Context, projectPath string) (*VSSSnap
 	if rel != "." {
 		root += `\` + rel
 	}
-	snapshot := &VSSSnapshot{ID: created.ID, Device: created.Device, Volume: created.Volume, Project: abs, Root: root, Created: float64(time.Now().Unix())}
+	snapshot := &VSSSnapshot{SchemaVersion: SnapshotSchemaVersion, ID: created.ID, Device: created.Device, Volume: created.Volume, Project: abs, Root: root, Created: float64(time.Now().Unix())}
 	// Fail before exposing a snapshot that the app cannot actually read.
 	if info, statErr := os.Stat(root); statErr != nil || !info.IsDir() {
 		_ = deleteVSSSnapshotLocked(ctx, snapshot.ID)

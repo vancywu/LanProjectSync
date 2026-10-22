@@ -9,17 +9,18 @@ import (
 )
 
 type interruptedJob struct {
-	ID         string            `json:"id"`
-	Req        Request           `json:"request"`
-	Message    string            `json:"message"`
-	Grant      string            `json:"grant"`
-	Root       string            `json:"root"`
-	SnapshotID string            `json:"snapshot_id,omitempty"`
-	Created    float64           `json:"created"`
-	Touched    time.Time         `json:"touched"`
-	Summary    Metrics           `json:"summary"`
-	Skip       []string          `json:"skip,omitempty"`
-	Verified   map[string]string `json:"verified,omitempty"`
+	SchemaVersion int               `json:"schema_version,omitempty"`
+	ID            string            `json:"id"`
+	Req           Request           `json:"request"`
+	Message       string            `json:"message"`
+	Grant         string            `json:"grant"`
+	Root          string            `json:"root"`
+	SnapshotID    string            `json:"snapshot_id,omitempty"`
+	Created       float64           `json:"created"`
+	Touched       time.Time         `json:"touched"`
+	Summary       Metrics           `json:"summary"`
+	Skip          []string          `json:"skip,omitempty"`
+	Verified      map[string]string `json:"verified,omitempty"`
 }
 
 func (s *Service) interruptedPath() string {
@@ -34,7 +35,8 @@ func (s *Service) persistInterrupted() {
 			continue
 		}
 		records = append(records, interruptedJob{
-			ID: j.ID, Req: j.Req, Message: j.Message, Grant: j.Grant, Root: j.Root,
+			SchemaVersion: 1,
+			ID:            j.ID, Req: j.Req, Message: j.Message, Grant: j.Grant, Root: j.Root,
 			SnapshotID: j.SnapshotID,
 			Created:    j.Created, Touched: j.Touched, Summary: j.Summary, Skip: j.Skip,
 			Verified: j.Verified,

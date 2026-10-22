@@ -65,6 +65,20 @@
 
 未传 `-UpdatePublicKeyPath` 时，EXE 内没有验签公钥，自动更新会显示为不可用；不要用这种构建作为正式发布物。
 
+### 一键构建、签名、验签、打包
+
+```powershell
+.\scripts\release.ps1 `
+  -Version 0.3.5 `
+  -Sequence 6 `
+  -Destination ..\release-0.3.5 `
+  -PublicKeyPath C:\keys\update-signing.public.pem `
+  -PrivateKeyPath C:\keys\update-signing.private.pem `
+  -Notes "本次更新说明"
+```
+
+脚本会调用 `build.ps1`，生成并校验 `update-manifest.json`，打包 zip，最后输出 zip/exe/manifest 的 SHA-256。已构建过 EXE 时可用 `-SkipBuild`，但仍会重新签名和验签。
+
 ## 3. 生成签名清单
 
 在 `rewrite` 目录执行：

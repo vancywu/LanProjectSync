@@ -52,7 +52,7 @@ func (a *App) ExportDiagnostics(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	for _, file := range []string{"activity.log", "activity.log.1"} {
+	for _, file := range []string{"activity.log", "activity.log.1", "activity.jsonl", "activity.jsonl.1"} {
 		raw, err := os.ReadFile(filepath.Join(a.data, file))
 		if err != nil {
 			continue

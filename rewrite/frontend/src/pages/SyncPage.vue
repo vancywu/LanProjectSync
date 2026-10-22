@@ -160,6 +160,7 @@ const {
               <span>待处理快照 {{ s.snapshot.length }} 个</span>
               <span v-for="snap in s.snapshot" :key="snap.id" class="snapshot-item">
                 {{ snap.project }}
+                <small>{{ new Date(snap.created * 1000).toLocaleString() }}</small>
                 <button class="quiet" :disabled="active" @click="command({ action: 'discard-snapshot', id: snap.id })">删除</button>
               </span>
             </div>

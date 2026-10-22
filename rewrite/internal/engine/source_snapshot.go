@@ -25,6 +25,9 @@ func (s *Service) loadSnapshots() {
 	s.Mu.Lock()
 	for id, snapshot := range snapshots {
 		if id != "" && snapshot != nil {
+			if snapshot.SchemaVersion == 0 {
+				snapshot.SchemaVersion = SnapshotSchemaVersion
+			}
 			s.Snapshots[id] = snapshot
 		}
 	}

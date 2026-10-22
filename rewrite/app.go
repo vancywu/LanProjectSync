@@ -58,6 +58,7 @@ type Pairing struct {
 }
 
 type TransferResume struct {
+	SchemaVersion  int                 `json:"schema_version,omitempty"`
 	ID             string              `json:"id"`
 	PeerID         string              `json:"peer_id"`
 	PeerAddress    string              `json:"peer_address"`

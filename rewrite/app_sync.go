@@ -42,6 +42,9 @@ func (a *App) loadResumes() {
 	if engine.VSSElevated() {
 		keep = make([]TransferResume, 0, len(resumes))
 		for _, resume := range resumes {
+			if resume.SchemaVersion == 0 {
+				resume.SchemaVersion = 1
+			}
 			if resume.Direction == "push" {
 				if resume.Snapshot == nil {
 					continue
@@ -70,6 +73,9 @@ func (a *App) saveResumesLocked() error {
 }
 
 func (a *App) upsertResume(resume TransferResume) error {
+	if resume.SchemaVersion == 0 {
+		resume.SchemaVersion = 1
+	}
 	a.mu.Lock()
 	replaced := false
 	for i := range a.resumes {
@@ -128,6 +134,9 @@ func (a *App) loadSnapshots() {
 		keep = make([]engine.VSSSnapshot, 0, len(snapshots))
 		for _, snapshot := range snapshots {
 			if info, statErr := os.Stat(snapshot.Root); statErr == nil && info.IsDir() {
+				if snapshot.SchemaVersion == 0 {
+					snapshot.SchemaVersion = engine.SnapshotSchemaVersion
+				}
 				keep = append(keep, snapshot)
 			}
 		}
@@ -147,6 +156,9 @@ func (a *App) saveSnapshotsLocked() error {
 }
 
 func (a *App) addSnapshot(snapshot *engine.VSSSnapshot) error {
+	if snapshot.SchemaVersion == 0 {
+		snapshot.SchemaVersion = engine.SnapshotSchemaVersion
+	}
 	a.mu.Lock()
 	a.snapshots = append(a.snapshots, *snapshot)
 	a.snapshot = snapshot
@@ -179,8 +191,10 @@ func (a *App) discardSnapshotID(id string) error {
 		return nil
 	}
 	if err := engine.DeleteVSSSnapshot(id); err != nil {
+		a.LogEvent("error", "snapshot.delete_failed", err.Error(), map[string]any{"snapshot_id": id})
 		return err
 	}
+	a.LogEvent("info", "snapshot.deleted", "snapshot deleted", map[string]any{"snapshot_id": id})
 	a.mu.Lock()
 	kept := a.snapshots[:0]
 	for _, snapshot := range a.snapshots {
@@ -363,21 +377,27 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 			if !client.Info.Capabilities["snapshot_vss"] {
 				return fmt.Errorf("对端版本不支持一致性快照")
 			}
+			a.LogEvent("info", "snapshot.create_start", "remote source snapshot requested", map[string]any{"project": cmd.Project, "remote": cmd.Remote})
 			snapshotID, snapshotErr := client.CreateSourceSnapshot(ctx, cmd.Remote)
 			if snapshotErr != nil {
+				a.LogEvent("error", "snapshot.create_failed", snapshotErr.Error(), map[string]any{"project": cmd.Project, "remote": cmd.Remote})
 				return snapshotErr
 			}
 			pendingRemoteSnapshot = snapshotID
 			p.RemoteSnapshot = snapshotID
+			a.LogEvent("info", "snapshot.created", "remote source snapshot created", map[string]any{"project": cmd.Project, "snapshot_id": snapshotID})
 		} else if cmd.Snapshot {
+			a.LogEvent("info", "snapshot.create_start", "local snapshot requested", map[string]any{"project": cmd.Project})
 			snapshot, snapshotErr := engine.CreateVSSSnapshotContext(ctx, project.Path)
 			if snapshotErr != nil {
+				a.LogEvent("error", "snapshot.create_failed", snapshotErr.Error(), map[string]any{"project": cmd.Project})
 				return snapshotErr
 			}
 			pendingSnapshot = snapshot
 			p.Snapshot = snapshot
 			p.SourceRoot = snapshot.Root
 			scanRoot = snapshot.Root
+			a.LogEvent("info", "snapshot.created", "local snapshot created", map[string]any{"project": cmd.Project, "snapshot_id": snapshot.ID})
 		}
 		quick := !a.cfg.FullCheck && client.Info.Capabilities["quick_sync"]
 		snapshotKey := p.RemoteSnapshot
@@ -604,6 +624,7 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	if !client.Info.Capabilities["snapshot_vss"] {
 		return fmt.Errorf("对端版本不支持一致性快照续传，请先把两台设备升级到同一版本")
 	}
+	a.LogEvent("info", "transfer.resume_start", "resume requested", map[string]any{"job_id": id, "direction": resume.Direction, "project": resume.Project})
 	if resume.Direction == "push" {
 		if resume.Snapshot == nil {
 			return fmt.Errorf("快照续传记录无效")
@@ -728,6 +749,7 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	a.mu.Lock()
 	a.message = result.Message
 	a.mu.Unlock()
+	a.LogEvent("info", "transfer.resume_complete", "resume completed", map[string]any{"job_id": id, "direction": resume.Direction, "project": resume.Project})
 	a.changed()
 	return nil
 }
@@ -861,6 +883,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 	a.changed()
 	failed := true
 	cancelled := false
+	transferStarted := time.Now()
 	defer func() {
 		a.mu.Lock()
 		out.State = "complete"
@@ -891,6 +914,14 @@ func (a *App) submit(ctx context.Context, id string) error {
 		engine.AtomicJSON(filepath.Join(a.data, "outgoing.json"), saved)
 		a.diskMu.Unlock()
 		a.changed()
+		level, event := "info", "transfer.complete"
+		if out.State == "failed" {
+			level, event = "error", "transfer.failed"
+		}
+		if out.State == "cancelled" {
+			level, event = "warn", "transfer.cancelled"
+		}
+		a.logJobEvent(level, event, out.Message, out.ID, p.PID, p.Direction, out.State, transferStarted, nil)
 		if failed {
 			if !cancelled && (p.Snapshot != nil || p.RemoteSnapshot != "") {
 				// Keep the remote stage and grant so an explicit resume can reuse it.
@@ -941,7 +972,8 @@ func (a *App) submit(ctx context.Context, id string) error {
 			sourceRoot = p.Project.Path
 		}
 		if err := a.upsertResume(TransferResume{
-			ID: response.ID, PeerID: p.Client.Info.ID, PeerAddress: p.Client.Address,
+			SchemaVersion: 1,
+			ID:            response.ID, PeerID: p.Client.Info.ID, PeerAddress: p.Client.Address,
 			Project: p.PID, Remote: p.RID, Direction: p.Direction,
 			Grant: state.Grant, SourceRoot: sourceRoot, Plan: p.Plan,
 			Rules:    p.Project.Excludes,

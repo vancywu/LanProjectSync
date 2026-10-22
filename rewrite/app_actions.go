@@ -559,6 +559,7 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 			a.message = "诊断包已导出：" + path
 			a.mu.Unlock()
 			a.Log("诊断包已导出：" + path)
+			a.LogEvent("info", "diagnostics.export", "diagnostic bundle exported", map[string]any{"path": path})
 			a.changed()
 			return nil
 		})

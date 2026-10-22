@@ -254,6 +254,15 @@ input[type="checkbox"] {
   min-height: 30px;
   padding: 4px 10px;
 }
+.snapshot-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.snapshot-item small {
+  color: var(--muted);
+  white-space: nowrap;
+}
 .send-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;
