@@ -52,6 +52,7 @@ const {
   updatePreferences,
   projectEditor,
   projectName,
+  projectShareWrite,
   rulesText,
   excludePresets,
   customRule,
@@ -372,6 +373,11 @@ const {
         <template v-else-if="modal === 'project'"
           ><h2>项目设置</h2>
           <label>项目名称</label><input v-model="projectName" />
+          <label class="check">
+            <input v-model="projectShareWrite" type="checkbox" />
+            在文件面板中允许对端完全控制此项目（写入/重命名/删除）
+          </label>
+          <small>默认只读。开启后，已配对设备可在文件面板中修改此共享根；终端权限仍需单独授权。</small>
           <label>常见排除项</label>
           <div class="preset-grid">
             <label v-for="preset in excludePresets" :key="preset.label" class="check">

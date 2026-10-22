@@ -125,6 +125,67 @@ func (a *App) RemoteFiles(project, path string) (*FileListing, error) {
 	return &listing, nil
 }
 
+func validBaseName(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("名称无效")
+	}
+	return nil
+}
+
+func (a *App) LocalMkdir(parent, name string) (string, error) {
+	if err := validBaseName(name); err != nil {
+		return "", err
+	}
+	if parent == "" {
+		return "", fmt.Errorf("目录不能为空")
+	}
+	if protectedLocalPath(parent) {
+		return "", fmt.Errorf("系统目录禁止修改")
+	}
+	target := filepath.Join(parent, name)
+	if err := os.Mkdir(target, 0700); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func (a *App) LocalRename(path, name string) (string, error) {
+	if err := validBaseName(name); err != nil {
+		return "", err
+	}
+	if protectedLocalPath(path) {
+		return "", fmt.Errorf("系统目录禁止重命名")
+	}
+	target := filepath.Join(filepath.Dir(path), name)
+	if err := os.Rename(path, target); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func (a *App) LocalDelete(path string) error {
+	clean := filepath.Clean(path)
+	if clean == "" || !filepath.IsAbs(clean) || filepath.Dir(clean) == clean {
+		return fmt.Errorf("不能删除盘符根或相对路径")
+	}
+	return recycleLocalPath(clean)
+}
+
+func (a *App) RemoteFileOp(project, op, path, name string) error {
+	a.mu.Lock()
+	client := a.client
+	a.mu.Unlock()
+	if client == nil {
+		return fmt.Errorf("请先连接设备")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var reply map[string]any
+	return client.Call(ctx, "POST", "/fs/op", map[string]string{
+		"project": project, "op": op, "path": path, "name": name,
+	}, &reply, "")
+}
+
 func localParent(path string) string {
 	clean := filepath.Clean(path)
 	parent := filepath.Dir(clean)

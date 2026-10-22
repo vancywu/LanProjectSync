@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from "vue";
 import { usePage } from "../composables/usePage";
-import { fileRoots, localFiles, remoteFiles, type FileEntry, type FileListing, type FileRoot } from "../api";
+import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, type FileEntry, type FileListing, type FileRoot } from "../api";
 
 const { s, page, human, notify, active } = usePage();
 const roots = ref<FileRoot[]>([]);
@@ -15,6 +15,7 @@ const remoteListing = ref<FileListing | null>(null);
 const remoteSelection = ref<string[]>([]);
 const loadingLocal = ref(false);
 const loadingRemote = ref(false);
+const menu = ref<{ x: number; y: number; side: "local" | "remote"; entry: FileEntry | null } | null>(null);
 let localLast = -1;
 let remoteLast = -1;
 
@@ -88,6 +89,73 @@ function openEntry(entry: FileEntry, side: "local" | "remote") {
   else void loadRemote(entry.path);
 }
 
+function remoteWritable() {
+  return !!s.peer?.projects.find((project) => project.id === remoteProject.value)?.file_write;
+}
+
+function openMenu(side: "local" | "remote", entry: FileEntry | null, event: MouseEvent) {
+  menu.value = { x: event.clientX, y: event.clientY, side, entry };
+}
+
+function canWrite(side: "local" | "remote") {
+  return side === "local" || remoteWritable();
+}
+
+function refreshSide(side: "local" | "remote") {
+  menu.value = null;
+  if (side === "local") void loadLocal(localPath.value);
+  else void loadRemote(remotePath.value);
+}
+
+async function newFolder(side: "local" | "remote") {  menu.value = null;
+  if (!canWrite(side)) {
+    notify("该共享目录未开启文件写入");
+    return;
+  }
+  const name = window.prompt("新建文件夹名称");
+  if (!name) return;
+  try {
+    if (side === "local") await localMkdir(localPath.value, name);
+    else await remoteFileOp(remoteProject.value, "mkdir", remotePath.value ? `${remotePath.value}/${name}` : name);
+    side === "local" ? await loadLocal(localPath.value) : await loadRemote(remotePath.value);
+  } catch (e) {
+    notify(String(e));
+  }
+}
+
+async function renameEntry(side: "local" | "remote", entry: FileEntry) {
+  menu.value = null;
+  if (!canWrite(side)) {
+    notify("该共享目录未开启文件写入");
+    return;
+  }
+  const name = window.prompt("重命名为", entry.name);
+  if (!name || name === entry.name) return;
+  try {
+    if (side === "local") await localRename(entry.path, name);
+    else await remoteFileOp(remoteProject.value, "rename", entry.path, name);
+    side === "local" ? await loadLocal(localPath.value) : await loadRemote(remotePath.value);
+  } catch (e) {
+    notify(String(e));
+  }
+}
+
+async function deleteEntry(side: "local" | "remote", entry: FileEntry) {
+  menu.value = null;
+  if (!canWrite(side)) {
+    notify("该共享目录未开启文件写入");
+    return;
+  }
+  if (!window.confirm(side === "local" ? `确定将 ${entry.name} 移到回收站？` : `确定永久删除对端的 ${entry.name}？此操作不可撤销。`)) return;
+  try {
+    if (side === "local") await localDelete(entry.path);
+    else await remoteFileOp(remoteProject.value, "delete", entry.path);
+    side === "local" ? await loadLocal(localPath.value) : await loadRemote(remotePath.value);
+  } catch (e) {
+    notify(String(e));
+  }
+}
+
 onMounted(async () => {
   try {
     roots.value = await fileRoots();
@@ -138,14 +206,17 @@ watch(
         <div class="file-pane">
           <div class="file-pane-head">
             <strong>本机</strong>
-            <button class="quiet" :disabled="!localListing?.parent" @click="upLocal">上一级</button>
+            <span>
+              <button class="quiet" :disabled="!localListing?.parent" @click="upLocal">上一级</button>
+              <button class="quiet" :disabled="!localPath" @click="newFolder('local')">新建文件夹</button>
+            </span>
           </div>
           <select v-model="localRoot" :disabled="active" @change="chooseRoot(roots.find((r) => r.path === localRoot)!)">
             <option v-for="root in roots" :key="root.id" :value="root.path">{{ root.name }}</option>
           </select>
           <small class="file-path">{{ localPath || "选择位置" }}</small>
           <div v-if="loadingLocal" class="empty">正在读取…</div>
-          <div v-else-if="localListing" class="file-list">
+          <div v-else-if="localListing" class="file-list" @contextmenu.prevent="openMenu('local', null, $event)">
             <div class="file-head"><span>名称</span><span>大小</span><span>修改时间</span></div>
             <div
               v-for="(entry, index) in localListing.entries"
@@ -154,6 +225,7 @@ watch(
               :class="{ selected: localSelection.includes(entry.path), directory: entry.dir }"
               @click="selectEntry(localListing.entries, index, $event, 'local')"
               @dblclick="openEntry(entry, 'local')"
+              @contextmenu.prevent.stop="openMenu('local', entry, $event)"
             >
               <span class="file-name">{{ entry.dir ? "📁" : "📄" }} {{ entry.name }}</span>
               <span>{{ entry.dir ? "—" : human(entry.size) }}</span>
@@ -167,8 +239,11 @@ watch(
 
         <div class="file-pane">
           <div class="file-pane-head">
-            <strong>对端共享</strong>
-            <button class="quiet" :disabled="!remoteListing?.parent" @click="upRemote">上一级</button>
+            <strong>对端共享 <small>{{ remoteWritable() ? "完全控制" : "只读" }}</small></strong>
+            <span>
+              <button class="quiet" :disabled="!remoteListing?.parent" @click="upRemote">上一级</button>
+              <button class="quiet" :disabled="!remoteProject || !remoteWritable()" @click="newFolder('remote')">新建文件夹</button>
+            </span>
           </div>
           <select v-model="remoteProject" :disabled="active || !s.peer?.projects.length" @change="loadRemote('')">
             <option v-if="!s.peer?.projects.length" value="">先连接设备</option>
@@ -177,7 +252,7 @@ watch(
           <small class="file-path">{{ remotePath || "共享根目录" }}</small>
           <div v-if="!s.peer" class="empty">先连接另一台设备</div>
           <div v-else-if="loadingRemote" class="empty">正在读取…</div>
-          <div v-else-if="remoteListing" class="file-list">
+          <div v-else-if="remoteListing" class="file-list" @contextmenu.prevent="openMenu('remote', null, $event)">
             <div class="file-head"><span>名称</span><span>大小</span><span>修改时间</span></div>
             <div
               v-for="(entry, index) in remoteListing.entries"
@@ -186,6 +261,7 @@ watch(
               :class="{ selected: remoteSelection.includes(entry.path), directory: entry.dir }"
               @click="selectEntry(remoteListing.entries, index, $event, 'remote')"
               @dblclick="openEntry(entry, 'remote')"
+              @contextmenu.prevent.stop="openMenu('remote', entry, $event)"
             >
               <span class="file-name">{{ entry.dir ? "📁" : "📄" }} {{ entry.name }}</span>
               <span>{{ entry.dir ? "—" : human(entry.size) }}</span>
@@ -197,7 +273,15 @@ watch(
           <div v-else class="empty">对方尚未授权共享目录</div>
         </div>
       </div>
-      <small>第一版文件面板只读；上传、下载、右键、拖拽、编辑和目录同步将在后续切片接入。</small>
+      <small>双击目录进入；右键可新建、重命名、删除。上传/下载、拖拽、编辑和目录同步仍在后续切片。</small>
+    </div>
+    <div v-if="menu" class="file-menu-overlay" @click="menu = null" @contextmenu.prevent="menu = null"></div>
+    <div v-if="menu" class="file-context" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @click.stop>
+      <button v-if="!menu.entry" @click="newFolder(menu.side)">新建文件夹</button>
+      <button v-if="menu.entry?.dir" @click="openEntry(menu.entry, menu.side); menu = null">打开</button>
+      <button v-if="menu.entry" :disabled="!canWrite(menu.side)" @click="renameEntry(menu.side, menu.entry)">重命名</button>
+      <button v-if="menu.entry" :disabled="!canWrite(menu.side)" @click="deleteEntry(menu.side, menu.entry)">删除</button>
+      <button @click="refreshSide(menu.side)">刷新</button>
     </div>
   </section>
 </template>

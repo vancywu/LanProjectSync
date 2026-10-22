@@ -125,7 +125,7 @@ func (s *Service) info() Info {
 	defer s.Mu.Unlock()
 	ps := []RemoteProject{}
 	for id, p := range s.Config.Projects {
-		ps = append(ps, RemoteProject{id, p.Name, p.Excludes})
+		ps = append(ps, RemoteProject{ID: id, Name: p.Name, Excludes: p.Excludes, FileWrite: p.FileWrite})
 	}
 	sort.Slice(ps, func(i, j int) bool {
 		if ps[i].Name == ps[j].Name {
@@ -133,7 +133,7 @@ func (s *Service) info() Info {
 		}
 		return ps[i].Name < ps[j].Name
 	})
-	return Info{ID: s.Config.ID, Name: s.Config.Name, Projects: ps, Parallel: s.Config.Parallel, Capabilities: map[string]bool{"compact_jobs": true, "idempotent_jobs": true, "fast_send": true, "batch_files": true, "phase_progress": true, "resume_large": true, "multipath": true, "parallel_chunks": true, "quick_sync": true, "batch_v2": true, "batch_download": true, "auto_approval": true, "skip_links": true, "skip_invalid_names": true, "delta_cdc": true, "text_gzip": true, "snapshot_vss": true, "files_v1": true, "remote_terminal": s.RemoteTerminal != nil && terminal.Supported()}, NetworkPaths: availableNetworkPaths()}
+	return Info{ID: s.Config.ID, Name: s.Config.Name, Projects: ps, Parallel: s.Config.Parallel, Capabilities: map[string]bool{"compact_jobs": true, "idempotent_jobs": true, "fast_send": true, "batch_files": true, "phase_progress": true, "resume_large": true, "multipath": true, "parallel_chunks": true, "quick_sync": true, "batch_v2": true, "batch_download": true, "auto_approval": true, "skip_links": true, "skip_invalid_names": true, "delta_cdc": true, "text_gzip": true, "snapshot_vss": true, "files_v1": true, "files_write": true, "remote_terminal": s.RemoteTerminal != nil && terminal.Supported()}, NetworkPaths: availableNetworkPaths()}
 }
 func (s *Service) remember(v map[string]any, host string) {
 	id, _ := v["id"].(string)

@@ -37,6 +37,7 @@ type Command struct {
 	FullCheck        bool            `json:"full_check"`
 	Port             int             `json:"port"`
 	Rules            []string        `json:"rules"`
+	FileWrite        *bool           `json:"file_write,omitempty"`
 	AutoCheck        bool            `json:"auto_check"`
 	AutoDownload     bool            `json:"auto_download"`
 	AutoEnabled      bool            `json:"auto_enabled"`
@@ -526,6 +527,9 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 			return fmt.Errorf("项目不存在")
 		}
 		p.Excludes = rules
+		if cmd.FileWrite != nil {
+			p.FileWrite = *cmd.FileWrite
+		}
 		if cmd.Name != "" {
 			p.Name = strings.TrimSpace(cmd.Name)
 		}

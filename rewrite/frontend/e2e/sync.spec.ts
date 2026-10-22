@@ -153,7 +153,7 @@ test("first run guide offers project and device steps", async ({ page }) => {
 test("files page browses local and remote roots", async ({ page }) => {
   await page.getByRole("button", { name: "文件" }).click();
   await expect(page.getByText("本机", { exact: true })).toBeVisible();
-  await expect(page.getByText("对端共享", { exact: true })).toBeVisible();
+  await expect(page.getByText("对端共享", { exact: false }).first()).toBeVisible();
   await expect(page.getByText("demo.txt")).toBeVisible();
   await expect(page.getByText("remote.txt")).toBeVisible();
 });

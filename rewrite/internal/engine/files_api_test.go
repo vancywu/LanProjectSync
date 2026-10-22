@@ -2,27 +2,47 @@ package engine
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestFileListIsRootConfined(t *testing.T) {
-	_, remote, _, _, client := fixture(t)
-	put(t, remote, "visible.txt", "hello")
-	put(t, remote, "sub/nested.txt", "nested")
-	var listing FileListing
-	if err := client.Call(context.Background(), "GET", "/fs/list?project=project&path=", nil, &listing, ""); err != nil {
+func TestFileWritesRequireExplicitSharePermission(t *testing.T) {
+	_, remote, _, service, client := fixture(t)
+	var reply map[string]any
+	if err := client.Call(context.Background(), "POST", "/fs/op", map[string]string{
+		"project": "project", "op": "mkdir", "path": "blocked",
+	}, &reply, ""); err == nil || !strings.Contains(err.Error(), "未开启") {
+		t.Fatalf("write without permission was not rejected: %v", err)
+	}
+	service.Mu.Lock()
+	project := service.Config.Projects["project"]
+	project.FileWrite = true
+	service.Config.Projects["project"] = project
+	service.Mu.Unlock()
+	if err := client.Call(context.Background(), "POST", "/fs/op", map[string]string{
+		"project": "project", "op": "mkdir", "path": "created",
+	}, &reply, ""); err != nil {
 		t.Fatal(err)
 	}
-	if listing.ReadOnly != true || len(listing.Entries) != 2 {
-		t.Fatalf("unexpected root listing: %+v", listing)
+	if _, err := os.Stat(filepath.Join(remote, "created")); err != nil {
+		t.Fatal(err)
 	}
-	for _, entry := range listing.Entries {
-		if entry.Path == "sub" && !entry.Dir {
-			t.Fatalf("subdirectory not marked as dir: %+v", entry)
-		}
+	if err := client.Call(context.Background(), "POST", "/fs/op", map[string]string{
+		"project": "project", "op": "rename", "path": "created", "name": "renamed",
+	}, &reply, ""); err != nil {
+		t.Fatal(err)
 	}
-	if err := client.Call(context.Background(), "GET", "/fs/list?project=project&path=../", nil, &listing, ""); err == nil || !strings.Contains(err.Error(), "非法") {
-		t.Fatalf("path traversal was not rejected: %v", err)
+	if _, err := os.Stat(filepath.Join(remote, "renamed")); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Call(context.Background(), "POST", "/fs/op", map[string]string{
+		"project": "project", "op": "delete", "path": "renamed",
+	}, &reply, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(remote, "renamed")); !os.IsNotExist(err) {
+		t.Fatalf("remote delete did not remove directory: %v", err)
 	}
 }

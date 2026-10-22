@@ -11,6 +11,7 @@ export type Project = {
   name: string;
   path: string;
   excludes: string[];
+  file_write?: boolean;
 };
 export type Peer = {
   id: string;
@@ -134,7 +135,7 @@ export type State = {
   peer: {
     id: string;
     name: string;
-    projects: { id: string; name: string; excludes: string[] }[];
+    projects: { id: string; name: string; excludes: string[]; file_write?: boolean }[];
   } | null;
   busy: boolean;
   receiving: boolean;
@@ -191,6 +192,10 @@ declare global {
           FileRoots(): Promise<FileRoot[]>;
           LocalFiles(path: string): Promise<FileListing>;
           RemoteFiles(project: string, path: string): Promise<FileListing>;
+          LocalMkdir(parent: string, name: string): Promise<string>;
+          LocalRename(path: string, name: string): Promise<string>;
+          LocalDelete(path: string): Promise<void>;
+          RemoteFileOp(project: string, op: string, path: string, name: string): Promise<void>;
         };
       };
     };
@@ -246,6 +251,22 @@ export async function localFiles(path: string): Promise<FileListing> {
 export async function remoteFiles(project: string, path: string): Promise<FileListing> {
   if (window.go) return window.go.main.App.RemoteFiles(project, path);
   return request<FileListing>("/api/fs/remote?project=" + encodeURIComponent(project) + "&path=" + encodeURIComponent(path));
+}
+export async function localMkdir(parent: string, name: string): Promise<string> {
+  if (!window.go) throw new Error("文件写入需要桌面客户端");
+  return window.go.main.App.LocalMkdir(parent, name);
+}
+export async function localRename(path: string, name: string): Promise<string> {
+  if (!window.go) throw new Error("文件写入需要桌面客户端");
+  return window.go.main.App.LocalRename(path, name);
+}
+export async function localDelete(path: string): Promise<void> {
+  if (!window.go) throw new Error("文件写入需要桌面客户端");
+  return window.go.main.App.LocalDelete(path);
+}
+export async function remoteFileOp(project: string, op: string, path: string, name = ""): Promise<void> {
+  if (!window.go) throw new Error("文件写入需要桌面客户端");
+  return window.go.main.App.RemoteFileOp(project, op, path, name);
 }
 export async function action(c: Command): Promise<void> {
   if (window.go) return window.go.main.App.Action(c);

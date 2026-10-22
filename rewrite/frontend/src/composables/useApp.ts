@@ -225,6 +225,7 @@ const settingsDirty = ref(false),
 const updatePreferences = reactive({ autoCheck: true, autoDownload: false });
 const projectEditor = ref(""),
   projectName = ref(""),
+  projectShareWrite = ref(false),
   rulesText = ref("");
 const excludePresets = [
   { label: "临时文件", rules: ["*.tmp", "*.temp", "~$*"] },
@@ -592,6 +593,7 @@ function editor(id: string) {
   if (!p) return;
   projectEditor.value = id;
   projectName.value = p.name;
+  projectShareWrite.value = p.file_write ?? false;
   rulesText.value = p.excludes?.join("\n") || "";
   modal.value = "project";
 }
@@ -601,6 +603,7 @@ function editSave() {
     action: "project-settings",
     id: projectEditor.value,
     name: projectName.value,
+    file_write: projectShareWrite.value,
     rules: rulesText.value
       .split(/\r?\n/)
       .map((v) => v.trim())
@@ -702,6 +705,7 @@ const states: Record<string, string> = {
     updatePreferences,
     projectEditor,
     projectName,
+    projectShareWrite,
     rulesText,
     excludePresets,
     customRule,

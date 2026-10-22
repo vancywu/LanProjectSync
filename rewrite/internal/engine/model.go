@@ -216,9 +216,10 @@ func Summary(p Plan) Metrics {
 }
 
 type Project struct {
-	Name     string   `json:"name"`
-	Path     string   `json:"path"`
-	Excludes []string `json:"excludes"`
+	Name      string   `json:"name"`
+	Path      string   `json:"path"`
+	Excludes  []string `json:"excludes"`
+	FileWrite bool     `json:"file_write,omitempty"`
 }
 
 // AutoSync is the deliberately small automation profile for one local project.
@@ -413,9 +414,10 @@ type Info struct {
 	NetworkPaths []NetworkPath   `json:"network_paths,omitempty"`
 }
 type RemoteProject struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Excludes []string `json:"excludes"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Excludes  []string `json:"excludes"`
+	FileWrite bool     `json:"file_write,omitempty"`
 }
 
 func Now() float64 { return float64(time.Now().UnixNano()) / 1e9 }
