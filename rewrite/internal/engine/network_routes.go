@@ -137,7 +137,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		limit = 32 * 1024
 	}
 	if route == "/fs/write-text" {
-		limit = 4 * 1024 * 1024
+		limit = 16 * 1024 * 1024
 	}
 	body, e := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if e != nil || int64(len(body)) > limit || Digest(body) != sha {
