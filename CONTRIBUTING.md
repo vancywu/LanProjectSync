@@ -11,7 +11,7 @@
 ## 环境
 
 - Windows 10/11 x64
-- Go 1.27+
+- Go 1.27.3+
 - Node.js 22+
 - WebView2 Runtime
 - Windows PowerShell 5.1 或 PowerShell 7

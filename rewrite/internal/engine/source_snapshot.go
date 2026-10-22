@@ -20,6 +20,7 @@ func (s *Service) loadSnapshots() {
 	}
 	var snapshots map[string]*VSSSnapshot
 	if err := json.Unmarshal(raw, &snapshots); err != nil {
+		quarantineStore(s.sourceSnapshotsPath())
 		return
 	}
 	s.Mu.Lock()

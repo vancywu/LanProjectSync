@@ -58,7 +58,7 @@
 
 ## 从源码构建
 
-需要 Windows 10/11、WebView2、Go 1.27 或更高版本、Node.js 22 或更高版本，以及 PowerShell
+需要 Windows 10/11、WebView2、Go 1.27.3 或更高版本、Node.js 22 或更高版本，以及 PowerShell
 
 构建并验证单文件 EXE：
 

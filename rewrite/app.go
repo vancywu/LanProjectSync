@@ -230,7 +230,10 @@ func NewApp(args Args) (*App, error) {
 		a.logs = append(lines, "Go 同步内核已就绪")
 	}
 	if raw, err := os.ReadFile(filepath.Join(data, "outgoing.json")); err == nil {
-		json.Unmarshal(raw, &a.outgoing)
+		if unmarshalErr := json.Unmarshal(raw, &a.outgoing); unmarshalErr != nil {
+			a.outgoing = map[string]engine.JobView{}
+			a.quarantineCorruptStore(filepath.Join(data, "outgoing.json"), unmarshalErr.Error())
+		}
 	}
 	if a.outgoing == nil {
 		a.outgoing = map[string]engine.JobView{}

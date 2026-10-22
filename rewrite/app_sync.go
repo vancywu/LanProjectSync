@@ -35,7 +35,8 @@ func (a *App) loadResumes() {
 		return
 	}
 	var resumes []TransferResume
-	if json.Unmarshal(raw, &resumes) != nil {
+	if err := json.Unmarshal(raw, &resumes); err != nil {
+		a.quarantineCorruptStore(a.resumeFile, err.Error())
 		return
 	}
 	keep := resumes
@@ -126,7 +127,8 @@ func (a *App) loadSnapshots() {
 		return
 	}
 	var snapshots []engine.VSSSnapshot
-	if json.Unmarshal(raw, &snapshots) != nil {
+	if err := json.Unmarshal(raw, &snapshots); err != nil {
+		a.quarantineCorruptStore(a.snapshotFile, err.Error())
 		return
 	}
 	keep := snapshots

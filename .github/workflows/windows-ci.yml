@@ -50,3 +50,7 @@ jobs:
       - name: Verify
         shell: pwsh
         run: ./scripts/verify.ps1
+
+      - name: Vulnerability scan
+        working-directory: rewrite
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...

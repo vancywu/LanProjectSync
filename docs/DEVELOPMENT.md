@@ -76,6 +76,8 @@ PowerShell 7 用户可以把命令中的 `powershell` 换成 `pwsh`。
 - `-Integration`：设置 `LPS_INTEGRATION=1`，额外运行依赖真实 WebView2/联网的集成测试。
 - `-SkipFrontend`：只跑 Go 检查（适合没有 Node 依赖的环境）。
 
+## 依赖安全扫描`r`n`r`n```powershell`r`ncd rewrite`r`ngo run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...`r`n```
+
 ## 测试分层
 
 | 层级 | 命令 | 说明 |

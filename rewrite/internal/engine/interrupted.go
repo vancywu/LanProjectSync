@@ -68,7 +68,8 @@ func (s *Service) loadInterrupted() {
 		return
 	}
 	var records []interruptedJob
-	if json.Unmarshal(raw, &records) != nil {
+	if err := json.Unmarshal(raw, &records); err != nil {
+		quarantineStore(s.interruptedPath())
 		return
 	}
 	s.Mu.Lock()

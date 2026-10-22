@@ -68,7 +68,10 @@ func NewService(data string, cfg *Config, cache *Cache, port int, discovery bool
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{Data: data, Config: cfg, Cache: cache, Jobs: map[string]*Job{}, Locks: map[string]bool{}, Peers: map[string]Peer{}, Closed: map[string]map[string]bool{}, Nonces: map[string]time.Time{}, Key: Key(cfg.Code), Fingerprint: fp, Notify: notify, ctx: ctx, cancel: cancel, JobSlots: make(chan struct{}, 1), BatchSlots: make(chan struct{}, 32), DataSlots: make(chan struct{}, 32), Snapshots: map[string]*VSSSnapshot{}}
 	if raw, err := os.ReadFile(filepath.Join(data, "incoming.json")); err == nil {
-		json.Unmarshal(raw, &s.Completed)
+		if json.Unmarshal(raw, &s.Completed) != nil {
+			s.Completed = nil
+			quarantineStore(filepath.Join(data, "incoming.json"))
+		}
 	}
 	s.loadInterrupted()
 	s.loadSnapshots()
