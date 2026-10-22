@@ -29,7 +29,7 @@ const s = reactive<State>({
   snapshot: [],
   snapshot_available: false,
   snapshot_storage: { used: 0, allocated: 0, max: 0, volumes: 0, checked: 0 },
-  file_transfer: { active: false, op: "", current: "", done: 0, total: 0, bytes: 0 },
+  file_transfer: { active: false, op: "", current: "", done: 0, total: 0, bytes: 0, file_done: 0, file_total: 0 },
   resumes: [],
   auto_sync: [],
   parallel: 32,

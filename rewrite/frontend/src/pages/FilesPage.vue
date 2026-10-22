@@ -742,8 +742,14 @@ watch(
       </div>
       <div v-if="s.file_transfer?.active" class="file-progress">
         <span>{{ s.file_transfer.op }} {{ s.file_transfer.current }}</span>
-        <progress :value="s.file_transfer.done" :max="s.file_transfer.total || Math.max(s.file_transfer.done, 1)"></progress>
-        <small>
+        <progress
+          :value="s.file_transfer.file_total > 0 ? s.file_transfer.file_done : s.file_transfer.done"
+          :max="s.file_transfer.file_total > 0 ? s.file_transfer.file_total : s.file_transfer.total || Math.max(s.file_transfer.done, 1)"
+        ></progress>
+        <small v-if="s.file_transfer.file_total > 0">
+          {{ human(s.file_transfer.file_done) }} / {{ human(s.file_transfer.file_total) }}
+        </small>
+        <small v-else>
           {{ s.file_transfer.done }}<template v-if="s.file_transfer.total"> / {{ s.file_transfer.total }}</template>
           项 · {{ human(s.file_transfer.bytes) }}
         </small>

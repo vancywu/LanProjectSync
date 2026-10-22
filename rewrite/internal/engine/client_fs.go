@@ -14,7 +14,21 @@ import (
 	"path/filepath"
 )
 
-func (c *Client) DownloadFS(ctx context.Context, project, remotePath, localPath string, overwrite bool) (int64, error) {
+type progressReader struct {
+	r     io.Reader
+	done  int64
+	total int64
+	cb    func(done, total int64)
+}
+
+func (p *progressReader) Read(buf []byte) (int, error) {
+	n, err := p.r.Read(buf)
+	p.done += int64(n)
+	p.cb(p.done, p.total)
+	return n, err
+}
+
+func (c *Client) DownloadFS(ctx context.Context, project, remotePath, localPath string, overwrite bool, progress ...func(done, total int64)) (int64, error) {
 	if !overwrite {
 		if _, err := os.Stat(localPath); err == nil {
 			return 0, fmt.Errorf("本地文件已存在")
@@ -50,7 +64,11 @@ func (c *Client) DownloadFS(ctx context.Context, project, remotePath, localPath 
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 	hash := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(res.Body, maxFileUpload+1))
+	var reader io.Reader = res.Body
+	if len(progress) > 0 {
+		reader = &progressReader{r: res.Body, total: res.ContentLength, cb: progress[0]}
+	}
+	n, copyErr := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(reader, maxFileUpload+1))
 	closeErr := tmp.Close()
 	if copyErr != nil || closeErr != nil {
 		return 0, fmt.Errorf("下载中断")
@@ -74,7 +92,7 @@ func (c *Client) DownloadFS(ctx context.Context, project, remotePath, localPath 
 	return n, nil
 }
 
-func (c *Client) UploadFS(ctx context.Context, project, remotePath, localPath string, overwrite bool) (int64, error) {
+func (c *Client) UploadFS(ctx context.Context, project, remotePath, localPath string, overwrite bool, progress ...func(done, total int64)) (int64, error) {
 	file, err := os.Open(localPath)
 	if err != nil {
 		return 0, err
@@ -99,7 +117,11 @@ func (c *Client) UploadFS(ctx context.Context, project, remotePath, localPath st
 	if overwrite {
 		route += "&overwrite=1"
 	}
-	res, nonce, err := c.request(ctx, "PUT", route, file, info.Size(), digest, "", "")
+	var reader io.Reader = file
+	if len(progress) > 0 {
+		reader = &progressReader{r: file, total: info.Size(), cb: progress[0]}
+	}
+	res, nonce, err := c.request(ctx, "PUT", route, reader, info.Size(), digest, "", "")
 	if err != nil {
 		return 0, err
 	}

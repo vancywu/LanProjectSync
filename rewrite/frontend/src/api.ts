@@ -150,7 +150,7 @@ export type State = {
   snapshot: { id: string; project: string; root: string; created: number }[];
   snapshot_available: boolean;
   snapshot_storage: { used: number; allocated: number; max: number; volumes: number; checked: number };
-  file_transfer: { active: boolean; op: string; current: string; done: number; total: number; bytes: number };
+  file_transfer: { active: boolean; op: string; current: string; done: number; total: number; bytes: number; file_done: number; file_total: number };
   resumes: { id: string; project: string; remote: string; direction: string; created: number; bytes: number; files: number }[];
   auto_sync: AutoSyncProfile[];
   parallel: number;

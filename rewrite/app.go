@@ -113,6 +113,7 @@ type App struct {
 	fileTransferMu     sync.Mutex
 	fileTransfer       FileTransfer
 	fileTransferCancel context.CancelFunc
+	fileProgressAt     time.Time
 	scanKey            string
 	local              engine.Manifest
 	remote             engine.Manifest

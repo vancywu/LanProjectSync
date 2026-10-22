@@ -27,12 +27,14 @@ type FileRoot struct {
 }
 
 type FileTransfer struct {
-	Active  bool   `json:"active"`
-	Op      string `json:"op"`
-	Current string `json:"current"`
-	Done    int    `json:"done"`
-	Total   int    `json:"total"`
-	Bytes   int64  `json:"bytes"`
+	Active    bool   `json:"active"`
+	Op        string `json:"op"`
+	Current   string `json:"current"`
+	Done      int    `json:"done"`
+	Total     int    `json:"total"`
+	Bytes     int64  `json:"bytes"`
+	FileDone  int64  `json:"file_done"`
+	FileTotal int64  `json:"file_total"`
 }
 
 func (a *App) fileTransferView() FileTransfer {
@@ -44,9 +46,28 @@ func (a *App) fileTransferView() FileTransfer {
 func (a *App) setFileTransfer(op, current string, done, total int, bytes int64, cancel ...context.CancelFunc) {
 	a.fileTransferMu.Lock()
 	a.fileTransfer = FileTransfer{Active: true, Op: op, Current: current, Done: done, Total: total, Bytes: bytes}
+	a.fileProgressAt = time.Now()
 	if len(cancel) > 0 {
 		a.fileTransferCancel = cancel[0]
 	}
+	a.fileTransferMu.Unlock()
+	a.changed()
+}
+
+func (a *App) setFileTransferBytes(done, total int64) {
+	a.fileTransferMu.Lock()
+	if !a.fileTransfer.Active {
+		a.fileTransferMu.Unlock()
+		return
+	}
+	now := time.Now()
+	if done < total && now.Sub(a.fileProgressAt) < 200*time.Millisecond {
+		a.fileTransferMu.Unlock()
+		return
+	}
+	a.fileTransfer.FileDone = done
+	a.fileTransfer.FileTotal = total
+	a.fileProgressAt = now
 	a.fileTransferMu.Unlock()
 	a.changed()
 }
@@ -245,7 +266,7 @@ func (a *App) UploadFile(project, remotePath, localPath string, overwrite bool) 
 	defer cancel()
 	a.setFileTransfer("上传", filepath.Base(localPath), 0, 1, 0, cancel)
 	defer a.clearFileTransfer()
-	n, err := client.UploadFS(ctx, project, remotePath, localPath, overwrite)
+	n, err := client.UploadFS(ctx, project, remotePath, localPath, overwrite, a.setFileTransferBytes)
 	if err == nil {
 		a.setFileTransfer("上传", filepath.Base(localPath), 1, 1, n)
 	}
@@ -263,7 +284,7 @@ func (a *App) DownloadFile(project, remotePath, localPath string, overwrite bool
 	defer cancel()
 	a.setFileTransfer("下载", path.Base(remotePath), 0, 1, 0, cancel)
 	defer a.clearFileTransfer()
-	n, err := client.DownloadFS(ctx, project, remotePath, localPath, overwrite)
+	n, err := client.DownloadFS(ctx, project, remotePath, localPath, overwrite, a.setFileTransferBytes)
 	if err == nil {
 		a.setFileTransfer("下载", path.Base(remotePath), 1, 1, n)
 	}
@@ -314,7 +335,7 @@ func (a *App) UploadPath(project, remoteBase, localPath string, overwrite bool) 
 		defer cancel()
 		a.setFileTransfer("上传", filepath.Base(clean), 0, 1, info.Size(), cancel)
 		defer a.clearFileTransfer()
-		_, err := client.UploadFS(ctx, project, joinRemote(remoteBase, filepath.Base(clean)), clean, overwrite)
+		_, err := client.UploadFS(ctx, project, joinRemote(remoteBase, filepath.Base(clean)), clean, overwrite, a.setFileTransferBytes)
 		if err != nil {
 			return 0, err
 		}
@@ -366,7 +387,7 @@ func (a *App) UploadPath(project, remoteBase, localPath string, overwrite bool) 
 			return fmt.Errorf("单次目录上传超过 50000 个文件")
 		}
 		ctxFile, cancelFile := context.WithTimeout(ctx, time.Hour)
-		_, err = client.UploadFS(ctxFile, project, remoteRel, itemPath, overwrite)
+		_, err = client.UploadFS(ctxFile, project, remoteRel, itemPath, overwrite, a.setFileTransferBytes)
 		cancelFile()
 		if err != nil {
 			return err
@@ -397,7 +418,7 @@ func (a *App) DownloadPath(project, remotePath, localBase string, isDir, overwri
 		ctxFile, cancelFile := context.WithTimeout(ctx, time.Hour)
 		defer cancelFile()
 		target := filepath.Join(localBase, path.Base(remotePath))
-		n, err := client.DownloadFS(ctxFile, project, remotePath, target, overwrite)
+		n, err := client.DownloadFS(ctxFile, project, remotePath, target, overwrite, a.setFileTransferBytes)
 		if err != nil {
 			return 0, err
 		}
@@ -440,7 +461,7 @@ func (a *App) DownloadPath(project, remotePath, localBase string, isDir, overwri
 				return fmt.Errorf("单次目录下载超过 50000 个文件")
 			}
 			ctxFile, cancelFile := context.WithTimeout(ctx, time.Hour)
-			n, err := client.DownloadFS(ctxFile, project, entry.Path, filepath.Join(localDir, entry.Name), overwrite)
+			n, err := client.DownloadFS(ctxFile, project, entry.Path, filepath.Join(localDir, entry.Name), overwrite, a.setFileTransferBytes)
 			cancelFile()
 			if err != nil {
 				return err
