@@ -629,6 +629,18 @@ func (a *App) RemoteMove(project, src, dst string) error {
 	}, &reply, "")
 }
 
+func (a *App) RemoteTransfer(sourceProject, sourcePath, targetProject, targetPath string, move bool) error {
+	a.mu.Lock()
+	client := a.client
+	a.mu.Unlock()
+	if client == nil {
+		return fmt.Errorf("请先连接设备")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	return client.TransferFS(ctx, sourceProject, sourcePath, targetProject, targetPath, move)
+}
+
 func (a *App) ReadRemoteText(project, path string) (engine.TextFile, error) {
 	a.mu.Lock()
 	client := a.client

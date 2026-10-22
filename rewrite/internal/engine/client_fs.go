@@ -132,3 +132,14 @@ func (c *Client) WriteFS(ctx context.Context, project, remotePath, content, hash
 		"project": project, "path": remotePath, "content": content, "hash": hash,
 	}, &reply, "")
 }
+
+func (c *Client) TransferFS(ctx context.Context, sourceProject, sourcePath, targetProject, targetPath string, move bool) error {
+	var reply map[string]any
+	return c.Call(ctx, "POST", "/fs/transfer", map[string]any{
+		"source_project": sourceProject,
+		"source_path":    sourcePath,
+		"target_project": targetProject,
+		"target_path":    targetPath,
+		"move":           move,
+	}, &reply, "")
+}

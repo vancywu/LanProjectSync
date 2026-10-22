@@ -210,6 +210,7 @@ declare global {
           LocalMove(src: string, dst: string): Promise<void>;
           RemoteCopy(project: string, src: string, dst: string): Promise<void>;
           RemoteMove(project: string, src: string, dst: string): Promise<void>;
+          RemoteTransfer(sourceProject: string, sourcePath: string, targetProject: string, targetPath: string, move: boolean): Promise<void>;
           CancelFileTransfer(): Promise<void>;
         };
       };
@@ -330,6 +331,10 @@ export async function remoteCopy(project: string, src: string, dst: string): Pro
 export async function remoteMove(project: string, src: string, dst: string): Promise<void> {
   if (!window.go) throw new Error("文件操作需要桌面客户端");
   return window.go.main.App.RemoteMove(project, src, dst);
+}
+export async function remoteTransfer(sourceProject: string, sourcePath: string, targetProject: string, targetPath: string, move: boolean): Promise<void> {
+  if (!window.go) throw new Error("文件操作需要桌面客户端");
+  return window.go.main.App.RemoteTransfer(sourceProject, sourcePath, targetProject, targetPath, move);
 }
 export async function cancelFileTransfer(): Promise<void> {
   if (!window.go) return;

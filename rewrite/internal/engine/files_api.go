@@ -268,6 +268,114 @@ func copyFileTree(root *os.Root, src, dst string) error {
 	return err
 }
 
+func copyBetween(srcRoot, dstRoot *os.Root, src, dst string) error {
+	source, err := srcRoot.Open(src)
+	if err != nil {
+		return err
+	}
+	info, err := source.Stat()
+	if err != nil {
+		source.Close()
+		return err
+	}
+	if info.IsDir() {
+		entries, err := source.ReadDir(-1)
+		source.Close()
+		if err != nil {
+			return err
+		}
+		if err := dstRoot.Mkdir(dst, 0700); err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			if err := copyBetween(srcRoot, dstRoot, path.Join(src, entry.Name()), path.Join(dst, entry.Name())); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	defer source.Close()
+	target, err := dstRoot.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer target.Close()
+	_, err = io.Copy(target, source)
+	return err
+}
+
+type fileTransferRequest struct {
+	SourceProject string `json:"source_project"`
+	SourcePath    string `json:"source_path"`
+	TargetProject string `json:"target_project"`
+	TargetPath    string `json:"target_path"`
+	Move          bool   `json:"move"`
+}
+
+func (s *Service) handleFileTransfer(w http.ResponseWriter, r *http.Request, body []byte) {
+	var req fileTransferRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		s.reply(w, r, 400, map[string]string{"error": "请求格式无效"})
+		return
+	}
+	s.Mu.Lock()
+	sourceProject, sourceOK := s.Config.Projects[req.SourceProject]
+	targetProject, targetOK := s.Config.Projects[req.TargetProject]
+	s.Mu.Unlock()
+	if !sourceOK || !targetOK {
+		s.reply(w, r, 404, map[string]string{"error": "项目不存在"})
+		return
+	}
+	if !targetProject.FileWrite {
+		s.reply(w, r, 403, map[string]string{"error": "目标共享目录未开启文件写入"})
+		return
+	}
+	if req.Move && !sourceProject.FileWrite {
+		s.reply(w, r, 403, map[string]string{"error": "源共享目录未开启文件写入，不能移动"})
+		return
+	}
+	src, err := Relative(strings.TrimSpace(req.SourcePath))
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": "源路径无效"})
+		return
+	}
+	dst, err := Relative(strings.TrimSpace(req.TargetPath))
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": "目标路径无效"})
+		return
+	}
+	srcRoot, err := OpenSafeRoot(sourceProject.Path)
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	defer srcRoot.Close()
+	dstRoot, err := OpenSafeRoot(targetProject.Path)
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	defer dstRoot.Close()
+	if _, err := dstRoot.Stat(dst); err == nil {
+		s.reply(w, r, 409, map[string]string{"error": "目标已存在"})
+		return
+	}
+	if err := copyBetween(srcRoot, dstRoot, src, dst); err != nil {
+		s.reply(w, r, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	if req.Move {
+		if err := srcRoot.RemoveAll(src); err != nil {
+			s.reply(w, r, 400, map[string]string{"error": "复制完成但删除源失败"})
+			return
+		}
+	}
+	s.reply(w, r, 200, map[string]any{"ok": true, "path": dst})
+}
+
 func (s *Service) handleFileDownload(w http.ResponseWriter, r *http.Request) error {
 	projectID := r.URL.Query().Get("project")
 	s.Mu.Lock()

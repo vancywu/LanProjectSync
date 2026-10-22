@@ -170,6 +170,10 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		s.handleFileWriteText(w, r, body)
 		return
 	}
+	if route == "/fs/transfer" && r.Method == http.MethodPost {
+		s.handleFileTransfer(w, r, body)
+		return
+	}
 	if route == "/fs/op" && r.Method == http.MethodPost {
 		s.handleFileOp(w, r, body)
 		return

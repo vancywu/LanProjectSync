@@ -2,7 +2,7 @@
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import { usePage } from "../composables/usePage";
 import FileTreeNode from "../components/FileTreeNode.vue";
-import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, localCopy, localMove, remoteCopy, remoteMove, cancelFileTransfer, type FileEntry, type FileListing, type FileRoot } from "../api";
+import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, localCopy, localMove, remoteCopy, remoteMove, remoteTransfer, cancelFileTransfer, type FileEntry, type FileListing, type FileRoot } from "../api";
 
 const { s, page, human, notify, active, command } = usePage();
 const roots = ref<FileRoot[]>([]);
@@ -19,8 +19,8 @@ const loadingRemote = ref(false);
 const transferring = ref(false);
 const transferMessage = ref("");
 const editor = ref<{ side: "local" | "remote"; path: string; name: string; content: string; original: string; hash: string; saving: boolean } | null>(null);
-const clipboard = ref<{ side: "local" | "remote"; mode: "copy" | "cut"; entries: FileEntry[] } | null>(null);
-const drag = ref<{ side: "local" | "remote"; entries: FileEntry[]; copy: boolean } | null>(null);
+const clipboard = ref<{ side: "local" | "remote"; project?: string; mode: "copy" | "cut"; entries: FileEntry[] } | null>(null);
+const drag = ref<{ side: "local" | "remote"; project?: string; entries: FileEntry[]; copy: boolean } | null>(null);
 const dragOver = ref("");
 const focusedSide = ref<"local" | "remote">("local");
 const syncOpen = ref(false);
@@ -302,7 +302,7 @@ function copySelection(side: "local" | "remote", mode: "copy" | "cut", entry?: F
   let entries = selectedEntries(side);
   if (entry && !entries.some((item) => item.path === entry.path)) entries = [entry];
   if (!entries.length) return;
-  clipboard.value = { side, mode, entries: entries.map((item) => ({ ...item })) };
+  clipboard.value = { side, project: side === "remote" ? remoteProject.value : undefined, mode, entries: entries.map((item) => ({ ...item })) };
   menu.value = null;
   notify(`${mode === "copy" ? "已复制" : "已剪切"} ${entries.length} 项`);
 }
@@ -313,6 +313,28 @@ async function pasteClipboard(side: "local" | "remote") {
   if (!clip || !clip.entries.length) return;
   const targetDir = side === "local" ? localPath.value : remotePath.value;
   if (!window.confirm(`${clip.mode === "cut" ? "移动" : "复制"} ${clip.entries.length} 项到当前目录？同名项会报错。`)) return;
+  if (clip.side === "remote" && side === "remote" && clip.project && clip.project !== remoteProject.value) {
+    if (!remoteWritable()) {
+      notify("目标共享目录未开启完全控制");
+      return;
+    }
+    transferring.value = true;
+    try {
+      for (const entry of clip.entries) {
+        transferMessage.value = `${clip.mode === "cut" ? "移动" : "复制"} ${entry.name}…`;
+        await remoteTransfer(clip.project, entry.path, remoteProject.value, remoteTarget(entry.name), clip.mode === "cut");
+      }
+      if (clip.mode === "cut") clipboard.value = null;
+      notify("远端复制完成");
+      await loadRemote(remotePath.value);
+    } catch (e) {
+      notify(String(e));
+    } finally {
+      transferring.value = false;
+      transferMessage.value = "";
+    }
+    return;
+  }
   await transferItems(clip.side, clip.mode, clip.entries, side, targetDir);
   if (clip.mode === "cut") clipboard.value = null;
 }
@@ -324,7 +346,7 @@ function targetJoin(side: "local" | "remote", dir: string, name: string) {
 function startDrag(side: "local" | "remote", entry: FileEntry, event: DragEvent) {
   let entries = selectedEntries(side);
   if (!entries.some((item) => item.path === entry.path)) entries = [entry];
-  drag.value = { side, entries: entries.map((item) => ({ ...item })), copy: event.ctrlKey };
+  drag.value = { side, project: side === "remote" ? remoteProject.value : undefined, entries: entries.map((item) => ({ ...item })), copy: event.ctrlKey };
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = "copyMove";
     event.dataTransfer.setData("text/plain", entry.name);
@@ -343,7 +365,7 @@ async function dropOn(side: "local" | "remote", entry: FileEntry | null) {
   const mode = current.side === side ? (current.copy ? "copy" : "cut") : "copy";
   drag.value = null;
   if (mode === "cut" && !window.confirm(`移动 ${current.entries.length} 项到 ${targetDir}？`)) return;
-  await transferItems(current.side, mode, current.entries, side, targetDir);
+  await transferItems(current.side, mode, current.entries, side, targetDir, current.project);
 }
 
 async function transferItems(
@@ -352,6 +374,7 @@ async function transferItems(
   entries: FileEntry[],
   targetSide: "local" | "remote",
   targetDir: string,
+  sourceProject?: string,
 ) {  if (!entries.length) return;
   if (targetSide === "remote" && !remoteProject.value) {
     notify("请先连接设备");
@@ -371,7 +394,9 @@ async function transferItems(
           if (mode === "cut") await localMove(entry.path, destination);
           else await localCopy(entry.path, destination);
         } else {
-          if (mode === "cut") await remoteMove(remoteProject.value, entry.path, destination);
+          if (sourceProject && sourceProject !== remoteProject.value) {
+            await remoteTransfer(sourceProject, entry.path, remoteProject.value, destination, mode === "cut");
+          } else if (mode === "cut") await remoteMove(remoteProject.value, entry.path, destination);
           else await remoteCopy(remoteProject.value, entry.path, destination);
         }
       } else if (sourceSide === "local") {
