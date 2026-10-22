@@ -245,6 +245,11 @@ func (a *App) Action(cmd Command) error {
 		a.mu.Unlock()
 		a.changed()
 		return nil
+	case "discard-stale-snapshots":
+		if e := a.idle(); e != nil {
+			return e
+		}
+		return a.background("正在清理过期快照", a.discardStaleSnapshots)
 	case "resume-transfer-session":
 		if e := a.idle(); e != nil {
 			return e

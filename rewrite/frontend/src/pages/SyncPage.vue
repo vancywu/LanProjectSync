@@ -158,6 +158,7 @@ const {
             <small v-if="!s.snapshot_available && direction === 'push'">当前不是管理员权限，无法创建快照；重启并在 UAC 提示中选择“是”即可。</small>
             <div v-if="s.snapshot?.length" class="snapshot-bar">
               <span>待处理快照 {{ s.snapshot.length }} 个</span>
+              <button class="quiet" :disabled="active" @click="ask('清理过期快照', '只删除超过 7 天且不属于续传会话的快照，确定继续？', () => command({ action: 'discard-stale-snapshots' }))">清理7天前</button>
               <span v-for="snap in s.snapshot" :key="snap.id" class="snapshot-item">
                 {{ snap.project }}
                 <small>{{ new Date(snap.created * 1000).toLocaleString() }}</small>

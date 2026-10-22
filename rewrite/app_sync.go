@@ -223,6 +223,57 @@ func (a *App) discardSnapshot() error {
 	return a.discardSnapshotID(snapshot.ID)
 }
 
+// staleSnapshots returns snapshots older than maxAge that are not referenced by
+// a resumable transfer. Caller holds a.mu.
+func (a *App) staleSnapshots(now time.Time, maxAge time.Duration) []engine.VSSSnapshot {
+	referenced := map[string]bool{}
+	for _, resume := range a.resumes {
+		if resume.Snapshot != nil {
+			referenced[resume.Snapshot.ID] = true
+		}
+	}
+	stale := make([]engine.VSSSnapshot, 0)
+	for _, snapshot := range a.snapshots {
+		if snapshot.Created <= 0 || referenced[snapshot.ID] {
+			continue
+		}
+		if now.Sub(time.Unix(int64(snapshot.Created), 0)) > maxAge {
+			stale = append(stale, snapshot)
+		}
+	}
+	return stale
+}
+
+func (a *App) discardStaleSnapshots(ctx context.Context) error {
+	a.mu.Lock()
+	stale := a.staleSnapshots(time.Now(), 7*24*time.Hour)
+	a.mu.Unlock()
+	if len(stale) == 0 {
+		a.mu.Lock()
+		a.message = "没有超过 7 天的可清理快照"
+		a.mu.Unlock()
+		a.changed()
+		return nil
+	}
+	failed := 0
+	for _, snapshot := range stale {
+		if err := a.discardSnapshotID(snapshot.ID); err != nil {
+			failed++
+			a.Log("清理过期快照失败 " + snapshot.Project + "：" + err.Error())
+		}
+	}
+	a.mu.Lock()
+	if failed == 0 {
+		a.message = fmt.Sprintf("已清理 %d 个超过 7 天的快照", len(stale))
+	} else {
+		a.message = fmt.Sprintf("已清理 %d 个快照，%d 个失败", len(stale)-failed, failed)
+	}
+	a.mu.Unlock()
+	a.LogEvent("info", "snapshot.cleanup_stale", a.message, map[string]any{"candidates": len(stale), "failed": failed})
+	a.changed()
+	return nil
+}
+
 func (a *App) snapshotView() any {
 	// Caller holds a.mu.
 	out := make([]map[string]any, 0, len(a.snapshots))
