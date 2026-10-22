@@ -186,6 +186,30 @@ func (a *App) RemoteFileOp(project, op, path, name string) error {
 	}, &reply, "")
 }
 
+func (a *App) UploadFile(project, remotePath, localPath string, overwrite bool) (int64, error) {
+	a.mu.Lock()
+	client := a.client
+	a.mu.Unlock()
+	if client == nil {
+		return 0, fmt.Errorf("请先连接设备")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	return client.UploadFS(ctx, project, remotePath, localPath, overwrite)
+}
+
+func (a *App) DownloadFile(project, remotePath, localPath string, overwrite bool) (int64, error) {
+	a.mu.Lock()
+	client := a.client
+	a.mu.Unlock()
+	if client == nil {
+		return 0, fmt.Errorf("请先连接设备")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	return client.DownloadFS(ctx, project, remotePath, localPath, overwrite)
+}
+
 func localParent(path string) string {
 	clean := filepath.Clean(path)
 	parent := filepath.Dir(clean)

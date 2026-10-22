@@ -196,6 +196,8 @@ declare global {
           LocalRename(path: string, name: string): Promise<string>;
           LocalDelete(path: string): Promise<void>;
           RemoteFileOp(project: string, op: string, path: string, name: string): Promise<void>;
+          UploadFile(project: string, remotePath: string, localPath: string, overwrite: boolean): Promise<number>;
+          DownloadFile(project: string, remotePath: string, localPath: string, overwrite: boolean): Promise<number>;
         };
       };
     };
@@ -267,6 +269,14 @@ export async function localDelete(path: string): Promise<void> {
 export async function remoteFileOp(project: string, op: string, path: string, name = ""): Promise<void> {
   if (!window.go) throw new Error("文件写入需要桌面客户端");
   return window.go.main.App.RemoteFileOp(project, op, path, name);
+}
+export async function uploadFile(project: string, remotePath: string, localPath: string, overwrite: boolean): Promise<number> {
+  if (!window.go) throw new Error("文件传输需要桌面客户端");
+  return window.go.main.App.UploadFile(project, remotePath, localPath, overwrite);
+}
+export async function downloadFile(project: string, remotePath: string, localPath: string, overwrite: boolean): Promise<number> {
+  if (!window.go) throw new Error("文件传输需要桌面客户端");
+  return window.go.main.App.DownloadFile(project, remotePath, localPath, overwrite);
 }
 export async function action(c: Command): Promise<void> {
   if (window.go) return window.go.main.App.Action(c);

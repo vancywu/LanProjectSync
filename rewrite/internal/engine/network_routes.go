@@ -58,6 +58,18 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	route := r.URL.Path
 	parts := strings.Split(strings.Trim(route, "/"), "/")
+	if route == "/fs/download" && r.Method == http.MethodGet {
+		if e := s.handleFileDownload(w, r); e != nil {
+			fail(e)
+		}
+		return
+	}
+	if route == "/fs/upload" && r.Method == http.MethodPut {
+		if e := s.handleFileUpload(w, r, sha); e != nil {
+			fail(e)
+		}
+		return
+	}
 	if route == "/jobs" {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)

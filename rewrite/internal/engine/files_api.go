@@ -1,13 +1,20 @@
 package engine
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
+
+const maxFileUpload = 16 << 30
 
 type FileEntry struct {
 	Name     string  `json:"name"`
@@ -184,4 +191,124 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 		return
 	}
 	s.reply(w, r, 200, map[string]any{"ok": true, "path": rel})
+}
+
+func (s *Service) handleFileDownload(w http.ResponseWriter, r *http.Request) error {
+	projectID := r.URL.Query().Get("project")
+	s.Mu.Lock()
+	project, ok := s.Config.Projects[projectID]
+	s.Mu.Unlock()
+	if !ok {
+		s.reply(w, r, 404, map[string]string{"error": "项目不存在"})
+		return nil
+	}
+	rel, err := Relative(strings.TrimSpace(r.URL.Query().Get("path")))
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": err.Error()})
+		return nil
+	}
+	root, err := OpenSafeRoot(project.Path)
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": err.Error()})
+		return nil
+	}
+	defer root.Close()
+	file, err := root.Open(rel)
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": "文件不可读"})
+		return nil
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || info.IsDir() {
+		s.reply(w, r, 400, map[string]string{"error": "不是普通文件"})
+		return nil
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		s.reply(w, r, 400, map[string]string{"error": "读取文件失败"})
+		return nil
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		s.reply(w, r, 400, map[string]string{"error": "读取文件失败"})
+		return nil
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	w.Header().Set("X-Proof", MAC(s.Key, r.Header.Get("X-Nonce")+"|200|"+hex.EncodeToString(hash.Sum(nil))+"|"+s.Fingerprint))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, file)
+	return nil
+}
+
+func (s *Service) handleFileUpload(w http.ResponseWriter, r *http.Request, expectedDigest string) error {
+	projectID := r.URL.Query().Get("project")
+	s.Mu.Lock()
+	project, ok := s.Config.Projects[projectID]
+	s.Mu.Unlock()
+	if !ok {
+		s.reply(w, r, 404, map[string]string{"error": "项目不存在"})
+		return nil
+	}
+	if !project.FileWrite {
+		s.reply(w, r, 403, map[string]string{"error": "该共享目录未开启文件写入"})
+		return nil
+	}
+	rel, err := Relative(strings.TrimSpace(r.URL.Query().Get("path")))
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": err.Error()})
+		return nil
+	}
+	overwrite := r.URL.Query().Get("overwrite") == "1"
+	root, err := OpenSafeRoot(project.Path)
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": err.Error()})
+		return nil
+	}
+	defer root.Close()
+	if existing, statErr := root.Stat(rel); statErr == nil {
+		if existing.IsDir() {
+			s.reply(w, r, 400, map[string]string{"error": "目标是目录"})
+			return nil
+		}
+		if !overwrite {
+			s.reply(w, r, 409, map[string]string{"error": "目标文件已存在"})
+			return nil
+		}
+	}
+	if err := root.MkdirAll(path.Dir(rel), 0700); err != nil {
+		s.reply(w, r, 400, map[string]string{"error": "目标目录不可创建"})
+		return nil
+	}
+	tmp, err := os.CreateTemp(project.Path, ".lps-upload-*")
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": "无法创建临时文件"})
+		return nil
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	hash := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(r.Body, maxFileUpload+1))
+	closeErr := tmp.Close()
+	if copyErr != nil || closeErr != nil {
+		s.reply(w, r, 400, map[string]string{"error": "上传中断"})
+		return nil
+	}
+	if n > maxFileUpload {
+		s.reply(w, r, 413, map[string]string{"error": "文件超过 16 GiB 上限"})
+		return nil
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != expectedDigest {
+		s.reply(w, r, 400, map[string]string{"error": "上传内容校验失败"})
+		return nil
+	}
+	if overwrite {
+		_ = root.Remove(rel)
+	}
+	if err := root.Rename(filepath.Base(tmpName), rel); err != nil {
+		s.reply(w, r, 400, map[string]string{"error": "保存上传文件失败"})
+		return nil
+	}
+	s.reply(w, r, 200, map[string]any{"ok": true, "path": rel, "size": n})
+	return nil
 }

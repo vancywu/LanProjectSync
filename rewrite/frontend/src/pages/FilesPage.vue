@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from "vue";
 import { usePage } from "../composables/usePage";
-import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, type FileEntry, type FileListing, type FileRoot } from "../api";
+import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, type FileEntry, type FileListing, type FileRoot } from "../api";
 
 const { s, page, human, notify, active } = usePage();
 const roots = ref<FileRoot[]>([]);
@@ -15,6 +15,8 @@ const remoteListing = ref<FileListing | null>(null);
 const remoteSelection = ref<string[]>([]);
 const loadingLocal = ref(false);
 const loadingRemote = ref(false);
+const transferring = ref(false);
+const transferMessage = ref("");
 const menu = ref<{ x: number; y: number; side: "local" | "remote"; entry: FileEntry | null } | null>(null);
 let localLast = -1;
 let remoteLast = -1;
@@ -105,6 +107,96 @@ function refreshSide(side: "local" | "remote") {
   menu.value = null;
   if (side === "local") void loadLocal(localPath.value);
   else void loadRemote(remotePath.value);
+}
+
+function selectedEntries(side: "local" | "remote") {
+  const listing = side === "local" ? localListing.value : remoteListing.value;
+  const selected = side === "local" ? localSelection.value : remoteSelection.value;
+  return (listing?.entries || []).filter((entry) => selected.includes(entry.path));
+}
+
+function remoteTarget(name: string) {
+  return remotePath.value ? `${remotePath.value}/${name}` : name;
+}
+
+function localTarget(name: string) {
+  return `${localPath.value.replace(/[\\/]+$/, "")}\\${name}`;
+}
+
+async function uploadEntries(entries: FileEntry[]) {
+  if (!remoteProject.value) {
+    notify("请先连接设备");
+    return;
+  }
+  if (!remoteWritable()) {
+    notify("该共享目录未开启完全控制，不能上传");
+    return;
+  }
+  const files = entries.filter((entry) => !entry.dir);
+  if (files.length !== entries.length) {
+    notify("目录上传将在批量传输阶段支持；本次已跳过目录");
+  }
+  if (!files.length) return;
+  if (!window.confirm(`上传 ${files.length} 个文件到 ${remotePath.value || "共享根"}？同名文件会被覆盖。`)) return;
+  transferring.value = true;
+  try {
+    for (const file of files) {
+      transferMessage.value = `上传 ${file.name}…`;
+      await uploadFile(remoteProject.value, remoteTarget(file.name), file.path, true);
+    }
+    notify(`已上传 ${files.length} 个文件`);
+    await loadRemote(remotePath.value);
+  } catch (e) {
+    notify(String(e));
+  } finally {
+    transferring.value = false;
+    transferMessage.value = "";
+  }
+}
+
+async function downloadEntries(entries: FileEntry[]) {
+  if (!remoteProject.value) {
+    notify("请先连接设备");
+    return;
+  }
+  const files = entries.filter((entry) => !entry.dir);
+  if (files.length !== entries.length) {
+    notify("目录下载将在批量传输阶段支持；本次已跳过目录");
+  }
+  if (!files.length) return;
+  if (!window.confirm(`下载 ${files.length} 个文件到 ${localPath.value}？同名文件会被覆盖。`)) return;
+  transferring.value = true;
+  try {
+    for (const file of files) {
+      transferMessage.value = `下载 ${file.name}…`;
+      await downloadFile(remoteProject.value, file.path, localTarget(file.name), true);
+    }
+    notify(`已下载 ${files.length} 个文件`);
+    await loadLocal(localPath.value);
+  } catch (e) {
+    notify(String(e));
+  } finally {
+    transferring.value = false;
+    transferMessage.value = "";
+  }
+}
+
+function uploadSelected() {
+  void uploadEntries(selectedEntries("local"));
+}
+
+function downloadSelected() {
+  void downloadEntries(selectedEntries("remote"));
+}
+
+function uploadOne(entry: FileEntry) {
+  menu.value = null;
+  void uploadEntries([entry]);
+}
+
+function downloadOne(entry: FileEntry) {
+  menu.value = null;
+  void downloadEntries([entry]);
 }
 
 async function newFolder(side: "local" | "remote") {  menu.value = null;
@@ -208,6 +300,7 @@ watch(
             <strong>本机</strong>
             <span>
               <button class="quiet" :disabled="!localListing?.parent" @click="upLocal">上一级</button>
+              <button class="quiet" :disabled="!localSelection.length || transferring || !remoteProject || !remoteWritable()" @click="uploadSelected">上传选中</button>
               <button class="quiet" :disabled="!localPath" @click="newFolder('local')">新建文件夹</button>
             </span>
           </div>
@@ -242,6 +335,7 @@ watch(
             <strong>对端共享 <small>{{ remoteWritable() ? "完全控制" : "只读" }}</small></strong>
             <span>
               <button class="quiet" :disabled="!remoteListing?.parent" @click="upRemote">上一级</button>
+              <button class="quiet" :disabled="!remoteSelection.length || transferring || !remoteProject" @click="downloadSelected">下载选中</button>
               <button class="quiet" :disabled="!remoteProject || !remoteWritable()" @click="newFolder('remote')">新建文件夹</button>
             </span>
           </div>
@@ -273,12 +367,15 @@ watch(
           <div v-else class="empty">对方尚未授权共享目录</div>
         </div>
       </div>
-      <small>双击目录进入；右键可新建、重命名、删除。上传/下载、拖拽、编辑和目录同步仍在后续切片。</small>
+      <small v-if="transferMessage" class="file-warning">{{ transferMessage }}</small>
+      <small>双击目录进入；右键可新建、重命名、删除；选中文件后可上传/下载。传输队列、目录批量、拖拽、编辑和目录同步仍在后续切片。</small>
     </div>
     <div v-if="menu" class="file-menu-overlay" @click="menu = null" @contextmenu.prevent="menu = null"></div>
     <div v-if="menu" class="file-context" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @click.stop>
       <button v-if="!menu.entry" @click="newFolder(menu.side)">新建文件夹</button>
       <button v-if="menu.entry?.dir" @click="openEntry(menu.entry, menu.side); menu = null">打开</button>
+      <button v-if="menu.entry && !menu.entry.dir && menu.side === 'local'" :disabled="!remoteProject || !remoteWritable()" @click="uploadOne(menu.entry)">上传到对端</button>
+      <button v-if="menu.entry && !menu.entry.dir && menu.side === 'remote'" @click="downloadOne(menu.entry)">下载到本机</button>
       <button v-if="menu.entry" :disabled="!canWrite(menu.side)" @click="renameEntry(menu.side, menu.entry)">重命名</button>
       <button v-if="menu.entry" :disabled="!canWrite(menu.side)" @click="deleteEntry(menu.side, menu.entry)">删除</button>
       <button @click="refreshSide(menu.side)">刷新</button>
