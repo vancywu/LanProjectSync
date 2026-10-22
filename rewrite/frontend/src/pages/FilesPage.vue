@@ -2,7 +2,7 @@
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import { usePage } from "../composables/usePage";
 import FileTreeNode from "../components/FileTreeNode.vue";
-import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, localCopy, localMove, remoteCopy, remoteMove, remoteTransfer, cancelFileTransfer, type FileEntry, type FileListing, type FileRoot } from "../api";
+import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, localCopy, localMove, remoteCopy, remoteMove, remoteTransfer, quickSyncPreview, quickSync, cancelFileTransfer, type FileEntry, type FileListing, type FileRoot } from "../api";
 
 const { s, page, human, notify, active, command } = usePage();
 const roots = ref<FileRoot[]>([]);
@@ -29,6 +29,7 @@ const drag = ref<{ side: "local" | "remote"; project?: string; entries: FileEntr
 const dragOver = ref("");
 const focusedSide = ref<"local" | "remote">("local");
 const syncOpen = ref(false);
+const syncMode = ref<"project" | "quick">("project");
 const syncDirection = ref("push");
 const syncMirror = ref(false);
 const syncSnapshot = ref(false);
@@ -557,14 +558,37 @@ function openSyncDialog() {
   syncMirror.value = false;
 }
 
-function runSync() {
+async function runSync() {
+  if (!remoteProject.value) {
+    notify("请先选择对端项目");
+    return;
+  }
+  if (syncMode.value === "quick") {
+    if (syncDirection.value === "push" && !remoteWritable()) {
+      notify("目标共享目录未开启完全控制，不能上传");
+      return;
+    }
+    transferring.value = true;
+    try {
+      const plan = await quickSyncPreview(remoteProject.value, localPath.value, remotePath.value, syncDirection.value, syncMirror.value);
+      const deletes = plan.deletes.length ? `；删除 ${plan.deletes.length} 项（${plan.deletes.slice(0, 5).join("、")}${plan.deletes.length > 5 ? "…" : ""}）` : "";
+      const message = `快速同步：${plan.copy_files} 个文件，${human(plan.copy_bytes)}${deletes}。\n\n直接覆盖目标，不生成同步事务/备份；镜像删除不可撤销（本机删除进回收站）。继续？`;
+      if (!window.confirm(message)) return;
+      await quickSync(remoteProject.value, localPath.value, remotePath.value, syncDirection.value, syncMirror.value);
+      notify("快速同步完成");
+      await loadLocal(localPath.value);
+      await loadRemote(remotePath.value);
+      syncOpen.value = false;
+    } catch (e) {
+      notify(String(e));
+    } finally {
+      transferring.value = false;
+    }
+    return;
+  }
   const project = currentLocalProject();
   if (!project) {
     notify("请先在本机项目目录内选择要同步的目录");
-    return;
-  }
-  if (!remoteProject.value) {
-    notify("请先选择对端项目");
     return;
   }
   const rel = relativeTo(project.path, localPath.value);
@@ -817,18 +841,25 @@ watch(
         <div class="card-head">
           <div>
             <h2>同步当前目录</h2>
-            <small>同步的是本机项目根内的相对目录，目标为对端项目内同相对路径。</small>
+            <small v-if="syncMode === 'project'">项目同步：本机项目根内的相对目录 → 对端项目内同相对路径。</small>
+            <small v-else>快速同步：直接以当前本机目录和当前对端目录为目标，支持任意目标路径。</small>
           </div>
           <button class="icon" aria-label="关闭" @click="syncOpen = false">×</button>
         </div>
+        <label>同步方式</label>
+        <select v-model="syncMode">
+          <option value="project">项目同步（事务/备份/可审批）</option>
+          <option value="quick">快速同步（任意目标，直接覆盖）</option>
+        </select>
         <label>方向</label>
         <select v-model="syncDirection">
           <option value="push">本机 → 对端</option>
           <option value="pull">对端 → 本机</option>
         </select>
-        <label class="check"><input v-model="syncMirror" type="checkbox" /> 镜像（删除对端多余项，执行前会显示预览/审批）</label>
-        <label class="check"><input v-model="syncSnapshot" type="checkbox" /> 使用一致性快照</label>
-        <small>任意目标路径将在后续版本支持；当前要求两侧进入相同相对目录。</small>
+        <label class="check"><input v-model="syncMirror" type="checkbox" /> 镜像（删除目标多余项，执行前会显示预览）</label>
+        <label class="check" v-if="syncMode === 'project'"><input v-model="syncSnapshot" type="checkbox" /> 使用一致性快照</label>
+        <small v-if="syncMode === 'project'">项目同步要求两侧进入相同相对目录；执行前会生成同步计划并审批。</small>
+        <small v-else>快速同步不生成事务/备份，不提供回滚；镜像删除本机项会进入回收站，远端删除不可恢复。</small>
         <footer>
           <button @click="syncOpen = false">取消</button>
           <button class="primary" @click="runSync">进入预览</button>
