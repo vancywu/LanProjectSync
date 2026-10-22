@@ -304,7 +304,7 @@ async function downloadEntries(entries: FileEntry[]) {
   for (const entry of entries) {
     enqueueTransfer(`下载 ${entry.name}`, async () => {
       if (entry.dir) await downloadPath(project, entry.path, localBase, true, true);
-      else await downloadFile(project, entry.path, localTarget(entry.name), true);
+      else await downloadFile(project, entry.path, targetJoin("local", localBase, entry.name), true);
     });
   }
   notify(`已加入 ${entries.length} 个下载任务`);
@@ -348,24 +348,21 @@ async function pasteClipboard(side: "local" | "remote") {
       notify("目标共享目录未开启完全控制");
       return;
     }
-    transferring.value = true;
-    try {
-      for (const entry of clip.entries) {
-        transferMessage.value = `${clip.mode === "cut" ? "移动" : "复制"} ${entry.name}…`;
-        await remoteTransfer(clip.project, entry.path, remoteProject.value, remoteTarget(entry.name), clip.mode === "cut");
-      }
-      if (clip.mode === "cut") clipboard.value = null;
-      notify("远端复制完成");
-      await loadRemote(remotePath.value);
-    } catch (e) {
-      notify(String(e));
-    } finally {
-      transferring.value = false;
-      transferMessage.value = "";
+    const targetProject = remoteProject.value;
+    const sourceProject = clip.project || "";
+    const mode = clip.mode;
+    const remoteBase = remotePath.value;
+    for (const entry of clip.entries) {
+      const destination = remoteBase ? `${remoteBase}/${entry.name}` : entry.name;
+      enqueueTransfer(`${mode === "cut" ? "移动" : "复制"} ${entry.name}`, () =>
+        remoteTransfer(sourceProject, entry.path, targetProject, destination, mode === "cut"),
+      );
     }
+    if (clip.mode === "cut") clipboard.value = null;
+    notify(`已加入 ${clip.entries.length} 个远端复制任务`);
     return;
   }
-  await transferItems(clip.side, clip.mode, clip.entries, side, targetDir);
+  await transferItems(clip.side, clip.mode, clip.entries, side, targetDir, clip.project);
   if (clip.mode === "cut") clipboard.value = null;
 }
 
@@ -398,14 +395,47 @@ async function dropOn(side: "local" | "remote", entry: FileEntry | null) {
   await transferItems(current.side, mode, current.entries, side, targetDir, current.project);
 }
 
-async function transferItems(
+async function runTransferEntry(
+  sourceSide: "local" | "remote",
+  mode: "copy" | "cut",
+  entry: FileEntry,
+  targetSide: "local" | "remote",
+  targetDir: string,
+  targetProject: string,
+  sourceProject?: string,
+) {
+  const destination = targetJoin(targetSide, targetDir, entry.name);
+  if (sourceSide === targetSide) {
+    if (targetSide === "local") {
+      if (mode === "cut") await localMove(entry.path, destination);
+      else await localCopy(entry.path, destination);
+    } else {
+      if (sourceProject && sourceProject !== targetProject) {
+        await remoteTransfer(sourceProject, entry.path, targetProject, destination, mode === "cut");
+      } else if (mode === "cut") await remoteMove(targetProject, entry.path, destination);
+      else await remoteCopy(targetProject, entry.path, destination);
+    }
+  } else if (sourceSide === "local") {
+    if (entry.dir) await uploadPath(targetProject, targetDir, entry.path, true);
+    else await uploadFile(targetProject, destination, entry.path, true);
+    if (mode === "cut") await localDelete(entry.path);
+  } else {
+    const remoteSource = sourceProject || targetProject;
+    if (entry.dir) await downloadPath(remoteSource, entry.path, targetDir, true, true);
+    else await downloadFile(remoteSource, entry.path, destination, true);
+    if (mode === "cut") await remoteFileOp(remoteSource, "delete", entry.path);
+  }
+}
+
+function transferItems(
   sourceSide: "local" | "remote",
   mode: "copy" | "cut",
   entries: FileEntry[],
   targetSide: "local" | "remote",
   targetDir: string,
   sourceProject?: string,
-) {  if (!entries.length) return;
+) {
+  if (!entries.length) return;
   if (targetSide === "remote" && !remoteProject.value) {
     notify("请先连接设备");
     return;
@@ -414,39 +444,11 @@ async function transferItems(
     notify("该共享目录未开启完全控制，不能写入");
     return;
   }
-  transferring.value = true;
-  try {
-    for (const entry of entries) {
-      transferMessage.value = `${mode === "cut" ? "移动" : "复制"} ${entry.name}…`;
-      const destination = targetJoin(targetSide, targetDir, entry.name);
-      if (sourceSide === targetSide) {
-        if (targetSide === "local") {
-          if (mode === "cut") await localMove(entry.path, destination);
-          else await localCopy(entry.path, destination);
-        } else {
-          if (sourceProject && sourceProject !== remoteProject.value) {
-            await remoteTransfer(sourceProject, entry.path, remoteProject.value, destination, mode === "cut");
-          } else if (mode === "cut") await remoteMove(remoteProject.value, entry.path, destination);
-          else await remoteCopy(remoteProject.value, entry.path, destination);
-        }
-      } else if (sourceSide === "local") {
-        if (entry.dir) await uploadPath(remoteProject.value, targetDir, entry.path, true);
-        else await uploadFile(remoteProject.value, destination, entry.path, true);
-        if (mode === "cut") await localDelete(entry.path);
-      } else {
-        if (entry.dir) await downloadPath(remoteProject.value, entry.path, targetDir, true, true);
-        else await downloadFile(remoteProject.value, entry.path, destination, true);
-        if (mode === "cut") await remoteFileOp(remoteProject.value, "delete", entry.path);
-      }
-    }
-    notify("操作完成");
-    await loadLocal(localPath.value);
-    if (remoteProject.value) await loadRemote(remotePath.value);
-  } catch (e) {
-    notify(String(e));
-  } finally {
-    transferring.value = false;
-    transferMessage.value = "";
+  const targetProject = remoteProject.value;
+  for (const entry of entries) {
+    enqueueTransfer(`${mode === "cut" ? "移动" : "复制"} ${entry.name}`, () =>
+      runTransferEntry(sourceSide, mode, entry, targetSide, targetDir, targetProject, sourceProject),
+    );
   }
 }
 
