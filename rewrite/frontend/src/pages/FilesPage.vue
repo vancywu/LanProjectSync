@@ -2,7 +2,7 @@
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import { usePage } from "../composables/usePage";
 import FileTreeNode from "../components/FileTreeNode.vue";
-import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, localCopy, localMove, remoteCopy, remoteMove, type FileEntry, type FileListing, type FileRoot } from "../api";
+import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, localCopy, localMove, remoteCopy, remoteMove, cancelFileTransfer, type FileEntry, type FileListing, type FileRoot } from "../api";
 
 const { s, page, human, notify, active, command } = usePage();
 const roots = ref<FileRoot[]>([]);
@@ -183,6 +183,11 @@ async function saveEditor() {
 
 function remoteWritable() {
   return !!s.peer?.projects.find((project) => project.id === remoteProject.value)?.file_write;
+}
+
+async function cancelTransfer() {
+  await cancelFileTransfer();
+  notify("已请求取消当前传输");
 }
 
 function openMenu(side: "local" | "remote", entry: FileEntry | null, event: MouseEvent) {
@@ -685,6 +690,7 @@ watch(
           {{ s.file_transfer.done }}<template v-if="s.file_transfer.total"> / {{ s.file_transfer.total }}</template>
           项 · {{ human(s.file_transfer.bytes) }}
         </small>
+        <button class="quiet" @click="cancelTransfer">取消</button>
       </div>
       <small v-if="transferMessage" class="file-warning">{{ transferMessage }}</small>
       <small>双击目录进入；右键可新建、重命名、删除；选中文件后可上传/下载。传输队列、目录批量、拖拽、编辑和目录同步仍在后续切片。</small>

@@ -112,6 +112,7 @@ type App struct {
 	snapshotQuerying   bool
 	fileTransferMu     sync.Mutex
 	fileTransfer       FileTransfer
+	fileTransferCancel context.CancelFunc
 	scanKey            string
 	local              engine.Manifest
 	remote             engine.Manifest
