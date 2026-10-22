@@ -45,6 +45,7 @@ export type Job = {
   kind: string;
   direction: string;
   requester: string;
+  created: number;
   summary: Metrics;
   progress: Progress;
   paused_by?: string;

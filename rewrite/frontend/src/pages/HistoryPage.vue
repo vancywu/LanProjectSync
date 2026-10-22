@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { usePage } from "../composables/usePage";
+import type { Job } from "../api";
 const {
   s,
   page,
@@ -80,6 +81,18 @@ const {
   TerminalPanel,
   NetworkPanel,
 } = usePage();
+
+function directionLabel(value: string) {
+  return value === "push" ? "发送到另一台" : "从另一台取回";
+}
+
+function taskHint(job: Job) {
+  if (job.state === "failed") return "检查网络、权限、文件占用；可在设置页导出诊断。";
+  if (job.state === "cancelled") return "如仍保留可续传会话，可在上方“可续传”继续。";
+  if (job.state === "rejected") return "接收端拒绝了本次传输。";
+  if (job.state === "complete") return "传输已完成。";
+  return "";
+}
 </script>
 
 <template>
@@ -157,12 +170,24 @@ const {
             </button>
           </div>
           <div v-if="!terminal.length" class="empty">暂无记录</div>
-          <div v-for="j in terminal" :key="j.id" class="row">
-            <div class="grow">
-              <strong>{{ j.name }} · {{ states[j.state] }}</strong
-              ><small>{{ j.message }}</small>
+          <details v-for="j in terminal" :key="j.id" class="task-row">
+            <summary>
+              <span class="grow">
+                <strong>{{ j.name }} · {{ states[j.state] || j.state }}</strong>
+                <small>{{ j.message }}</small>
+              </span>
+              <small class="task-summary">{{ directionLabel(j.direction) }} · {{ human(j.summary?.bytes || 0) }}</small>
+            </summary>
+            <div class="task-detail">
+              <div><span>方向</span><strong>{{ directionLabel(j.direction) }}</strong></div>
+              <div><span>发起方</span><strong>{{ j.requester || "本机" }}</strong></div>
+              <div><span>文件</span><strong>{{ j.summary?.copy || 0 }} 复制 / {{ j.summary?.mkdir || 0 }} 目录 / {{ j.summary?.delete || 0 }} 删除</strong></div>
+              <div><span>数据量</span><strong>{{ human(j.summary?.bytes || 0) }}</strong></div>
+              <div><span>开始时间</span><strong>{{ j.created ? new Date(j.created * 1000).toLocaleString() : "未知" }}</strong></div>
+              <div><span>任务 ID</span><code>{{ j.id.slice(0, 12) }}</code></div>
+              <small v-if="taskHint(j)" class="task-hint">{{ taskHint(j) }}</small>
             </div>
-          </div>
+          </details>
         </div>
         <div v-if="s.conflicts?.length" class="card">
           <div class="card-head">

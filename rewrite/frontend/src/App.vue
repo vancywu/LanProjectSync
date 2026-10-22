@@ -302,6 +302,13 @@ const {
               command({ action: 'connect', address });
             "
           />
+          <small>同一局域网通常会自动发现；VPN/跨网段请手动输入对端虚拟 IP:47831。</small>
+          <div v-if="s.devices.length" class="quick-addresses">
+            <span>最近设备</span>
+            <button v-for="d in s.devices" :key="d.id || d.address" type="button" @click="address = d.address">
+              {{ d.name }} · {{ d.address }}
+            </button>
+          </div>
           <footer>
             <button @click="modal = ''">取消</button
             ><button

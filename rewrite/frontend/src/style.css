@@ -302,6 +302,57 @@ input[type="checkbox"] {
   color: var(--muted);
   font-size: 13px;
 }
+.task-row {
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+}
+.task-row summary {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  cursor: pointer;
+  list-style: none;
+}
+.task-row summary::-webkit-details-marker {
+  display: none;
+}
+.task-summary {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.task-detail {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 0 18px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--pale);
+  font-size: 13px;
+}
+.task-detail > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 18px;
+}
+.task-detail span {
+  color: var(--muted);
+}
+.task-hint {
+  margin-top: 4px;
+  color: var(--teal);
+}
+.quick-addresses {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+.quick-addresses > span {
+  color: var(--muted);
+  font-size: 13px;
+}
+.quick-addresses button {
+  text-align: left;
+}
 .send-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -71,7 +71,7 @@
 正式发布构建需要带更新验签公钥：
 
 ```powershell
-.\build.ps1 -Version 0.5.0 -ReleaseSequence 8 -UpdatePublicKeyPath C:\keys\update-signing.public.pem -Destination ..\release-0.5.0
+.\build.ps1 -Version 0.5.1 -ReleaseSequence 9 -UpdatePublicKeyPath C:\keys\update-signing.public.pem -Destination ..\release-0.5.1
 ```
 
 完整流程见 [发布流程](docs/RELEASE.md)。
@@ -99,6 +99,7 @@ EXE、生成文件和开发依赖均不会提交到 Git 仓库。Python 代码�
 ## 文档
 
 - [项目接管与维护计划](docs/PROJECT-PLAN.md)
+- [管理员权限与 VSS 提权设计](docs/ELEVATION.md)
 - [架构说明](docs/ARCHITECTURE.md)
 - [协议说明](docs/PROTOCOL.md)
 - [开发与测试](docs/DEVELOPMENT.md)
