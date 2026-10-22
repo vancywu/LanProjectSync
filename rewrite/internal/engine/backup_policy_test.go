@@ -35,6 +35,9 @@ func TestNoBackupPushRetainsNoHistory(t *testing.T) {
 			put(t, src, "replace.txt", "new payload")
 			put(t, dst, "replace.txt", "old payload")
 			put(t, dst, "delete.txt", "delete me")
+			now := time.Now()
+			_ = os.Chtimes(filepath.Join(src, "replace.txt"), now, now.Add(2*time.Second))
+			_ = os.Chtimes(filepath.Join(dst, "replace.txt"), now, now.Add(-2*time.Second))
 			p, err := BuildPlanMode(manifest(t, src), manifest(t, dst), []string{""}, true, quick)
 			if err != nil {
 				t.Fatal(err)
@@ -71,7 +74,7 @@ func TestNoBackupPushRetainsNoHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !Equivalent(manifest(t, src), manifest(t, dst)) {
-				t.Fatal("final contents mismatch")
+				t.Fatalf("final contents mismatch: src=%+v dst=%+v", manifest(t, src), manifest(t, dst))
 			}
 			if len(Backups(data, "")) != 0 {
 				t.Fatal("disabled backup retained history")
@@ -107,7 +110,7 @@ func TestNoBackupCancellationRollsBackOldFiles(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			_, err = ApplyWithBackup(ctx, dst, data, id, p, nil, false, nil, nil, func(p Progress) {
-				if p.Phase == "apply" && p.Done >= 1 {
+				if p.Phase == "verify" && p.Done >= 1 {
 					cancel()
 				}
 			}, false)
