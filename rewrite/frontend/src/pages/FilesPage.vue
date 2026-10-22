@@ -18,6 +18,11 @@ const loadingLocal = ref(false);
 const loadingRemote = ref(false);
 const transferring = ref(false);
 const transferMessage = ref("");
+type QueueTask = { id: number; label: string; status: "pending" | "running" | "done" | "failed"; error?: string; run: () => Promise<void> };
+const queue = ref<QueueTask[]>([]);
+const queueRunning = ref(false);
+const queuePaused = ref(false);
+let queueSeq = 0;
 const editor = ref<{ side: "local" | "remote"; path: string; name: string; content: string; original: string; hash: string; saving: boolean } | null>(null);
 const clipboard = ref<{ side: "local" | "remote"; project?: string; mode: "copy" | "cut"; entries: FileEntry[] } | null>(null);
 const drag = ref<{ side: "local" | "remote"; project?: string; entries: FileEntry[]; copy: boolean } | null>(null);
@@ -185,11 +190,6 @@ function remoteWritable() {
   return !!s.peer?.projects.find((project) => project.id === remoteProject.value)?.file_write;
 }
 
-async function cancelTransfer() {
-  await cancelFileTransfer();
-  notify("已请求取消当前传输");
-}
-
 function openMenu(side: "local" | "remote", entry: FileEntry | null, event: MouseEvent) {
   menu.value = { x: event.clientX, y: event.clientY, side, entry };
 }
@@ -218,6 +218,58 @@ function localTarget(name: string) {
   return `${localPath.value.replace(/[\\/]+$/, "")}\\${name}`;
 }
 
+function enqueueTransfer(label: string, run: () => Promise<void>) {
+  queue.value.push({ id: ++queueSeq, label, status: "pending", run });
+  void drainQueue();
+}
+
+async function drainQueue() {
+  if (queueRunning.value || queuePaused.value) return;
+  queueRunning.value = true;
+  transferring.value = true;
+  try {
+    while (!queuePaused.value) {
+      const task = queue.value.find((item) => item.status === "pending");
+      if (!task) break;
+      task.status = "running";
+      transferMessage.value = task.label;
+      try {
+        await task.run();
+        task.status = "done";
+      } catch (e) {
+        task.status = "failed";
+        task.error = String(e);
+      }
+    }
+  } finally {
+    queueRunning.value = false;
+    transferring.value = false;
+    transferMessage.value = "";
+    await loadLocal(localPath.value);
+    if (remoteProject.value) await loadRemote(remotePath.value);
+  }
+}
+
+function pauseQueue() {
+  queuePaused.value = true;
+  notify("当前任务完成后暂停队列");
+}
+
+function resumeQueue() {
+  queuePaused.value = false;
+  void drainQueue();
+}
+
+async function cancelQueueCurrent() {
+  queuePaused.value = true;
+  await cancelFileTransfer();
+  notify("已取消当前传输；队列已暂停");
+}
+
+function clearQueue() {
+  queue.value = queue.value.filter((task) => task.status === "pending" || task.status === "running");
+}
+
 async function uploadEntries(entries: FileEntry[]) {
   if (!remoteProject.value) {
     notify("请先连接设备");
@@ -229,26 +281,15 @@ async function uploadEntries(entries: FileEntry[]) {
   }
   if (!entries.length) return;
   if (!window.confirm(`上传 ${entries.length} 项到 ${remotePath.value || "共享根"}？同名文件会被覆盖。`)) return;
-  transferring.value = true;
-  try {
-    let files = 0;
-    for (const entry of entries) {
-      transferMessage.value = `上传 ${entry.name}…`;
-      if (entry.dir) {
-        files += await uploadPath(remoteProject.value, remotePath.value, entry.path, true);
-      } else {
-        await uploadFile(remoteProject.value, remoteTarget(entry.name), entry.path, true);
-        files++;
-      }
-    }
-    notify(`已上传 ${files} 个文件`);
-    await loadRemote(remotePath.value);
-  } catch (e) {
-    notify(String(e));
-  } finally {
-    transferring.value = false;
-    transferMessage.value = "";
+  const project = remoteProject.value;
+  const base = remotePath.value;
+  for (const entry of entries) {
+    enqueueTransfer(`上传 ${entry.name}`, async () => {
+      if (entry.dir) await uploadPath(project, base, entry.path, true);
+      else await uploadFile(project, base ? `${base}/${entry.name}` : entry.name, entry.path, true);
+    });
   }
+  notify(`已加入 ${entries.length} 个上传任务`);
 }
 
 async function downloadEntries(entries: FileEntry[]) {
@@ -258,26 +299,15 @@ async function downloadEntries(entries: FileEntry[]) {
   }
   if (!entries.length) return;
   if (!window.confirm(`下载 ${entries.length} 项到 ${localPath.value}？同名文件会被覆盖。`)) return;
-  transferring.value = true;
-  try {
-    let files = 0;
-    for (const entry of entries) {
-      transferMessage.value = `下载 ${entry.name}…`;
-      if (entry.dir) {
-        files += await downloadPath(remoteProject.value, entry.path, localPath.value, true, true);
-      } else {
-        await downloadFile(remoteProject.value, entry.path, localTarget(entry.name), true);
-        files++;
-      }
-    }
-    notify(`已下载 ${files} 个文件`);
-    await loadLocal(localPath.value);
-  } catch (e) {
-    notify(String(e));
-  } finally {
-    transferring.value = false;
-    transferMessage.value = "";
+  const project = remoteProject.value;
+  const localBase = localPath.value;
+  for (const entry of entries) {
+    enqueueTransfer(`下载 ${entry.name}`, async () => {
+      if (entry.dir) await downloadPath(project, entry.path, localBase, true, true);
+      else await downloadFile(project, entry.path, localTarget(entry.name), true);
+    });
   }
+  notify(`已加入 ${entries.length} 个下载任务`);
 }
 
 function uploadSelected() {
@@ -715,7 +745,22 @@ watch(
           {{ s.file_transfer.done }}<template v-if="s.file_transfer.total"> / {{ s.file_transfer.total }}</template>
           项 · {{ human(s.file_transfer.bytes) }}
         </small>
-        <button class="quiet" @click="cancelTransfer">取消</button>
+        <button class="quiet" @click="cancelQueueCurrent">取消</button>
+      </div>
+      <div v-if="queue.length" class="transfer-queue">
+        <div class="transfer-queue-head">
+          <strong>传输队列</strong>
+          <small>{{ queue.filter((task) => task.status === "pending").length }} 待处理</small>
+          <span class="grow"></span>
+          <button v-if="queueRunning && !queuePaused" class="quiet" @click="pauseQueue">暂停</button>
+          <button v-if="queuePaused" class="quiet" @click="resumeQueue">继续</button>
+          <button class="quiet" @click="clearQueue">清理已完成</button>
+        </div>
+        <div v-for="task in queue" :key="task.id" class="transfer-queue-item" :class="task.status">
+          <span class="grow">{{ task.label }}</span>
+          <small>{{ task.status === "pending" ? "等待" : task.status === "running" ? "进行中" : task.status === "done" ? "完成" : "失败" }}</small>
+          <small v-if="task.error" class="transfer-error" :title="task.error">{{ task.error }}</small>
+        </div>
       </div>
       <small v-if="transferMessage" class="file-warning">{{ transferMessage }}</small>
       <small>双击目录进入；右键可新建、重命名、删除；选中文件后可上传/下载。传输队列、目录批量、拖拽、编辑和目录同步仍在后续切片。</small>

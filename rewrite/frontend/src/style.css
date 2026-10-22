@@ -501,6 +501,48 @@ input[type="checkbox"] {
   color: var(--muted);
   white-space: nowrap;
 }
+.transfer-queue {
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: white;
+}
+.transfer-queue-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.transfer-queue-head small {
+  color: var(--muted);
+}
+.transfer-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-bottom: 1px solid #eef2f0;
+  font-size: 13px;
+}
+.transfer-queue-item:last-child {
+  border-bottom: 0;
+}
+.transfer-queue-item.running {
+  background: #f1faf6;
+}
+.transfer-queue-item.failed {
+  color: #a23b2a;
+}
+.transfer-queue-item small {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.transfer-error {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 @media (max-width: 900px) {
   .files-grid {
     grid-template-columns: 1fr;
