@@ -102,6 +102,7 @@ EXE、生成文件和开发依赖均不会提交到 Git 仓库。Python 代码�
 - [安装与卸载](docs/INSTALL.md)
 - [支持手册与故障树](docs/SUPPORT.md)
 - [杀毒软件误报与开发约定](docs/ANTIVIRUS.md)
+- [项目状态与收尾说明](docs/STATUS.md)
 - [项目接管与维护计划](docs/PROJECT-PLAN.md)
 - [管理员权限与 VSS 提权设计](docs/ELEVATION.md)
 - [架构说明](docs/ARCHITECTURE.md)
