@@ -18,7 +18,7 @@ import (
 )
 
 const maxSessions = 8
-const outputLimit = 2 << 20
+const outputLimit = 1 << 20
 
 type Command struct {
 	Op       string `json:"op"`

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"lanprojectsync/internal/engine"
+	"lanprojectsync/internal/terminal"
 )
 
 func testPort() int {
@@ -218,7 +219,7 @@ func SmokeFixture(app *App) (func(), error) {
 		os.WriteFile(filepath.Join(source, fmt.Sprintf("file-%03d.txt", i)), []byte(fmt.Sprintf("smoke %d", i)), 0600)
 	}
 	app.cfg.Projects["ui-project"] = engine.Project{Name: "界面测试项目", Path: source, Excludes: []string{}}
-	cfg := &engine.Config{ID: engine.ID(), Name: "测试对端", Code: app.cfg.Code, Parallel: 16, Projects: map[string]engine.Project{"ui-remote": {Name: "界面测试项目", Path: target, Excludes: []string{}}}}
+	cfg := &engine.Config{ID: engine.ID(), Name: "测试对端", Code: app.cfg.Code, Parallel: 16, Projects: map[string]engine.Project{"ui-remote": {Name: "界面测试项目", Path: target, Excludes: []string{}, FileWrite: true}}}
 	data := filepath.Join(root, "ui-peer-data")
 	os.MkdirAll(data, 0700)
 	unpaired := os.Getenv("LPS_UI_TEST_UNPAIRED") == "1"
@@ -229,6 +230,32 @@ func SmokeFixture(app *App) (func(), error) {
 	if e != nil {
 		return nil, e
 	}
+	// The UI test peer also hosts a real ConPTY terminal and metrics so the
+	// terminal workspace, approval flow and monitor panel can be exercised
+	// end-to-end without a second physical machine.
+	termManager, termErr := terminal.New(data, nil)
+	if termErr == nil {
+		remote.SetTerminal(termManager)
+	}
+	remote.SetMetrics(hostMetrics{})
+	stopApprove := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(400 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopApprove:
+				return
+			case <-ticker.C:
+				if termManager == nil {
+					continue
+				}
+				for _, request := range termManager.Local().Requests {
+					_ = termManager.Decide(request.ID, true)
+				}
+			}
+		}
+	}()
 	ctx, cn := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cn()
 	if unpaired {
@@ -246,5 +273,11 @@ func SmokeFixture(app *App) (func(), error) {
 	if app.args.Ready != "" {
 		engine.AtomicJSON(app.args.Ready, map[string]any{"url": app.control.URL, "source": source, "port": app.service.Port()})
 	}
-	return remote.Close, nil
+	return func() {
+		close(stopApprove)
+		if termManager != nil {
+			termManager.Close()
+		}
+		remote.Close()
+	}, nil
 }

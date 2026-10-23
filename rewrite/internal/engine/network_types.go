@@ -114,6 +114,19 @@ type Service struct {
 	DataSlots      chan struct{}
 	Snapshots      map[string]*VSSSnapshot
 	RemoteTerminal *terminal.Manager
+	HostMetrics    MetricsProvider
+}
+
+// MetricsProvider is implemented by the host monitor package. Keeping it as an
+// interface avoids coupling the transport layer to platform-specific counters.
+type MetricsProvider interface {
+	Snapshot() (any, error)
+}
+
+func (s *Service) SetMetrics(provider MetricsProvider) {
+	s.Mu.Lock()
+	s.HostMetrics = provider
+	s.Mu.Unlock()
 }
 
 type UpdateProvider interface {

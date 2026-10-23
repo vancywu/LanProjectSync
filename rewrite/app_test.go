@@ -4,6 +4,8 @@ import (
 	"context"
 	"net"
 	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 )
 
@@ -24,4 +26,13 @@ func newTestApp(t *testing.T) *App {
 	}
 	t.Cleanup(func() { a.shutdown(context.Background()) })
 	return a
+}
+
+func TestPathLessKeepsSubtreesTogether(t *testing.T) {
+	paths := []string{"b", "a2", "a-b", "a/b/c", "a", "a/b"}
+	sort.Slice(paths, func(i, j int) bool { return pathLess(paths[i], paths[j]) })
+	want := "a,a/b,a/b/c,a-b,a2,b"
+	if got := strings.Join(paths, ","); got != want {
+		t.Fatalf("order = %s, want %s", got, want)
+	}
 }

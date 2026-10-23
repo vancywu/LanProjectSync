@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { usePage } from "../composables/usePage";
+defineProps<{ embedded?: boolean }>();
 const {
   s,
   page,
   nav,
   title,
-  terminalVisited,
+
   active,
   progressCollapsed,
   pending,
@@ -77,13 +78,12 @@ const {
   clearLogs,
   actionNames,
   states,
-  TerminalPanel,
-  NetworkPanel,
+
 } = usePage();
 </script>
 
 <template>
-      <section v-show="page === 'settings'">
+      <section v-show="embedded || page === 'settings'">
 		<div class="card" v-if="s.sync_authorizations?.length">
 		 <h2>项目自动批准</h2>
 		 <div v-for="grant in s.sync_authorizations" :key="grant.id" class="card-head">

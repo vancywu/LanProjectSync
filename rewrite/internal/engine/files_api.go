@@ -76,7 +76,7 @@ func (s *Service) handleFileList(w http.ResponseWriter, r *http.Request) {
 		s.reply(w, r, 400, map[string]string{"error": "目录不可读"})
 		return
 	}
-	listing := FileListing{Path: rel, Parent: "", ReadOnly: !project.FileWrite, Entries: make([]FileEntry, 0, len(entries))}
+	listing := FileListing{Path: rel, Parent: "", ReadOnly: false, Entries: make([]FileEntry, 0, len(entries))}
 	if rel != "" {
 		parent := path.Dir(rel)
 		if parent == "." {
@@ -134,10 +134,6 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 	s.Mu.Unlock()
 	if !ok {
 		s.reply(w, r, 404, map[string]string{"error": "项目不存在"})
-		return
-	}
-	if !project.FileWrite {
-		s.reply(w, r, 403, map[string]string{"error": "该共享目录未开启文件写入"})
 		return
 	}
 	root, err := OpenSafeRoot(project.Path)
@@ -329,14 +325,6 @@ func (s *Service) handleFileTransfer(w http.ResponseWriter, r *http.Request, bod
 		s.reply(w, r, 404, map[string]string{"error": "项目不存在"})
 		return
 	}
-	if !targetProject.FileWrite {
-		s.reply(w, r, 403, map[string]string{"error": "目标共享目录未开启文件写入"})
-		return
-	}
-	if req.Move && !sourceProject.FileWrite {
-		s.reply(w, r, 403, map[string]string{"error": "源共享目录未开启文件写入，不能移动"})
-		return
-	}
 	src, err := Relative(strings.TrimSpace(req.SourcePath))
 	if err != nil {
 		s.reply(w, r, 400, map[string]string{"error": "源路径无效"})
@@ -442,10 +430,6 @@ func (s *Service) handleFileUpload(w http.ResponseWriter, r *http.Request, expec
 	s.Mu.Unlock()
 	if !ok {
 		s.reply(w, r, 404, map[string]string{"error": "项目不存在"})
-		return nil
-	}
-	if !project.FileWrite {
-		s.reply(w, r, 403, map[string]string{"error": "该共享目录未开启文件写入"})
 		return nil
 	}
 	rel, err := Relative(strings.TrimSpace(r.URL.Query().Get("path")))
@@ -589,10 +573,6 @@ func (s *Service) handleFileWriteText(w http.ResponseWriter, r *http.Request, bo
 	s.Mu.Unlock()
 	if !ok {
 		s.reply(w, r, 404, map[string]string{"error": "项目不存在"})
-		return
-	}
-	if !project.FileWrite {
-		s.reply(w, r, 403, map[string]string{"error": "该共享目录未开启文件写入"})
 		return
 	}
 	if len(req.Content) > maxTextFile {

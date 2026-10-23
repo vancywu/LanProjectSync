@@ -1,12 +1,27 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { usePage } from "../composables/usePage";
-import FileTreeNode from "../components/FileTreeNode.vue";
+import type { Workspace } from "../composables/useWorkspace";
+import AppIcon from "../components/AppIcon.vue";
+import ContextMenu from "../components/ContextMenu.vue";
+import type { MenuItem } from "../components/ContextMenu.vue";
 import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, localCopy, localMove, remoteCopy, remoteMove, remoteTransfer, quickSyncPreview, quickSync, cancelFileTransfer, type FileEntry, type FileListing, type FileRoot } from "../api";
 
 const { s, page, human, notify, active, command } = usePage();
+const workspace = inject<Workspace | null>("workspace", null);
+const browserMode = typeof window !== "undefined" && !(window as any).go;
+
+function openHostTerminal() {
+  if (!s.peer) return;
+  const device = s.devices.find((item) => item.id === s.peer?.id);
+  void workspace?.openTerminal({
+    key: s.peer.id,
+    name: s.peer.name,
+    address: device?.address || "",
+    online: true,
+  });
+}
 const roots = ref<FileRoot[]>([]);
-const localRoot = ref("");
 const localPath = ref("");
 const localListing = ref<FileListing | null>(null);
 const localSelection = ref<string[]>([]);
@@ -17,7 +32,6 @@ const remoteSelection = ref<string[]>([]);
 const loadingLocal = ref(false);
 const loadingRemote = ref(false);
 const transferring = ref(false);
-const transferMessage = ref("");
 type QueueTask = { id: number; label: string; status: "pending" | "running" | "done" | "failed"; error?: string; run: () => Promise<void> };
 const queue = ref<QueueTask[]>([]);
 const queueRunning = ref(false);
@@ -27,7 +41,26 @@ const editor = ref<{ side: "local" | "remote"; path: string; name: string; conte
 const clipboard = ref<{ side: "local" | "remote"; project?: string; mode: "copy" | "cut"; entries: FileEntry[] } | null>(null);
 const drag = ref<{ side: "local" | "remote"; project?: string; entries: FileEntry[]; copy: boolean } | null>(null);
 const dragOver = ref("");
-const focusedSide = ref<"local" | "remote">("local");
+const activeSide = ref<"local" | "remote">("local");
+const localListEl = ref<HTMLElement | null>(null);
+const remoteListEl = ref<HTMLElement | null>(null);
+const marqueeBox = ref<{ left: number; top: number; width: number; height: number } | null>(null);
+let marqueeState: { side: "local" | "remote"; startX: number; startY: number; base: string[] } | null = null;
+const queueOpen = ref(false);
+const searchLocal = ref("");
+const searchRemote = ref("");
+const activeSearch = computed({
+  get: () => (activeSide.value === "local" ? searchLocal.value : searchRemote.value),
+  set: (value: string) => {
+    if (activeSide.value === "local") searchLocal.value = value;
+    else searchRemote.value = value;
+  },
+});
+const historyLocal = ref<string[]>([]);
+const historyLocalIndex = ref(-1);
+const historyRemote = ref<string[]>([]);
+const historyRemoteIndex = ref(-1);
+const renaming = ref<{ side: "local" | "remote"; path: string; name: string; original: string } | null>(null);
 const syncOpen = ref(false);
 const syncMode = ref<"project" | "quick">("project");
 const syncDirection = ref("push");
@@ -38,7 +71,7 @@ const textExtensions = new Set(["txt", "md", "py", "js", "ts", "json", "yaml", "
 let localLast = -1;
 let remoteLast = -1;
 
-async function loadLocal(path: string) {
+async function loadLocal(path: string, record = true) {
   if (!path || loadingLocal.value) return;
   loadingLocal.value = true;
   try {
@@ -46,6 +79,10 @@ async function loadLocal(path: string) {
     localPath.value = localListing.value.path;
     localSelection.value = [];
     localLast = -1;
+    if (record && historyLocal.value[historyLocalIndex.value] !== localListing.value.path) {
+      historyLocal.value = [...historyLocal.value.slice(0, historyLocalIndex.value + 1), localListing.value.path].slice(-60);
+      historyLocalIndex.value = historyLocal.value.length - 1;
+    }
   } catch (e) {
     notify(String(e));
   } finally {
@@ -53,7 +90,7 @@ async function loadLocal(path: string) {
   }
 }
 
-async function loadRemote(path: string) {
+async function loadRemote(path: string, record = true) {
   if (!remoteProject.value || loadingRemote.value) return;
   loadingRemote.value = true;
   try {
@@ -61,6 +98,10 @@ async function loadRemote(path: string) {
     remotePath.value = remoteListing.value.path;
     remoteSelection.value = [];
     remoteLast = -1;
+    if (record && historyRemote.value[historyRemoteIndex.value] !== remoteListing.value.path) {
+      historyRemote.value = [...historyRemote.value.slice(0, historyRemoteIndex.value + 1), remoteListing.value.path].slice(-60);
+      historyRemoteIndex.value = historyRemote.value.length - 1;
+    }
   } catch (e) {
     notify(String(e));
   } finally {
@@ -68,18 +109,95 @@ async function loadRemote(path: string) {
   }
 }
 
-function chooseRoot(root: FileRoot) {
-  localRoot.value = root.path;
-  void loadLocal(root.path);
+function fileIcon(entry: FileEntry): string {
+  if (entry.dir) return "folder";
+  const ext = entry.name.toLowerCase().split(".").pop() || "";
+  if (["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"].includes(ext)) return "image";
+  if (["zip", "rar", "7z", "tar", "gz"].includes(ext)) return "archive";
+  if (["js", "ts", "json", "py", "go", "rs", "c", "cpp", "h", "java", "html", "css", "sh", "ps1", "yml", "yaml", "toml"].includes(ext)) return "code";
+  if (["txt", "md", "log", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx"].includes(ext)) return "file-text";
+  return "file";
 }
 
-function remoteTreeLoad(projectId: string) {
-  return (path: string) => remoteFiles(projectId, path);
+function sortEntries(listing: FileListing | null, search: string) {
+  const keyword = search.trim().toLowerCase();
+  const entries = (listing?.entries || []).filter((entry) => !keyword || entry.name.toLowerCase().includes(keyword));
+  return [...entries].sort((a, b) => {
+    if (a.dir !== b.dir) return a.dir ? -1 : 1;
+    return a.name.localeCompare(b.name, "zh-CN", { numeric: true });
+  });
 }
 
-function remoteTreeOpen(projectId: string, path: string) {
-  remoteProject.value = projectId;
-  void loadRemote(path);
+const localEntries = computed(() => sortEntries(localListing.value, searchLocal.value));
+const remoteEntries = computed(() => sortEntries(remoteListing.value, searchRemote.value));
+const localRootPath = computed(() => {
+  const path = localPath.value.toLowerCase().replace(/\\+$/, "");
+  return (
+    roots.value
+      .filter((root) => {
+        const base = root.path.toLowerCase().replace(/\\+$/, "");
+        return path === base || path.startsWith(base + "\\");
+      })
+      .sort((a, b) => b.path.length - a.path.length)[0]?.path || ""
+  );
+});
+function switchLocalRoot(event: Event) {
+  const path = (event.target as HTMLSelectElement).value;
+  if (path) void navigateLocal(path);
+}
+
+type Crumb = { label: string; path: string };
+function localCrumbs(): Crumb[] {
+  const normalized = (localPath.value || "").replace(/\//g, "\\").replace(/\\+$/, "");
+  if (!normalized) return [];
+  const parts = normalized.split("\\").filter(Boolean);
+  const crumbs: Crumb[] = [];
+  let current = "";
+  for (const part of parts) {
+    current = current ? current + "\\" + part : part + "\\";
+    crumbs.push({ label: part === parts[0] ? part : part, path: current });
+  }
+  return crumbs;
+}
+function remoteCrumbs(): Crumb[] {
+  const normalized = (remotePath.value || "").replace(/^\/+|\/+$/g, "");
+  if (!normalized || normalized === ".") return [];
+  const crumbs: Crumb[] = [];
+  let current = "";
+  for (const part of normalized.split("/")) {
+    current = current ? current + "/" + part : part;
+    crumbs.push({ label: part, path: current });
+  }
+  return crumbs;
+}
+function navigateLocal(path: string) {
+  activeSide.value = "local";
+  void loadLocal(path, true);
+}
+function navigateRemote(project: string, path: string) {
+  activeSide.value = "remote";
+  remoteProject.value = project;
+  void loadRemote(path, true);
+}
+function backLocal() {
+  if (historyLocalIndex.value <= 0) return;
+  historyLocalIndex.value--;
+  void loadLocal(historyLocal.value[historyLocalIndex.value], false);
+}
+function forwardLocal() {
+  if (historyLocalIndex.value >= historyLocal.value.length - 1) return;
+  historyLocalIndex.value++;
+  void loadLocal(historyLocal.value[historyLocalIndex.value], false);
+}
+function backRemote() {
+  if (historyRemoteIndex.value <= 0) return;
+  historyRemoteIndex.value--;
+  void loadRemote(historyRemote.value[historyRemoteIndex.value], false);
+}
+function forwardRemote() {
+  if (historyRemoteIndex.value >= historyRemote.value.length - 1) return;
+  historyRemoteIndex.value++;
+  void loadRemote(historyRemote.value[historyRemoteIndex.value], false);
 }
 
 function upLocal() {
@@ -92,8 +210,61 @@ function upRemote() {
   }
 }
 
-function selectEntry(entries: FileEntry[], index: number, event: MouseEvent, side: "local" | "remote") {
-  focusedSide.value = side;
+function marqueeSelection(side: "local" | "remote") {
+  return side === "local" ? localSelection : remoteSelection;
+}
+
+function startMarquee(event: MouseEvent, side: "local" | "remote") {
+  if (event.button !== 0) return;
+  const target = event.target as HTMLElement | null;
+  if (!target || target.closest(".exp-tile, button, input, select, label, .pane-empty-state")) return;
+  const list = side === "local" ? localListEl.value : remoteListEl.value;
+  if (!list) return;
+  const rect = list.getBoundingClientRect();
+  if (event.clientX > rect.right - 16 || event.clientY > rect.bottom - 16) return;
+  activeSide.value = side;
+  const additive = event.ctrlKey || event.metaKey;
+  const current = marqueeSelection(side);
+  marqueeState = {
+    side,
+    startX: event.clientX,
+    startY: event.clientY,
+    base: additive ? [...current.value] : [],
+  };
+  if (!additive) current.value = [];
+  marqueeBox.value = { left: event.clientX, top: event.clientY, width: 0, height: 0 };
+  window.addEventListener("mousemove", moveMarquee);
+  window.addEventListener("mouseup", endMarquee, { once: true });
+  event.preventDefault();
+}
+
+function moveMarquee(event: MouseEvent) {
+  if (!marqueeState) return;
+  const { side, startX, startY, base } = marqueeState;
+  const left = Math.min(startX, event.clientX);
+  const top = Math.min(startY, event.clientY);
+  const width = Math.abs(event.clientX - startX);
+  const height = Math.abs(event.clientY - startY);
+  marqueeBox.value = { left, top, width, height };
+  const list = side === "local" ? localListEl.value : remoteListEl.value;
+  if (!list) return;
+  const hits: string[] = [];
+  list.querySelectorAll<HTMLElement>(".exp-tile[data-path]").forEach((tile) => {
+    const rect = tile.getBoundingClientRect();
+    if (rect.right < left || rect.left > left + width || rect.bottom < top || rect.top > top + height) return;
+    const path = tile.dataset.path;
+    if (path) hits.push(path);
+  });
+  marqueeSelection(side).value = Array.from(new Set([...base, ...hits]));
+}
+
+function endMarquee() {
+  marqueeState = null;
+  marqueeBox.value = null;
+  window.removeEventListener("mousemove", moveMarquee);
+}
+
+function selectEntry(entries: FileEntry[], index: number, event: MouseEvent, side: "local" | "remote") {  activeSide.value = side;
   const selected = side === "local" ? localSelection : remoteSelection;
   const last = side === "local" ? localLast : remoteLast;
   const all = entries.map((entry) => entry.path);
@@ -113,9 +284,10 @@ function selectEntry(entries: FileEntry[], index: number, event: MouseEvent, sid
 }
 
 function openEntry(entry: FileEntry, side: "local" | "remote") {
+  activeSide.value = side;
   if (entry.dir) {
-    if (side === "local") void loadLocal(entry.path);
-    else void loadRemote(entry.path);
+    if (side === "local") void loadLocal(entry.path, true);
+    else void loadRemote(entry.path, true);
     return;
   }
   void openFile(entry, side);
@@ -165,7 +337,7 @@ async function saveEditor() {
   const current = editor.value;
   if (!current || current.saving) return;
   if (current.side === "remote" && !remoteWritable()) {
-    notify("该共享目录未开启完全控制，不能保存");
+    notify("该共享目录不可写，不能保存");
     return;
   }
   if (current.content === current.original) return;
@@ -178,9 +350,8 @@ async function saveEditor() {
     current.original = file.content;
     current.hash = file.hash;
     current.saving = false;
-    notify("已保存");
-    if (current.side === "local") await loadLocal(localPath.value);
-    else await loadRemote(remotePath.value);
+    if (current.side === "local") await loadLocal(localPath.value, false);
+    else await loadRemote(remotePath.value, false);
   } catch (e) {
     current.saving = false;
     notify(String(e));
@@ -188,7 +359,7 @@ async function saveEditor() {
 }
 
 function remoteWritable() {
-  return !!s.peer?.projects.find((project) => project.id === remoteProject.value)?.file_write;
+  return !!remoteProject.value && !!s.peer;
 }
 
 function openMenu(side: "local" | "remote", entry: FileEntry | null, event: MouseEvent) {
@@ -201,8 +372,8 @@ function canWrite(side: "local" | "remote") {
 
 function refreshSide(side: "local" | "remote") {
   menu.value = null;
-  if (side === "local") void loadLocal(localPath.value);
-  else void loadRemote(remotePath.value);
+  if (side === "local") void loadLocal(localPath.value, false);
+  else void loadRemote(remotePath.value, false);
 }
 
 function selectedEntries(side: "local" | "remote") {
@@ -233,7 +404,6 @@ async function drainQueue() {
       const task = queue.value.find((item) => item.status === "pending");
       if (!task) break;
       task.status = "running";
-      transferMessage.value = task.label;
       try {
         await task.run();
         task.status = "done";
@@ -245,15 +415,13 @@ async function drainQueue() {
   } finally {
     queueRunning.value = false;
     transferring.value = false;
-    transferMessage.value = "";
-    await loadLocal(localPath.value);
-    if (remoteProject.value) await loadRemote(remotePath.value);
+    await loadLocal(localPath.value, false);
+    if (remoteProject.value) await loadRemote(remotePath.value, false);
   }
 }
 
 function pauseQueue() {
   queuePaused.value = true;
-  notify("当前任务完成后暂停队列");
 }
 
 function resumeQueue() {
@@ -264,7 +432,6 @@ function resumeQueue() {
 async function cancelQueueCurrent() {
   queuePaused.value = true;
   await cancelFileTransfer();
-  notify("已取消当前传输；队列已暂停");
 }
 
 function clearQueue() {
@@ -277,11 +444,11 @@ async function uploadEntries(entries: FileEntry[]) {
     return;
   }
   if (!remoteWritable()) {
-    notify("该共享目录未开启完全控制，不能上传");
+    notify("该共享目录不可写，不能上传");
     return;
   }
   if (!entries.length) return;
-  if (!window.confirm(`上传 ${entries.length} 项到 ${remotePath.value || "共享根"}？同名文件会被覆盖。`)) return;
+  if (!window.confirm(`上传 ${entries.length} 项到 ${remotePath.value || "共享根"}？同名文件会覆盖。`)) return;
   const project = remoteProject.value;
   const base = remotePath.value;
   for (const entry of entries) {
@@ -290,7 +457,7 @@ async function uploadEntries(entries: FileEntry[]) {
       else await uploadFile(project, base ? `${base}/${entry.name}` : entry.name, entry.path, true);
     });
   }
-  notify(`已加入 ${entries.length} 个上传任务`);
+  queueOpen.value = true;
 }
 
 async function downloadEntries(entries: FileEntry[]) {
@@ -299,7 +466,7 @@ async function downloadEntries(entries: FileEntry[]) {
     return;
   }
   if (!entries.length) return;
-  if (!window.confirm(`下载 ${entries.length} 项到 ${localPath.value}？同名文件会被覆盖。`)) return;
+  if (!window.confirm(`下载 ${entries.length} 项到 ${localPath.value}？同名文件会覆盖。`)) return;
   const project = remoteProject.value;
   const localBase = localPath.value;
   for (const entry of entries) {
@@ -308,7 +475,7 @@ async function downloadEntries(entries: FileEntry[]) {
       else await downloadFile(project, entry.path, targetJoin("local", localBase, entry.name), true);
     });
   }
-  notify(`已加入 ${entries.length} 个下载任务`);
+  queueOpen.value = true;
 }
 
 function uploadSelected() {
@@ -335,7 +502,6 @@ function copySelection(side: "local" | "remote", mode: "copy" | "cut", entry?: F
   if (!entries.length) return;
   clipboard.value = { side, project: side === "remote" ? remoteProject.value : undefined, mode, entries: entries.map((item) => ({ ...item })) };
   menu.value = null;
-  notify(`${mode === "copy" ? "已复制" : "已剪切"} ${entries.length} 项`);
 }
 
 async function pasteClipboard(side: "local" | "remote") {
@@ -346,7 +512,7 @@ async function pasteClipboard(side: "local" | "remote") {
   if (!window.confirm(`${clip.mode === "cut" ? "移动" : "复制"} ${clip.entries.length} 项到当前目录？同名项会报错。`)) return;
   if (clip.side === "remote" && side === "remote" && clip.project && clip.project !== remoteProject.value) {
     if (!remoteWritable()) {
-      notify("目标共享目录未开启完全控制");
+      notify("该共享目录不可写，不能写入");
       return;
     }
     const targetProject = remoteProject.value;
@@ -360,7 +526,6 @@ async function pasteClipboard(side: "local" | "remote") {
       );
     }
     if (clip.mode === "cut") clipboard.value = null;
-    notify(`已加入 ${clip.entries.length} 个远端复制任务`);
     return;
   }
   await transferItems(clip.side, clip.mode, clip.entries, side, targetDir, clip.project);
@@ -442,7 +607,7 @@ function transferItems(
     return;
   }
   if (targetSide === "remote" && !remoteWritable()) {
-    notify("该共享目录未开启完全控制，不能写入");
+    notify("该共享目录不可写，不能写入");
     return;
   }
   const targetProject = remoteProject.value;
@@ -453,76 +618,225 @@ function transferItems(
   }
 }
 
-async function newFolder(side: "local" | "remote") {  menu.value = null;
+function focusRenameInput() {
+  void nextTick(() => {
+    const input = document.querySelector<HTMLInputElement>(".rename-input");
+    input?.focus();
+    input?.select();
+  });
+}
+const activePaths = computed(() => (activeSide.value === "local" ? localSelection.value : remoteSelection.value));
+const activeEntryList = computed(() => selectedEntries(activeSide.value));
+const canPaste = computed(() => !!clipboard.value?.entries.length);
+const queuePending = computed(() => queue.value.filter((task) => task.status === "pending").length);
+
+function beginRename(side: "local" | "remote", entry: FileEntry) {
   if (!canWrite(side)) {
-    notify("该共享目录未开启文件写入");
+    notify("该共享目录不可写，不能写入");
     return;
   }
-  const name = window.prompt("新建文件夹名称");
-  if (!name) return;
+  menu.value = null;
+  renaming.value = { side, path: entry.path, name: entry.name, original: entry.name };
+  focusRenameInput();
+}
+
+async function commitRename() {
+  const current = renaming.value;
+  if (!current) return;
+  renaming.value = null;
+  const name = current.name.trim();
+  if (!name || name === current.original) return;
+  const listing = current.side === "local" ? localListing.value : remoteListing.value;
+  if (listing?.entries.some((entry) => entry.path !== current.path && entry.name.toLowerCase() === name.toLowerCase())) {
+    notify("同名文件或文件夹已存在");
+    renaming.value = current;
+    focusRenameInput();
+    return;
+  }
   try {
-    if (side === "local") await localMkdir(localPath.value, name);
-    else await remoteFileOp(remoteProject.value, "mkdir", remotePath.value ? `${remotePath.value}/${name}` : name);
-    side === "local" ? await loadLocal(localPath.value) : await loadRemote(remotePath.value);
+    if (current.side === "local") await localRename(current.path, name);
+    else await remoteFileOp(remoteProject.value, "rename", current.path, name);
+    if (current.side === "local") await loadLocal(localPath.value, false);
+    else await loadRemote(remotePath.value, false);
+  } catch (e) {
+    const text = String(e).replace(/^Error: /, "");
+    notify(text.includes("Access is denied") ? "无法重命名：文件被占用或没有权限" : text);
+  }
+}
+
+function cancelRename() {
+  renaming.value = null;
+}
+
+function openSelected(side: "local" | "remote") {
+  const entry = selectedEntries(side)[0];
+  if (entry) openEntry(entry, side);
+}
+
+function selectAll(side: "local" | "remote") {
+  const entries = side === "local" ? localEntries.value : remoteEntries.value;
+  if (side === "local") localSelection.value = entries.map((entry) => entry.path);
+  else remoteSelection.value = entries.map((entry) => entry.path);
+}
+
+async function createFolder(side: "local" | "remote") {
+  if (!canWrite(side)) {
+    notify("该共享目录不可写，不能写入");
+    return;
+  }
+  const listing = side === "local" ? localListing.value : remoteListing.value;
+  const taken = new Set((listing?.entries || []).map((entry) => entry.name.toLowerCase()));
+  let name = "新建文件夹";
+  for (let index = 2; taken.has(name.toLowerCase()); index++) name = `新建文件夹 (${index})`;
+  const base = side === "local" ? localPath.value : remotePath.value;
+  try {
+    if (side === "local") {
+      await localMkdir(base, name);
+    } else {
+      await remoteFileOp(remoteProject.value, "mkdir", base ? `${base}/${name}` : name);
+    }
+    if (side === "local") await loadLocal(localPath.value, false);
+    else await loadRemote(remotePath.value, false);
+    const path = side === "local" ? localTarget(name) : remoteTarget(name);
+    renaming.value = { side, path, name, original: name };
+    focusRenameInput();
   } catch (e) {
     notify(String(e));
   }
 }
 
-async function renameEntry(side: "local" | "remote", entry: FileEntry) {
-  menu.value = null;
+async function deleteSelected(side: "local" | "remote") {
+  const entries = selectedEntries(side);
+  if (!entries.length) return;
   if (!canWrite(side)) {
-    notify("该共享目录未开启文件写入");
+    notify("该共享目录不可写，不能写入");
     return;
   }
-  const name = window.prompt("重命名为", entry.name);
-  if (!name || name === entry.name) return;
+  const message =
+    side === "local"
+      ? `将 ${entries.length} 项移到回收站？`
+      : `永久删除对端的 ${entries.length} 项？此操作不可撤销。`;
+  if (!window.confirm(message)) return;
   try {
-    if (side === "local") await localRename(entry.path, name);
-    else await remoteFileOp(remoteProject.value, "rename", entry.path, name);
-    side === "local" ? await loadLocal(localPath.value) : await loadRemote(remotePath.value);
+    for (const entry of entries) {
+      if (side === "local") await localDelete(entry.path);
+      else await remoteFileOp(remoteProject.value, "delete", entry.path);
+    }
+    if (side === "local") await loadLocal(localPath.value, false);
+    else await loadRemote(remotePath.value, false);
   } catch (e) {
     notify(String(e));
   }
 }
 
-async function deleteEntry(side: "local" | "remote", entry: FileEntry) {
-  menu.value = null;
-  if (!canWrite(side)) {
-    notify("该共享目录未开启文件写入");
-    return;
-  }
-  if (!window.confirm(side === "local" ? `确定将 ${entry.name} 移到回收站？` : `确定永久删除对端的 ${entry.name}？此操作不可撤销。`)) return;
-  try {
-    if (side === "local") await localDelete(entry.path);
-    else await remoteFileOp(remoteProject.value, "delete", entry.path);
-    side === "local" ? await loadLocal(localPath.value) : await loadRemote(remotePath.value);
-  } catch (e) {
-    notify(String(e));
-  }
+function copyActive(mode: "copy" | "cut") {
+  copySelection(activeSide.value, mode);
 }
+function pasteActive() {
+  void pasteClipboard(activeSide.value);
+}
+function renameActive() {
+  const entry = activeEntryList.value[0];
+  if (entry) beginRename(activeSide.value, entry);
+}
+function deleteActive() {
+  void deleteSelected(activeSide.value);
+}
+function newFolderActive() {
+  void createFolder(activeSide.value);
+}
+const menuItems = computed<MenuItem[]>(() => {
+  const current = menu.value;
+  if (!current) return [];
+  const entry = current.entry;
+  const side = current.side;
+  const items: MenuItem[] = [];
+  if (entry) {
+    items.push({
+      label: entry.dir ? "打开" : "编辑",
+      icon: entry.dir ? "folder-open" : "file-text",
+      action: () => {
+        openEntry(entry, side);
+        menu.value = null;
+      },
+    });
+    if (side === "local" && remoteProject.value && remoteWritable()) {
+      items.push({ label: "上传到对端", icon: "upload", action: () => uploadOne(entry) });
+    }
+    if (side === "remote") {
+      items.push({ label: "下载到本地", icon: "download", action: () => downloadOne(entry) });
+    }
+    items.push({ separator: true });
+    items.push({ label: "复制", icon: "copy", shortcut: "Ctrl+C", action: () => copySelection(side, "copy", entry) });
+    items.push({ label: "剪切", icon: "cut", shortcut: "Ctrl+X", action: () => copySelection(side, "cut", entry) });
+    items.push({ label: "重命名", icon: "edit", shortcut: "F2", disabled: !canWrite(side), action: () => beginRename(side, entry) });
+    items.push({ label: "删除", icon: "trash", shortcut: "Delete", danger: true, disabled: !canWrite(side), action: () => void deleteSelected(side) });
+    items.push({ separator: true });
+    items.push({
+      label: "复制路径",
+      icon: "copy",
+      action: () => {
+        const full = side === "local" ? entry.path : entry.path;
+        navigator.clipboard?.writeText(full).catch(() => {});
+        menu.value = null;
+      },
+    });
+    if (entry.dir && side === "local") {
+      items.push({ label: "同步此文件夹", icon: "sync", action: () => { openSyncDialog(); menu.value = null; } });
+    }
+  } else {
+    items.push({ label: "新建文件夹", icon: "folder-plus", action: () => void createFolder(side) });
+    if (clipboard.value?.entries.length) {
+      items.push({ label: "粘贴", icon: "paste", shortcut: "Ctrl+V", action: () => void pasteClipboard(side) });
+    }
+    items.push({ separator: true });
+    if (s.peer) {
+      items.push({ label: "同步此目录", icon: "sync", action: () => { openSyncDialog(); menu.value = null; } });
+      items.push({ label: "打开终端", icon: "terminal", action: () => { openHostTerminal(); menu.value = null; } });
+    }
+    items.push({ label: "刷新", icon: "refresh", action: () => refreshSide(side) });
+  }
+  return items;
+});
 
 function onKeydown(event: KeyboardEvent) {
   if (page.value !== "files" || editor.value) return;
   const target = event.target as HTMLElement | null;
   if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
-  if (!(event.ctrlKey || event.metaKey)) return;
-  const side = focusedSide.value;
+  const side = activeSide.value;
+  const ctrl = event.ctrlKey || event.metaKey;
+  if (!ctrl) {
+    if (event.key === "Enter") {
+      openSelected(side);
+      event.preventDefault();
+    } else if (event.key === "Backspace") {
+      if (side === "local") upLocal();
+      else upRemote();
+      event.preventDefault();
+    } else if (event.key === "F2") {
+      renameActive();
+      event.preventDefault();
+    } else if (event.key === "Delete") {
+      deleteActive();
+      event.preventDefault();
+    } else if (event.key === "Escape") {
+      if (renaming.value) cancelRename();
+      else if (side === "local") localSelection.value = [];
+      else remoteSelection.value = [];
+    }
+    return;
+  }
   if (event.key.toLowerCase() === "a") {
-    const listing = side === "local" ? localListing.value : remoteListing.value;
-    if (!listing) return;
-    const paths = listing.entries.map((entry) => entry.path);
-    if (side === "local") localSelection.value = paths;
-    else remoteSelection.value = paths;
+    selectAll(side);
     event.preventDefault();
   } else if (event.key.toLowerCase() === "c") {
-    copySelection(side, "copy");
+    copyActive("copy");
     event.preventDefault();
   } else if (event.key.toLowerCase() === "x") {
-    copySelection(side, "cut");
+    copyActive("cut");
     event.preventDefault();
   } else if (event.key.toLowerCase() === "v" && clipboard.value) {
-    void pasteClipboard(side);
+    pasteActive();
     event.preventDefault();
   }
 }
@@ -532,6 +846,7 @@ onMounted(() => {
 });
 onUnmounted(() => {
   window.removeEventListener("keydown", onKeydown);
+  endMarquee();
 });
 
 function relativeTo(root: string, target: string) {
@@ -566,19 +881,19 @@ async function runSync() {
   }
   if (syncMode.value === "quick") {
     if (syncDirection.value === "push" && !remoteWritable()) {
-      notify("目标共享目录未开启完全控制，不能上传");
+      notify("该共享目录不可写，不能上传");
       return;
     }
     transferring.value = true;
     try {
       const plan = await quickSyncPreview(remoteProject.value, localPath.value, remotePath.value, syncDirection.value, syncMirror.value);
-      const deletes = plan.deletes.length ? `；删除 ${plan.deletes.length} 项（${plan.deletes.slice(0, 5).join("、")}${plan.deletes.length > 5 ? "…" : ""}）` : "";
-      const message = `快速同步：${plan.copy_files} 个文件，${human(plan.copy_bytes)}${deletes}。\n\n直接覆盖目标，不生成同步事务/备份；镜像删除不可撤销（本机删除进回收站）。继续？`;
+      const deletes = plan.deletes.length ? `；删除 ${plan.deletes.length} 项（${plan.deletes.slice(0, 5).join("、")}）${plan.deletes.length > 5 ? "…" : ""}` : "";
+      const message = `快速同步：${plan.copy_files} 个文件，${human(plan.copy_bytes)}${deletes}。\n\n直接覆盖当前目录，不生成同步事务/备份；镜像删除不可撤销（本机删除进回收站）。继续？`;
       if (!window.confirm(message)) return;
       await quickSync(remoteProject.value, localPath.value, remotePath.value, syncDirection.value, syncMirror.value);
       notify("快速同步完成");
-      await loadLocal(localPath.value);
-      await loadRemote(remotePath.value);
+      await loadLocal(localPath.value, false);
+      await loadRemote(remotePath.value, false);
       syncOpen.value = false;
     } catch (e) {
       notify(String(e));
@@ -589,7 +904,7 @@ async function runSync() {
   }
   const project = currentLocalProject();
   if (!project) {
-    notify("请先在本机项目目录内选择要同步的目录");
+    notify("请先在本机项目目录内选择要同步的文件夹");
     return;
   }
   const rel = relativeTo(project.path, localPath.value);
@@ -624,7 +939,6 @@ onMounted(async () => {
   }
   const preferred = roots.value.find((root) => root.kind === "project") || roots.value[0];
   if (preferred) {
-    localRoot.value = preferred.path;
     await loadLocal(preferred.path);
   }
   if (s.peer?.projects.length) {
@@ -650,52 +964,56 @@ watch(
 </script>
 
 <template>
-  <section v-show="page === 'files'" class="files-page">
-    <div class="card">
-      <div class="card-head">
-        <div>
-          <h2>文件</h2>
-          <small>左侧本机完整文件树；右侧为对端授权共享根。当前为只读浏览。</small>
-        </div>
-        <button :disabled="active || loadingLocal" @click="loadLocal(localPath)">刷新本机</button>
-        <button :disabled="active || loadingRemote || !remoteProject" @click="loadRemote(remotePath)">刷新对端</button>
-        <button :disabled="active || !s.peer || !remoteProject" @click="openSyncDialog">同步此目录</button>
-      </div>
+  <section v-show="page === 'files'" class="explorer files-page">
+    <div class="exp-commandbar">
+      <label class="exp-search">
+        <AppIcon name="search" :size="15" />
+        <input v-model="activeSearch" :placeholder="activeSide === 'local' ? '搜索本机文件夹' : '搜索对端文件夹'" spellcheck="false" />
+        <button v-if="activeSearch" @click="activeSearch = ''"><AppIcon name="x" :size="13" /></button>
+      </label>
+      <span class="cmd-grow"></span>
+      <button class="cmd" :class="{ on: queueOpen }" title="传输队列" @click="queueOpen = !queueOpen">
+        <AppIcon name="activity" :size="16" />
+        <span v-if="queue.length">{{ queuePending || queue.length }}</span>
+      </button>
+    </div>
+    <div class="exp-body">
+      <div class="exp-panes">
+        <section class="exp-pane" :class="{ active: activeSide === 'local' }" @mousedown="activeSide = 'local'">
+          <header class="pane-head">
+            <AppIcon name="laptop" :size="16" class="pane-icon" />
+            <select class="root-select" :value="localRootPath" title="切换本机位置" @change="switchLocalRoot">
+              <option v-for="root in roots" :key="root.id" :value="root.path">{{ root.name }}</option>
+            </select>
+            <div class="pane-nav">
+              <button :disabled="historyLocalIndex <= 0" title="后退" @click="backLocal"><AppIcon name="chevron-left" :size="16" /></button>
+              <button :disabled="historyLocalIndex >= historyLocal.length - 1" title="前进" @click="forwardLocal"><AppIcon name="chevron-right" :size="16" /></button>
+              <button :disabled="!localListing?.parent" title="上一级" @click="upLocal"><AppIcon name="arrow-up" :size="16" /></button>
+            </div>
+            <div class="crumbs" :title="localPath">
+              <template v-for="(crumb, index) in localCrumbs()" :key="crumb.path">
+                <button @click="navigateLocal(crumb.path)">{{ crumb.label }}</button>
+                <AppIcon v-if="index < localCrumbs().length - 1" name="chevron-right" :size="10" class="crumb-sep" />
+              </template>
+            </div>
+          </header>
 
-      <div class="files-grid">
-        <div class="file-pane">
-          <div class="file-pane-head">
-            <strong>本机</strong>
-            <span>
-              <button class="quiet" :disabled="!localListing?.parent" @click="upLocal">上一级</button>
-              <button class="quiet" :disabled="!localSelection.length || transferring || !remoteProject || !remoteWritable()" @click="uploadSelected">上传选中</button>
-              <button class="quiet" :disabled="!localPath" @click="newFolder('local')">新建文件夹</button>
-            </span>
-          </div>
-          <select v-model="localRoot" :disabled="active" @change="chooseRoot(roots.find((r) => r.path === localRoot)!)">
-            <option v-for="root in roots" :key="root.id" :value="root.path">{{ root.name }}</option>
-          </select>
-          <small class="file-path">{{ localPath || "选择位置" }}</small>
-          <div class="file-tree">
-            <FileTreeNode
-              v-for="root in roots"
-              :key="root.id"
-              :label="root.name"
-              :path="root.path"
-              :load="localFiles"
-              :open="loadLocal"
-            />
-          </div>
-          <div v-if="loadingLocal" class="empty">正在读取…</div>
-          <div v-else-if="localListing" class="file-list" @contextmenu.prevent="openMenu('local', null, $event)" @dragover.prevent="dragOver = ''" @drop.prevent="dropOn('local', null)">
-            <div class="file-head"><span>名称</span><span>大小</span><span>修改时间</span></div>
+          <div
+            ref="localListEl"
+            class="pane-list"
+            @mousedown="startMarquee($event, 'local')"
+            @contextmenu.prevent="openMenu('local', null, $event)"
+            @dragover.prevent="dragOver = ''"
+            @drop.prevent="dropOn('local', null)"
+          >
             <div
-              v-for="(entry, index) in localListing.entries"
+              v-for="(entry, index) in localEntries"
               :key="entry.path"
-              class="file-row"
-              :class="{ selected: localSelection.includes(entry.path), directory: entry.dir, 'drag-over': dragOver === entry.path }"
+              class="exp-tile"
+              :data-path="entry.path"
+              :class="{ selected: localSelection.includes(entry.path), 'drop-target': dragOver === entry.path }"
               draggable="true"
-              @click="selectEntry(localListing.entries, index, $event, 'local')"
+              @click="selectEntry(localEntries, index, $event, 'local')"
               @dblclick="openEntry(entry, 'local')"
               @contextmenu.prevent.stop="openMenu('local', entry, $event)"
               @dragstart="startDrag('local', entry, $event)"
@@ -703,169 +1021,1122 @@ watch(
               @dragleave="dragOver = ''"
               @drop.prevent.stop="dropOn('local', entry)"
             >
-              <span class="file-name">{{ entry.dir ? "📁" : "📄" }} {{ entry.name }}</span>
-              <span>{{ entry.dir ? "—" : human(entry.size) }}</span>
-              <span>{{ entry.modified ? new Date(entry.modified * 1000).toLocaleString() : "" }}</span>
+              <AppIcon :name="fileIcon(entry)" :size="38" :class="{ 'folder-icon': entry.dir }" />
+              <input
+                v-if="renaming && renaming.side === 'local' && renaming.path === entry.path"
+                v-model="renaming.name"
+                class="rename-input"
+                spellcheck="false"
+                @click.stop
+                @keydown.enter.prevent="commitRename"
+                @keydown.esc.prevent="cancelRename"
+                @blur="commitRename"
+              />
+              <span v-else class="entry-name" :title="entry.name">{{ entry.name }}</span>
+              <small v-if="!entry.dir" class="tile-meta">{{ human(entry.size) }}</small>
             </div>
-            <div v-if="!localListing.entries.length" class="empty">空目录</div>
-            <small v-if="localListing.truncated" class="file-warning">目录过大，仅显示前 2000 项</small>
+            <div v-if="!localEntries.length && !loadingLocal" class="pane-empty">{{ searchLocal ? "没有匹配项" : "此文件夹为空" }}</div>
           </div>
-          <div v-else class="empty">选择一个位置</div>
-        </div>
+          <div v-if="loadingLocal" class="pane-loading"><span class="mini-spin"></span>正在读取…</div>
+        </section>
 
-        <div class="file-pane">
-          <div class="file-pane-head">
-            <strong>对端共享 <small>{{ remoteWritable() ? "完全控制" : "只读" }}</small></strong>
-            <span>
-              <button class="quiet" :disabled="!remoteListing?.parent" @click="upRemote">上一级</button>
-              <button class="quiet" :disabled="!remoteSelection.length || transferring || !remoteProject" @click="downloadSelected">下载选中</button>
-              <button class="quiet" :disabled="!remoteProject || !remoteWritable()" @click="newFolder('remote')">新建文件夹</button>
-            </span>
-          </div>
-          <select v-model="remoteProject" :disabled="active || !s.peer?.projects.length" @change="loadRemote('')">
-            <option v-if="!s.peer?.projects.length" value="">先连接设备</option>
-            <option v-for="project in s.peer?.projects || []" :key="project.id" :value="project.id">{{ project.name }}</option>
-          </select>
-          <small class="file-path">{{ remotePath || "共享根目录" }}</small>
-          <div v-if="s.peer?.projects.length" class="file-tree">
-            <FileTreeNode
-              v-for="project in s.peer.projects"
-              :key="project.id"
-              :label="project.name"
-              path=""
-              :load="remoteTreeLoad(project.id)"
-              :open="(path) => remoteTreeOpen(project.id, path)"
-            />
-          </div>
-          <div v-if="!s.peer" class="empty">先连接另一台设备</div>
-          <div v-else-if="loadingRemote" class="empty">正在读取…</div>
-          <div v-else-if="remoteListing" class="file-list" @contextmenu.prevent="openMenu('remote', null, $event)" @dragover.prevent="dragOver = ''" @drop.prevent="dropOn('remote', null)">
-            <div class="file-head"><span>名称</span><span>大小</span><span>修改时间</span></div>
-            <div
-              v-for="(entry, index) in remoteListing.entries"
-              :key="entry.path"
-              class="file-row"
-              :class="{ selected: remoteSelection.includes(entry.path), directory: entry.dir, 'drag-over': dragOver === entry.path }"
-              draggable="true"
-              @click="selectEntry(remoteListing.entries, index, $event, 'remote')"
-              @dblclick="openEntry(entry, 'remote')"
-              @contextmenu.prevent.stop="openMenu('remote', entry, $event)"
-              @dragstart="startDrag('remote', entry, $event)"
-              @dragover.prevent.stop="dragOver = entry.path"
-              @dragleave="dragOver = ''"
-              @drop.prevent.stop="dropOn('remote', entry)"
-            >
-              <span class="file-name">{{ entry.dir ? "📁" : "📄" }} {{ entry.name }}</span>
-              <span>{{ entry.dir ? "—" : human(entry.size) }}</span>
-              <span>{{ entry.modified ? new Date(entry.modified * 1000).toLocaleString() : "" }}</span>
+        <div class="pane-divider"></div>
+
+        <section class="exp-pane" :class="{ active: activeSide === 'remote' }" @mousedown="activeSide = 'remote'">
+          <header class="pane-head">
+            <AppIcon name="server" :size="16" class="pane-icon" />
+            <select v-if="s.peer?.projects.length" class="root-select" v-model="remoteProject" title="切换对端项目" @change="loadRemote('', true)">
+              <option v-for="project in s.peer.projects" :key="project.id" :value="project.id">{{ project.name }}</option>
+            </select>
+            <span v-else class="pane-peer">{{ s.peer ? "未共享目录" : "未连接" }}</span>
+            <div class="pane-nav">
+              <button :disabled="historyRemoteIndex <= 0" title="后退" @click="backRemote"><AppIcon name="chevron-left" :size="16" /></button>
+              <button :disabled="historyRemoteIndex >= historyRemote.length - 1" title="前进" @click="forwardRemote"><AppIcon name="chevron-right" :size="16" /></button>
+              <button :disabled="!remotePath" title="上一级" @click="upRemote"><AppIcon name="arrow-up" :size="16" /></button>
             </div>
-            <div v-if="!remoteListing.entries.length" class="empty">空目录</div>
-            <small v-if="remoteListing.truncated" class="file-warning">目录过大，仅显示前 2000 项</small>
+            <div class="crumbs" :title="remotePath || '共享根'">
+              <template v-for="(crumb, index) in remoteCrumbs()" :key="crumb.path">
+                <button @click="loadRemote(crumb.path, true)">{{ crumb.label }}</button>
+                <AppIcon v-if="index < remoteCrumbs().length - 1" name="chevron-right" :size="10" class="crumb-sep" />
+              </template>
+            </div>
+          </header>
+
+          <div
+            ref="remoteListEl"
+            class="pane-list"
+            @mousedown="startMarquee($event, 'remote')"
+            @contextmenu.prevent="openMenu('remote', null, $event)"
+            @dragover.prevent="dragOver = ''"
+            @drop.prevent="dropOn('remote', null)"
+          >
+            <template v-if="s.peer && remoteProject">
+              <div
+                v-for="(entry, index) in remoteEntries"
+                :key="entry.path"
+                class="exp-tile"
+                :data-path="entry.path"
+                :class="{ selected: remoteSelection.includes(entry.path), 'drop-target': dragOver === entry.path }"
+                draggable="true"
+                @click="selectEntry(remoteEntries, index, $event, 'remote')"
+                @dblclick="openEntry(entry, 'remote')"
+                @contextmenu.prevent.stop="openMenu('remote', entry, $event)"
+                @dragstart="startDrag('remote', entry, $event)"
+                @dragover.prevent.stop="dragOver = entry.path"
+                @dragleave="dragOver = ''"
+                @drop.prevent.stop="dropOn('remote', entry)"
+              >
+                <AppIcon :name="fileIcon(entry)" :size="38" :class="{ 'folder-icon': entry.dir }" />
+                <input
+                  v-if="renaming && renaming.side === 'remote' && renaming.path === entry.path"
+                  v-model="renaming.name"
+                  class="rename-input"
+                  spellcheck="false"
+                  @click.stop
+                  @keydown.enter.prevent="commitRename"
+                  @keydown.esc.prevent="cancelRename"
+                  @blur="commitRename"
+                />
+                <span v-else class="entry-name" :title="entry.name">{{ entry.name }}</span>
+                <small v-if="!entry.dir" class="tile-meta">{{ human(entry.size) }}</small>
+              </div>
+              <div v-if="!remoteEntries.length && !loadingRemote" class="pane-empty">{{ searchRemote ? "没有匹配项" : "此文件夹为空" }}</div>
+            </template>
+            <div v-else-if="!s.peer" class="pane-empty">尚未连接对端</div>
+            <div v-else class="pane-empty">对方尚未共享目录</div>
           </div>
-          <div v-else class="empty">对方尚未授权共享目录</div>
-        </div>
+          <div v-if="loadingRemote" class="pane-loading"><span class="mini-spin"></span>正在读取…</div>
+        </section>
       </div>
-      <div v-if="s.file_transfer?.active" class="file-progress">
+    </div>
+
+    <div v-if="queueOpen || s.file_transfer.active" class="exp-queue">
+      <header>
+        <strong>传输队列</strong>
+        <small v-if="queuePending">{{ queuePending }} 个等待</small>
+        <span class="cmd-grow"></span>
+        <button v-if="queueRunning && !queuePaused" @click="pauseQueue">暂停</button>
+        <button v-if="queuePaused" @click="resumeQueue">继续</button>
+        <button v-if="queue.some((task) => task.status === 'done' || task.status === 'failed')" @click="clearQueue">清理</button>
+        <button class="icon-only" title="关闭" @click="queueOpen = false"><AppIcon name="x" :size="14" /></button>
+      </header>
+      <div v-if="s.file_transfer.active" class="exp-progress">
         <span>{{ s.file_transfer.op }} {{ s.file_transfer.current }}</span>
         <progress
           :value="s.file_transfer.file_total > 0 ? s.file_transfer.file_done : s.file_transfer.done"
           :max="s.file_transfer.file_total > 0 ? s.file_transfer.file_total : s.file_transfer.total || Math.max(s.file_transfer.done, 1)"
         ></progress>
-        <small v-if="s.file_transfer.file_total > 0">
-          {{ human(s.file_transfer.file_done) }} / {{ human(s.file_transfer.file_total) }}
-        </small>
-        <small v-else>
-          {{ s.file_transfer.done }}<template v-if="s.file_transfer.total"> / {{ s.file_transfer.total }}</template>
-          项 · {{ human(s.file_transfer.bytes) }}
-        </small>
-        <button class="quiet" @click="cancelQueueCurrent">取消</button>
+        <small>{{ s.file_transfer.file_total > 0 ? human(s.file_transfer.file_done) + " / " + human(s.file_transfer.file_total) : s.file_transfer.done + " / " + (s.file_transfer.total || "?") + " 项" }}</small>
+        <button @click="cancelQueueCurrent">取消</button>
       </div>
-      <div v-if="queue.length" class="transfer-queue">
-        <div class="transfer-queue-head">
-          <strong>传输队列</strong>
-          <small>{{ queue.filter((task) => task.status === "pending").length }} 待处理</small>
-          <span class="grow"></span>
-          <button v-if="queueRunning && !queuePaused" class="quiet" @click="pauseQueue">暂停</button>
-          <button v-if="queuePaused" class="quiet" @click="resumeQueue">继续</button>
-          <button class="quiet" @click="clearQueue">清理已完成</button>
-        </div>
-        <div v-for="task in queue" :key="task.id" class="transfer-queue-item" :class="task.status">
-          <span class="grow">{{ task.label }}</span>
+      <div class="exp-queue-list">
+        <div v-for="task in queue" :key="task.id" class="exp-task" :class="task.status">
+          <AppIcon :name="task.status === 'done' ? 'check' : task.status === 'failed' ? 'alert' : task.status === 'running' ? 'sync' : 'clock'" :size="13" />
+          <span class="exp-task-label">{{ task.label }}</span>
           <small>{{ task.status === "pending" ? "等待" : task.status === "running" ? "进行中" : task.status === "done" ? "完成" : "失败" }}</small>
-          <small v-if="task.error" class="transfer-error" :title="task.error">{{ task.error }}</small>
+          <small v-if="task.error" class="exp-task-error" :title="task.error">{{ task.error }}</small>
         </div>
-      </div>
-      <small v-if="transferMessage" class="file-warning">{{ transferMessage }}</small>
-      <small>双击目录进入；右键可新建、重命名、删除；选中文件后可上传/下载。传输队列、目录批量、拖拽、编辑和目录同步仍在后续切片。</small>
-    </div>
-    <div v-if="menu" class="file-menu-overlay" @click="menu = null" @contextmenu.prevent="menu = null"></div>
-    <div v-if="menu" class="file-context" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @click.stop>
-      <button v-if="!menu.entry" @click="newFolder(menu.side)">新建文件夹</button>
-      <button v-if="!menu.entry && clipboard" @click="pasteClipboard(menu.side)">粘贴</button>
-      <button v-if="menu.entry?.dir" @click="openEntry(menu.entry, menu.side); menu = null">打开</button>
-      <button v-if="menu.entry && !menu.entry.dir" @click="openEntry(menu.entry, menu.side); menu = null">编辑</button>
-      <button v-if="menu.entry" @click="copySelection(menu.side, 'copy', menu.entry)">复制</button>
-      <button v-if="menu.entry" @click="copySelection(menu.side, 'cut', menu.entry)">剪切</button>
-      <button v-if="menu.entry && !menu.entry.dir && menu.side === 'local'" :disabled="!remoteProject || !remoteWritable()" @click="uploadOne(menu.entry)">上传到对端</button>
-      <button v-if="menu.entry && !menu.entry.dir && menu.side === 'remote'" @click="downloadOne(menu.entry)">下载到本机</button>
-      <button v-if="menu.entry" :disabled="!canWrite(menu.side)" @click="renameEntry(menu.side, menu.entry)">重命名</button>
-      <button v-if="menu.entry" :disabled="!canWrite(menu.side)" @click="deleteEntry(menu.side, menu.entry)">删除</button>
-      <button @click="refreshSide(menu.side)">刷新</button>
-    </div>
-    <div v-if="editor" class="file-editor-overlay" @click.self="closeEditor">
-      <div class="file-editor">
-        <div class="card-head">
-          <div>
-            <h2>{{ editor.name }}</h2>
-            <small>{{ editor.side === "local" ? "本机" : "对端" }} · {{ editor.path }}</small>
-          </div>
-          <button class="icon" aria-label="关闭" @click="closeEditor">×</button>
-        </div>
-        <textarea
-          v-model="editor.content"
-          spellcheck="false"
-          :readonly="editor.saving"
-          @keydown.ctrl.s.prevent="saveEditor"
-        ></textarea>
-        <footer>
-          <small v-if="editorDirty()">未保存</small>
-          <small v-else>Ctrl+S 保存</small>
-          <button @click="closeEditor">关闭</button>
-          <button class="primary" :disabled="editor.saving || !editorDirty() || (editor.side === 'remote' && !remoteWritable())" @click="saveEditor">
-            {{ editor.saving ? "保存中…" : "保存" }}
-          </button>
-        </footer>
+        <div v-if="!queue.length" class="exp-task-empty">暂无传输任务</div>
       </div>
     </div>
-    <div v-if="syncOpen" class="file-editor-overlay" @click.self="syncOpen = false">
-      <div class="sync-dialog">
-        <div class="card-head">
-          <div>
-            <h2>同步当前目录</h2>
-            <small v-if="syncMode === 'project'">项目同步：本机项目根内的相对目录 → 对端项目内同相对路径。</small>
-            <small v-else>快速同步：直接以当前本机目录和当前对端目录为目标，支持任意目标路径。</small>
-          </div>
-          <button class="icon" aria-label="关闭" @click="syncOpen = false">×</button>
+
+    <footer class="exp-status">
+      <span>{{ activePaths.length ? "已选择 " + activePaths.length + " 项" : (activeSide === "local" ? localEntries.length : remoteEntries.length) + " 个项目" }}</span>
+      <span class="cmd-grow"></span>
+      <span class="exp-status-path">{{ activeSide === "local" ? localPath : remotePath || "共享根" }}</span>
+    </footer>
+
+    <ContextMenu :open="!!menu" :x="menu?.x || 0" :y="menu?.y || 0" :items="menuItems" @close="menu = null" />
+    <div
+      v-if="marqueeBox"
+      class="marquee-box"
+      :style="{ left: marqueeBox.left + 'px', top: marqueeBox.top + 'px', width: marqueeBox.width + 'px', height: marqueeBox.height + 'px' }"
+    ></div>
+
+    <Teleport to="body">
+      <div v-if="editor" class="exp-modal" @click.self="closeEditor">
+        <div class="exp-editor">
+          <header>
+            <div class="exp-editor-title">
+              <strong>{{ editor.name }}</strong>
+              <small>{{ editor.side === "local" ? "本机" : "对端" }} · {{ editor.path }}</small>
+            </div>
+            <button class="icon-only" aria-label="关闭" @click="closeEditor"><AppIcon name="x" :size="15" /></button>
+          </header>
+          <textarea v-model="editor.content" spellcheck="false" :readonly="editor.saving" @keydown.ctrl.s.prevent="saveEditor"></textarea>
+          <footer>
+            <small v-if="editorDirty()" class="dirty">未保存</small>
+            <small v-else>Ctrl+S 保存</small>
+            <span class="cmd-grow"></span>
+            <button @click="closeEditor">关闭</button>
+            <button class="primary" :disabled="editor.saving || !editorDirty() || (editor.side === 'remote' && !remoteWritable())" @click="saveEditor">
+              {{ editor.saving ? "保存中…" : "保存" }}
+            </button>
+          </footer>
         </div>
-        <label>同步方式</label>
-        <select v-model="syncMode">
-          <option value="project">项目同步（事务/备份/可审批）</option>
-          <option value="quick">快速同步（任意目标，直接覆盖）</option>
-        </select>
-        <label>方向</label>
-        <select v-model="syncDirection">
-          <option value="push">本机 → 对端</option>
-          <option value="pull">对端 → 本机</option>
-        </select>
-        <label class="check"><input v-model="syncMirror" type="checkbox" /> 镜像（删除目标多余项，执行前会显示预览）</label>
-        <label class="check" v-if="syncMode === 'project'"><input v-model="syncSnapshot" type="checkbox" /> 使用一致性快照</label>
-        <small v-if="syncMode === 'project'">项目同步要求两侧进入相同相对目录；执行前会生成同步计划并审批。</small>
-        <small v-else>快速同步不生成事务/备份，不提供回滚；镜像删除本机项会进入回收站，远端删除不可恢复。</small>
-        <footer>
-          <button @click="syncOpen = false">取消</button>
-          <button class="primary" :disabled="transferring" @click="runSync">进入预览</button>
-        </footer>
       </div>
-    </div>
+
+      <div v-if="syncOpen" class="exp-modal" @click.self="syncOpen = false">
+        <div class="exp-dialog">
+          <header>
+            <div>
+              <strong>同步当前目录</strong>
+              <small v-if="syncMode === 'project'">项目同步：本机项目内的相对目录 → 对端项目内同相对路径。</small>
+              <small v-else>快速同步：直接以当前两侧目录为目标，不生成事务或备份。</small>
+            </div>
+            <button class="icon-only" @click="syncOpen = false"><AppIcon name="x" :size="15" /></button>
+          </header>
+          <label>同步方式</label>
+          <select v-model="syncMode">
+            <option value="project">项目同步（事务 / 备份 / 可审批）</option>
+            <option value="quick">快速同步（任意目标，直接覆盖）</option>
+          </select>
+          <label>方向</label>
+          <select v-model="syncDirection">
+            <option value="push">本机 → 对端</option>
+            <option value="pull">对端 → 本机</option>
+          </select>
+          <label class="check"><input v-model="syncMirror" type="checkbox" />镜像（删除目标多余项，执行前显示预览）</label>
+          <label v-if="syncMode === 'project'" class="check"><input v-model="syncSnapshot" type="checkbox" />使用一致性快照</label>
+          <p class="exp-dialog-note">
+            {{ syncMode === "project" ? "项目同步要求两侧进入相同相对目录；执行前会生成同步计划并等待审批。" : "快速同步不提供回滚；镜像删除本机项会进入回收站，远端删除不可恢复。" }}
+          </p>
+          <footer>
+            <button @click="syncOpen = false">取消</button>
+            <button class="primary" :disabled="transferring" @click="runSync">进入预览</button>
+          </footer>
+        </div>
+      </div>
+    </Teleport>
   </section>
 </template>
+
+<style scoped>
+
+
+.explorer {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  overflow: hidden;
+}
+.exp-commandbar {
+  height: 50px;
+  flex: 0 0 50px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 8px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.cmd {
+  height: 32px;
+  min-height: 0;
+  padding: 0 8px;
+  gap: 6px;
+  border-radius: 4px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  flex: 0 0 auto;
+}
+.cmd:hover:not(:disabled) {
+  background: var(--line-soft);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+.cmd.on {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-strong);
+}
+.cmd.icon-only {
+  width: 28px;
+  padding: 0;
+}
+.cmd-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--line-strong);
+}
+.cmd-grow {
+  flex: 1;
+}
+.exp-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.exp-body.nav-hidden .exp-nav {
+  display: none;
+}
+.exp-nav {
+  width: 220px;
+  flex: 0 0 220px;
+  overflow: auto;
+  padding: 8px 6px;
+  background: var(--surface-2);
+  border-right: 1px solid var(--line);
+}
+.nav-group {
+  margin-bottom: 10px;
+}
+.nav-heading {
+  padding: 5px 8px 4px;
+  color: #6d737b;
+  font-size: 13px;
+}
+.nav-item {
+  width: 100%;
+  height: 31px;
+  min-height: 0;
+  padding: 0 8px;
+  justify-content: flex-start;
+  gap: 7px;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: left;
+}
+.nav-item span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.nav-item:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.nav-item.active {
+  background: var(--surface-3);
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.nav-empty {
+  padding: 6px 10px;
+  color: var(--muted-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.exp-panes {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+.exp-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  position: relative;
+}
+.exp-pane.active .pane-head {
+  background: var(--surface-2);
+}
+.pane-divider {
+  width: 1px;
+  flex: 0 0 1px;
+  background: var(--line);
+}
+.pane-head {
+  height: 40px;
+  flex: 0 0 40px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--surface);
+}
+.pane-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--text);
+  font-size: 13.5px;
+}
+.pane-title strong {
+  font-weight: 600;
+}
+.pane-sub {
+  color: var(--muted);
+  font-size: 13px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pane-head-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pane-head-actions select {
+  height: 24px;
+  width: auto;
+  max-width: 180px;
+  font-size: 13px;
+  padding: 0 24px 0 7px;
+}
+.pane-badge {
+  padding: 1px 7px;
+  border-radius: 3px;
+  background: var(--surface-3);
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.pane-badge.writable {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-strong);
+}
+.pane-toolbar {
+  height: 40px;
+  flex: 0 0 40px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--surface-3);
+  background: var(--surface-2);
+}
+.pane-nav {
+  display: flex;
+  gap: 1px;
+}
+.pane-nav button {
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+}
+.pane-nav button:hover:not(:disabled) {
+  background: var(--line-soft);
+  color: var(--text);
+}
+.pane-nav button:disabled {
+  opacity: 0.3;
+}
+.crumbs {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+}
+.crumb-root {
+  color: var(--muted-2);
+  flex: 0 0 auto;
+  margin-right: 2px;
+}
+.crumbs button {
+  min-height: 0;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  flex: 0 0 auto;
+  max-width: 130px;
+}
+.crumbs button:hover {
+  background: var(--line-soft);
+  color: var(--text);
+}
+.crumb-sep {
+  color: #555b63;
+  flex: 0 0 auto;
+}
+/* tile view styles are defined at the end of this file */
+
+.pane-empty {
+  padding: 40px 0;
+  text-align: center;
+  color: var(--muted-2);
+  font-size: 13px;
+}
+.pane-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 100%;
+  color: #6b7179;
+  font-size: 13px;
+}
+.pane-empty-state strong {
+  color: var(--text-2);
+  font-size: 14px;
+  font-weight: 500;
+}
+.pane-empty-state span {
+  color: #686e76;
+}
+.pane-foot {
+  height: 28px;
+  flex: 0 0 28px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.pane-foot-grow {
+  flex: 1;
+}
+.pane-path {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 55%;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  color: var(--muted-2);
+}
+.pane-loading {
+  position: absolute;
+  inset: 34px 0 25px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: #ffffffcc;
+  color: var(--muted);
+  font-size: 13px;
+}
+.mini-spin {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent);
+  animation: exp-spin 0.8s linear infinite;
+}
+@keyframes exp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.exp-queue {
+  flex: 0 0 auto;
+  max-height: 180px;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+.exp-queue > header {
+  height: 34px;
+  flex: 0 0 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--text-2);
+  font-size: 13px;
+}
+.exp-queue > header small {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.exp-queue > header button {
+  height: 22px;
+  min-height: 0;
+  padding: 0 8px;
+  font-size: 13px;
+  background: var(--surface-3);
+}
+.exp-queue > header button.icon-only {
+  width: 22px;
+  padding: 0;
+  background: transparent;
+}
+.exp-queue-list {
+  overflow: auto;
+}
+.exp-task {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 25px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--surface-3);
+  color: var(--text-2);
+  font-size: 13px;
+}
+.exp-task.done {
+  color: var(--muted);
+}
+.exp-task.failed {
+  color: var(--danger);
+}
+.exp-task-label {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.exp-task small {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.exp-task-error {
+  color: var(--danger-strong);
+  max-width: 40%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.exp-task-empty {
+  padding: 12px;
+  text-align: center;
+  color: var(--muted-2);
+  font-size: 13px;
+}
+.exp-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--text-2);
+  font-size: 13px;
+}
+.exp-progress progress {
+  flex: 1;
+}
+.exp-progress button {
+  height: 21px;
+  min-height: 0;
+  padding: 0 7px;
+  font-size: 12.5px;
+}
+.exp-status {
+  height: 28px;
+  flex: 0 0 28px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.exp-status-detail {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  max-width: 55%;
+}
+.exp-status-side {
+  color: var(--muted);
+}
+.exp-status-path {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 38%;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  color: var(--muted-2);
+}
+.exp-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0f172a6624;
+}
+.exp-editor {
+  width: min(920px, 92vw);
+  height: min(720px, 86vh);
+  display: flex;
+  flex-direction: column;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 30px 80px #0f172a662e;
+  overflow: hidden;
+}
+.exp-editor > header,
+.exp-dialog > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.exp-editor-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.exp-editor-title strong {
+  color: var(--text);
+  font-size: 14px;
+}
+.exp-editor-title small {
+  color: var(--muted-2);
+  font-size: 12.5px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.exp-editor textarea {
+  flex: 1;
+  margin: 8px;
+  min-height: 0;
+  resize: none;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 10px;
+  font: 11.5px/1.6 "Cascadia Mono", Consolas, monospace;
+  tab-size: 4;
+}
+.exp-editor > footer,
+.exp-dialog > footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+}
+.exp-editor > footer small,
+.exp-dialog > footer small {
+  color: var(--muted-2);
+  font-size: 13px;
+}
+.exp-editor > footer small.dirty {
+  color: var(--warn);
+}
+.exp-editor .icon-only,
+.exp-dialog .icon-only {
+  width: 26px;
+  height: 26px;
+  min-height: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.exp-dialog {
+  width: min(500px, 92vw);
+  display: flex;
+  flex-direction: column;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 30px 80px #0f172a662e;
+  padding-bottom: 2px;
+}
+.exp-dialog > header div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.exp-dialog > header strong {
+  color: var(--text);
+  font-size: 14.5px;
+}
+.exp-dialog > header small {
+  color: var(--muted-2);
+  font-size: 13px;
+}
+.exp-dialog > label {
+  margin: 10px 12px 4px;
+}
+.exp-dialog > select {
+  margin: 0 12px;
+  width: calc(100% - 24px);
+  height: 28px;
+  font-size: 13px;
+}
+.exp-dialog > .check {
+  margin: 8px 12px;
+}
+.exp-dialog-note {
+  margin: 8px 12px 4px;
+  color: var(--muted-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.exp-dialog > footer {
+  margin-top: 8px;
+  justify-content: flex-end;
+}
+
+@media (max-width: 1320px) {
+  .pane-columns,
+  .exp-row {
+    grid-template-columns: minmax(140px, 1fr) 108px 70px;
+  }
+  .pane-columns .col-type,
+  .exp-row .col-type {
+    display: none;
+  }
+}
+@media (max-width: 1120px) {
+  .exp-nav {
+    width: 168px;
+    flex-basis: 168px;
+  }
+  .pane-columns,
+  .exp-row {
+    grid-template-columns: minmax(120px, 1fr) 68px;
+  }
+  .pane-columns .col-modified,
+  .exp-row .col-modified {
+    display: none;
+  }
+  .pane-search {
+    display: none;
+  }
+}
+
+/* Icon tile view */
+.pane-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  align-content: start;
+  gap: 4px;
+  padding: 14px;
+}
+.exp-tile {
+  height: 108px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 9px 6px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--text-2);
+  font-size: 13.5px;
+  cursor: default;
+  user-select: none;
+  text-align: center;
+}
+.exp-tile:hover {
+  background: var(--surface-3);
+  border-color: #292d32;
+}
+.exp-tile.selected {
+  background: var(--selected);
+  border-color: #93c5fd;
+  color: var(--text);
+}
+.exp-tile.drop-target {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.exp-tile > svg {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
+  color: var(--icon);
+}
+.exp-tile > svg.folder-icon {
+  color: var(--folder);
+}
+.exp-tile .entry-name {
+  width: 100%;
+  max-height: 2.7em;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 1.3;
+  word-break: break-all;
+}
+.tile-meta {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.exp-tile.selected .tile-meta {
+  color: #1e40af;
+}
+.exp-tile .rename-input {
+  width: 100%;
+  height: 22px;
+  font-size: 13px;
+  text-align: center;
+}
+.exp-search {
+  width: 250px;
+  flex: 0 0 250px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 4px 0 8px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+}
+.exp-search:focus-within {
+  border-color: var(--accent-line);
+}
+.exp-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+}
+.exp-search button {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--muted-2);
+}
+.marquee-box {
+  position: fixed;
+  z-index: 900;
+  border: 1px solid var(--info);
+  border-radius: 2px;
+  background: #2563eb24;
+  pointer-events: none;
+}
+.pane-list {
+  user-select: none;
+}
+
+/* simplified two-pane layout */
+.exp-body,
+.exp-panes {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+.pane-head {
+  height: 50px;
+  flex: 0 0 50px;
+  padding: 0 12px;
+  gap: 8px;
+  background: var(--surface);
+}
+.exp-pane.active .pane-head {
+  background: var(--surface-2);
+}
+.pane-icon {
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+.root-select {
+  width: auto;
+  min-width: 96px;
+  max-width: 158px;
+  height: 32px;
+  padding: 0 26px 0 9px;
+  font-size: 13.5px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  flex: 0 1 auto;
+}
+.pane-peer {
+  color: var(--muted);
+  font-size: 13.5px;
+  white-space: nowrap;
+}
+.pane-nav {
+  display: flex;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+.pane-nav button {
+  width: 30px;
+  height: 30px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+}
+.pane-nav button:hover:not(:disabled) {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.crumbs {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.crumbs button {
+  height: 24px;
+  font-size: 13px;
+}
+.pane-badge {
+  padding: 3px 9px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  flex: 0 0 auto;
+}
+.pane-badge.writable {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-strong);
+}
+.pane-list {
+  padding: 16px;
+  gap: 6px;
+}
+.exp-tile {
+  height: 116px;
+  padding: 12px 8px 8px;
+  gap: 6px;
+}
+.exp-tile > svg {
+  width: 40px;
+  height: 40px;
+}
+.exp-tile .entry-name {
+  font-size: 13px;
+}
+.tile-meta {
+  font-size: 12px;
+}
+
+/* simplified, low-chrome surfaces */
+.exp-commandbar {
+  border-bottom: 0;
+  background: var(--surface-2);
+}
+.exp-search,
+.root-select,
+.crumbs {
+  border-color: transparent;
+  background: var(--surface-3);
+}
+.exp-search:focus-within,
+.root-select:focus,
+.crumbs:focus-within {
+  background: var(--surface);
+  border-color: var(--accent-line);
+}
+.pane-head {
+  border-bottom: 1px solid var(--surface-3);
+  background: var(--surface);
+}
+.exp-pane.active .pane-head {
+  background: var(--surface-2);
+}
+.exp-status {
+  border-top: 0;
+  background: transparent;
+}
+.exp-tile:hover {
+  border-color: transparent;
+  background: #f1f4f8;
+}
+.exp-tile.selected {
+  border-color: transparent;
+  background: var(--selected);
+}
+.pane-list > .pane-empty,
+.pane-list > .pane-empty-state {
+  grid-column: 1 / -1;
+  width: 100%;
+}
+.pane-head,
+.exp-pane.active .pane-head {
+  background: transparent;
+  border-bottom: 1px solid var(--surface-3);
+}
+.root-select,
+.crumbs {
+  border: 0;
+  background: transparent;
+}
+.root-select {
+  font-weight: 600;
+  color: var(--text);
+  padding-left: 2px;
+}
+.crumbs button {
+  color: var(--text-2);
+}
+.exp-search {
+  border: 0;
+  background: var(--surface-3);
+}
+.exp-search:focus-within {
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--accent-line);
+}
+.exp-tile .entry-name {
+  font-size: 14px;
+}</style>
+
+
+
+
+
+
+
+
+
+
+
+
+
+

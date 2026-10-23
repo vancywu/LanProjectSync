@@ -121,6 +121,7 @@ type App struct {
 	remoteSkipped      []string
 	logs               []string
 	history            []engine.BackupRecord
+	historyAt          time.Time
 	notify             chan struct{}
 	hubMu              sync.Mutex
 	subscribers        map[chan []byte]bool
@@ -136,6 +137,7 @@ type App struct {
 	networkAuth        *campus.Manager
 	terminalConnMu     sync.Mutex
 	terminalConnection *engine.Client
+	terminalPeers      map[string]*terminalPeer
 	autoMu             sync.Mutex
 	autoRunning        bool
 	autoWatchers       map[string]context.CancelFunc
@@ -228,6 +230,9 @@ func NewApp(args Args) (*App, error) {
 	}, a.changed)
 	s.Updates = a.updates
 	a.updates.Start(ctx)
+	// Warm the monitor caches once in the background: the first process table
+	// read is the expensive one, and the connection center requests it eagerly.
+	go func() { _, _ = snapshotMetrics() }()
 	a.history = engine.Backups(data, legacy)
 	a.logs = []string{"Go 同步内核已就绪"}
 	if raw, err := os.ReadFile(filepath.Join(data, "activity.log")); err == nil {
@@ -248,6 +253,7 @@ func NewApp(args Args) (*App, error) {
 	}
 	go a.events(ctx)
 	go a.heartbeat(ctx)
+	go a.terminalPeerJanitor(ctx)
 	go a.autoSyncLoop(ctx)
 	go func() {
 		storageCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

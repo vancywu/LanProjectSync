@@ -237,6 +237,22 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.reply(w, r, 200, result)
+	case route == "/ping" && r.Method == http.MethodGet:
+		s.reply(w, r, 200, map[string]any{"time": Now()})
+	case route == "/metrics" && r.Method == http.MethodGet:
+		s.Mu.Lock()
+		provider := s.HostMetrics
+		s.Mu.Unlock()
+		if provider == nil {
+			fail(fmt.Errorf("此设备不支持主机监控"))
+			return
+		}
+		snapshot, err := provider.Snapshot()
+		if err != nil {
+			fail(err)
+			return
+		}
+		s.reply(w, r, 200, snapshot)
 	case route == "/updates/manifest" && r.Method == "GET":
 		if s.Updates == nil {
 			fail(fmt.Errorf("此设备没有可分享的更新"))

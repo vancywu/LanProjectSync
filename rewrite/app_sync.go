@@ -265,7 +265,8 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 	}
 	p.Plan = plan
 	p.Metrics = engine.Summary(plan)
-	rows := map[string]FileRow{}
+	// Build the review list without a second path map: a million-action plan
+	// would otherwise allocate a map entry, a key string and a row per file.
 	folderCounts := map[string]int{}
 	for _, action := range plan.Actions {
 		size := int64(0)
@@ -277,31 +278,18 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 			kind = action.Before.Kind
 		}
 		depth := strings.Count(action.Path, "/") + 1
-		rows[action.Path] = FileRow{Path: action.Path, Op: action.Op, Size: size, Kind: kind, Depth: depth}
+		p.Rows = append(p.Rows, FileRow{Path: action.Path, Op: action.Op, Size: size, Kind: kind, Depth: depth})
 		if kind == "dir" {
 			folderCounts[action.Path]++
 		}
-		for parent := path.Dir(action.Path); parent != "."; parent = path.Dir(parent) {
+		for parent := path.Dir(action.Path); parent != "." && parent != "/" && parent != ""; parent = path.Dir(parent) {
 			folderCounts[parent]++
-			if _, exists := rows[parent]; !exists {
-				rows[parent] = FileRow{Path: parent, Op: "scope", Kind: "dir", Depth: strings.Count(parent, "/") + 1}
-			}
 		}
 	}
 	for folder, count := range folderCounts {
-		row := rows[folder]
-		row.Count = count
-		rows[folder] = row
+		p.Rows = append(p.Rows, FileRow{Path: folder, Op: "scope", Kind: "dir", Depth: strings.Count(folder, "/") + 1, Count: count})
 	}
-	for _, row := range rows {
-		p.Rows = append(p.Rows, row)
-	}
-	// Use a low separator sort key so each directory stays before its descendants.
-	keys := make(map[string]string, len(p.Rows))
-	for _, row := range p.Rows {
-		keys[row.Path] = strings.ReplaceAll(row.Path, "/", "\x00")
-	}
-	sort.Slice(p.Rows, func(i, j int) bool { return keys[p.Rows[i].Path] < keys[p.Rows[j].Path] })
+	sort.Slice(p.Rows, func(i, j int) bool { return pathLess(p.Rows[i].Path, p.Rows[j].Path) })
 	var unusedSnapshot *engine.VSSSnapshot
 	var unusedRemoteSnapshot string
 	if len(plan.Actions) == 0 && pendingSnapshot != nil {
@@ -835,4 +823,28 @@ func (a *App) submit(ctx context.Context, id string) error {
 	a.scanKey = ""
 	a.mu.Unlock()
 	return nil
+}
+
+// pathLess orders paths segment by segment without allocating normalized keys.
+// A directory always sorts before its descendants, and a subtree stays
+// contiguous, which is what the review table expects.
+func pathLess(a, b string) bool {
+	for a != "" && b != "" {
+		ai, bi := strings.IndexByte(a, '/'), strings.IndexByte(b, '/')
+		as, bs := a, b
+		if ai >= 0 {
+			as = a[:ai]
+		}
+		if bi >= 0 {
+			bs = b[:bi]
+		}
+		if as != bs {
+			return as < bs
+		}
+		if ai < 0 || bi < 0 {
+			return ai < 0 && bi >= 0
+		}
+		a, b = a[ai+1:], b[bi+1:]
+	}
+	return a < b
 }

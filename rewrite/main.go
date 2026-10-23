@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -18,8 +18,8 @@ import (
 	"lanprojectsync/internal/updater"
 )
 
-var appVersion = "0.9.2"
-var releaseSequence = "15"
+var appVersion = "0.9.3"
+var releaseSequence = "16"
 var updatePublicKey = ""
 
 //go:embed all:frontend/dist
@@ -107,7 +107,7 @@ func main() {
 		app.shutdown(context.Background())
 		return
 	}
-	e = wails.Run(&options.App{Title: "邻同步", Width: 1100, Height: 800, MinWidth: 820, MinHeight: 620, AssetServer: &assetserver.Options{Assets: assets}, Windows: &windows.Options{WebviewUserDataPath: filepath.Join(os.TempDir(), "LanProjectSync-WebView", app.cfg.ID)}, BackgroundColour: &options.RGBA{R: 246, G: 248, B: 247, A: 255}, StartHidden: args.Web, OnStartup: func(ctx context.Context) {
+	e = wails.Run(&options.App{Title: "", Frameless: true, Width: 1440, Height: 900, MinWidth: 1040, MinHeight: 700, AssetServer: &assetserver.Options{Assets: assets}, Windows: &windows.Options{Theme: windows.Light, DisableWindowIcon: true, WebviewUserDataPath: filepath.Join(os.TempDir(), "LanProjectSync-WebView", app.cfg.ID)}, BackgroundColour: &options.RGBA{R: 244, G: 246, B: 249, A: 255}, StartHidden: args.Web, OnStartup: func(ctx context.Context) {
 		app.startup(ctx)
 		if args.Web {
 			app.OpenBrowser()
@@ -117,3 +117,4 @@ func main() {
 		app.shutdown(context.Background())
 	}
 }
+

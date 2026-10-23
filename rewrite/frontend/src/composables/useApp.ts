@@ -1,10 +1,8 @@
-import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+﻿import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import * as api from "../api";
 import type { State, Command, FileRow, Preview, Job } from "../api";
 
 export function useApp() {
-  const TerminalPanel = defineAsyncComponent(() => import('../TerminalPanel.vue'));
-  const NetworkPanel = defineAsyncComponent(() => import('../NetworkPanel.vue'));
 
 const s = reactive<State>({
 	sync_authorizations: [],
@@ -60,7 +58,7 @@ const s = reactive<State>({
     preferences: { auto_check: true, auto_download: false },
   },
 });
-const page = ref("sync"),
+const page = ref("center"),
   nav = [
     ["sync", "同步", "folder-sync"],
     ["files", "文件", "folder-open"],
@@ -74,8 +72,6 @@ const page = ref("sync"),
 const title = computed(
   () => nav.find((v) => v[0] === page.value)?.[1] || "邻同步",
 );
-const terminalVisited=ref(false);
-watch(page,value=>{if(value==='terminal')terminalVisited.value=true});
 const active = computed(() => s.busy || s.receiving);
 const progressCollapsed = ref(false);
 watch(active, (isActive, wasActive) => {
@@ -128,7 +124,7 @@ watch(() => s.terminal?.requests || [], requests => {
 }, {deep:true});
 async function decideTerminal(approve:boolean) {
  if(!terminalApproval.value)return;
- try {await api.terminal({op:approve?'approve':'reject',id:terminalApproval.value.id});terminalApproval.value=null;notify(approve?'已允许终端访问':'已拒绝终端访问')}
+ try {await api.terminal('', {op:approve?'approve':'reject',id:terminalApproval.value.id});terminalApproval.value=null;notify(approve?'已允许终端访问':'已拒绝终端访问')}
  catch(e){notify(String(e))}
 }
 const ready = computed(
@@ -226,7 +222,6 @@ const settingsDirty = ref(false),
 const updatePreferences = reactive({ autoCheck: true, autoDownload: false });
 const projectEditor = ref(""),
   projectName = ref(""),
-  projectShareWrite = ref(false),
   rulesText = ref("");
 const excludePresets = [
   { label: "临时文件", rules: ["*.tmp", "*.temp", "~$*"] },
@@ -594,7 +589,6 @@ function editor(id: string) {
   if (!p) return;
   projectEditor.value = id;
   projectName.value = p.name;
-  projectShareWrite.value = p.file_write ?? false;
   rulesText.value = p.excludes?.join("\n") || "";
   modal.value = "project";
 }
@@ -604,7 +598,6 @@ function editSave() {
     action: "project-settings",
     id: projectEditor.value,
     name: projectName.value,
-    file_write: projectShareWrite.value,
     rules: rulesText.value
       .split(/\r?\n/)
       .map((v) => v.trim())
@@ -663,7 +656,7 @@ const states: Record<string, string> = {
     page,
     nav,
     title,
-    terminalVisited,
+
     active,
     progressCollapsed,
     pending,
@@ -706,8 +699,7 @@ const states: Record<string, string> = {
     updatePreferences,
     projectEditor,
     projectName,
-    projectShareWrite,
-    rulesText,
+      rulesText,
     excludePresets,
     customRule,
     ruleList,
@@ -751,9 +743,9 @@ const states: Record<string, string> = {
     clearLogs,
     actionNames,
     states,
-    TerminalPanel,
-    NetworkPanel,
+
   };
 }
 
 export type AppContext = ReturnType<typeof useApp>;
+

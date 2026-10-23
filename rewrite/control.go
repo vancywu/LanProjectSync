@@ -229,13 +229,19 @@ func NewControl(app *App) (*Control, error) {
 					http.Error(w, "请求格式无效", 400)
 					return
 				}
-				result, err := app.Terminal(cmd)
+				result, err := app.Terminal(r.URL.Query().Get("host"), cmd)
 				if err != nil {
 					w.WriteHeader(400)
 					json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 				} else {
 					json.NewEncoder(w).Encode(result)
 				}
+			case "/api/metrics":
+				snapshot, err := app.HostMetrics(r.URL.Query().Get("host"))
+				controlResultValue(w, snapshot, err)
+			case "/api/ping":
+				ms, err := app.PingHost(r.URL.Query().Get("host"))
+				controlResultValue(w, map[string]int64{"ms": ms}, err)
 			case "/api/events":
 				w.Header().Set("Content-Type", "text/event-stream")
 				w.Header().Set("Connection", "keep-alive")

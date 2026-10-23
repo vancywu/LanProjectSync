@@ -2,10 +2,23 @@
 
 当前版本使用 Go + Wails + TypeScript/Vue，源码位于 `rewrite`，Windows 客户端内置网页版，不再依赖 Python 运行时
 
-邻同步是一款面向 Windows 的局域网项目文件同步工具，适合在两台设备之间交替使用同一个项目时，同步 Git 未跟踪的测试结果、资源文件和其他项目内容。文件直接在设备之间传输，不经过云端
+邻同步是一款面向 Windows 的局域网主机协同工具：用 xTerminal 风格的工作台管理附近设备，直接打开远程终端、查看主机监控、浏览对端文件并同步项目。文件直接在设备之间传输，不经过云端
 
 ## 功能
 
+### 主机工作台
+
+- 自动发现附近设备，也可以手动添加；连接中心展示系统、延迟、地址与主机信息
+- 无原生标题栏的浅色/深色工作台：左侧主机栏、顶部工作区标签、右侧监控 dock；默认浅色
+- 同步优先：首页每台主机主按钮为“同步”，双击主机进入同步；终端降为次级入口
+- 多主机远程终端：按主机独立连接，标签最多 8 个，每标签支持 4 个分屏窗格
+- 终端内搜索、复制/粘贴、清屏、字号调整、快捷命令与右键菜单
+- 文件工作区复刻 Windows 资源管理器：图标平铺、导航窗格、面包屑、传输队列；已配对设备对共享项目拥有完整读写/重命名/删除权限
+- 文件面板支持鼠标框选多选；常用操作集中在右键菜单，主界面只保留搜索框
+- 实时主机监控：CPU（总体/每核）、内存、网络、磁盘、进程；前台 4 秒刷新，后台自动降频
+- Lucide 线性图标、6 套终端主题；浅色/深色界面与终端主题联动；设置集中在顶部齿轮与 `Ctrl+,`
+
+### 项目同步
 - 自动发现附近设备，也可以手动连接
 - 发送本机项目，或从另一台设备取回项目
 - 同步整个项目，也可以选择单个或多个文件、文件夹
@@ -41,6 +54,8 @@
 
 技术细节：[架构](docs/ARCHITECTURE.md) · [协议](docs/PROTOCOL.md) · [传输性能与增量策略](docs/TRANSFER.md) · [自动同步与冲突](docs/AUTOMATION.md) · [软件更新](docs/UPDATER.md)
 
+设计与调研：[XTerminal 深度调研](docs/XTERMINAL-RESEARCH.md) · [工作台与终端架构](docs/UI-ARCHITECTURE.md) · [运行时资源优化](docs/PERFORMANCE.md)
+
 ## 使用
 
 1. 先按下方说明构建 `LanProjectSync.exe`，再在两台 Windows 设备上运行，并允许软件通过 Windows 防火墙的专用网络
@@ -71,7 +86,7 @@
 正式发布构建需要带更新验签公钥：
 
 ```powershell
-.\build.ps1 -Version 0.9.2 -ReleaseSequence 15 -UpdatePublicKeyPath C:\keys\update-signing.public.pem -Destination ..\release-0.9.2
+.\build.ps1 -Version 0.9.3 -ReleaseSequence 16 -UpdatePublicKeyPath C:\keys\update-signing.public.pem -Destination ..\release-0.9.3
 ```
 
 完整流程见 [发布流程](docs/RELEASE.md)。
@@ -98,6 +113,7 @@ EXE、生成文件和开发依赖均不会提交到 Git 仓库。Python 代码�
 
 ## 文档
 
+- [功能保留与集成核对](docs/FEATURE-MATRIX.md)
 - [文件面板需求与设计](docs/FILES-PANEL-PRD.md)
 - [安装与卸载](docs/INSTALL.md)
 - [支持手册与故障树](docs/SUPPORT.md)

@@ -3,10 +3,28 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
+	"sort"
+	"strconv"
+	"strings"
 	"time"
 
+	"lanprojectsync/internal/engine"
 	"lanprojectsync/internal/terminal"
 )
+
+// terminalPeer is an independent control connection used for terminal and
+// monitor traffic. Keeping it separate from a.client means a terminal on host B
+// no longer requires disconnecting the project-sync session with host A.
+type terminalPeer struct {
+	key      string
+	address  string
+	pin      string
+	secret   string
+	info     engine.Info
+	client   *engine.Client
+	lastUsed time.Time
+}
 
 func (a *App) initTerminals() error {
 	manager, err := terminal.New(a.data, a.changed)
@@ -22,16 +40,23 @@ func (a *App) initTerminals() error {
 	a.mu.Lock()
 	a.terminals = manager
 	a.terminalVault = vault
+	a.terminalPeers = map[string]*terminalPeer{}
 	a.service.SetTerminal(manager)
+	a.service.SetMetrics(hostMetrics{})
 	a.mu.Unlock()
 	return nil
 }
 
 // Terminal is a local UI binding. No LAN route exposes approval or revocation.
-func (a *App) Terminal(cmd terminal.Command) (terminal.Reply, error) {
+// host selects the target machine (peer id, address, or empty for the current
+// project-sync peer).
+func (a *App) Terminal(host string, cmd terminal.Command) (terminal.Reply, error) {
 	a.mu.Lock()
 	manager := a.terminals
 	a.mu.Unlock()
+	if manager == nil {
+		return terminal.Reply{}, errors.New("终端服务尚未就绪")
+	}
 	switch cmd.Op {
 	case "approve", "reject":
 		return terminal.Reply{}, manager.Decide(cmd.ID, cmd.Op == "approve")
@@ -40,62 +65,278 @@ func (a *App) Terminal(cmd terminal.Command) (terminal.Reply, error) {
 	case "end-local":
 		return terminal.Reply{}, manager.EndLocal(cmd.ID)
 	}
-	a.mu.Lock()
-	client := a.client
-	peer := a.peer
-	name := a.cfg.Name
-	device := a.cfg.ID
-	vault := a.terminalVault
-	task := a.task
-	a.mu.Unlock()
-	if client == nil || peer == nil {
-		return terminal.Reply{}, errors.New("请先连接设备")
-	}
-	if vault == nil {
-		var err error
-		vault, err = terminal.OpenVault(a.data)
-		if err != nil {
-			return terminal.Reply{}, err
-		}
-	}
-	if !peer.Capabilities["remote_terminal"] {
-		return terminal.Reply{}, errors.New("对端需要支持远程终端的 Windows 新版")
-	}
-	pin := client.Pin()
-	if pin == "" {
-		return terminal.Reply{}, errors.New("设备身份尚未确认，请重新连接")
-	}
-	secret, err := vault.Get(pin)
+	ctx, cancel := context.WithTimeout(a.task, 25*time.Second)
+	defer cancel()
+	peer, err := a.terminalPeerFor(ctx, host)
 	if err != nil {
 		return terminal.Reply{}, err
 	}
-	cmd.Secret = secret
+	if !peer.info.Capabilities["remote_terminal"] {
+		return terminal.Reply{}, errors.New("对端需要支持远程终端的 Windows 新版")
+	}
+	a.mu.Lock()
+	name := a.cfg.Name
+	device := a.cfg.ID
+	a.mu.Unlock()
+	cmd.Secret = peer.secret
 	cmd.Name = nameIfRequest(cmd, name)
 	cmd.Device = device
-	// Independent contexts ensure sync cancellation never kills a terminal session.
-	ctx, cancel := context.WithTimeout(task, 20*time.Second)
-	defer cancel()
 	var reply terminal.Reply
-	a.terminalConnMu.Lock()
-	if a.terminalConnection == nil || a.terminalConnection.Address != client.Address || a.terminalConnection.Pin() != pin {
-		if a.terminalConnection != nil {
-			a.terminalConnection.Close()
+	err = peer.client.Call(ctx, "POST", "/terminal", cmd, &reply, "")
+	if err != nil && (cmd.Op == "request" || cmd.Op == "poll" || cmd.Op == "resize") {
+		// Read-only/approval operations are safe to retry on a fresh TLS client.
+		// Never replay terminal input or create here: that would duplicate a shell
+		// or execute the same keystrokes twice after an ambiguous failure.
+		a.dropTerminalPeer(peer.key)
+		if again, retryErr := a.terminalPeerFor(ctx, host); retryErr == nil {
+			err = again.client.Call(ctx, "POST", "/terminal", cmd, &reply, "")
 		}
-		a.terminalConnection = client.ControlClient()
 	}
-	connection := a.terminalConnection
-	a.terminalConnMu.Unlock()
-	err = connection.Call(ctx, "POST", "/terminal", cmd, &reply, "")
-	return reply, err
+	if err != nil {
+		return terminal.Reply{}, err
+	}
+	a.touchTerminalPeer(peer.key)
+	return reply, nil
 }
+
+// hostMetrics adapts hostinfo.Snapshot to engine.MetricsProvider.
+type hostMetrics struct{}
+
+func (hostMetrics) Snapshot() (any, error) { return snapshotMetrics() }
+
+// HostMetrics fetches a live snapshot from one LAN host. It is a separate
+// binding instead of a state field: only the visible monitor panel polls, and
+// idle hosts generate no traffic.
+func (a *App) HostMetrics(host string) (any, error) {
+	ctx, cancel := context.WithTimeout(a.task, 12*time.Second)
+	defer cancel()
+	peer, err := a.terminalPeerFor(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	if !peer.info.Capabilities["host_metrics"] {
+		return nil, errors.New("对端版本不支持主机监控")
+	}
+	var snapshot any
+	if err = peer.client.Call(ctx, "GET", "/metrics", nil, &snapshot, ""); err != nil {
+		return nil, err
+	}
+	a.touchTerminalPeer(peer.key)
+	return snapshot, nil
+}
+
+// PingHost measures the authenticated control-plane round trip to one peer.
+// It deliberately does not use the metrics endpoint: collecting counters on the
+// remote machine costs milliseconds, while the workspace only needs RTT.
+func (a *App) PingHost(host string) (int64, error) {
+	ctx, cancel := context.WithTimeout(a.task, 6*time.Second)
+	defer cancel()
+	peer, err := a.terminalPeerFor(ctx, host)
+	if err != nil {
+		return 0, err
+	}
+	started := time.Now()
+	var reply map[string]any
+	if err = peer.client.Call(ctx, "GET", "/ping", nil, &reply, ""); err != nil {
+		return 0, err
+	}
+	elapsed := time.Since(started).Milliseconds()
+	if elapsed < 1 {
+		elapsed = 1
+	}
+	a.touchTerminalPeer(peer.key)
+	return elapsed, nil
+}
+
+func (a *App) terminalPeerFor(ctx context.Context, host string) (*terminalPeer, error) {
+	key, address := a.resolveHost(host)
+	a.mu.Lock()
+	cached := a.terminalPeers[key]
+	vault := a.terminalVault
+	a.mu.Unlock()
+	if cached != nil {
+		return cached, nil
+	}
+	if address == "" {
+		return nil, errors.New("未找到该主机，请重新搜索局域网设备")
+	}
+	client := engine.NewClient(address, a.cfg.Code)
+	info, err := client.Connect(ctx, a.identity("", false, true))
+	if err != nil {
+		client.Close()
+		return nil, err
+	}
+	if info.ID == a.cfg.ID {
+		client.Close()
+		return nil, errors.New("不能连接本机，请选择另一台设备")
+	}
+	pin := client.Pin()
+	if pin == "" {
+		client.Close()
+		return nil, errors.New("设备身份尚未确认，请重新连接")
+	}
+	if vault == nil {
+		vault, err = terminal.OpenVault(a.data)
+		if err != nil {
+			client.Close()
+			return nil, err
+		}
+		a.mu.Lock()
+		a.terminalVault = vault
+		a.mu.Unlock()
+	}
+	secret, err := vault.Get(pin)
+	if err != nil {
+		client.Close()
+		return nil, err
+	}
+	control := client.ControlClient()
+	client.Close()
+	peer := &terminalPeer{key: info.ID, address: client.Address, pin: pin, secret: secret, info: info, client: control, lastUsed: time.Now()}
+	a.mu.Lock()
+	if a.terminalPeers == nil {
+		a.terminalPeers = map[string]*terminalPeer{}
+	}
+	a.terminalPeers[info.ID] = peer
+	a.terminalPeers[client.Address] = peer
+	a.terminalPeers[address] = peer
+	a.mu.Unlock()
+	return peer, nil
+}
+
+// resolveHost maps any UI identifier (peer id, address, host:port, hostname) to
+// the stable peer id and a dialable address.
+func (a *App) resolveHost(host string) (key, address string) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		a.mu.Lock()
+		peer, current := a.peer, a.address
+		a.mu.Unlock()
+		if peer != nil {
+			return peer.ID, current
+		}
+		return "", ""
+	}
+	a.service.Mu.Lock()
+	if peer, ok := a.service.Peers[host]; ok && peer.Address != "" {
+		a.service.Mu.Unlock()
+		return host, peer.Address
+	}
+	for id, peer := range a.service.Peers {
+		if peer.Address == host || peer.Host == host {
+			a.service.Mu.Unlock()
+			return id, peer.Address
+		}
+	}
+	a.service.Mu.Unlock()
+	a.mu.Lock()
+	for addr, id := range a.cfg.DeviceIDs {
+		if id == host && addr != "" {
+			a.mu.Unlock()
+			return id, addr
+		}
+	}
+	port := a.cfg.Port
+	a.mu.Unlock()
+	if _, _, err := net.SplitHostPort(host); err == nil {
+		return host, host
+	}
+	if port == 0 {
+		port = engine.Port
+	}
+	return host, net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+func (a *App) touchTerminalPeer(key string) {
+	a.mu.Lock()
+	if peer := a.terminalPeers[key]; peer != nil {
+		peer.lastUsed = time.Now()
+	}
+	a.mu.Unlock()
+}
+
+func (a *App) dropTerminalPeer(key string) {
+	a.mu.Lock()
+	peer := a.terminalPeers[key]
+	if peer != nil {
+		for id, other := range a.terminalPeers {
+			if other == peer {
+				delete(a.terminalPeers, id)
+			}
+		}
+	}
+	a.mu.Unlock()
+	if peer != nil {
+		peer.client.Close()
+	}
+}
+
+// terminalPeerJanitor bounds idle socket and TLS memory. Active terminal panes
+// poll at least every 12 seconds, so a peer untouched for 20 minutes is safe to
+// close; the next terminal or monitor action transparently reconnects.
+func (a *App) terminalPeerJanitor(ctx context.Context) {
+	ticker := time.NewTicker(2 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			a.mu.Lock()
+			seen := map[*terminalPeer]bool{}
+			peers := []*terminalPeer{}
+			for _, peer := range a.terminalPeers {
+				if peer == nil || seen[peer] {
+					continue
+				}
+				seen[peer] = true
+				peers = append(peers, peer)
+			}
+			stale := []*terminalPeer{}
+			for _, peer := range peers {
+				if time.Since(peer.lastUsed) > 20*time.Minute {
+					stale = append(stale, peer)
+				}
+			}
+			if len(peers) > 16 {
+				sort.Slice(peers, func(i, j int) bool { return peers[i].lastUsed.Before(peers[j].lastUsed) })
+				stale = append(stale, peers[:len(peers)-16]...)
+			}
+			for _, peer := range stale {
+				for key, other := range a.terminalPeers {
+					if other == peer {
+						delete(a.terminalPeers, key)
+					}
+				}
+			}
+			a.mu.Unlock()
+			closed := map[*terminalPeer]bool{}
+			for _, peer := range stale {
+				if peer == nil || closed[peer] {
+					continue
+				}
+				closed[peer] = true
+				peer.client.Close()
+			}
+		}
+	}
+}
+
 func (a *App) closeTerminalConnection() {
-	a.terminalConnMu.Lock()
-	defer a.terminalConnMu.Unlock()
-	if a.terminalConnection != nil {
-		a.terminalConnection.Close()
-		a.terminalConnection = nil
+	a.mu.Lock()
+	peers := a.terminalPeers
+	a.terminalPeers = map[string]*terminalPeer{}
+	a.mu.Unlock()
+	seen := map[*terminalPeer]bool{}
+	for _, peer := range peers {
+		if peer == nil || seen[peer] {
+			continue
+		}
+		seen[peer] = true
+		peer.client.Close()
 	}
 }
+
 func nameIfRequest(cmd terminal.Command, name string) string {
 	if cmd.Op == "request" {
 		return name

@@ -139,12 +139,13 @@ func (a *App) heartbeat(ctx context.Context) {
 			if client == nil {
 				continue
 			}
-			probe := engine.NewClient(client.Address, a.cfg.Code)
-			probe.Fingerprint = client.Pin()
+			// Reuse the authenticated keep-alive connection instead of opening a
+			// fresh TLS handshake every four seconds. This removes a continuous
+			// stream of certificate and crypto allocations on both machines.
 			q, cn := context.WithTimeout(ctx, 3*time.Second)
-			info, e := probe.Connect(q, a.identity(session, false, true))
+			var info engine.Info
+			e := client.Call(q, "GET", "/info", a.identity(session, false, true), &info, "")
 			cn()
-			probe.Close()
 			a.mu.Lock()
 			disconnect := false
 			if a.generation == generation {

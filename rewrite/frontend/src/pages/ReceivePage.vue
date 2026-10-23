@@ -5,7 +5,7 @@ const {
   page,
   nav,
   title,
-  terminalVisited,
+
   active,
   progressCollapsed,
   pending,
@@ -77,8 +77,7 @@ const {
   clearLogs,
   actionNames,
   states,
-  TerminalPanel,
-  NetworkPanel,
+
 } = usePage();
 </script>
 

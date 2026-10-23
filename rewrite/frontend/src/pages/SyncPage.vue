@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { usePage } from "../composables/usePage";
+import AppIcon from "../components/AppIcon.vue";
 const {
   s,
   page,
   nav,
   title,
-  terminalVisited,
+
   active,
   progressCollapsed,
   pending,
@@ -84,8 +85,7 @@ const {
   clearLogs,
   actionNames,
   states,
-  TerminalPanel,
-  NetworkPanel,
+
 } = usePage();
 
 function autoErrorHint(message: string) {
@@ -107,7 +107,19 @@ function autoErrorHint(message: string) {
 </script>
 
 <template>
-      <section v-show="page === 'sync'">
+      <section v-show="page === 'sync'" class="sync-page">
+        <div class="sync-bar">
+          <div class="sync-bar-title">
+            <AppIcon name="sync" :size="15" />
+            <strong>项目同步</strong>
+            <span class="sync-peer">{{ s.peer ? "已连接 " + s.peer.name : "未连接主机" }}</span>
+          </div>
+          <div class="sync-bar-actions">
+            <button v-if="s.peer" @click="page = 'terminal'">终端</button>
+            <button class="primary" :disabled="!ready" @click="prepare">检查并同步</button>
+          </div>
+        </div>
+        <div class="sync-scroll"><div class="sync-wrap">
         <div v-if="!s.projects.length || !s.peer" class="card welcome-card">
           <div class="card-head">
             <div>
@@ -140,7 +152,7 @@ function autoErrorHint(message: string) {
               :disabled="active"
               @click="command({ action: 'add-project' })"
             >
-              <img src="/icons/folder-plus.svg" alt="" />添加项目
+              <AppIcon name="plus" :size="14" />添加项目
             </button>
           </div>
           <label>本机项目</label
@@ -212,10 +224,6 @@ function autoErrorHint(message: string) {
               </span>
             </div>
           </div>
-          <button class="primary wide" :disabled="!ready" @click="prepare">
-            检查并同步
-          </button>
-		  <button v-if="s.peer" class="wide" @click="page='terminal'">打开远程终端</button>
         </div>
         <div v-if="local && (s.peer || autoForLocal)" class="card">
           <div class="card-head">
@@ -277,5 +285,88 @@ function autoErrorHint(message: string) {
           <small v-if="autoForm.direction === 'both'">双向同步先取回对端版本，再发送本机独有文件；发现两边都有改动时会保留本机副本，可在“历史”页恢复。</small>
           <small>首次运行需要在对端点一次“批准”，勾选“始终允许”后即可全自动；自动同步在软件运行时生效。</small>
         </div>
+        </div></div>
       </section>
 </template>
+
+<style scoped>
+.sync-page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  overflow: hidden;
+}
+.sync-bar {
+  height: 50px;
+  flex: 0 0 50px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.sync-bar-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: 14px;
+}
+.sync-bar-title strong {
+  font-weight: 600;
+}
+.sync-peer {
+  color: var(--muted);
+  font-size: 13px;
+}
+.sync-bar-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+.sync-bar-actions .primary {
+  height: 28px;
+  min-height: 0;
+  padding: 0 16px;
+  font-size: 13px;
+}
+.sync-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 18px 24px 48px;
+}
+.sync-wrap {
+  max-width: 1000px;
+  margin: 0 auto;
+}
+.sync-page .card {
+  padding: 18px;
+  margin-bottom: 10px;
+  border-radius: 7px;
+}
+.sync-page .welcome-card {
+  background: var(--surface);
+}
+.sync-page .sync-options {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+}
+.sync-page .segments {
+  width: fit-content;
+}
+.sync-page .segments button {
+  min-width: 108px;
+}
+.sync-page .settings-grid {
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+}
+.sync-page .snapshot-bar {
+  margin-top: 8px;
+}
+</style>

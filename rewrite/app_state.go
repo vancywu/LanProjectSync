@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"time"
 
@@ -37,7 +38,7 @@ func (a *App) Log(text string) {
 }
 
 func (a *App) events(ctx context.Context) {
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	dirty := false
 	for {
@@ -170,6 +171,13 @@ func (a *App) onEngine(kind string, value any) {
 }
 
 func (a *App) refreshHistory() {
+	a.mu.Lock()
+	if time.Since(a.historyAt) < 2*time.Second {
+		a.mu.Unlock()
+		return
+	}
+	a.historyAt = time.Now()
+	a.mu.Unlock()
 	history := engine.Backups(a.data, a.legacy)
 	a.mu.Lock()
 	a.history = history
@@ -364,7 +372,24 @@ func (a *App) endTask(label string, e error) {
 	} else if a.message == label {
 		a.message = "操作完成"
 	}
+	released := false
+	if e == nil && a.transferID == "" {
+		// Manifests can contain millions of entries. Keeping them after the
+		// operation only speeds up an explicit re-scope, which is rare compared
+		// with the memory cost of retaining both sides.
+		released = a.local != nil || a.remote != nil
+		a.local = nil
+		a.remote = nil
+		a.localSkipped = nil
+		a.remoteSkipped = nil
+		a.scanKey = ""
+	}
 	a.mu.Unlock()
+	if released {
+		// Return the large manifest arenas to the runtime promptly instead of
+		// waiting for the next heap goal.
+		go runtime.GC()
+	}
 	if e != nil {
 		a.Log(e.Error())
 	}

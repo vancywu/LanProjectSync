@@ -191,7 +191,9 @@ declare global {
             page: number,
           ): Promise<{ rows: FileRow[]; total: number }>;
           OpenBrowser(): Promise<void>;
-		  Terminal(c: TerminalCommand): Promise<TerminalReply>;
+		  Terminal(host: string, c: TerminalCommand): Promise<TerminalReply>;
+		  HostMetrics(host: string): Promise<HostMetrics>;
+		  PingHost(host: string): Promise<number>;
           FileRoots(): Promise<FileRoot[]>;
           LocalFiles(path: string): Promise<FileListing>;
           RemoteFiles(project: string, path: string): Promise<FileListing>;
@@ -382,6 +384,24 @@ export type TerminalPermission = {id: string; name: string; device: string; stat
 export type TerminalLocal = {supported: boolean; requests: TerminalPermission[]; grants: TerminalPermission[]; sessions: TerminalSession[]};
 export type TerminalCommand = {op: string; id?: string; project?: string; shell?: string; name?: string; data?: string; offset?: number; cols?: number; rows?: number; snapshot?: boolean};
 export type TerminalReply = {state?: string; id?: string; sessions?: TerminalSession[]; data?: string; offset: number; reset?: boolean; cols?: number; rows?: number; exit: number};
-export async function terminal(c: TerminalCommand): Promise<TerminalReply> {
- return window.go ? window.go.main.App.Terminal(c) : request<TerminalReply>("/api/terminal",c);
+export async function terminal(host: string, c: TerminalCommand): Promise<TerminalReply> {
+ return window.go ? window.go.main.App.Terminal(host, c) : request<TerminalReply>("/api/terminal?host=" + encodeURIComponent(host), c);
+}
+
+export type HostMetrics = {
+  time: number;
+  host: { name: string; os: string; platform: string; version: string; kernel: string; arch: string; uptime: number; boot_time: number; timezone: string; offset: number; cpu_model: string; cores: number; threads: number; mhz: number; memory: number };
+  cpu: { percent: number; per_core: number[]; user: number; system: number; idle: number; model: string; cores: number; threads: number; mhz: number };
+  memory: { total: number; used: number; free: number; available: number; cached: number; percent: number; swap_total: number; swap_used: number; swap_percent: number };
+  network: { upload_rate: number; download_rate: number; sent: number; recv: number; interfaces: { name: string; up: boolean; speed: number; upload_rate: number; download_rate: number; sent: number; recv: number }[] };
+  disks: { mount: string; device: string; fstype: string; total: number; used: number; free: number; percent: number; read_rate: number; write_rate: number }[];
+  processes: { pid: number; name: string; user: string; cpu: number; memory: number; rss: number; command: string }[];
+};
+export async function hostMetrics(host: string): Promise<HostMetrics> {
+  return window.go ? window.go.main.App.HostMetrics(host) : request<HostMetrics>("/api/metrics?host=" + encodeURIComponent(host));
+}
+export async function pingHost(host: string): Promise<number> {
+  if (window.go) return window.go.main.App.PingHost(host);
+  const reply = await request<{ ms: number }>("/api/ping?host=" + encodeURIComponent(host));
+  return reply.ms;
 }

@@ -16,7 +16,7 @@ func TestFileListIsRootConfined(t *testing.T) {
 	if err := client.Call(context.Background(), "GET", "/fs/list?project=project&path=", nil, &listing, ""); err != nil {
 		t.Fatal(err)
 	}
-	if listing.ReadOnly != true || len(listing.Entries) != 2 {
+	if listing.ReadOnly != false || len(listing.Entries) != 2 {
 		t.Fatalf("unexpected root listing: %+v", listing)
 	}
 	if err := client.Call(context.Background(), "GET", "/fs/list?project=project&path=../", nil, &listing, ""); err == nil || !strings.Contains(err.Error(), "非法") {
@@ -24,19 +24,9 @@ func TestFileListIsRootConfined(t *testing.T) {
 	}
 }
 
-func TestFileWritesRequireExplicitSharePermission(t *testing.T) {
-	_, remote, _, service, client := fixture(t)
+func TestFileWritesAllowedForTrustedProjects(t *testing.T) {
+	_, remote, _, _, client := fixture(t)
 	var reply map[string]any
-	if err := client.Call(context.Background(), "POST", "/fs/op", map[string]string{
-		"project": "project", "op": "mkdir", "path": "blocked",
-	}, &reply, ""); err == nil || !strings.Contains(err.Error(), "未开启") {
-		t.Fatalf("write without permission was not rejected: %v", err)
-	}
-	service.Mu.Lock()
-	project := service.Config.Projects["project"]
-	project.FileWrite = true
-	service.Config.Projects["project"] = project
-	service.Mu.Unlock()
 	if err := client.Call(context.Background(), "POST", "/fs/op", map[string]string{
 		"project": "project", "op": "mkdir", "path": "created",
 	}, &reply, ""); err != nil {

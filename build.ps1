@@ -1,9 +1,9 @@
-param(
+﻿param(
     [string]$Destination = (Join-Path $PSScriptRoot '..'),
     [switch]$SkipChecks,
     [switch]$SkipTests,
-    [string]$Version = '0.9.2',
-    [UInt64]$ReleaseSequence = 15,
+    [string]$Version = '0.9.3',
+    [UInt64]$ReleaseSequence = 16,
     [string]$UpdatePublicKeyPath = '',
     [string]$CodeSignThumbprint = '',
     [string]$TimestampUrl = 'http://timestamp.digicert.com'
@@ -90,3 +90,4 @@ try {
     Copy-Item -LiteralPath (Join-Path $rewriteRoot 'build\bin\LanProjectSync.exe') -Destination $target -Force
     Write-Host "Built $target"
 } finally { Pop-Location }
+
