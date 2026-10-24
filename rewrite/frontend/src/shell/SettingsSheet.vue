@@ -16,7 +16,7 @@ const section = ref("terminal");
 const sections = [
   { id: "terminal", label: "终端外观", icon: "terminal" },
   { id: "sync", label: "同步与设备", icon: "sync" },
-  { id: "network", label: "校园网", icon: "wifi" },
+  { id: "network", label: "网络", icon: "wifi" },
   { id: "about", label: "关于", icon: "help" },
 ] as const;
 
@@ -63,7 +63,7 @@ function setShell(value: "powershell" | "cmd") {
 <template>
   <Dialog
     :open="open"
-    title="系统配置"
+    title="设置"
     class="settings-dialog flex h-[min(820px,90vh)] w-[min(1040px,94vw)] flex-col gap-0 overflow-hidden p-0"
     @update:open="(value: boolean) => { if (!value) emit('close'); }"
   >
@@ -149,7 +149,7 @@ function setShell(value: "powershell" | "cmd") {
           </template>
 
           <template v-else-if="section === 'network'">
-            <h2>校园网</h2>
+            <h2>网络</h2>
             <NetworkPanel :state="state" @notice="emit('notify', $event)" />
           </template>
 

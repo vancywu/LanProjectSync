@@ -14,6 +14,7 @@ import HostedTerminalsDialog from "./shell/HostedTerminalsDialog.vue";
 import ConnectionCenter from "./workspace/HostDashboard.vue";
 const TerminalWorkspace = defineAsyncComponent(() => import("./workspace/TerminalWorkspace.vue"));
 import SyncPage from "./pages/SyncPage.vue";
+import SendPage from "./pages/SendPage.vue";
 import FilesPage from "./pages/FilesPage.vue";
 import HistoryPage from "./pages/HistoryPage.vue";
 import ReceivePage from "./pages/ReceivePage.vue";
@@ -235,6 +236,7 @@ onMounted(() => {
   <div class="app-root">
     <AppHeader
       :workspace="workspace"
+      :active-kind="activeKind"
       :peer-name="s.peer?.name || ''"
       :pending-count="pendingCount"
       :theme="theme"
@@ -245,18 +247,33 @@ onMounted(() => {
       @pending="workspace.openUtility('receive')"
     />
     <div class="app-body">
-      <SideRail :workspace="workspace" :active-kind="activeKind" @terminal="openTerminalForConnected" />
-      <HostSidebar
-        :workspace="workspace"
-        :devices="s.devices"
-        :connected-key="connectedKey"
-        :collapsed="!sidebarVisible"
-        @notify="notify"
-        @connect="connect"
-        @sync="openSync"
-        @send="sendToHost"
-        @new-host="openNewHost"
-      />
+      <aside class="app-sidebar" :class="{ 'hosts-collapsed': !sidebarVisible }">
+        <SideRail
+          :workspace="workspace"
+          :active-kind="activeKind"
+          :pending-count="pendingCount"
+          :settings-active="settingsOpen"
+          @terminal="openTerminalForConnected"
+          @settings="settingsOpen = true"
+        />
+        <div class="sidebar-divider"></div>
+        <HostSidebar
+          :workspace="workspace"
+          :devices="s.devices"
+          :connected-key="connectedKey"
+          :collapsed="!sidebarVisible"
+          @notify="notify"
+          @connect="connect"
+          @sync="openSync"
+          @send="sendToHost"
+          @new-host="openNewHost"
+        />
+        <div class="sidebar-footer">
+          <span class="sidebar-user-mark"><AppIcon name="laptop" :size="15" /></span>
+          <span class="sidebar-user-copy"><strong>{{ s.name || '本机' }}</strong><small>局域网设备</small></span>
+          <i class="sidebar-online-dot"></i>
+        </div>
+      </aside>
       <main class="work-area">
         <ConnectionCenter
           v-show="activeKind === 'center'"
@@ -282,6 +299,9 @@ onMounted(() => {
         />
         <div class="sync-host" v-show="activeKind === 'sync'">
           <SyncPage />
+        </div>
+        <div class="send-host" v-show="activeKind === 'send'">
+          <SendPage :state="s" :connected-key="connectedKey" @send="sendToHost" @new-host="openNewHost" @history="workspace.openUtility('history')" />
         </div>
         <div class="legacy-pages" v-show="['history', 'receive'].includes(activeKind)">
           <div v-if="activeKind === 'history'" class="page-bar">

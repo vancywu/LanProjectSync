@@ -17,29 +17,25 @@ const busy = computed(() => props.state.busy || props.state.receiving);
       <span class="status-dot"></span>
       <span class="status-name">{{ state.name }}</span>
       <span class="status-sep">·</span>
-      <span>局域网直连</span>
-      <span class="status-sep">·</span>
-      <span>{{ online }} 台在线</span>
+      <span>{{ online }} 台设备在线</span>
     </div>
     <div class="status-center">
       <template v-if="tab?.kind === 'terminal'">
         <span class="tag-host">{{ tab.host?.name }}</span>
-        <span>{{ tab.host?.address }}</span>
         <span class="status-sep">·</span>
-        <span>{{ tab.panes.length }} 窗格</span>
+        <span>{{ tab.panes.length }} 个会话</span>
       </template>
       <template v-else-if="tab?.kind === 'sync'">
-        <span>项目同步</span>
-        <span v-if="state.peer" class="status-sep">·</span>
-        <span v-if="state.peer">已连接 {{ state.peer.name }}</span>
+        <span>{{ state.peer ? `已连接 ${state.peer.name}` : "等待连接设备" }}</span>
       </template>
       <template v-else-if="tab?.kind === 'files'">
-        <span>文件工作区</span>
-        <span class="status-sep">·</span>
-        <span>{{ state.peer?.name || "未连接" }}</span>
+        <span>{{ state.peer ? `文件工作区 · ${state.peer.name}` : "文件工作区 · 未连接" }}</span>
       </template>
+      <template v-else-if="tab?.kind === 'send'"><span>{{ state.peer ? `发送到 ${state.peer.name}` : "发送文件" }}</span></template>
+      <template v-else-if="tab?.kind === 'receive'"><span>接收申请</span></template>
+      <template v-else-if="tab?.kind === 'history'"><span>传输历史</span></template>
       <template v-else>
-        <span>连接中心</span>
+        <span>局域网直连</span>
       </template>
     </div>
     <div class="status-right">
@@ -53,8 +49,6 @@ const busy = computed(() => props.state.busy || props.state.receiving);
       <button v-if="hosted" class="status-hosted" type="button" title="管理本机托管的终端" @click="emit('manage')">
         <i class="hosted-dot"></i>托管终端 {{ hosted }}
       </button>
-      <span class="status-chip">UTF-8</span>
-      <span class="status-chip">LAN</span>
       <span class="status-version">v{{ version }}</span>
     </div>
   </footer>
@@ -66,18 +60,18 @@ const busy = computed(() => props.state.busy || props.state.receiving);
   flex: 0 0 var(--status-height);
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-  padding: 0 var(--space-3);
+  gap: 12px;
+  padding: 0 14px;
   background: var(--card);
   border-top: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-size: var(--text-sm);
+  font-size: 10px;
 }
 .status-left,
 .status-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   white-space: nowrap;
 }
 .status-center {
@@ -120,7 +114,7 @@ const busy = computed(() => props.state.busy || props.state.receiving);
 }
 .status-name {
   color: var(--foreground);
-  font-weight: 600;
+  font-weight: 650;
 }
 .status-sep {
   color: var(--border);
@@ -143,7 +137,7 @@ const busy = computed(() => props.state.busy || props.state.receiving);
 .status-version {
   color: var(--muted-foreground);
   font-family: "Cascadia Mono", Consolas, monospace;
-  font-size: var(--text-2xs);
+  font-size: 9px;
 }
 .transfer-state {
   display: flex;

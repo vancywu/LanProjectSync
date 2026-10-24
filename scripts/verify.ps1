@@ -69,6 +69,23 @@ if (-not $gofmt) {
     throw '未找到 gofmt，请检查 Go 安装。'
 }
 
+# The main Go package embeds frontend/dist. On a clean checkout the directory
+# does not exist until Vite builds it, so prepare the assets before Go checks.
+if (-not $SkipFrontend) {
+    $npm = Resolve-Tool 'npm.cmd' $null
+    if (-not $npm) {
+        throw '未找到 npm.cmd，请安装 Node.js。'
+    }
+    Push-Location $frontend
+    try {
+        Invoke-Native 'npm run build' { & $npm run build }
+    } finally {
+        Pop-Location
+    }
+} elseif (-not (Test-Path -LiteralPath (Join-Path $frontend 'dist'))) {
+    throw 'Go 主程序嵌入 frontend/dist；请先执行 npm.cmd run build，或不使用 -SkipFrontend。'
+}
+
 Push-Location $rewrite
 try {
     Write-Host '==> gofmt' -ForegroundColor Cyan
@@ -102,19 +119,8 @@ try {
     Pop-Location
 }
 
-if (-not $SkipFrontend) {
-    $vueTsc = Join-Path $frontend 'node_modules\.bin\vue-tsc.cmd'
-    if (-not (Test-Path -LiteralPath $vueTsc)) {
-        throw '缺少前端依赖，请先在 rewrite/frontend 执行 npm ci。'
-    }
-    Push-Location $frontend
-    try {
-        Invoke-Native 'vue-tsc --noEmit' { & $vueTsc --noEmit }
-    } finally {
-        Pop-Location
-    }
-} else {
-    Write-Host '==> 跳过前端类型检查' -ForegroundColor Yellow
+if ($SkipFrontend) {
+    Write-Host '==> 跳过前端构建与类型检查' -ForegroundColor Yellow
 }
 
 if (Test-Path -LiteralPath (Join-Path $repo '.git')) {

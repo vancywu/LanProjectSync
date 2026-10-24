@@ -2341,6 +2341,34 @@ watch(
 .exp-tile {
   content-visibility: auto;
   contain-intrinsic-size: 108px 94px;
+}
+/* Unified explorer surfaces */
+.explorer { background: var(--background); }
+.exp-commandbar { height: 54px; flex-basis: 54px; gap: 8px; padding: 0 18px; border-bottom: 1px solid var(--border); background: var(--card); }
+.exp-body { padding: 14px; gap: 12px; background: var(--background); }
+.exp-panes { gap: 12px; }
+.exp-pane { overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--card); box-shadow: 0 2px 8px rgb(25 55 44 / 2%); }
+.pane-head, .exp-pane.active .pane-head { height: 46px; flex-basis: 46px; gap: 7px; padding: 0 10px; border-bottom: 1px solid var(--border); background: var(--card); }
+.pane-icon { color: var(--primary-text); }
+.root-select { max-width: 145px; height: 30px; min-height: 30px; padding: 0 22px 0 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--background); font-size: 10px; }
+.pane-nav { gap: 2px; }
+.pane-nav button { width: 27px; height: 27px; min-height: 27px; border-radius: 7px; color: var(--muted-foreground); }
+.pane-nav button:hover:not(:disabled) { background: var(--secondary); color: var(--foreground); }
+.pane-crumbs { overflow: hidden; border: 1px solid var(--border); border-radius: 7px; background: var(--background); }
+.pane-crumbs :deep(.ui-crumbs) { height: 30px; padding: 0 6px; }
+.pane-list { flex: 1; min-height: 0; background: var(--card); }
+.exp-tile { border: 1px solid transparent; border-radius: 8px; }
+.exp-tile:hover { border-color: var(--border); background: var(--background); }
+.exp-tile.selected { border-color: color-mix(in srgb, var(--primary) 42%, transparent); background: color-mix(in srgb, var(--primary) 9%, var(--card)); }
+.pane-divider { width: 1px; flex-basis: 1px; margin: 0 -6px; }
+.exp-status { min-height: 30px; flex: 0 0 30px; padding: 0 16px; border-top: 1px solid var(--border); background: var(--card); color: var(--muted-foreground); font-size: 10px; }
+.exp-queue { border: 1px solid var(--border); border-radius: 12px; background: var(--card); box-shadow: var(--shadow); }
+.queue-head { min-height: 42px; border-bottom-color: var(--border); }
+@media (max-width: 820px) {
+  .exp-body { padding: 8px; }
+  .exp-panes { flex-direction: column; }
+  .exp-pane { min-height: 220px; }
+  .pane-divider { width: 100%; height: 1px; flex-basis: 1px; }
 }</style>
 
 

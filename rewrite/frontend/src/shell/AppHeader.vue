@@ -7,6 +7,7 @@ import { Quit, WindowIsMaximised, WindowMinimise, WindowToggleMaximise } from ".
 
 const props = defineProps<{
   workspace: Workspace;
+  activeKind: string;
   peerName: string;
   pendingCount: number;
   theme: "light" | "dark";
@@ -45,6 +46,11 @@ onUnmounted(() => window.removeEventListener("resize", syncMaximised));
 
 const tabs = computed(() => props.workspace.tabs.value);
 const activeId = computed(() => props.workspace.activeId.value);
+const terminalTabs = computed(() => tabs.value.filter((tab) => tab.kind === "terminal"));
+const pageTitle = computed(() => {
+  if (props.activeKind === "terminal") return props.workspace.activeTab.value?.title || "远程终端";
+  return ({ center: "主机总览", sync: "项目同步", send: "发送文件", files: "文件管理", receive: "接收申请", history: "传输历史", settings: "设置" } as Record<string, string>)[props.activeKind] || "邻同步";
+});
 const draggingId = ref<string | null>(null);
 let suppressClick = false;
 
@@ -119,19 +125,24 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
 
 <template>
   <header class="app-header" @dblclick="onHeaderDoubleClick">
+    <div class="header-page-title">
+      <span class="header-title-mark"><AppIcon :name="activeKind === 'terminal' ? 'terminal' : activeKind === 'sync' ? 'sync' : activeKind === 'send' ? 'upload' : activeKind === 'history' ? 'clock' : activeKind === 'receive' ? 'inbox' : activeKind === 'files' ? 'folder-open' : 'grid'" :size="16" /></span>
+      <div><strong>{{ pageTitle }}</strong><small>{{ peerName ? `已连接到 ${peerName}` : "局域网设备协作" }}</small></div>
+    </div>
     <Button
       variant="outline"
-      class="h-8 w-full max-w-[340px] justify-start gap-2 px-3 text-[12.5px] font-normal text-muted-foreground"
+      class="header-search"
       @click="emit('palette')"
     >
       <AppIcon name="search" :size="14" />
-      <span class="flex-1 text-left">搜索主机、命令或操作</span>
+      <span>搜索主机或操作</span>
       <kbd>Ctrl K</kbd>
     </Button>
     <div class="header-right">
-      <span class="link-state" :class="{ on: !!peerName }">
-        <i></i>{{ peerName ? "已连接 " + peerName : "等待连接" }}
-      </span>
+      <button v-if="pendingCount" class="header-pending" title="查看接收申请" @click="emit('pending')"><AppIcon name="inbox" :size="15" /><span>{{ pendingCount }} 项待处理</span></button>
+      <button class="link-state" :class="{ on: !!peerName }" :title="peerName ? '当前已连接设备' : '展开或收起设备列表'" @click="emit('toggleSidebar')">
+        <i></i><span>{{ peerName || "未连接设备" }}</span><AppIcon name="chevron-down" :size="13" />
+      </button>
       <Button variant="ghost" size="icon" class="size-8" :title="theme === 'dark' ? '浅色主题' : '深色主题'" @click="emit('theme')">
         <AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" :size="16" />
       </Button>
@@ -145,16 +156,16 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
       </div>
     </div>
   </header>
-  <div class="tab-strip">
+  <div v-if="activeKind === 'terminal' && terminalTabs.length" class="tab-strip">
     <div class="tab-list">
       <button
-        v-for="tab in tabs"
+        v-for="tab in terminalTabs"
         :key="tab.id"
         class="work-tab"
         :class="{
           active: tab.id === activeId,
           terminal: tab.kind === 'terminal',
-          pinned: tab.kind === 'center',
+          pinned: false,
           dragging: draggingId === tab.id,
         }"
         :title="tab.host ? tab.host.address : tab.title"
@@ -163,7 +174,7 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
         @mousedown.middle.prevent="tab.kind !== 'center' && workspace.closeTab(tab.id)"
         @pointerdown="pointerDown($event, tab)"
       >
-        <AppIcon :name="iconFor(tab)" :size="13" />
+        <AppIcon name="terminal" :size="13" />
         <span class="tab-title">{{ tab.title }}</span>
         <span v-if="tab.kind === 'terminal' && tab.status === 'waiting'" class="tab-dot waiting"></span>
         <span v-else-if="tab.kind === 'terminal' && tab.panes.length" class="tab-dot"></span>
@@ -171,21 +182,20 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
       </button>
     </div>
     <div class="tab-strip-right">
-      <button v-if="pendingCount" class="pending-badge" title="查看待审批的接收申请" @click="emit('pending')">{{ pendingCount }} 个待审批</button>
-      <button class="strip-icon" title="折叠/展开主机栏" @click="emit('toggleSidebar')"><AppIcon name="panel-left" :size="15" /></button>
+      <span class="terminal-tabs-label">终端会话</span>
     </div>
   </div>
 </template>
 
 <style scoped>
 .app-header {
-  height: 44px;
-  flex: 0 0 44px;
+  height: 58px;
+  flex: 0 0 58px;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 0 0 12px;
-  background: var(--card);
+  gap: 18px;
+  padding: 0 10px 0 22px;
+  background: color-mix(in srgb, var(--card) 92%, var(--background));
   border-bottom: 1px solid var(--border);
   --wails-draggable: drag;
   user-select: none;
@@ -200,7 +210,7 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   align-self: stretch;
 }
 .window-controls {
@@ -232,13 +242,15 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   display: flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
+  height: 32px;
+  max-width: 190px;
   padding: 0 9px;
-  border-radius: 999px;
-  background: var(--secondary);
+  border-radius: 8px;
+  background: transparent;
   border: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-size: var(--text-2xs);
+  font-size: 11px;
+  cursor: pointer;
   white-space: nowrap;
 }
 .link-state i {
@@ -247,6 +259,7 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   border-radius: 50%;
   background: var(--muted);
 }
+.link-state span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .link-state.on {
   color: var(--primary-text);
   border-color: color-mix(in srgb, var(--primary) 26%, var(--border));
@@ -257,8 +270,8 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 18%, transparent);
 }
 .tab-strip {
-  height: 34px;
-  flex: 0 0 34px;
+  height: 38px;
+  flex: 0 0 38px;
   display: flex;
   align-items: stretch;
   background: var(--background);
@@ -272,14 +285,14 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
-  padding: 0 8px;
+  padding: 0 18px;
 }
 .tab-list::-webkit-scrollbar {
   display: none;
 }
 .work-tab {
   position: relative;
-  height: 34px;
+  height: 38px;
   min-height: 0;
   padding: 0 10px;
   gap: 7px;
@@ -380,6 +393,27 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
 .strip-icon:hover {
   background: var(--secondary);
   color: var(--foreground);
+}
+.header-page-title { min-width: 184px; display: flex; align-items: center; gap: 10px; }
+.header-title-mark { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; background: var(--secondary); color: var(--primary-text); }
+.header-page-title > div { display: flex; flex-direction: column; line-height: 1.25; }
+.header-page-title strong { color: var(--foreground); font-size: 13px; font-weight: 650; }
+.header-page-title small { margin-top: 3px; color: var(--muted-foreground); font-size: 10px; }
+.header-search { width: min(280px, 25vw); height: 34px; min-height: 34px; justify-content: flex-start; gap: 9px; padding: 0 9px; border-radius: 8px; color: var(--muted-foreground); font-size: 11px; font-weight: 400; }
+.header-search span { flex: 1; text-align: left; }
+.header-search kbd { padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; background: var(--background); color: var(--muted-foreground); font-family: inherit; font-size: 9px; line-height: 1.5; }
+.header-pending { height: 30px; min-height: 30px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--amber-9) 26%, var(--border)); border-radius: 8px; background: var(--amber-2); color: var(--amber-11); font-size: 11px; font-weight: 600; }
+.header-pending:hover { background: var(--amber-3); color: var(--amber-11); }
+.terminal-tabs-label { color: var(--muted-foreground); font-size: 10px; white-space: nowrap; }
+@media (max-width: 780px) {
+  .app-header { gap: 8px; padding: 0 8px; }
+  .header-page-title { min-width: 0; }
+  .header-page-title small, .header-search kbd, .header-pending span { display: none; }
+  .header-search { width: 34px; padding: 0; justify-content: center; }
+  .header-search span { display: none; }
+  .header-right { gap: 3px; }
+  .link-state { max-width: 100px; }
+  .link-state > svg { display: none; }
 }
 </style>
 

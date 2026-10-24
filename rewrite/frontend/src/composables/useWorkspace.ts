@@ -21,7 +21,7 @@ export type Pane = {
 
 export type WorkspaceTab = {
   id: string;
-  kind: "center" | "terminal" | "files" | "sync" | "history" | "settings" | "receive";
+  kind: "center" | "terminal" | "files" | "send" | "sync" | "history" | "settings" | "receive";
   title: string;
   host?: HostRef;
   panes: Pane[];
@@ -120,7 +120,7 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
     }
   }
 
-  function openUtility(kind: "center" | "files" | "sync" | "history" | "settings" | "receive", title?: string): WorkspaceTab {
+  function openUtility(kind: "center" | "files" | "send" | "sync" | "history" | "settings" | "receive", title?: string): WorkspaceTab {
     const existing = tabs.value.find((t) => t.kind === kind);
     if (existing) {
       activate(existing.id);
@@ -129,7 +129,7 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
     const tab: WorkspaceTab = {
       id: kind + "-" + Date.now(),
       kind,
-      title: title || ({ files: "文件工作区", sync: "项目同步", history: "历史记录", settings: "设置", center: "连接中心", receive: "接收申请" } as const)[kind],
+      title: title || ({ files: "文件管理", send: "发送文件", sync: "项目同步", history: "传输历史", settings: "设置", center: "连接中心", receive: "接收申请" } as const)[kind],
       panes: [],
       activePane: "",
       layout: "row",

@@ -119,493 +119,189 @@ function autoErrorHint(message: string) {
 </script>
 
 <template>
-      <section v-show="page === 'sync'" class="sync-page">
-        <div class="sync-bar">
-          <div class="sync-bar-title">
-            <AppIcon name="sync" :size="15" />
-            <strong>项目同步</strong>
-            <span class="sync-peer">{{ s.peer ? "已连接 " + s.peer.name : "未连接主机" }}</span>
-          </div>
-          <div class="sync-bar-actions">
-            <Button v-if="s.peer" variant="outline" @click="page = 'terminal'">终端</Button>
-            <Button variant="default" :disabled="!ready" @click="prepare">检查并同步</Button>
-          </div>
-        </div>
-        <div class="steps" aria-label="同步步骤">
-          <div
-            v-for="(label, index) in steps"
-            :key="label"
-            class="step"
-            :class="{ active: step === index + 1, done: step > index + 1 }"
-          >
-            <span class="step-index">{{ index + 1 }}</span>
-            <span>{{ label }}</span>
-          </div>
-        </div>
-        <div class="sync-scroll"><div class="sync-wrap">
-        <div v-if="!s.projects.length || !s.peer" class="card welcome-card">
-          <div class="card-head">
-            <div>
-              <h2>三步开始同步</h2>
-              <small>添加项目、连接另一台设备，然后检查并同步。</small>
+  <section v-show="page === 'sync'" class="sync-page">
+    <div class="sync-scroll">
+      <header class="sync-heading">
+        <div><span class="page-eyebrow">PROJECT WORKFLOW</span><h1>项目同步</h1><p>选择两端项目，预览差异后再开始传输</p></div>
+        <Button class="sync-primary" :disabled="!ready" @click="prepare"><AppIcon name="sync" :size="15" />检查并同步</Button>
+      </header>
+
+      <div class="sync-layout">
+        <main class="sync-main">
+          <section class="sync-card project-flow">
+            <header class="sync-card-head"><span class="sync-card-icon"><AppIcon name="folder-open" :size="16" /></span><div><h2>同步项目</h2><p>选择要同步的项目和传输方向</p></div></header>
+
+            <div v-if="!s.projects.length || !s.peer" class="sync-welcome">
+              <div class="welcome-mark"><AppIcon :name="!s.projects.length ? 'folder-plus' : 'network'" :size="18" /></div>
+              <div><strong>{{ !s.projects.length ? '先添加本机项目' : '连接一台设备后开始' }}</strong><span>{{ !s.projects.length ? '选择项目所在的文件夹' : '在同一局域网内自动发现，或输入对方地址' }}</span></div>
+              <Button v-if="!s.projects.length" variant="outline" size="sm" :disabled="active" @click="command({ action: 'add-project' })">添加项目</Button>
+              <Button v-else variant="outline" size="sm" :disabled="active" @click="modal = 'connect'">连接设备</Button>
             </div>
-          </div>
-          <ol>
-            <li :class="{ done: s.projects.length > 0 }">
-              <span>添加本机项目文件夹</span>
-              <button v-if="!s.projects.length" :disabled="active" @click="command({ action: 'add-project' })">添加项目</button>
-              <span v-else class="welcome-done">已完成</span>
-            </li>
-            <li :class="{ done: s.peer }">
-              <span>连接实验室/另一台设备</span>
-              <button v-if="!s.peer" :disabled="active" @click="modal = 'connect'">连接设备</button>
-              <span v-else class="welcome-done">已连接 {{ s.peer.name }}</span>
-            </li>
-            <li :class="{ done: s.snapshot_available }">
-              <span>一致性快照需要管理员权限</span>
-              <span v-if="s.snapshot_available" class="welcome-done">管理员权限已就绪</span>
-              <span v-else class="welcome-hint">重启并在 UAC 中选择“是”，或继续使用普通同步</span>
-            </li>
-          </ol>
-        </div>
-        <div class="card">
-          <div class="card-head">
-            <h2>项目</h2>
-            <Button variant="outline" size="sm" :disabled="active" @click="command({ action: 'add-project' })">
-              <AppIcon name="plus" :size="14" />添加项目
-            </Button>
-          </div>
-          <label>本机项目</label>
-          <Select
-            v-model="local"
-            :options="localOptions"
-            :disabled="active || !s.projects.length"
-            placeholder="先添加项目"
-          />
-          <label>另一台设备的项目</label>
-          <Select
-            v-model="remote"
-            :options="remoteOptions"
-            :disabled="active || !s.peer?.projects.length"
-            placeholder="先连接设备"
-          />
-          <div class="sync-options">
-            <div class="segments">
-              <button
-                :class="{ selected: direction === 'push' }"
-                :disabled="active"
-                @click="direction = 'push'"
-              >
-                发送到另一台</button
-              ><button
-                :class="{ selected: direction === 'pull' }"
-                :disabled="active"
-                @click="direction = 'pull'"
-              >
-                从另一台取回
-              </button>
+
+            <div class="project-pair">
+              <div class="project-select-block">
+                <label for="local-project">本机项目</label>
+                <Select id="local-project" v-model="local" :options="localOptions" :disabled="active || !s.projects.length" placeholder="选择一个项目" />
+                <small v-if="local">{{ localLabel(s.projects.find((item) => item.id === local)!) }}</small>
+              </div>
+              <span class="pair-arrow"><AppIcon name="chevron-right" :size="17" /></span>
+              <div class="project-select-block">
+                <label for="remote-project">对端项目</label>
+                <Select id="remote-project" v-model="remote" :options="remoteOptions" :disabled="active || !s.peer?.projects.length" :placeholder="s.peer ? '对方没有可同步项目' : '连接设备后选择'" />
+                <small>{{ s.peer?.name || '尚未连接设备' }}</small>
+              </div>
             </div>
-            <label class="check"
-              ><input
-                v-model="mirror"
-                type="checkbox"
-                :disabled="active"
-              />移除目标端多余内容</label
-            >
-            <label class="check">
-              <input
-                v-model="snapshotSync"
-                type="checkbox"
-                :disabled="active || (direction === 'push' && !s.snapshot_available)"
-              />一致性快照（实验继续写入时可安全同步）</label
-            >
-            <small v-if="snapshotSync && direction === 'push'">需要以管理员身份运行；同步读取快照，不要求暂停实验。修改和新增文件会在下一次快照同步中体现。</small>
-            <small v-if="snapshotSync && direction === 'pull'">由对端创建源快照；对端必须以管理员身份运行。</small>
-            <small v-if="!s.snapshot_available && direction === 'push'">当前不是管理员权限，无法创建快照；重启并在 UAC 提示中选择“是”即可。</small>
-            <div v-if="s.snapshot?.length" class="snapshot-bar">
-              <span>待处理快照 {{ s.snapshot.length }} 个</span>
-              <span v-if="s.snapshot_storage?.used || s.snapshot_storage?.max" class="snapshot-storage">
-                卷影占用 {{ human(s.snapshot_storage.used) }}
-                <template v-if="s.snapshot_storage.max"> / {{ human(s.snapshot_storage.max) }}</template>
-              </span>
-              <button class="quiet" :disabled="active" @click="ask('清理过期快照', '只删除超过 7 天且不属于续传会话的快照，确定继续？', () => command({ action: 'discard-stale-snapshots' }))">清理7天前</button>
-              <span v-for="snap in s.snapshot" :key="snap.id" class="snapshot-item">
-                {{ snap.project }}
-                <small>{{ new Date(snap.created * 1000).toLocaleString() }}</small>
-                <button class="quiet" :disabled="active" @click="command({ action: 'discard-snapshot', id: snap.id })">删除</button>
-              </span>
+
+            <div class="direction-box">
+              <div><strong>传输方向</strong><small>每次同步只按选定方向覆盖目标端</small></div>
+              <div class="segments" role="group" aria-label="同步方向">
+                <button :class="{ selected: direction === 'push' }" :disabled="active" @click="direction = 'push'"><AppIcon name="upload" :size="14" />发送到对端</button>
+                <button :class="{ selected: direction === 'pull' }" :disabled="active" @click="direction = 'pull'"><AppIcon name="download" :size="14" />从对端取回</button>
+              </div>
             </div>
-          </div>
-        </div>
-        <div v-if="local && (s.peer || autoForLocal)" class="card">
-          <div class="card-head">
-            <div>
-              <h2>自动同步</h2>
-              <small v-if="autoForLocal?.enabled">
-                {{ autoForm.watch ? "目录变化时自动运行" : "按计划自动运行" }}
-                <span v-if="autoNextText"> · 下次 {{ autoNextText }}</span>
-              </small>
-              <small v-else>让两台设备在后台保持一致，无需反复点检查</small>
+
+            <details class="sync-advanced">
+              <summary><AppIcon name="settings" :size="14" />高级选项</summary>
+              <div class="advanced-options">
+                <label class="option-row"><input v-model="mirror" type="checkbox" :disabled="active" /><span><strong>镜像同步</strong><small>删除目标端多余内容，操作前会单独确认</small></span></label>
+                <label class="option-row"><input v-model="snapshotSync" type="checkbox" :disabled="active || (direction === 'push' && !s.snapshot_available)" /><span><strong>一致性快照</strong><small>适合训练或程序仍在写入项目时同步</small></span></label>
+                <small v-if="snapshotSync && direction === 'push' && !s.snapshot_available" class="inline-hint">创建快照需要以管理员身份运行</small>
+                <small v-else-if="snapshotSync && direction === 'pull'" class="inline-hint">对端需要以管理员身份运行</small>
+                <div v-if="s.snapshot?.length" class="snapshot-bar">
+                  <div class="snapshot-head"><strong>待处理快照 {{ s.snapshot.length }}</strong><span v-if="s.snapshot_storage?.used">占用 {{ human(s.snapshot_storage.used) }}<template v-if="s.snapshot_storage.max"> / {{ human(s.snapshot_storage.max) }}</template></span><button class="quiet" :disabled="active" @click="ask('清理过期快照','只删除超过 7 天且不属于续传会话的快照，确定继续？',()=>command({action:'discard-stale-snapshots'}))">清理过期</button></div>
+                  <div v-for="snap in s.snapshot" :key="snap.id" class="snapshot-item"><span>{{ snap.project }}<small>{{ new Date(snap.created * 1000).toLocaleString() }}</small></span><button class="quiet" :disabled="active" @click="command({ action: 'discard-snapshot', id: snap.id })">删除</button></div>
+                </div>
+              </div>
+            </details>
+
+            <footer class="sync-card-footer"><span>{{ ready ? `将${direction === 'push' ? '发送到' : '从'} ${s.peer?.name || '对端'} 同步` : '选择两端项目并连接设备后即可检查' }}</span><Button class="sync-primary mobile-primary" :disabled="!ready" @click="prepare"><AppIcon name="sync" :size="15" />检查并同步</Button></footer>
+          </section>
+
+          <details class="sync-card auto-card">
+            <summary class="auto-summary"><span class="sync-card-icon"><AppIcon name="activity" :size="16" /></span><span><strong>自动同步</strong><small>{{ autoForLocal?.enabled ? (autoForm.watch ? '目录变化时自动运行' : '按计划自动运行') : '按计划或目录变化自动保持项目一致' }}<template v-if="autoForLocal?.enabled && autoNextText"> · 下次 {{ autoNextText }}</template></small></span><i :class="{ enabled: autoForLocal?.enabled }"></i></summary>
+            <div class="auto-content">
+              <label class="option-row"><input v-model="autoForm.enabled" type="checkbox" :disabled="active || !s.peer" /><span><strong>启用自动同步</strong><small>使用当前选中的项目和设备</small></span></label>
+              <div class="auto-grid">
+                <label><span>运行频率</span><select v-model="autoForm.schedule" :disabled="active || !autoForm.enabled"><option value="off">仅目录变化时</option><option value="15m">每 15 分钟</option><option value="1h">每小时</option><option value="daily">每天固定时间</option></select></label>
+                <label v-if="autoForm.schedule === 'daily'"><span>运行时间</span><input v-model="autoForm.time" type="time" :disabled="active || !autoForm.enabled" /></label>
+                <label><span>同步方向</span><select v-model="autoForm.direction" :disabled="active || !autoForm.enabled"><option value="push">发送到对端</option><option value="pull">从对端取回</option><option value="both">双向同步</option></select></label>
+              </div>
+              <label class="option-row"><input v-model="autoForm.watch" type="checkbox" :disabled="active || !autoForm.enabled" /><span><strong>监视项目目录</strong><small>文件变化后自动启动同步</small></span></label>
+              <label v-if="autoForm.direction !== 'push'" class="option-row"><input v-model="autoForm.conflict_keep" type="checkbox" :disabled="active || !autoForm.enabled" /><span><strong>保留冲突副本</strong><small>覆盖本机文件前先保留原版本</small></span></label>
+              <div class="auto-actions"><Button :disabled="active || !s.peer" @click="saveAuto">保存设置</Button><Button variant="outline" :disabled="active || !autoForLocal" @click="runAuto">立即运行一次</Button><Button v-if="autoForLocal" variant="ghost" :disabled="active" @click="removeAuto">关闭自动同步</Button></div>
+              <p v-if="autoForLocal?.last_error" class="auto-error">{{ autoForLocal.last_error }}<small>{{ autoErrorHint(autoForLocal.last_error) }}</small></p>
+              <p v-else-if="autoForLocal?.last_result" class="auto-result">上次运行：{{ autoForLocal.last_result }}</p>
             </div>
-            <span v-if="autoForLocal?.last_error" class="error-text">上次失败</span>
-          </div>
-          <label class="check">
-            <input v-model="autoForm.enabled" type="checkbox" :disabled="active || !s.peer" />
-            启用自动同步（使用当前项目和设备）
-          </label>
-          <div class="settings-grid">
-            <div>
-              <label>运行方式</label>
-              <select v-model="autoForm.schedule" :disabled="active || !autoForm.enabled">
-                <option value="off">仅在目录变化时</option>
-                <option value="15m">每 15 分钟</option>
-                <option value="1h">每小时</option>
-                <option value="daily">每天固定时间</option>
-              </select>
-            </div>
-            <div v-if="autoForm.schedule === 'daily'">
-              <label>每天时间</label>
-              <input v-model="autoForm.time" type="time" :disabled="active || !autoForm.enabled" />
-            </div>
-            <div>
-              <label>同步方向</label>
-              <select v-model="autoForm.direction" :disabled="active || !autoForm.enabled">
-                <option value="push">发送到另一台</option>
-                <option value="pull">从另一台取回</option>
-                <option value="both">双向（保留冲突副本）</option>
-              </select>
-            </div>
-          </div>
-          <label class="check">
-            <input v-model="autoForm.watch" type="checkbox" :disabled="active || !autoForm.enabled" />
-            项目目录变化时也自动同步
-          </label>
-          <label v-if="autoForm.direction !== 'push'" class="check">
-            <input v-model="autoForm.conflict_keep" type="checkbox" :disabled="active || !autoForm.enabled" />
-            覆盖本机文件前保留一份冲突副本
-          </label>
-          <footer>
-            <button class="primary" :disabled="active || !s.peer" @click="saveAuto">保存自动同步</button>
-            <button :disabled="active || !autoForLocal" @click="runAuto">立即运行一次</button>
-            <button v-if="autoForLocal" :disabled="active" @click="removeAuto">关闭</button>
-          </footer>
-          <template v-if="autoForLocal?.last_error">
-            <small class="error-text">{{ autoForLocal.last_error }}</small>
-            <small class="auto-hint">{{ autoErrorHint(autoForLocal.last_error) }}</small>
-          </template>
-          <small v-else-if="autoForLocal?.last_result">上次：{{ autoForLocal.last_result }}</small>
-          <small v-if="autoForm.direction === 'both'">双向同步先取回对端版本，再发送本机独有文件；发现两边都有改动时会保留本机副本，可在“历史”页恢复。</small>
-          <small>首次运行需要在对端点一次“批准”，勾选“始终允许”后即可全自动；自动同步在软件运行时生效。</small>
-        </div>
-        </div></div>
-      </section>
+          </details>
+        </main>
+
+        <aside class="sync-aside">
+          <section class="aside-card connection-card">
+            <div class="aside-title"><span class="aside-icon"><AppIcon name="network" :size="15" /></span><strong>设备连接</strong></div>
+            <template v-if="s.peer"><div class="connection-device"><i></i><span><strong>{{ s.peer.name }}</strong><small>已配对设备</small></span><span class="connection-check"><AppIcon name="check" :size="13" /></span></div><Button variant="outline" class="aside-action" @click="page = 'terminal'"><AppIcon name="terminal" :size="14" />打开远程终端</Button></template>
+            <template v-else><p class="aside-description">连接对端后即可选择项目并开始同步</p><Button variant="outline" class="aside-action" @click="modal = 'connect'">连接设备</Button></template>
+          </section>
+          <section class="aside-card project-count-card"><div class="aside-title"><span class="aside-icon"><AppIcon name="folder-open" :size="15" /></span><strong>可用项目</strong></div><div class="project-counts"><span><strong>{{ s.projects.length }}</strong><small>本机</small></span><span><strong>{{ s.peer?.projects.length || 0 }}</strong><small>对端</small></span></div><p>{{ local ? '当前已选择本机项目' : '添加项目后可在两台设备间同步' }}</p></section>
+          <div class="sync-note"><AppIcon name="info" :size="14" /><span>同步前会展示差异清单，对端批准后才会写入文件</span></div>
+        </aside>
+      </div>
+    </div>
+  </section>
 </template>
 
 <style scoped>
-.sync-page {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--background);
-  overflow: hidden;
-}
-.sync-bar {
-  height: 48px;
-  flex: 0 0 48px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 20px;
-  background: var(--card);
-  border-bottom: 1px solid var(--border);
-}
-.sync-bar-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--foreground);
-  font-size: var(--text-base);
-}
-.sync-bar-title strong {
-  font-weight: 600;
-}
-.sync-peer {
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-}
-.sync-bar-actions {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.steps {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 8px 20px;
-  border-bottom: 1px solid var(--border);
-  background: var(--background);
-}
-.step {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-}
-.step:not(:last-child)::after {
-  content: "";
-  width: 28px;
-  height: 1px;
-  margin: 0 6px;
-  background: var(--border);
-}
-.step-index {
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--secondary);
-  color: var(--muted-foreground);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-}
-.step.active {
-  color: var(--foreground);
-}
-.step.active .step-index {
-  background: var(--primary);
-  color: var(--primary-foreground);
-}
-.step.done .step-index {
-  background: color-mix(in srgb, var(--primary) 18%, transparent);
-  color: var(--primary);
-}
-.sync-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 20px 24px 48px;
-}
-.sync-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-width: 1080px;
-  margin: 0 auto;
-}
-.sync-page .card {
-  margin: 0;
-  padding: 18px 20px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--card);
-}
-.sync-page .card-head {
-  align-items: flex-start;
-  gap: 12px;
-  margin-bottom: 14px;
-}
-.sync-page .card-head h2,
-.sync-page .card > h2 {
-  margin: 0;
-  font-size: var(--text-base);
-  font-weight: 600;
-  color: var(--foreground);
-}
-.sync-page .card-head small {
-  display: block;
-  margin-top: 3px;
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-  line-height: 1.55;
-}
-.sync-page .card > label {
-  display: block;
-  margin: 12px 0 6px;
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-}
-.sync-page .welcome-card {
-  background: color-mix(in srgb, var(--primary) 3%, var(--card));
-}
-.welcome-card ol {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.welcome-card li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 38px;
-  padding: 0 2px;
-  border-top: 1px solid var(--border);
-  color: var(--muted-foreground);
-  font-size: var(--text-sm);
-}
-.welcome-card li:first-child {
-  border-top: 0;
-}
-.welcome-card li.done {
-  color: var(--foreground);
-}
-.welcome-done {
-  color: var(--primary);
-  font-size: var(--text-xs);
-}
-.welcome-hint {
-  max-width: 56%;
-  text-align: right;
-  font-size: var(--text-xs);
-}
-.sync-page .sync-options {
-  display: grid;
-  gap: 10px;
-  margin: 14px 0 0;
-  padding-top: 14px;
-  border-top: 1px solid var(--border);
-}
-.segments {
-  display: inline-flex;
-  width: fit-content;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--secondary);
-}
-.segments button {
-  min-width: 120px;
-  height: 30px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: var(--text-sm);
-}
-.segments button:hover {
-  color: var(--foreground);
-}
-.segments button.selected {
-  background: var(--card);
-  color: var(--foreground);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
-}
-.check {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  margin: 8px 0;
-  color: var(--foreground);
-  font-size: var(--text-sm);
-  cursor: pointer;
-}
-.check input[type="checkbox"] {
-  -webkit-appearance: none;
-  appearance: none;
-  position: relative;
-  flex: 0 0 32px;
-  width: 32px;
-  height: 18px;
-  margin: 0;
-  border: 0;
-  border-radius: 999px;
-  background: var(--border);
-  cursor: pointer;
-  transition: background-color 120ms ease;
-}
-.check input[type="checkbox"]::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
-  transition: transform 120ms ease;
-}
-.check input[type="checkbox"]:checked {
-  background: var(--primary);
-}
-.check input[type="checkbox"]:checked::after {
-  transform: translateX(14px);
-}
-.check input[type="checkbox"]:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.sync-page small {
-  display: block;
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-  line-height: 1.6;
-}
-.sync-page .snapshot-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 6px;
-  padding: 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--background);
-  font-size: var(--text-xs);
-}
-.snapshot-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 7px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-}
-.sync-page .settings-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 12px;
-  margin: 10px 0;
-}
-.settings-grid label {
-  display: block;
-  margin-bottom: 4px;
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-}
-.settings-grid select,
-.sync-page select {
-  width: 100%;
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--card);
-  color: var(--foreground);
-  font-size: var(--text-sm);
-}
-.sync-page footer {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-}
-.sync-page .error-text {
-  color: var(--destructive);
-}
-.sync-page .auto-hint {
-  margin-top: 4px;
-}
+.sync-page { flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; background: var(--background); }
+.sync-scroll { flex: 1; min-height: 0; overflow: auto; padding: 28px 34px 72px; }
+.sync-heading { width: min(1120px, 100%); display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin: 0 auto 22px; }
+.page-eyebrow { color: var(--primary-text); font-size: 9px; letter-spacing: .14em; font-weight: 750; }
+.sync-heading h1 { margin: 5px 0 3px; color: var(--foreground); font-size: 22px; font-weight: 700; letter-spacing: -.02em; }
+.sync-heading p { margin: 0; color: var(--muted-foreground); font-size: 11px; }
+.sync-primary { min-height: 38px; padding: 0 15px; background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); font-size: 12px; }
+.sync-primary:hover { background: color-mix(in srgb, var(--primary) 88%, #000); color: var(--primary-foreground); }
+.sync-primary:disabled { background: var(--secondary); border-color: var(--border); color: var(--muted-foreground); }
+.sync-layout { width: min(1120px, 100%); display: grid; grid-template-columns: minmax(0, 1fr) 250px; align-items: start; gap: 16px; margin: 0 auto; }
+.sync-main { min-width: 0; display: grid; gap: 14px; }
+.sync-card, .aside-card { min-width: 0; border: 1px solid var(--border); border-radius: 14px; background: var(--card); box-shadow: 0 2px 8px rgb(25 55 44 / 2%); }
+.project-flow { padding: 20px; }
+.sync-card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+.sync-card-icon, .aside-icon { width: 34px; height: 34px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 10px; background: var(--accent); color: var(--primary-text); }
+.sync-card-head h2 { margin: 0; color: var(--foreground); font-size: 13px; font-weight: 650; }
+.sync-card-head p { margin: 3px 0 0; color: var(--muted-foreground); font-size: 10px; }
+.sync-welcome { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; padding: 11px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--background); }
+.welcome-mark { width: 29px; height: 29px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 8px; background: var(--accent); color: var(--primary-text); }
+.sync-welcome > div:nth-child(2) { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+.sync-welcome strong { color: var(--foreground); font-size: 11px; }
+.sync-welcome span { color: var(--muted-foreground); font-size: 10px; }
+.project-pair { display: grid; grid-template-columns: minmax(0, 1fr) 34px minmax(0, 1fr); align-items: end; gap: 12px; padding: 2px 0 17px; }
+.project-select-block { min-width: 0; display: grid; gap: 7px; }
+.project-select-block > label { color: var(--secondary-foreground); font-size: 10px; font-weight: 650; }
+.project-select-block :deep(button), .project-select-block :deep([role="combobox"]) { width: 100%; min-height: 40px; }
+.project-select-block > small { overflow: hidden; color: var(--muted-foreground); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.pair-arrow { width: 32px; height: 32px; display: grid; place-items: center; margin-bottom: 20px; border: 1px solid var(--border); border-radius: 50%; background: var(--background); color: var(--muted-foreground); }
+.direction-box { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.direction-box > div:first-child { display: flex; flex-direction: column; gap: 3px; }
+.direction-box strong { color: var(--foreground); font-size: 11px; }
+.direction-box small { color: var(--muted-foreground); font-size: 9px; }
+.segments { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 9px; background: var(--background); }
+.segments button { min-height: 32px; display: inline-flex; align-items: center; gap: 7px; padding: 0 10px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--muted-foreground); font-size: 10px; white-space: nowrap; }
+.segments button.selected { border-color: var(--border); background: var(--card); color: var(--primary-text); box-shadow: 0 1px 3px rgb(20 40 34 / 7%); }
+.sync-advanced { margin-top: 14px; }
+.sync-advanced summary { display: inline-flex; align-items: center; gap: 7px; color: var(--secondary-foreground); cursor: pointer; font-size: 10px; font-weight: 600; list-style: none; }
+.sync-advanced summary::-webkit-details-marker, .auto-summary::-webkit-details-marker { display: none; }
+.sync-advanced[open] summary { margin-bottom: 9px; color: var(--primary-text); }
+.advanced-options { display: grid; gap: 5px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--background); }
+.option-row { display: flex; align-items: flex-start; gap: 9px; padding: 7px 2px; cursor: pointer; }
+.option-row > input { width: 14px; height: 14px; flex: 0 0 auto; margin: 2px 0 0; }
+.option-row > span { display: flex; flex-direction: column; gap: 2px; }
+.option-row strong { color: var(--foreground); font-size: 10px; font-weight: 600; }
+.option-row small { color: var(--muted-foreground); font-size: 9px; }
+.inline-hint { margin: -2px 0 4px 23px; color: var(--warn) !important; font-size: 9px; }
+.snapshot-bar { margin-top: 5px; padding: 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.snapshot-head { display: flex; align-items: center; gap: 8px; color: var(--muted-foreground); font-size: 9px; }
+.snapshot-head strong { color: var(--foreground); }
+.snapshot-head button { margin-left: auto; }
+.snapshot-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 0 0; border-top: 1px solid var(--border); margin-top: 7px; color: var(--foreground); font-size: 9px; }
+.snapshot-item span { display: flex; flex-direction: column; }
+.snapshot-item small { color: var(--muted-foreground); }
+.quiet { min-height: 24px; height: 24px; padding: 0 7px; background: transparent; color: var(--muted-foreground); font-size: 9px; }
+.sync-card-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 15px; padding-top: 13px; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: 9px; }
+.mobile-primary { display: none; }
+.auto-card { padding: 0 18px; }
+.auto-summary { display: flex; align-items: center; gap: 10px; min-height: 60px; cursor: pointer; list-style: none; }
+.auto-summary > span:nth-child(2) { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.auto-summary strong { color: var(--foreground); font-size: 11px; }
+.auto-summary small { overflow: hidden; color: var(--muted-foreground); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.auto-summary > i { width: 7px; height: 7px; border-radius: 50%; background: var(--border); }
+.auto-summary > i.enabled { background: var(--primary); }
+.auto-content { display: grid; gap: 8px; padding: 8px 0 16px; border-top: 1px solid var(--border); }
+.auto-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+.auto-grid label { display: grid; gap: 5px; color: var(--secondary-foreground); font-size: 9px; }
+.auto-grid select, .auto-grid input { width: 100%; }
+.auto-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 4px; }
+.auto-actions :deep(button) { min-height: 30px; }
+.auto-error { color: var(--destructive); font-size: 10px; }
+.auto-error small { display: block; margin-top: 4px; color: var(--muted-foreground); }
+.auto-result { color: var(--muted-foreground); font-size: 10px; }
+.sync-aside { display: grid; align-content: start; gap: 12px; }
+.aside-card { padding: 15px; }
+.aside-title { display: flex; align-items: center; gap: 8px; color: var(--foreground); font-size: 11px; }
+.aside-icon { width: 28px; height: 28px; border-radius: 8px; }
+.connection-device { display: flex; align-items: center; gap: 9px; margin: 13px 0; padding: 10px; border-radius: 9px; background: var(--background); }
+.connection-device > i { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
+.connection-device > span:nth-child(2) { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+.connection-device strong { overflow: hidden; color: var(--foreground); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.connection-device small { color: var(--muted-foreground); font-size: 9px; }
+.connection-check { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: var(--primary-text); }
+.aside-action { width: 100%; min-height: 32px; margin-top: 11px; }
+.aside-description { margin: 12px 0 0; color: var(--muted-foreground); font-size: 10px; }
+.project-counts { display: flex; gap: 0; margin-top: 14px; padding: 9px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.project-counts > span { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.project-counts > span + span { border-left: 1px solid var(--border); }
+.project-counts strong { color: var(--foreground); font-size: 17px; font-weight: 650; }
+.project-counts small { color: var(--muted-foreground); font-size: 9px; }
+.project-count-card p { margin: 9px 0 0; color: var(--muted-foreground); font-size: 9px; }
+.sync-note { display: flex; align-items: flex-start; gap: 7px; padding: 10px; border-radius: 9px; background: var(--secondary); color: var(--muted-foreground); font-size: 9px; line-height: 1.5; }
+.sync-note :deep(svg) { flex: 0 0 auto; margin-top: 1px; color: var(--primary-text); }
+@media (max-width: 980px) { .sync-layout { grid-template-columns: 1fr; } .sync-aside { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sync-note { grid-column: 1 / -1; } }
+@media (max-width: 680px) { .sync-scroll { padding: 18px 12px 68px; } .sync-heading { align-items: flex-start; } .sync-heading > div { min-width: 0; } .sync-heading > .sync-primary { display: none; } .mobile-primary { display: inline-flex; } .project-pair { grid-template-columns: 1fr; gap: 8px; } .pair-arrow { transform: rotate(90deg); justify-self: center; margin: 0; } .direction-box { align-items: flex-start; flex-direction: column; } .segments { width: 100%; } .segments button { flex: 1; justify-content: center; padding-inline: 6px; } .sync-aside { grid-template-columns: 1fr; } }
 </style>

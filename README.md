@@ -52,9 +52,7 @@
 - 持久化扫描缓存、传输记录、设备收藏，以及一键恢复初始状态
 - 历史页可清空已结束的传输记录，不影响备份、日志和活动任务
 
-技术细节：[架构](docs/ARCHITECTURE.md) · [协议](docs/PROTOCOL.md) · [传输性能与增量策略](docs/TRANSFER.md) · [自动同步与冲突](docs/AUTOMATION.md) · [软件更新](docs/UPDATER.md)
-
-设计与调研：[XTerminal 深度调研](docs/XTERMINAL-RESEARCH.md) · [工作台与终端架构](docs/UI-ARCHITECTURE.md) · [运行时资源优化](docs/PERFORMANCE.md)
+技术细节：[架构](docs/ARCHITECTURE.md) · [协议](docs/PROTOCOL.md) · [传输与增量策略](docs/TRANSFER.md) · [自动同步](docs/AUTOMATION.md) · [更新机制](docs/UPDATER.md) · [性能说明](docs/PERFORMANCE.md)
 
 ## 使用
 
@@ -86,7 +84,7 @@
 正式发布构建需要带更新验签公钥：
 
 ```powershell
-.\build.ps1 -Version 0.10.0 -ReleaseSequence 18 -UpdatePublicKeyPath C:\keys\update-signing.public.pem -Destination ..\release-0.10.0
+.\build.ps1 -Version 0.10.1 -ReleaseSequence 19 -UpdatePublicKeyPath C:\keys\update-signing.public.pem -Destination ..\release-0.10.1
 ```
 
 完整流程见 [发布流程](docs/RELEASE.md)。
@@ -95,8 +93,13 @@
 
 ```powershell
 .\rewrite\toolchain.ps1
-cd rewrite
+Push-Location .\rewrite\frontend
+npm ci
+npm run build
+Pop-Location
+Push-Location .\rewrite
 wails dev
+Pop-Location
 ```
 
 测试与统一检查：
@@ -113,13 +116,9 @@ EXE、生成文件和开发依赖均不会提交到 Git 仓库。Python 代码�
 
 ## 文档
 
-- [功能保留与集成核对](docs/FEATURE-MATRIX.md)
-- [文件面板需求与设计](docs/FILES-PANEL-PRD.md)
 - [安装与卸载](docs/INSTALL.md)
 - [支持手册与故障树](docs/SUPPORT.md)
 - [杀毒软件误报与开发约定](docs/ANTIVIRUS.md)
-- [项目状态与收尾说明](docs/STATUS.md)
-- [项目接管与维护计划](docs/PROJECT-PLAN.md)
 - [管理员权限与 VSS 提权设计](docs/ELEVATION.md)
 - [架构说明](docs/ARCHITECTURE.md)
 - [协议说明](docs/PROTOCOL.md)

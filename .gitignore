@@ -13,7 +13,9 @@ update-manifest.json
 *.signing-key.pem
 
 rewrite/frontend/node_modules/
-rewrite/frontend/wailsjs/
+rewrite/frontend/wailsjs/*
+!rewrite/frontend/wailsjs/runtime/
+!rewrite/frontend/wailsjs/runtime/**
 rewrite/output/
 
 # Local build and test caches.

@@ -16,9 +16,9 @@
 只对以下具体路径添加临时排除，不要排除整个磁盘：
 
 ```text
-<仓库>\source\rewrite\build\bin\LanProjectSync.exe
-<仓库>\source\rewrite\*.test.exe
-<仓库>\source\rewrite\cmd\*\*.exe
+<仓库>\rewrite\build\bin\LanProjectSync.exe
+<仓库>\rewrite\*.test.exe
+<仓库>\rewrite\cmd\*\*.exe
 %LOCALAPPDATA%\LanProjectSync-Go\
 ```
 
