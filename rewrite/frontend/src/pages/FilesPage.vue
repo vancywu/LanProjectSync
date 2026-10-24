@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { usePage } from "../composables/usePage";
 import type { Workspace } from "../composables/useWorkspace";
@@ -6,6 +6,7 @@ import AppIcon from "../components/AppIcon.vue";
 import Button from "../components/ui/Button.vue";
 import Dialog from "../components/ui/Dialog.vue";
 import Input from "../components/ui/Input.vue";
+import Breadcrumb from "../components/ui/Breadcrumb.vue";
 import ContextMenu from "../components/ContextMenu.vue";
 import type { MenuItem } from "../components/ContextMenu.vue";
 import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, localCopy, localMove, remoteCopy, remoteMove, remoteTransfer, quickSyncPreview, quickSync, cancelFileTransfer, type FileEntry, type FileListing, type FileRoot } from "../api";
@@ -182,6 +183,30 @@ function navigateRemote(project: string, path: string) {
   remoteProject.value = project;
   void loadRemote(path, true);
 }
+const savedSplit = Number(typeof localStorage !== "undefined" ? localStorage.getItem("lps.files.split") : "");
+const splitRatio = ref(savedSplit >= 0.2 && savedSplit <= 0.8 ? savedSplit : 0.5);
+const splitStyle = computed(() => ({ flex: "0 0 " + (splitRatio.value * 100).toFixed(3) + "%" }));
+function dragSplit(event: PointerEvent) {
+  const container = (event.currentTarget as HTMLElement).parentElement;
+  if (!container) return;
+  const rect = container.getBoundingClientRect();
+  const move = (moveEvent: PointerEvent) => {
+    const ratio = (moveEvent.clientX - rect.left) / rect.width;
+    splitRatio.value = Math.min(0.8, Math.max(0.2, ratio));
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    document.body.style.cursor = "";
+    try {
+      localStorage.setItem("lps.files.split", String(splitRatio.value));
+    } catch {}
+  };
+  document.body.style.cursor = "col-resize";
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+}
+
 function backLocal() {
   if (historyLocalIndex.value <= 0) return;
   historyLocalIndex.value--;
@@ -993,7 +1018,7 @@ watch(
     </div>
     <div class="exp-body">
       <div class="exp-panes">
-        <section class="exp-pane" :class="{ active: activeSide === 'local' }" @mousedown="activeSide = 'local'">
+        <section class="exp-pane" :class="{ active: activeSide === 'local' }" :style="splitStyle" @mousedown="activeSide = 'local'">
           <header class="pane-head">
             <AppIcon name="laptop" :size="16" class="pane-icon" />
             <select class="root-select" :value="localRootPath" title="切换本机位置" @change="switchLocalRoot">
@@ -1004,11 +1029,8 @@ watch(
               <button :disabled="historyLocalIndex >= historyLocal.length - 1" title="前进" @click="forwardLocal"><AppIcon name="chevron-right" :size="16" /></button>
               <button :disabled="!localListing?.parent" title="上一级" @click="upLocal"><AppIcon name="arrow-up" :size="16" /></button>
             </div>
-            <div class="crumbs" :title="localPath">
-              <template v-for="(crumb, index) in localCrumbs()" :key="crumb.path">
-                <button @click="navigateLocal(crumb.path)">{{ crumb.label }}</button>
-                <AppIcon v-if="index < localCrumbs().length - 1" name="chevron-right" :size="10" class="crumb-sep" />
-              </template>
+            <div class="pane-crumbs" :title="localPath">
+              <Breadcrumb :items="localCrumbs()" :max="4" @navigate="navigateLocal" />
             </div>
           </header>
 
@@ -1054,7 +1076,7 @@ watch(
           <div v-if="loadingLocal" class="pane-loading"><span class="mini-spin"></span>正在读取…</div>
         </section>
 
-        <div class="pane-divider"></div>
+        <div class="pane-divider" role="separator" aria-orientation="vertical" aria-label="调整两侧宽度" @pointerdown.prevent="dragSplit"></div>
 
         <section class="exp-pane" :class="{ active: activeSide === 'remote' }" @mousedown="activeSide = 'remote'">
           <header class="pane-head">
@@ -1068,11 +1090,8 @@ watch(
               <button :disabled="historyRemoteIndex >= historyRemote.length - 1" title="前进" @click="forwardRemote"><AppIcon name="chevron-right" :size="16" /></button>
               <button :disabled="!remotePath" title="上一级" @click="upRemote"><AppIcon name="arrow-up" :size="16" /></button>
             </div>
-            <div class="crumbs" :title="remotePath || '共享根'">
-              <template v-for="(crumb, index) in remoteCrumbs()" :key="crumb.path">
-                <button @click="loadRemote(crumb.path, true)">{{ crumb.label }}</button>
-                <AppIcon v-if="index < remoteCrumbs().length - 1" name="chevron-right" :size="10" class="crumb-sep" />
-              </template>
+            <div class="pane-crumbs" :title="remotePath || '共享根'">
+              <Breadcrumb :items="remoteCrumbs()" :max="4" @navigate="loadRemote($event, true)" />
             </div>
           </header>
 
@@ -2012,8 +2031,78 @@ watch(
   background: var(--surface);
   box-shadow: 0 0 0 1px var(--accent-line);
 }
+.pane-crumbs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+}
+.pane-crumbs :deep(.ui-crumbs) {
+  width: 100%;
+  height: 32px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+}
+
+/* P2 density pass: tighter explorer grid and a real draggable gutter. */
+.pane-divider {
+  width: 7px;
+  flex: 0 0 7px;
+  margin: 0 -3px;
+  position: relative;
+  z-index: 3;
+  background: transparent;
+  cursor: col-resize;
+}
+.pane-divider::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--border);
+  transition: background-color 120ms ease, width 120ms ease;
+}
+.pane-divider:hover::after,
+.pane-divider:active::after {
+  width: 2px;
+  background: var(--primary);
+}
+.pane-list {
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 2px;
+  padding: 8px;
+}
+.exp-tile {
+  height: 94px;
+  padding: 8px 4px 5px;
+  gap: 3px;
+  border-radius: 7px;
+  font-size: var(--text-sm);
+}
+.exp-tile > svg {
+  width: 30px;
+  height: 30px;
+}
+.exp-tile:hover {
+  background: var(--secondary);
+  border-color: var(--border);
+}
+.exp-tile.selected {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  border-color: color-mix(in srgb, var(--primary) 38%, transparent);
+}
+.exp-tile.selected .tile-meta {
+  color: var(--muted-foreground);
+}
 .exp-tile .entry-name {
-  font-size: 14px;
+  font-size: var(--text-sm);
+  line-height: 1.35;
+}
+.tile-meta {
+  font-size: var(--text-2xs);
 }</style>
 
 

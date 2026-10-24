@@ -38,6 +38,7 @@ const compact = computed(() => {
   display: flex;
   align-items: center;
   gap: 2px;
+  flex: 1 1 auto;
   min-width: 0;
   height: var(--control-md);
   padding: 0 var(--space-2);
@@ -52,14 +53,21 @@ const compact = computed(() => {
   opacity: 0.55;
 }
 .ui-crumb {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   height: 24px;
   min-height: 0;
   padding: 0 6px;
+  overflow: hidden;
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
   font-size: var(--text-xs);
+  line-height: 24px;
   white-space: nowrap;
+  text-overflow: ellipsis;
+  display: block;
 }
 .ui-crumb:hover {
   background: var(--secondary);
