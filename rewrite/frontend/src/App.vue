@@ -11,7 +11,7 @@ import StatusBar from "./shell/StatusBar.vue";
 import CommandPalette from "./shell/CommandPalette.vue";
 import SettingsSheet from "./shell/SettingsSheet.vue";
 import HostedTerminalsDialog from "./shell/HostedTerminalsDialog.vue";
-import ConnectionCenter from "./workspace/ConnectionCenter.vue";
+import ConnectionCenter from "./workspace/HostDashboard.vue";
 const TerminalWorkspace = defineAsyncComponent(() => import("./workspace/TerminalWorkspace.vue"));
 import SyncPage from "./pages/SyncPage.vue";
 import FilesPage from "./pages/FilesPage.vue";
