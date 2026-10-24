@@ -54,9 +54,10 @@
 ### P2 文件工作区（第 3–4 周）
 
 - [ ] P2.1 网格/列表双视图，`@tanstack/vue-virtual` 或 `vue-virtual-scroller` 虚拟化。
-- [x] P2.2 可拖拽双栏 + 宽度记忆（本地指针实现，7px 命中区），空态插画待补。
+  - 已加 `content-visibility: auto` 降低离屏绘制，真正窗口化待做
+- [x] P2.2 可拖拽双栏 + 宽度记忆（本地指针实现，7px 命中区），空态使用 EmptyState。
 - [x] P2.3 Breadcrumb 组件替换灰底输入框；路径过长省略。
-- [ ] P2.4 选择模型：单击/框选/Shift/Ctrl、方向键 + Enter、F2 重命名、Delete。
+- [x] P2.4 选择模型：单击/框选/Shift/Ctrl、方向键、Home/End、Shift 扩选、Enter、F2、Delete。
 - [ ] P2.5 右键菜单（ContextMenu）统一文件操作；拖拽上传/下载。
 - [ ] P2.6 传输队列与 Inspector 侧栏；进度、暂停、取消、重试。
 - [ ] P2.7 文本编辑器替换为 CodeMirror 6，保留哈希冲突检测。

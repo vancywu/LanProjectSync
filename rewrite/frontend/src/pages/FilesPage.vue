@@ -7,6 +7,7 @@ import Button from "../components/ui/Button.vue";
 import Dialog from "../components/ui/Dialog.vue";
 import Input from "../components/ui/Input.vue";
 import Breadcrumb from "../components/ui/Breadcrumb.vue";
+import EmptyState from "../components/ui/EmptyState.vue";
 import ContextMenu from "../components/ContextMenu.vue";
 import type { MenuItem } from "../components/ContextMenu.vue";
 import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, localCopy, localMove, remoteCopy, remoteMove, remoteTransfer, quickSyncPreview, quickSync, cancelFileTransfer, type FileEntry, type FileListing, type FileRoot } from "../api";
@@ -74,6 +75,8 @@ const menu = ref<{ x: number; y: number; side: "local" | "remote"; entry: FileEn
 const textExtensions = new Set(["txt", "md", "py", "js", "ts", "json", "yaml", "yml", "toml", "ini", "cfg", "sh", "ps1", "c", "h", "cpp", "java", "go", "rs", "sql", "csv", "log"]);
 let localLast = -1;
 let remoteLast = -1;
+let localAnchor = -1;
+let remoteAnchor = -1;
 
 async function loadLocal(path: string, record = true) {
   if (!path || loadingLocal.value) return;
@@ -307,8 +310,13 @@ function selectEntry(entries: FileEntry[], index: number, event: MouseEvent, sid
   } else {
     selected.value = [all[index]];
   }
-  if (side === "local") localLast = index;
-  else remoteLast = index;
+  if (side === "local") {
+    localLast = index;
+    if (!event.shiftKey) localAnchor = index;
+  } else {
+    remoteLast = index;
+    if (!event.shiftKey) remoteAnchor = index;
+  }
 }
 
 function openEntry(entry: FileEntry, side: "local" | "remote") {
@@ -827,6 +835,43 @@ const menuItems = computed<MenuItem[]>(() => {
   return items;
 });
 
+function selectIndex(side: "local" | "remote", index: number, extend = false) {
+  const entries = side === "local" ? localEntries.value : remoteEntries.value;
+  if (!entries.length) return;
+  const target = Math.max(0, Math.min(entries.length - 1, index));
+  const selection = side === "local" ? localSelection : remoteSelection;
+  const anchor = side === "local" ? localAnchor : remoteAnchor;
+  if (extend && anchor >= 0) {
+    const start = Math.min(anchor, target);
+    const end = Math.max(anchor, target);
+    selection.value = entries.slice(start, end + 1).map((entry) => entry.path);
+  } else {
+    selection.value = [entries[target].path];
+    if (side === "local") localAnchor = target;
+    else remoteAnchor = target;
+  }
+  if (side === "local") localLast = target;
+  else remoteLast = target;
+  activeSide.value = side;
+  void nextTick(() => {
+    const list = side === "local" ? localListEl.value : remoteListEl.value;
+    const tile = Array.from(list?.querySelectorAll<HTMLElement>(".exp-tile") || []).find(
+      (node) => node.dataset.path === entries[target].path,
+    );
+    tile?.scrollIntoView({ block: "nearest" });
+  });
+}
+
+function moveSelection(side: "local" | "remote", delta: number, extend = false) {
+  const entries = side === "local" ? localEntries.value : remoteEntries.value;
+  if (!entries.length) return;
+  const selection = side === "local" ? localSelection : remoteSelection;
+  let index = side === "local" ? localLast : remoteLast;
+  if (index < 0) index = entries.findIndex((entry) => selection.value.includes(entry.path));
+  if (index < 0) index = delta > 0 ? -1 : 0;
+  selectIndex(side, index + delta, extend);
+}
+
 function onKeydown(event: KeyboardEvent) {
   if (page.value !== "files" || editor.value) return;
   const target = event.target as HTMLElement | null;
@@ -834,7 +879,20 @@ function onKeydown(event: KeyboardEvent) {
   const side = activeSide.value;
   const ctrl = event.ctrlKey || event.metaKey;
   if (!ctrl) {
-    if (event.key === "Enter") {
+    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+      moveSelection(side, 1, event.shiftKey);
+      event.preventDefault();
+    } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+      moveSelection(side, -1, event.shiftKey);
+      event.preventDefault();
+    } else if (event.key === "Home") {
+      selectIndex(side, 0, event.shiftKey);
+      event.preventDefault();
+    } else if (event.key === "End") {
+      const entries = side === "local" ? localEntries.value : remoteEntries.value;
+      selectIndex(side, entries.length - 1, event.shiftKey);
+      event.preventDefault();
+    } else if (event.key === "Enter") {
       openSelected(side);
       event.preventDefault();
     } else if (event.key === "Backspace") {
@@ -1037,6 +1095,7 @@ watch(
           <div
             ref="localListEl"
             class="pane-list"
+            tabindex="0"
             @mousedown="startMarquee($event, 'local')"
             @contextmenu.prevent="openMenu('local', null, $event)"
             @dragover.prevent="dragOver = ''"
@@ -1071,7 +1130,9 @@ watch(
               <span v-else class="entry-name" :title="entry.name">{{ entry.name }}</span>
               <small v-if="!entry.dir" class="tile-meta">{{ human(entry.size) }}</small>
             </div>
-            <div v-if="!localEntries.length && !loadingLocal" class="pane-empty">{{ searchLocal ? "没有匹配项" : "此文件夹为空" }}</div>
+            <div v-if="!localEntries.length && !loadingLocal" class="pane-empty-wrap">
+              <EmptyState compact icon="folder" :title="searchLocal ? '没有匹配项' : '此文件夹为空'" :description="searchLocal ? '换个关键词试试' : '拖入文件，或从右侧复制过来'" />
+            </div>
           </div>
           <div v-if="loadingLocal" class="pane-loading"><span class="mini-spin"></span>正在读取…</div>
         </section>
@@ -1098,6 +1159,7 @@ watch(
           <div
             ref="remoteListEl"
             class="pane-list"
+            tabindex="0"
             @mousedown="startMarquee($event, 'remote')"
             @contextmenu.prevent="openMenu('remote', null, $event)"
             @dragover.prevent="dragOver = ''"
@@ -1133,7 +1195,9 @@ watch(
                 <span v-else class="entry-name" :title="entry.name">{{ entry.name }}</span>
                 <small v-if="!entry.dir" class="tile-meta">{{ human(entry.size) }}</small>
               </div>
-              <div v-if="!remoteEntries.length && !loadingRemote" class="pane-empty">{{ searchRemote ? "没有匹配项" : "此文件夹为空" }}</div>
+              <div v-if="!remoteEntries.length && !loadingRemote" class="pane-empty-wrap">
+                <EmptyState compact icon="server" :title="searchRemote ? '没有匹配项' : '此文件夹为空'" :description="searchRemote ? '换个关键词试试' : '从左侧选择文件上传到这里'" />
+              </div>
             </template>
             <div v-else-if="!s.peer" class="pane-empty">尚未连接对端</div>
             <div v-else class="pane-empty">对方尚未共享目录</div>
@@ -2103,6 +2167,18 @@ watch(
 }
 .tile-meta {
   font-size: var(--text-2xs);
+}
+.pane-empty-wrap {
+  grid-column: 1 / -1;
+  width: 100%;
+}
+.pane-list:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.exp-tile {
+  content-visibility: auto;
+  contain-intrinsic-size: 108px 94px;
 }</style>
 
 
