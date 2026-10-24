@@ -713,6 +713,27 @@ const activePaths = computed(() => (activeSide.value === "local" ? localSelectio
 const activeEntryList = computed(() => selectedEntries(activeSide.value));
 const canPaste = computed(() => !!clipboard.value?.entries.length);
 const queuePending = computed(() => queue.value.filter((task) => task.status === "pending").length);
+const queueFailed = computed(() => queue.value.filter((task) => task.status === "failed").length);
+const queueDone = computed(() => queue.value.filter((task) => task.status === "done").length);
+const transferPercent = computed(() => {
+  const transfer = s.file_transfer;
+  const total = transfer.file_total > 0 ? transfer.file_total : transfer.total;
+  const done = transfer.file_total > 0 ? transfer.file_done : transfer.done;
+  if (!total || total <= 0) return 0;
+  return Math.min(100, Math.round((done / total) * 100));
+});
+function queueStateLabel(status: QueueTask["status"]) {
+  if (status === "running") return "进行中";
+  if (status === "done") return "完成";
+  if (status === "failed") return "失败";
+  return "等待";
+}
+function retryQueueTask(task: QueueTask) {
+  task.status = "pending";
+  task.error = undefined;
+  queuePaused.value = false;
+  void drainQueue();
+}
 
 function beginRename(side: "local" | "remote", entry: FileEntry) {
   if (!canWrite(side)) {
@@ -1292,32 +1313,45 @@ watch(
     </div>
 
     <div v-if="queueOpen || s.file_transfer.active" class="exp-queue">
-      <header>
-        <strong>传输队列</strong>
-        <small v-if="queuePending">{{ queuePending }} 个等待</small>
-        <span class="cmd-grow"></span>
-        <button v-if="queueRunning && !queuePaused" @click="pauseQueue">暂停</button>
-        <button v-if="queuePaused" @click="resumeQueue">继续</button>
-        <button v-if="queue.some((task) => task.status === 'done' || task.status === 'failed')" @click="clearQueue">清理</button>
-        <button class="icon-only" title="关闭" @click="queueOpen = false"><AppIcon name="x" :size="14" /></button>
-      </header>
-      <div v-if="s.file_transfer.active" class="exp-progress">
-        <span>{{ s.file_transfer.op }} {{ s.file_transfer.current }}</span>
-        <progress
-          :value="s.file_transfer.file_total > 0 ? s.file_transfer.file_done : s.file_transfer.done"
-          :max="s.file_transfer.file_total > 0 ? s.file_transfer.file_total : s.file_transfer.total || Math.max(s.file_transfer.done, 1)"
-        ></progress>
-        <small>{{ s.file_transfer.file_total > 0 ? human(s.file_transfer.file_done) + " / " + human(s.file_transfer.file_total) : s.file_transfer.done + " / " + (s.file_transfer.total || "?") + " 项" }}</small>
-        <button @click="cancelQueueCurrent">取消</button>
-      </div>
-      <div class="exp-queue-list">
-        <div v-for="task in queue" :key="task.id" class="exp-task" :class="task.status">
-          <AppIcon :name="task.status === 'done' ? 'check' : task.status === 'failed' ? 'alert' : task.status === 'running' ? 'sync' : 'clock'" :size="13" />
-          <span class="exp-task-label">{{ task.label }}</span>
-          <small>{{ task.status === "pending" ? "等待" : task.status === "running" ? "进行中" : task.status === "done" ? "完成" : "失败" }}</small>
-          <small v-if="task.error" class="exp-task-error" :title="task.error">{{ task.error }}</small>
+      <header class="queue-head">
+        <div class="queue-title">
+          <AppIcon name="activity" :size="14" />
+          <strong>传输队列</strong>
+          <span class="queue-count">{{ queue.length }}</span>
+          <span v-if="queuePending" class="queue-chip">{{ queuePending }} 等待</span>
+          <span v-if="queueFailed" class="queue-chip danger">{{ queueFailed }} 失败</span>
         </div>
-        <div v-if="!queue.length" class="exp-task-empty">暂无传输任务</div>
+        <span class="cmd-grow"></span>
+        <Button v-if="queueRunning && !queuePaused" variant="ghost" size="sm" @click="pauseQueue">暂停</Button>
+        <Button v-if="queuePaused" variant="ghost" size="sm" @click="resumeQueue">继续</Button>
+        <Button v-if="queueDone || queueFailed" variant="ghost" size="sm" @click="clearQueue">清理已完成</Button>
+        <Button variant="ghost" size="icon" class="size-7" title="关闭" @click="queueOpen = false">
+          <AppIcon name="x" :size="14" />
+        </Button>
+      </header>
+      <div v-if="s.file_transfer.active" class="queue-active">
+        <div class="queue-file">
+          <strong>{{ s.file_transfer.op }}</strong>
+          <span>{{ s.file_transfer.current }}</span>
+        </div>
+        <div class="queue-bar"><i :style="{ width: transferPercent + '%' }"></i></div>
+        <span class="queue-percent">{{ transferPercent }}%</span>
+        <Button variant="outline" size="sm" @click="cancelQueueCurrent">取消</Button>
+      </div>
+      <div class="queue-list">
+        <div v-for="task in queue" :key="task.id" class="queue-task" :class="task.status">
+          <span class="queue-state" :class="task.status">{{ queueStateLabel(task.status) }}</span>
+          <span class="queue-label">{{ task.label }}</span>
+          <small v-if="task.error" class="queue-error" :title="task.error">{{ task.error }}</small>
+          <Button v-if="task.status === 'failed'" variant="ghost" size="sm" @click="retryQueueTask(task)">重试</Button>
+        </div>
+        <EmptyState
+          v-if="!queue.length && !s.file_transfer.active"
+          compact
+          icon="activity"
+          title="暂无传输任务"
+          description="上传、下载或删除文件后，任务会出现在这里。"
+        />
       </div>
     </div>
 
@@ -1739,98 +1773,146 @@ watch(
 }
 .exp-queue {
   flex: 0 0 auto;
-  max-height: 180px;
+  max-height: 240px;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
-  border-top: 1px solid var(--line);
+  background: var(--card);
+  border-top: 1px solid var(--border);
 }
-.exp-queue > header {
-  height: 34px;
-  flex: 0 0 34px;
+.queue-head {
+  height: 38px;
+  flex: 0 0 38px;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 10px;
-  border-bottom: 1px solid var(--line-soft);
-  color: var(--text-2);
-  font-size: 13px;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid var(--border);
 }
-.exp-queue > header small {
+.queue-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--foreground);
+  font-size: var(--text-sm);
+}
+.queue-title strong {
+  font-weight: 600;
+}
+.queue-count {
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--secondary);
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
 }
-.exp-queue > header button {
-  height: 22px;
-  min-height: 0;
-  padding: 0 8px;
-  font-size: 13px;
-  background: var(--surface-3);
+.queue-chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary);
+  font-size: 10.5px;
 }
-.exp-queue > header button.icon-only {
-  width: 22px;
-  padding: 0;
-  background: transparent;
+.queue-chip.danger {
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+  color: var(--destructive);
 }
-.exp-queue-list {
+.queue-active {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+}
+.queue-file {
+  display: flex;
+  flex-direction: column;
+  width: 220px;
+  min-width: 0;
+}
+.queue-file strong {
+  font-size: var(--text-xs);
+  color: var(--foreground);
+}
+.queue-file span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+}
+.queue-bar {
+  flex: 1;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--secondary);
+}
+.queue-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+  transition: width 160ms ease;
+}
+.queue-percent {
+  width: 36px;
+  text-align: right;
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.queue-list {
   overflow: auto;
+  padding: 4px 6px;
 }
-.exp-task {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 25px;
-  padding: 0 10px;
-  border-bottom: 1px solid var(--surface-3);
-  color: var(--text-2);
-  font-size: 13px;
-}
-.exp-task.done {
-  color: var(--muted-foreground);
-}
-.exp-task.failed {
-  color: var(--danger);
-}
-.exp-task-label {
-  flex: 1;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.exp-task small {
-  color: var(--muted-foreground);
-  font-size: 12.5px;
-}
-.exp-task-error {
-  color: var(--danger-strong);
-  max-width: 40%;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.exp-task-empty {
-  padding: 12px;
-  text-align: center;
-  color: var(--muted-2);
-  font-size: 13px;
-}
-.exp-progress {
+.queue-task {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--line-soft);
-  color: var(--text-2);
-  font-size: 13px;
+  min-height: 30px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: var(--text-sm);
 }
-.exp-progress progress {
+.queue-task:hover {
+  background: var(--secondary);
+}
+.queue-state {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+}
+.queue-state.running,
+.queue-state.done {
+  background: color-mix(in srgb, var(--primary) 11%, transparent);
+  color: var(--primary);
+}
+.queue-state.failed {
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+  color: var(--destructive);
+}
+.queue-label {
   flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
-.exp-progress button {
-  height: 21px;
-  min-height: 0;
-  padding: 0 7px;
-  font-size: 12.5px;
+.queue-error {
+  max-width: 38%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--destructive);
+  font-size: 10.5px;
 }
 .exp-status {
   height: 28px;
