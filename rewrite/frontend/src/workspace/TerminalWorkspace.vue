@@ -348,7 +348,7 @@ onUnmounted(() => {
 }
 .term-status.online {
   background: color-mix(in srgb, var(--primary) 12%, transparent);
-  color: var(--primary);
+  color: var(--primary-text);
 }
 .term-chip {
   padding: 1px 7px;

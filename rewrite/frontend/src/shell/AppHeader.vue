@@ -248,7 +248,7 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   background: var(--muted);
 }
 .link-state.on {
-  color: var(--primary);
+  color: var(--primary-text);
   border-color: color-mix(in srgb, var(--primary) 26%, var(--border));
   background: color-mix(in srgb, var(--primary) 10%, transparent);
 }

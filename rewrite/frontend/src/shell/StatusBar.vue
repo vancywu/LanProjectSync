@@ -98,7 +98,7 @@ const busy = computed(() => props.state.busy || props.state.receiving);
   border: 1px solid color-mix(in srgb, var(--primary) 34%, var(--border));
   border-radius: 999px;
   background: color-mix(in srgb, var(--primary) 8%, transparent);
-  color: var(--primary);
+  color: var(--primary-text);
   font-size: 11.5px;
   cursor: pointer;
 }
@@ -126,7 +126,7 @@ const busy = computed(() => props.state.busy || props.state.receiving);
   color: var(--border);
 }
 .tag-host {
-  color: var(--primary);
+  color: var(--primary-text);
   font-weight: 600;
 }
 .status-right {
@@ -149,7 +149,7 @@ const busy = computed(() => props.state.busy || props.state.receiving);
   display: flex;
   align-items: center;
   gap: 5px;
-  color: var(--primary);
+  color: var(--primary-text);
   max-width: 300px;
   overflow: hidden;
   white-space: nowrap;

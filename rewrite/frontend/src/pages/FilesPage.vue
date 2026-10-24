@@ -1694,7 +1694,7 @@ watch(
   color: var(--text);
 }
 .crumb-sep {
-  color: #555b63;
+  color: var(--muted-foreground);
   flex: 0 0 auto;
 }
 /* tile view styles are defined at the end of this file */
@@ -1712,7 +1712,7 @@ watch(
   justify-content: center;
   gap: 7px;
   height: 100%;
-  color: #6b7179;
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .pane-empty-state strong {
@@ -2002,7 +2002,7 @@ watch(
 }
 .exp-tile:hover {
   background: var(--surface-3);
-  border-color: #292d32;
+  border-color: var(--border);
 }
 .exp-tile.selected {
   background: var(--selected);

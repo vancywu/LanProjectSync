@@ -415,7 +415,7 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
   height: 30px;
   border-radius: 8px;
   background: color-mix(in srgb, var(--primary) 10%, transparent);
-  color: var(--primary);
+  color: var(--primary-text);
 }
 .stat div {
   display: flex;
@@ -592,7 +592,7 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
 }
 .badge.primary {
   background: color-mix(in srgb, var(--primary) 12%, transparent);
-  color: var(--primary);
+  color: var(--primary-text);
 }
 .badge.warn {
   background: color-mix(in srgb, var(--amber-9) 14%, transparent);

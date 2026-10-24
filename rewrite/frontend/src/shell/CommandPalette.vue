@@ -170,7 +170,7 @@ function run() {
 }
 .palette-group {
   padding: 8px 10px 4px;
-  color: #666c74;
+  color: var(--muted-foreground);
   font-size: 12.5px;
   letter-spacing: 0.08em;
 }

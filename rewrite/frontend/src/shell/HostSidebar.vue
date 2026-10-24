@@ -214,7 +214,7 @@ onUnmounted(() => clearInterval(timer));
   gap: 6px;
   border-radius: 4px;
   background: transparent;
-  color: #9ba1a9;
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .tree-head:hover {
@@ -244,7 +244,7 @@ onUnmounted(() => clearInterval(timer));
   gap: 7px;
   border-radius: 4px;
   background: transparent;
-  color: #a9afb6;
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .host-item:hover {
@@ -253,7 +253,7 @@ onUnmounted(() => clearInterval(timer));
 }
 .host-item.active {
   background: var(--surface-3);
-  color: var(--accent-strong);
+  color: var(--primary-text);
   font-weight: 600;
   box-shadow: inset 2px 0 0 var(--accent);
 }
@@ -280,7 +280,7 @@ onUnmounted(() => clearInterval(timer));
 }
 .tree-empty {
   padding: 5px 24px;
-  color: #5e646b;
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 </style>

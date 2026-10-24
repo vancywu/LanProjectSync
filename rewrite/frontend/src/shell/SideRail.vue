@@ -79,7 +79,7 @@ function open(kind: string) {
 }
 .rail-item.active {
   background: color-mix(in srgb, var(--primary) 12%, transparent);
-  color: var(--primary);
+  color: var(--primary-text);
   border-color: color-mix(in srgb, var(--primary) 22%, transparent);
 }
 .rail-item.active::before {

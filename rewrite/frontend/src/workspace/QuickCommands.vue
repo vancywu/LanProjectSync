@@ -223,7 +223,7 @@ const menuItems = computed<MenuItem[]>(() => {
   display: flex;
   justify-content: space-between;
   padding: 10px 6px 5px;
-  color: #767c84;
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .quick-item {
@@ -262,7 +262,7 @@ const menuItems = computed<MenuItem[]>(() => {
 .quick-dock > footer {
   border-top: 1px solid var(--surface-3);
   padding: 7px 12px;
-  color: #63696f;
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .quick-editor-mask {
