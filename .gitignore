@@ -28,6 +28,13 @@ blob-report/
 
 .playwright-cli/
 
+# Local release artifacts and UI test data.
+release-*/
+.build-tmp*/
+.ui-*/
+ui-project/
+ui-peer-data/
+
 # Windows shell metadata.
 Thumbs.db
 desktop.ini
