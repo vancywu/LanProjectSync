@@ -93,6 +93,12 @@ const {
 
 const localOptions = computed(() => s.projects.map((p) => ({ value: p.id, label: localLabel(p) })));
 const remoteOptions = computed(() => (s.peer?.projects || []).map((p) => ({ value: p.id, label: remoteLabel(p) })));
+const steps = ["选择项目", "核对清单", "执行同步"];
+const step = computed(() => {
+  if (active.value) return 3;
+  if (review.value || ready.value) return 2;
+  return 1;
+});
 
 function autoErrorHint(message: string) {
   const text = (message || "").toLowerCase();
@@ -123,6 +129,17 @@ function autoErrorHint(message: string) {
           <div class="sync-bar-actions">
             <Button v-if="s.peer" variant="outline" @click="page = 'terminal'">终端</Button>
             <Button variant="default" :disabled="!ready" @click="prepare">检查并同步</Button>
+          </div>
+        </div>
+        <div class="steps" aria-label="同步步骤">
+          <div
+            v-for="(label, index) in steps"
+            :key="label"
+            class="step"
+            :class="{ active: step === index + 1, done: step > index + 1 }"
+          >
+            <span class="step-index">{{ index + 1 }}</span>
+            <span>{{ label }}</span>
           </div>
         </div>
         <div class="sync-scroll"><div class="sync-wrap">
@@ -291,32 +308,32 @@ function autoErrorHint(message: string) {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--bg);
+  background: var(--background);
   overflow: hidden;
 }
 .sync-bar {
-  height: 50px;
-  flex: 0 0 50px;
+  height: 48px;
+  flex: 0 0 48px;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 16px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--line);
+  padding: 0 20px;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
 }
 .sync-bar-title {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--text);
-  font-size: 14px;
+  color: var(--foreground);
+  font-size: var(--text-base);
 }
 .sync-bar-title strong {
   font-weight: 600;
 }
 .sync-peer {
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(--text-xs);
 }
 .sync-bar-actions {
   margin-left: auto;
@@ -324,39 +341,271 @@ function autoErrorHint(message: string) {
   align-items: center;
   gap: 8px;
 }
+.steps {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+}
+.step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+.step:not(:last-child)::after {
+  content: "";
+  width: 28px;
+  height: 1px;
+  margin: 0 6px;
+  background: var(--border);
+}
+.step-index {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.step.active {
+  color: var(--foreground);
+}
+.step.active .step-index {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.step.done .step-index {
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+  color: var(--primary);
+}
 .sync-scroll {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 18px 24px 48px;
+  padding: 20px 24px 48px;
 }
 .sync-wrap {
-  max-width: 1000px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 1080px;
   margin: 0 auto;
 }
 .sync-page .card {
-  padding: 18px;
-  margin-bottom: 10px;
-  border-radius: 7px;
+  margin: 0;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+}
+.sync-page .card-head {
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.sync-page .card-head h2,
+.sync-page .card > h2 {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--foreground);
+}
+.sync-page .card-head small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+.sync-page .card > label {
+  display: block;
+  margin: 12px 0 6px;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
 }
 .sync-page .welcome-card {
-  background: var(--surface);
+  background: color-mix(in srgb, var(--primary) 3%, var(--card));
+}
+.welcome-card ol {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.welcome-card li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 38px;
+  padding: 0 2px;
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+.welcome-card li:first-child {
+  border-top: 0;
+}
+.welcome-card li.done {
+  color: var(--foreground);
+}
+.welcome-done {
+  color: var(--primary);
+  font-size: var(--text-xs);
+}
+.welcome-hint {
+  max-width: 56%;
+  text-align: right;
+  font-size: var(--text-xs);
 }
 .sync-page .sync-options {
   display: grid;
-  gap: 8px;
-  margin: 10px 0;
+  gap: 10px;
+  margin: 14px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
 }
-.sync-page .segments {
+.segments {
+  display: inline-flex;
   width: fit-content;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--secondary);
 }
-.sync-page .segments button {
-  min-width: 108px;
+.segments button {
+  min-width: 120px;
+  height: 30px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
 }
-.sync-page .settings-grid {
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+.segments button:hover {
+  color: var(--foreground);
+}
+.segments button.selected {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 8px 0;
+  color: var(--foreground);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.check input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 18px;
+  margin: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--border);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.check input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+  transition: transform 120ms ease;
+}
+.check input[type="checkbox"]:checked {
+  background: var(--primary);
+}
+.check input[type="checkbox"]:checked::after {
+  transform: translateX(14px);
+}
+.check input[type="checkbox"]:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.sync-page small {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  line-height: 1.6;
 }
 .sync-page .snapshot-bar {
-  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  font-size: var(--text-xs);
+}
+.snapshot-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.sync-page .settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin: 10px 0;
+}
+.settings-grid label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+.settings-grid select,
+.sync-page select {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: var(--text-sm);
+}
+.sync-page footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.sync-page .error-text {
+  color: var(--destructive);
+}
+.sync-page .auto-hint {
+  margin-top: 4px;
 }
 </style>
