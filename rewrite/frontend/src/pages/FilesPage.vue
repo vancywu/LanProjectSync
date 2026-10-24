@@ -137,6 +137,54 @@ function sortEntries(listing: FileListing | null, search: string) {
 
 const localEntries = computed(() => sortEntries(localListing.value, searchLocal.value));
 const remoteEntries = computed(() => sortEntries(remoteListing.value, searchRemote.value));
+
+const GRID_MIN = 96;
+const GRID_GAP = 2;
+const TILE_H = 94;
+const GRID_PAD = 8;
+const localScroll = ref(0);
+const remoteScroll = ref(0);
+const localViewport = ref({ width: 0, height: 0 });
+const remoteViewport = ref({ width: 0, height: 0 });
+
+function gridWindow(total: number, scroll: number, viewport: { width: number; height: number }) {
+  const width = viewport.width || 600;
+  const columns = Math.max(1, Math.floor((width - GRID_PAD * 2 + GRID_GAP) / (GRID_MIN + GRID_GAP)));
+  const rowHeight = TILE_H + GRID_GAP;
+  const rows = Math.ceil(total / columns);
+  const offset = Math.max(0, scroll - GRID_PAD);
+  const first = Math.max(0, Math.floor(offset / rowHeight) - 2);
+  const visible = Math.ceil((viewport.height || 600) / rowHeight) + 4;
+  const last = Math.min(rows, first + visible);
+  return {
+    columns,
+    start: Math.min(total, first * columns),
+    end: Math.min(total, last * columns),
+    top: first * rowHeight,
+    bottom: Math.max(0, (rows - last) * rowHeight),
+  };
+}
+
+const localWindow = computed(() => gridWindow(localEntries.value.length, localScroll.value, localViewport.value));
+const remoteWindow = computed(() => gridWindow(remoteEntries.value.length, remoteScroll.value, remoteViewport.value));
+const localVisibleEntries = computed(() => localEntries.value.slice(localWindow.value.start, localWindow.value.end));
+const remoteVisibleEntries = computed(() => remoteEntries.value.slice(remoteWindow.value.start, remoteWindow.value.end));
+
+function trackScroll(side: "local" | "remote", event: Event) {
+  const value = (event.target as HTMLElement).scrollTop;
+  if (side === "local") localScroll.value = value;
+  else remoteScroll.value = value;
+}
+function resetScroll(side: "local" | "remote") {
+  const list = side === "local" ? localListEl.value : remoteListEl.value;
+  if (list) list.scrollTop = 0;
+  if (side === "local") localScroll.value = 0;
+  else remoteScroll.value = 0;
+}
+
+watch([localPath, searchLocal], () => resetScroll("local"));
+watch([remotePath, remoteProject, searchRemote], () => resetScroll("remote"));
+
 const localRootPath = computed(() => {
   const path = localPath.value.toLowerCase().replace(/\\+$/, "");
   return (
@@ -853,8 +901,19 @@ function selectIndex(side: "local" | "remote", index: number, extend = false) {
   if (side === "local") localLast = target;
   else remoteLast = target;
   activeSide.value = side;
+  const list = side === "local" ? localListEl.value : remoteListEl.value;
+  const windowInfo = side === "local" ? localWindow.value : remoteWindow.value;
+  if (list) {
+    const rowHeight = TILE_H + GRID_GAP;
+    const row = Math.floor(target / windowInfo.columns);
+    const top = GRID_PAD + row * rowHeight;
+    if (top < list.scrollTop + GRID_PAD || top + TILE_H > list.scrollTop + list.clientHeight - GRID_PAD) {
+      list.scrollTop = Math.max(0, top - list.clientHeight / 2 + TILE_H / 2);
+      if (side === "local") localScroll.value = list.scrollTop;
+      else remoteScroll.value = list.scrollTop;
+    }
+  }
   void nextTick(() => {
-    const list = side === "local" ? localListEl.value : remoteListEl.value;
     const tile = Array.from(list?.querySelectorAll<HTMLElement>(".exp-tile") || []).find(
       (node) => node.dataset.path === entries[target].path,
     );
@@ -927,11 +986,31 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+let localResizeObserver: ResizeObserver | null = null;
+let remoteResizeObserver: ResizeObserver | null = null;
+function observeList(side: "local" | "remote") {
+  const list = side === "local" ? localListEl.value : remoteListEl.value;
+  if (!list) return null;
+  const update = () => {
+    const viewport = { width: list.clientWidth, height: list.clientHeight };
+    if (side === "local") localViewport.value = viewport;
+    else remoteViewport.value = viewport;
+  };
+  update();
+  const observer = new ResizeObserver(update);
+  observer.observe(list);
+  return observer;
+}
+
 onMounted(() => {
   window.addEventListener("keydown", onKeydown);
+  localResizeObserver = observeList("local");
+  remoteResizeObserver = observeList("remote");
 });
 onUnmounted(() => {
   window.removeEventListener("keydown", onKeydown);
+  localResizeObserver?.disconnect();
+  remoteResizeObserver?.disconnect();
   endMarquee();
 });
 
@@ -1096,19 +1175,21 @@ watch(
             ref="localListEl"
             class="pane-list"
             tabindex="0"
+            @scroll.passive="trackScroll('local', $event)"
             @mousedown="startMarquee($event, 'local')"
             @contextmenu.prevent="openMenu('local', null, $event)"
             @dragover.prevent="dragOver = ''"
             @drop.prevent="dropOn('local', null)"
           >
+            <div v-if="localWindow.top" class="grid-spacer" :style="{ height: localWindow.top + 'px' }"></div>
             <div
-              v-for="(entry, index) in localEntries"
+              v-for="(entry, index) in localVisibleEntries"
               :key="entry.path"
               class="exp-tile"
               :data-path="entry.path"
               :class="{ selected: localSelection.includes(entry.path), 'drop-target': dragOver === entry.path }"
               draggable="true"
-              @click="selectEntry(localEntries, index, $event, 'local')"
+              @click="selectEntry(localEntries, localWindow.start + index, $event, 'local')"
               @dblclick="openEntry(entry, 'local')"
               @contextmenu.prevent.stop="openMenu('local', entry, $event)"
               @dragstart="startDrag('local', entry, $event)"
@@ -1130,6 +1211,7 @@ watch(
               <span v-else class="entry-name" :title="entry.name">{{ entry.name }}</span>
               <small v-if="!entry.dir" class="tile-meta">{{ human(entry.size) }}</small>
             </div>
+            <div v-if="localWindow.bottom" class="grid-spacer" :style="{ height: localWindow.bottom + 'px' }"></div>
             <div v-if="!localEntries.length && !loadingLocal" class="pane-empty-wrap">
               <EmptyState compact icon="folder" :title="searchLocal ? '没有匹配项' : '此文件夹为空'" :description="searchLocal ? '换个关键词试试' : '拖入文件，或从右侧复制过来'" />
             </div>
@@ -1160,6 +1242,7 @@ watch(
             ref="remoteListEl"
             class="pane-list"
             tabindex="0"
+            @scroll.passive="trackScroll('remote', $event)"
             @mousedown="startMarquee($event, 'remote')"
             @contextmenu.prevent="openMenu('remote', null, $event)"
             @dragover.prevent="dragOver = ''"
@@ -1167,13 +1250,13 @@ watch(
           >
             <template v-if="s.peer && remoteProject">
               <div
-                v-for="(entry, index) in remoteEntries"
+                v-for="(entry, index) in remoteVisibleEntries"
                 :key="entry.path"
                 class="exp-tile"
                 :data-path="entry.path"
                 :class="{ selected: remoteSelection.includes(entry.path), 'drop-target': dragOver === entry.path }"
                 draggable="true"
-                @click="selectEntry(remoteEntries, index, $event, 'remote')"
+                @click="selectEntry(remoteEntries, remoteWindow.start + index, $event, 'remote')"
                 @dblclick="openEntry(entry, 'remote')"
                 @contextmenu.prevent.stop="openMenu('remote', entry, $event)"
                 @dragstart="startDrag('remote', entry, $event)"
@@ -1195,6 +1278,7 @@ watch(
                 <span v-else class="entry-name" :title="entry.name">{{ entry.name }}</span>
                 <small v-if="!entry.dir" class="tile-meta">{{ human(entry.size) }}</small>
               </div>
+              <div v-if="remoteWindow.bottom" class="grid-spacer" :style="{ height: remoteWindow.bottom + 'px' }"></div>
               <div v-if="!remoteEntries.length && !loadingRemote" class="pane-empty-wrap">
                 <EmptyState compact icon="server" :title="searchRemote ? '没有匹配项' : '此文件夹为空'" :description="searchRemote ? '换个关键词试试' : '从左侧选择文件上传到这里'" />
               </div>
@@ -2168,7 +2252,8 @@ watch(
 .tile-meta {
   font-size: var(--text-2xs);
 }
-.pane-empty-wrap {
+.pane-empty-wrap,
+.grid-spacer {
   grid-column: 1 / -1;
   width: 100%;
 }

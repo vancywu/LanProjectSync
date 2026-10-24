@@ -53,8 +53,7 @@
 
 ### P2 文件工作区（第 3–4 周）
 
-- [ ] P2.1 网格/列表双视图，`@tanstack/vue-virtual` 或 `vue-virtual-scroller` 虚拟化。
-  - 已加 `content-visibility: auto` 降低离屏绘制，真正窗口化待做
+- [x] P2.1 网格窗口化渲染：按视口计算可见行 + 上下 spacer，10,000 项目录只渲染约 55 个单元；列表视图待补。
 - [x] P2.2 可拖拽双栏 + 宽度记忆（本地指针实现，7px 命中区），空态使用 EmptyState。
 - [x] P2.3 Breadcrumb 组件替换灰底输入框；路径过长省略。
 - [x] P2.4 选择模型：单击/框选/Shift/Ctrl、方向键、Home/End、Shift 扩选、Enter、F2、Delete。
