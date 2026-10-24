@@ -5,6 +5,7 @@ import QuickCommands from "./QuickCommands.vue";
 import MonitorDock from "./MonitorDock.vue";
 import AppIcon from "../components/AppIcon.vue";
 import Button from "../components/ui/Button.vue";
+import EmptyState from "../components/ui/EmptyState.vue";
 import ContextMenu from "../components/ContextMenu.vue";
 import type { MenuItem } from "../components/ContextMenu.vue";
 import * as api from "../api";
@@ -189,14 +190,18 @@ onUnmounted(() => {
   <div class="term-workspace" @click="closeMenu">
     <div class="term-toolbar">
       <div class="term-ident">
-        <span class="dot" :class="{ online }"></span>
+        <span class="term-status" :class="{ online }"><i></i>{{ online ? "已连接" : "已断开" }}</span>
         <strong>{{ tab.host?.name || tab.title }}</strong>
         <span class="term-addr">{{ tab.host?.address }}</span>
-        <span v-if="tab.panes.length" class="term-session-count">{{ tab.panes.length }} 个窗格</span>
+        <span v-if="tab.panes.length" class="term-chip">{{ tab.panes.length }} 个窗格</span>
       </div>
       <div class="term-actions">
         <Button v-if="hostedCount" variant="ghost" size="sm" title="管理本机托管终端" @click="emit('manage-hosted')">
           <AppIcon name="terminal" :size="13" />托管 {{ hostedCount }}
+        </Button>
+        <span class="term-sep"></span>
+        <Button variant="ghost" size="sm" title="新建终端" @click="newTerminal">
+          <AppIcon name="plus" :size="13" />终端
         </Button>
         <Button variant="ghost" size="icon" class="size-8" title="水平分屏 (Ctrl+2)" @click="split('row')">
           <AppIcon name="split-h" :size="14" />
@@ -204,6 +209,7 @@ onUnmounted(() => {
         <Button variant="ghost" size="icon" class="size-8" title="垂直分屏 (Ctrl+3)" @click="split('column')">
           <AppIcon name="split-v" :size="14" />
         </Button>
+        <span class="term-sep"></span>
         <Button variant="ghost" size="sm" :class="quickOpen ? 'bg-secondary text-foreground' : ''" title="快捷命令" @click="toggleQuick">
           <AppIcon name="command" :size="13" />命令
         </Button>
@@ -229,6 +235,11 @@ onUnmounted(() => {
         <div class="term-panes" :style="panesStyle">
           <template v-for="(pane, index) in tab.panes" :key="pane.id">
             <div class="term-slot" :class="{ active: tab.activePane === pane.id }" :style="slotStyle(index)" @mousedown="focusPane(pane.id)">
+              <div v-if="tab.panes.length > 1" class="term-pane-head">
+                <span class="term-pane-title">窗格 {{ index + 1 }}</span>
+                <span class="term-pane-state" :class="{ on: tab.activePane === pane.id }"></span>
+                <button class="term-pane-close inline" title="关闭窗格" @click.stop="workspace.closePane(tab.id, pane.id)">×</button>
+              </div>
               <TerminalPane
                 :ref="(el: any) => setPaneRef(pane.id, el)"
                 :host-key="tab.host?.key || ''"
@@ -245,7 +256,7 @@ onUnmounted(() => {
                 @restart="restartPane(pane.id)"
                 @error="workspace.paneApi(tab)?.fit()"
               />
-              <button class="term-pane-close" title="关闭窗格" @click.stop="workspace.closePane(tab.id, pane.id)">×</button>
+              <button v-if="tab.panes.length === 1" class="term-pane-close" title="关闭窗格" @click.stop="workspace.closePane(tab.id, pane.id)">×</button>
             </div>
             <div
               v-if="tab.panes.length === 2 && index === 0"
@@ -255,7 +266,11 @@ onUnmounted(() => {
             ></div>
           </template>
           <div v-if="!tab.panes.length && !gateText" class="term-empty">
-            <span>选择上方按钮创建终端，或在左侧双击主机</span>
+            <EmptyState icon="terminal" title="还没有终端" description="新建一个终端，或从左侧主机双击进入。">
+              <Button size="sm" @click="newTerminal">
+                <AppIcon name="plus" :size="13" />新建终端
+              </Button>
+            </EmptyState>
           </div>
         </div>
       </div>
@@ -284,39 +299,75 @@ onUnmounted(() => {
   background: var(--surface);
 }
 .term-toolbar {
-  height: 44px;
-  flex: 0 0 44px;
+  height: 46px;
+  flex: 0 0 46px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 10px 0 14px;
-  border-bottom: 1px solid var(--surface-3);
-  background: var(--surface);
+  gap: 12px;
+  padding: 0 12px 0 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
 }
 .term-ident {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
-  color: var(--text-2);
   min-width: 0;
+  font-size: var(--text-base);
+  color: var(--foreground);
 }
 .term-ident strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 600;
 }
 .term-addr {
-  color: var(--muted-2);
-  font-family: "Cascadia Mono", Consolas, monospace;
-  font-size: 13px;
-}
-.term-session-count {
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: var(--text-xs);
+}
+.term-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+}
+.term-status i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.term-status.online {
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary);
+}
+.term-chip {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: var(--text-2xs);
+  white-space: nowrap;
 }
 .term-actions {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+.term-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--border);
 }
 .term-body {
   flex: 1;
@@ -341,32 +392,74 @@ onUnmounted(() => {
   min-width: 0;
   min-height: 0;
   display: flex;
+  flex-direction: column;
   overflow: hidden;
+  background: var(--background);
 }
 .term-slot :deep(.terminal-pane) {
   flex: 1;
+  min-height: 0;
+}
+.term-pane-head {
+  height: 28px;
+  flex: 0 0 28px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  font-size: var(--text-2xs);
+  color: var(--muted-foreground);
+}
+.term-pane-title {
+  font-weight: 500;
+}
+.term-pane-state {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border);
+}
+.term-pane-state.on {
+  background: var(--primary);
+}
+.term-pane-head .term-pane-close.inline {
+  position: static;
+  margin-left: auto;
+  opacity: 0.65;
+}
+.term-pane-head:hover .term-pane-close.inline {
+  opacity: 1;
 }
 .term-pane-close {
   position: absolute;
-  right: 8px;
-  top: 6px;
-  width: 20px;
-  height: 20px;
+  right: 10px;
+  top: 8px;
+  width: 22px;
+  height: 22px;
   min-height: 0;
   padding: 0;
-  border-radius: 4px;
-  background: #eef2f699;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
   color: var(--muted-foreground);
   opacity: 0;
-  font-size: 15px;
+  font-size: 14px;
+  line-height: 1;
   z-index: 3;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+.term-pane-close:hover {
+  background: var(--secondary);
+  color: var(--foreground);
 }
 .term-slot:hover .term-pane-close {
   opacity: 1;
 }
 .term-divider {
   flex: 0 0 6px;
-  background: var(--surface);
+  background: var(--card);
   cursor: col-resize;
   position: relative;
 }
@@ -391,8 +484,9 @@ onUnmounted(() => {
   flex: 1;
   display: grid;
   place-items: center;
+  padding: 24px;
+  background: var(--background);
   color: var(--muted-foreground);
-  font-size: 14px;
 }
 .term-gate {
   position: absolute;
