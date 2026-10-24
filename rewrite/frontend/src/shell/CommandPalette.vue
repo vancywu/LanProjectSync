@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import AppIcon from "../components/AppIcon.vue";
 import Dialog from "../components/ui/Dialog.vue";
@@ -36,6 +36,7 @@ const items = computed<Item[]>(() => {
     ["连接中心", "server", () => props.workspace.openUtility("center")],
     ["项目同步", "sync", () => props.workspace.openUtility("sync")],
     ["文件工作区", "folder-open", () => props.workspace.openUtility("files")],
+    ["接收申请", "inbox", () => props.workspace.openUtility("receive")],
     ["历史记录", "clock", () => props.workspace.openUtility("history")],
   ] as const;
   for (const [label, icon, run] of utility) {

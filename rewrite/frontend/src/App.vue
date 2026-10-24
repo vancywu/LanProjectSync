@@ -284,7 +284,7 @@ onMounted(() => {
           <SyncPage />
         </div>
         <div class="legacy-pages" v-show="['history', 'receive'].includes(activeKind)">
-          <div class="page-bar">
+          <div v-if="activeKind === 'history'" class="page-bar">
             <AppIcon :name="activeKind === 'history' ? 'clock' : 'inbox'" :size="15" />
             <strong>{{ activeTab?.title }}</strong>
             <span>{{ activeKind === "history" ? "传输记录、冲突副本、备份与重试" : "来自局域网设备的同步与文件发送申请" }}</span>
