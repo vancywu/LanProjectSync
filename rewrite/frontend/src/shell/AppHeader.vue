@@ -45,6 +45,62 @@ onUnmounted(() => window.removeEventListener("resize", syncMaximised));
 
 const tabs = computed(() => props.workspace.tabs.value);
 const activeId = computed(() => props.workspace.activeId.value);
+const draggingId = ref<string | null>(null);
+let suppressClick = false;
+
+function activateTab(tab: WorkspaceTab) {
+  if (suppressClick) {
+    suppressClick = false;
+    return;
+  }
+  props.workspace.activate(tab.id);
+}
+
+function reorderTab(id: string, targetId: string, after: boolean) {
+  const list = props.workspace.tabs.value;
+  const from = list.findIndex((tab) => tab.id === id);
+  if (from < 0) return;
+  const [moved] = list.splice(from, 1);
+  const targetIndex = list.findIndex((tab) => tab.id === targetId);
+  if (targetIndex < 0) {
+    list.splice(from, 0, moved);
+    return;
+  }
+  const target = list[targetIndex];
+  const insertAt = target.kind === "center" ? targetIndex + 1 : targetIndex + (after ? 1 : 0);
+  list.splice(insertAt, 0, moved);
+}
+
+function pointerDown(event: PointerEvent, tab: WorkspaceTab) {
+  if (tab.kind === "center" || event.button !== 0) return;
+  if ((event.target as HTMLElement | null)?.closest(".tab-close")) return;
+  const startX = event.clientX;
+  const id = tab.id;
+  let moved = false;
+  const move = (moveEvent: PointerEvent) => {
+    if (!moved && Math.abs(moveEvent.clientX - startX) < 6) return;
+    moved = true;
+    draggingId.value = id;
+    const element = (document.elementFromPoint(moveEvent.clientX, moveEvent.clientY) as HTMLElement | null)?.closest<HTMLElement>(".work-tab");
+    const targetId = element?.dataset.tabId;
+    if (!element || !targetId || targetId === id) return;
+    const rect = element.getBoundingClientRect();
+    reorderTab(id, targetId, moveEvent.clientX > rect.left + rect.width / 2);
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    draggingId.value = null;
+    if (moved) {
+      suppressClick = true;
+      window.setTimeout(() => {
+        suppressClick = false;
+      }, 0);
+    }
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+}
 
 function iconFor(tab: WorkspaceTab) {
   if (tab.kind === "center") return "server";
@@ -65,7 +121,7 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   <header class="app-header" @dblclick="onHeaderDoubleClick">
     <Button
       variant="outline"
-      class="h-8 w-full max-w-[380px] justify-start gap-2 px-3 font-normal text-muted-foreground"
+      class="h-8 w-full max-w-[340px] justify-start gap-2 px-3 text-[12.5px] font-normal text-muted-foreground"
       @click="emit('palette')"
     >
       <AppIcon name="search" :size="14" />
@@ -95,10 +151,17 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
         v-for="tab in tabs"
         :key="tab.id"
         class="work-tab"
-        :class="{ active: tab.id === activeId, terminal: tab.kind === 'terminal', pinned: tab.kind === 'center' }"
+        :class="{
+          active: tab.id === activeId,
+          terminal: tab.kind === 'terminal',
+          pinned: tab.kind === 'center',
+          dragging: draggingId === tab.id,
+        }"
         :title="tab.host ? tab.host.address : tab.title"
-        @click="workspace.activate(tab.id)"
+        :data-tab-id="tab.id"
+        @click="activateTab(tab)"
         @mousedown.middle.prevent="tab.kind !== 'center' && workspace.closeTab(tab.id)"
+        @pointerdown="pointerDown($event, tab)"
       >
         <AppIcon :name="iconFor(tab)" :size="13" />
         <span class="tab-title">{{ tab.title }}</span>
@@ -116,14 +179,14 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
 
 <style scoped>
 .app-header {
-  height: 50px;
-  flex: 0 0 50px;
+  height: 44px;
+  flex: 0 0 44px;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 0 0 10px;
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--line-soft);
+  padding: 0 0 0 12px;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
   --wails-draggable: drag;
   user-select: none;
 }
@@ -146,10 +209,10 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   align-self: stretch;
   height: 100%;
   margin-left: 2px;
-  border-left: 1px solid var(--line-soft);
+  border-left: 1px solid var(--border);
 }
 .win-btn {
-  width: 48px;
+  width: 46px;
   height: 100%;
   min-height: 0;
   padding: 0;
@@ -158,8 +221,8 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   color: var(--muted-foreground);
 }
 .win-btn:hover {
-  background: var(--line-soft);
-  color: var(--text);
+  background: var(--secondary);
+  color: var(--foreground);
 }
 .win-btn.close:hover {
   background: #c42b1c;
@@ -168,13 +231,14 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
 .link-state {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 9px;
-  border-radius: 20px;
-  background: var(--surface-2);
-  border: 1px solid var(--line-strong);
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--secondary);
+  border: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(--text-2xs);
   white-space: nowrap;
 }
 .link-state i {
@@ -184,69 +248,75 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   background: var(--muted);
 }
 .link-state.on {
-  color: var(--accent-strong);
-  border-color: var(--accent-soft);
-  background: var(--accent-soft);
+  color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 26%, var(--border));
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
 }
 .link-state.on i {
-  background: var(--accent);
-  box-shadow: 0 0 0 2px #3ecf7222;
+  background: var(--primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 18%, transparent);
 }
 .tab-strip {
-  height: 40px;
-  flex: 0 0 40px;
+  height: 34px;
+  flex: 0 0 34px;
   display: flex;
   align-items: stretch;
-  background: var(--bg);
-  border-bottom: 1px solid var(--line-soft);
+  background: var(--background);
+  border-bottom: 1px solid var(--border);
 }
 .tab-list {
   flex: 1;
   display: flex;
   align-items: stretch;
+  gap: 2px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
-  padding-left: 8px;
+  padding: 0 8px;
 }
 .tab-list::-webkit-scrollbar {
   display: none;
 }
 .work-tab {
   position: relative;
-  height: 40px;
+  height: 34px;
   min-height: 0;
-  padding: 0 12px;
-  gap: 8px;
-  border-radius: 0;
+  padding: 0 10px;
+  gap: 7px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 7px 7px 0 0;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 14px;
-  border-right: 0;
-  max-width: 240px;
+  font-size: var(--text-sm);
+  max-width: 220px;
   flex: 0 0 auto;
 }
 .work-tab:hover {
-  background: var(--surface);
-  color: var(--text-2);
+  background: color-mix(in srgb, var(--card) 60%, transparent);
+  color: var(--foreground);
+}
+.work-tab.dragging {
+  opacity: 0.45;
 }
 .work-tab.active {
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: inset 0 -2px 0 var(--accent);
+  background: var(--card);
+  border-color: var(--border);
+  color: var(--foreground);
+  box-shadow: 0 -1px 0 color-mix(in srgb, var(--primary) 55%, transparent) inset;
 }
 .work-tab.terminal.active {
-  background: var(--surface);
+  background: var(--card);
 }
 .tab-title {
-  max-width: 140px;
+  max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .tab-dot {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--accent);
   flex: 0 0 auto;
@@ -255,37 +325,42 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   background: var(--warn);
 }
 .tab-close {
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
   min-height: 0;
   padding: 0;
-  margin-left: 2px;
+  margin-left: 1px;
   border-radius: 4px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 15px;
+  font-size: 14px;
   display: grid;
   place-items: center;
   line-height: 1;
+  opacity: 0;
+}
+.work-tab:hover .tab-close,
+.work-tab.active .tab-close {
+  opacity: 1;
 }
 .tab-close:hover {
-  background: var(--line-strong);
-  color: var(--text);
+  background: var(--border);
+  color: var(--foreground);
 }
 .tab-strip-right {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 10px;
-  border-left: 1px solid var(--line-soft);
+  gap: 6px;
+  padding: 0 8px;
+  border-left: 1px solid var(--border);
 }
 .pending-badge {
-  padding: 2px 8px;
-  border-radius: 10px;
+  padding: 0 8px;
+  border-radius: 999px;
   background: var(--warn-soft);
-  border: 1px solid var(--warn);
+  border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
   color: var(--warn);
-  font-size: 13px;
+  font-size: var(--text-2xs);
   height: 22px;
   min-height: 0;
 }
@@ -294,24 +369,17 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   color: var(--warn);
 }
 .strip-icon {
-  width: 26px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   min-height: 0;
   padding: 0;
+  border-radius: 6px;
   background: transparent;
-  color: var(--muted-2);
-  border-radius: 5px;
+  color: var(--muted-foreground);
 }
 .strip-icon:hover {
-  background: var(--surface-3);
-  color: var(--text-2);
-}
-
-.strip-icon {
-  width: 32px;
-  height: 32px;
-  min-height: 0;
-  border-radius: 8px;
+  background: var(--secondary);
+  color: var(--foreground);
 }
 </style>
 
