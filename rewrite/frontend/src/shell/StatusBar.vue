@@ -4,6 +4,8 @@ import type { State } from "../api";
 import type { WorkspaceTab } from "../composables/useWorkspace";
 
 const props = defineProps<{ state: State; tab?: WorkspaceTab; online: number; version: string }>();
+const emit = defineEmits<{ manage: [] }>();
+const hosted = computed(() => (props.state.terminal?.sessions || []).filter((session) => session.state === "running").length);
 const transfer = computed(() => props.state.file_transfer);
 const progress = computed(() => props.state.progress);
 const busy = computed(() => props.state.busy || props.state.receiving);
@@ -48,6 +50,9 @@ const busy = computed(() => props.state.busy || props.state.receiving);
       <span v-if="transfer.active" class="transfer-state file">
         <i class="spinner"></i>{{ transfer.op }} {{ transfer.current }}
       </span>
+      <button v-if="hosted" class="status-hosted" type="button" title="管理本机托管的终端" @click="emit('manage')">
+        <i class="hosted-dot"></i>托管终端 {{ hosted }}
+      </button>
       <span class="status-chip">UTF-8</span>
       <span class="status-chip">LAN</span>
       <span class="status-version">v{{ version }}</span>
@@ -83,6 +88,28 @@ const busy = computed(() => props.state.busy || props.state.receiving);
   justify-content: center;
   gap: 6px;
   overflow: hidden;
+}
+.status-hosted {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--primary) 34%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 8%, transparent);
+  color: var(--primary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.status-hosted:hover {
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+}
+.hosted-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
 .status-dot {
   width: 6px;

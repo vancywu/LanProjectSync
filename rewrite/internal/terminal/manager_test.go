@@ -304,3 +304,29 @@ func TestFinalOutputDrainsBeforeExit(t *testing.T) {
 		t.Fatalf("lost final output: received %d expected %d", len(received), len(data))
 	}
 }
+
+func TestEndAllLocalStopsHostedSessions(t *testing.T) {
+	m, secret, _ := managerFixture(t)
+	first := createSession(t, m, secret)
+	second := createSession(t, m, secret)
+	if got := len(m.Local().Sessions); got != 2 {
+		t.Fatalf("sessions before end-all = %d, want 2", got)
+	}
+	if n := m.EndAllLocal(); n != 2 {
+		t.Fatalf("EndAllLocal = %d, want 2", n)
+	}
+	if got := len(m.Local().Sessions); got != 0 {
+		t.Fatalf("sessions after end-all = %d, want 0", got)
+	}
+	if got := len(m.Local().Grants); got != 1 {
+		t.Fatalf("end-all revoked grants: %d", got)
+	}
+	if n := m.EndAllLocal(); n != 0 {
+		t.Fatalf("second EndAllLocal = %d, want 0", n)
+	}
+	for _, id := range []string{first, second} {
+		if err := m.EndLocal(id); err == nil {
+			t.Fatalf("session %s still present after end-all", id)
+		}
+	}
+}

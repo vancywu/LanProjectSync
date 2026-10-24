@@ -388,6 +388,14 @@ export async function terminal(host: string, c: TerminalCommand): Promise<Termin
  return window.go ? window.go.main.App.Terminal(host, c) : request<TerminalReply>("/api/terminal?host=" + encodeURIComponent(host), c);
 }
 
+export async function endHostedTerminal(id: string): Promise<void> {
+ await terminal("", { op: "end-local", id });
+}
+export async function endHostedTerminals(): Promise<number> {
+ const reply = await terminal("", { op: "end-all" });
+ return Number(reply.state || 0) || 0;
+}
+
 export type HostMetrics = {
   time: number;
   host: { name: string; os: string; platform: string; version: string; kernel: string; arch: string; uptime: number; boot_time: number; timezone: string; offset: number; cpu_model: string; cores: number; threads: number; mhz: number; memory: number };

@@ -10,7 +10,8 @@ import type { MenuItem } from "../components/ContextMenu.vue";
 import * as api from "../api";
 import type { TerminalPaneApi, WorkspaceTab, Workspace } from "../composables/useWorkspace";
 
-const props = defineProps<{ workspace: Workspace; tab: WorkspaceTab; online: boolean }>();
+const props = defineProps<{ workspace: Workspace; tab: WorkspaceTab; online: boolean; hostedCount?: number }>();
+const emit = defineEmits<{ "manage-hosted": [] }>();
 const menu = ref<{ x: number; y: number; paneId: string; hasSelection: boolean } | null>(null);
 const quickOpen = ref(false);
 const monitorOpen = ref(false);
@@ -194,6 +195,9 @@ onUnmounted(() => {
         <span v-if="tab.panes.length" class="term-session-count">{{ tab.panes.length }} 个窗格</span>
       </div>
       <div class="term-actions">
+        <Button v-if="hostedCount" variant="ghost" size="sm" title="管理本机托管终端" @click="emit('manage-hosted')">
+          <AppIcon name="terminal" :size="13" />托管 {{ hostedCount }}
+        </Button>
         <Button variant="ghost" size="icon" class="size-8" title="水平分屏 (Ctrl+2)" @click="split('row')">
           <AppIcon name="split-h" :size="14" />
         </Button>

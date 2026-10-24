@@ -10,6 +10,7 @@ import HostSidebar from "./shell/HostSidebar.vue";
 import StatusBar from "./shell/StatusBar.vue";
 import CommandPalette from "./shell/CommandPalette.vue";
 import SettingsSheet from "./shell/SettingsSheet.vue";
+import HostedTerminalsDialog from "./shell/HostedTerminalsDialog.vue";
 import ConnectionCenter from "./workspace/ConnectionCenter.vue";
 import TerminalWorkspace from "./workspace/TerminalWorkspace.vue";
 import SyncPage from "./pages/SyncPage.vue";
@@ -67,6 +68,11 @@ const {
   authorizeSync,
   terminalApproval,
   decideTerminal,
+  hostedSessions,
+  endHostedTerminal,
+  endAllHostedTerminals,
+  decideHostedTerminal,
+  revokeHostedTerminal,
   displayProgress,
   phase,
   percent,
@@ -79,6 +85,13 @@ const workspace = useWorkspace(notify, (target) => {
 });
 provide("workspace", workspace);
 const settingsOpen = ref(false);
+const hostedOpen = ref(false);
+const hostedCount = computed(() => hostedSessions.value.length);
+function handleEndHosted(id: string) { void endHostedTerminal(id); }
+function handleEndAllHosted() { void endAllHostedTerminals(); }
+function handleApproveHosted(id: string) { void decideHostedTerminal(id, true); }
+function handleRejectHosted(id: string) { void decideHostedTerminal(id, false); }
+function handleRevokeHosted(id: string) { void revokeHostedTerminal(id); }
 const paletteOpen = ref(false);
 const sidebarVisible = ref(true);
 const theme = ref<"light" | "dark">(document.documentElement.dataset.theme === "dark" ? "dark" : "light");
@@ -264,6 +277,8 @@ onMounted(() => {
           :workspace="workspace"
           :tab="tab"
           :online="tab.host ? hostOnline(tab.host.key) : false"
+          :hosted-count="hostedCount"
+          @manage-hosted="hostedOpen = true"
         />
         <div class="sync-host" v-show="activeKind === 'sync'">
           <SyncPage />
@@ -282,7 +297,7 @@ onMounted(() => {
         </div>
       </main>
     </div>
-    <StatusBar :state="s" :tab="activeTab" :online="onlineCount" :version="s.version" />
+    <StatusBar :state="s" :tab="activeTab" :online="onlineCount" :version="s.version" @manage="hostedOpen = true" />
 
     <div v-if="active || s.error" class="task-dock">
       <div v-if="progressCollapsed" class="task task-collapsed">
@@ -336,6 +351,16 @@ onMounted(() => {
       :version="s.version"
       @close="settingsOpen = false"
       @notify="notify"
+    />
+    <HostedTerminalsDialog
+      :open="hostedOpen"
+      :state="s"
+      @close="hostedOpen = false"
+      @end="handleEndHosted"
+      @end-all="handleEndAllHosted"
+      @approve="handleApproveHosted"
+      @reject="handleRejectHosted"
+      @revoke="handleRevokeHosted"
     />
 
     <Teleport to="body">

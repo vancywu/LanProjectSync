@@ -1,4 +1,4 @@
-﻿import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import * as api from "../api";
 import type { State, Command, FileRow, Preview, Job } from "../api";
 
@@ -126,6 +126,28 @@ async function decideTerminal(approve:boolean) {
  if(!terminalApproval.value)return;
  try {await api.terminal('', {op:approve?'approve':'reject',id:terminalApproval.value.id});terminalApproval.value=null;notify(approve?'已允许终端访问':'已拒绝终端访问')}
  catch(e){notify(String(e))}
+}
+
+const hostedSessions = computed(() => (s.terminal?.sessions || []).filter((session) => session.state === "running"));
+const hostedRequests = computed(() => s.terminal?.requests || []);
+const hostedGrants = computed(() => s.terminal?.grants || []);
+async function endHostedTerminal(id: string) {
+ try { await api.endHostedTerminal(id); notify("已结束本机托管的终端"); }
+ catch (e) { notify(String(e).replace(/^Error: /, "")); }
+}
+async function endAllHostedTerminals() {
+ try {
+  const count = await api.endHostedTerminals();
+  notify(count > 0 ? "已结束 " + count + " 个本机托管终端" : "没有正在运行的托管终端");
+ } catch (e) { notify(String(e).replace(/^Error: /, "")); }
+}
+async function decideHostedTerminal(id: string, approve: boolean) {
+ try { await api.terminal("", { op: approve ? "approve" : "reject", id }); notify(approve ? "已允许终端访问" : "已拒绝终端访问"); }
+ catch (e) { notify(String(e).replace(/^Error: /, "")); }
+}
+async function revokeHostedTerminal(id: string) {
+ try { await api.terminal("", { op: "revoke", id }); notify("已撤销终端授权"); }
+ catch (e) { notify(String(e).replace(/^Error: /, "")); }
 }
 const ready = computed(
   () =>
@@ -656,6 +678,14 @@ const states: Record<string, string> = {
     page,
     nav,
     title,
+
+    hostedSessions,
+    hostedRequests,
+    hostedGrants,
+    endHostedTerminal,
+    endAllHostedTerminals,
+    decideHostedTerminal,
+    revokeHostedTerminal,
 
     active,
     progressCollapsed,

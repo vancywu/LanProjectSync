@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -85,6 +86,7 @@ type App struct {
 	task               context.Context
 	cancel             context.CancelFunc
 	busy               bool
+	quitting           bool
 	message            string
 	errorText          string
 	data               string
@@ -293,8 +295,13 @@ func (a *App) OpenBrowser() error {
 }
 func (a *App) beforeClose(ctx context.Context) bool {
 	a.mu.Lock()
+	if a.quitting {
+		a.mu.Unlock()
+		return false
+	}
 	busy := a.busy
 	a.mu.Unlock()
+
 	a.service.Mu.Lock()
 	pending := []string{}
 	for id, j := range a.service.Jobs {
@@ -303,47 +310,72 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		}
 	}
 	a.service.Mu.Unlock()
-	terminalRunning := false
-	for _, session := range a.terminals.Local().Sessions {
-		if session.State == "running" {
-			terminalRunning = true
-			break
+
+	hosted := 0
+	names := []string{}
+	if a.terminals != nil {
+		for _, session := range a.terminals.Local().Sessions {
+			if session.State != "running" {
+				continue
+			}
+			hosted++
+			if name := strings.TrimSpace(session.Name); name != "" && len(names) < 3 {
+				names = append(names, name)
+			}
 		}
 	}
-	if !busy && len(pending) == 0 && !terminalRunning {
+	transfers := len(pending)
+	if busy {
+		transfers++
+	}
+	if transfers == 0 && hosted == 0 {
 		return false
 	}
-	message := "取消当前任务并关闭"
-	if terminalRunning {
-		message = "关闭会停止本机托管的终端和训练"
+
+	parts := []string{}
+	if hosted > 0 {
+		part := fmt.Sprintf("%d 个托管终端", hosted)
+		if len(names) > 0 {
+			part += "（" + strings.Join(names, "、") + "）"
+		}
+		parts = append(parts, part)
 	}
-	choice, err := wr.MessageDialog(ctx, wr.MessageDialogOptions{Type: wr.QuestionDialog, Title: "关闭软件", Message: message, Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No"})
+	if transfers > 0 {
+		parts = append(parts, fmt.Sprintf("%d 个传输任务", transfers))
+	}
+	message := fmt.Sprintf("本机有 %s 正在运行。\n\n选择“是”：全部终止并退出（未完成的传输会取消）\n选择“否”：返回程序", strings.Join(parts, "、"))
+	choice, err := wr.MessageDialog(ctx, wr.MessageDialogOptions{Type: wr.QuestionDialog, Title: "退出邻同步", Message: message, Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No"})
 	if err != nil || choice != "Yes" {
 		return true
 	}
+
 	a.mu.Lock()
+	a.quitting = true
 	if a.cancel != nil {
 		a.cancel()
 	}
 	a.mu.Unlock()
+
+	// End every locally hosted terminal before quitting. Remote clients must not
+	// be able to keep this process alive, and the previous implementation left
+	// these sessions running forever, so Qt/Wails re-entered this handler and the
+	// window never closed.
+	if a.terminals != nil {
+		go a.terminals.EndAllLocal()
+	}
 	for _, id := range pending {
 		a.service.Cancel(id, false)
 	}
-	a.Log("正在取消任务")
+	a.Log("正在终止任务并退出")
 	go func() {
-		ticker := time.NewTicker(100 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-a.task.Done():
-				return
-			case <-ticker.C:
-				if a.idle() == nil {
-					wr.Quit(ctx)
-					return
-				}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if a.idle() == nil {
+				break
 			}
+			time.Sleep(100 * time.Millisecond)
 		}
+		wr.Quit(ctx)
 	}()
 	return true
 }

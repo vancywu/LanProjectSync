@@ -296,6 +296,26 @@ func (m *Manager) EndLocal(id string) error {
 	m.changed()
 	return nil
 }
+
+// EndAllLocal closes every session hosted on this machine and reports how many
+// were removed. The quit path must never wait for a remote client to disconnect
+// first, otherwise closing the window can block forever.
+func (m *Manager) EndAllLocal() int {
+	m.mu.Lock()
+	sessions := make([]*session, 0, len(m.sessions))
+	for id, s := range m.sessions {
+		sessions = append(sessions, s)
+		delete(m.sessions, id)
+	}
+	m.mu.Unlock()
+	for _, s := range sessions {
+		s.close()
+	}
+	if len(sessions) > 0 {
+		m.changed()
+	}
+	return len(sessions)
+}
 func (m *Manager) Close() {
 	m.mu.Lock()
 	m.closed = true
