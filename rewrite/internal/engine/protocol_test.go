@@ -610,15 +610,15 @@ func TestAuthenticatedUpdatePeerRoutes(t *testing.T) {
 	if _, err := client.Connect(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
-	manifest, err := client.UpdateManifest(context.Background())
+	manifest, err := client.UpdateManifest(context.Background(), "lan-project-sync")
 	if err != nil || len(manifest) == 0 {
 		t.Fatalf("manifest transfer failed: %v", err)
 	}
-	got, err := client.UpdateChunk(context.Background(), digest, 0, int64(len(chunk)))
+	got, err := client.UpdateChunk(context.Background(), "lan-project-sync", digest, 0, int64(len(chunk)))
 	if err != nil || !bytes.Equal(got, chunk) {
 		t.Fatalf("chunk transfer failed: %v", err)
 	}
-	if _, err := client.UpdateChunk(context.Background(), digest, 1, int64(len(chunk))); err == nil {
+	if _, err := client.UpdateChunk(context.Background(), "lan-project-sync", digest, 1, int64(len(chunk))); err == nil {
 		t.Fatal("unavailable chunk was accepted")
 	}
 }

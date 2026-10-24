@@ -3,11 +3,12 @@ import { computed, defineAsyncComponent, ref, watch } from "vue";
 import AppIcon from "../components/AppIcon.vue";
 import Dialog from "../components/ui/Dialog.vue";
 import Select from "../components/ui/Select.vue";
+import UpdatesPanel from "../components/UpdatesPanel.vue";
 const SettingsPage = defineAsyncComponent(() => import("../pages/SettingsPage.vue"));
 const NetworkPanel = defineAsyncComponent(() => import("../NetworkPanel.vue"));
 import { terminalThemes } from "../composables/terminalThemes";
 import type { State } from "../api";
-import type { Workspace } from "../composables/useWorkspace";
+import { monoFontOptions, type Workspace } from "../composables/useWorkspace";
 
 const props = defineProps<{ open: boolean; workspace: Workspace; state: State; version: string }>();
 const emit = defineEmits<{ close: []; notify: [text: string] }>();
@@ -21,13 +22,6 @@ const sections = [
 ] as const;
 
 const themeList = computed(() => Object.values(terminalThemes));
-const fontOptions = [
-  { value: "Cascadia Mono, Consolas, monospace", label: "Cascadia Mono" },
-  { value: "Consolas, monospace", label: "Consolas" },
-  { value: "JetBrains Mono, Consolas, monospace", label: "JetBrains Mono" },
-  { value: "Sarasa Mono SC, Consolas, monospace", label: "Sarasa Mono SC" },
-  { value: "Microsoft YaHei UI, Consolas, monospace", label: "微软雅黑 UI" },
-];
 const settings = computed(() => props.workspace.settings);
 
 watch(
@@ -64,7 +58,7 @@ function setShell(value: "powershell" | "cmd") {
   <Dialog
     :open="open"
     title="设置"
-    class="settings-dialog flex h-[min(820px,90vh)] w-[min(1040px,94vw)] flex-col gap-0 overflow-hidden p-0"
+    class="settings-dialog"
     @update:open="(value: boolean) => { if (!value) emit('close'); }"
   >
       <div class="sheet-body">
@@ -86,9 +80,9 @@ function setShell(value: "powershell" | "cmd") {
         <div class="sheet-content">
           <template v-if="section === 'terminal'">
             <h2>终端外观</h2>
-            <p class="sheet-desc">配色、字体与 Shell 会立即应用到现有终端。</p>
-            <section class="set-card">
-              <div class="set-head"><span>终端配色</span><small>{{ themeList.length }} 套主题</small></div>
+            <div class="terminal-settings-layout">
+            <section class="set-card appearance-card">
+              <div class="set-head"><span>终端配色</span></div>
               <div class="theme-grid">
                 <button
                   v-for="theme in themeList"
@@ -105,12 +99,12 @@ function setShell(value: "powershell" | "cmd") {
                 </button>
               </div>
             </section>
-            <section class="set-card">
-              <div class="set-head"><span>字体与排版</span><small>等宽字体效果最佳</small></div>
+            <section class="set-card type-card">
+              <div class="set-head"><span>终端字体</span></div>
               <Select
                 :model-value="settings.fontFamily"
-                :options="fontOptions"
-                class="w-[320px] max-w-full"
+                :options="monoFontOptions"
+                class="w-full"
                 @update:model-value="updateFont"
               />
               <div class="set-grid">
@@ -124,7 +118,7 @@ function setShell(value: "powershell" | "cmd") {
                 </div>
               </div>
             </section>
-            <section class="set-card">
+            <section class="set-card behavior-card">
               <div class="set-head"><span>行为</span></div>
               <label>默认 Shell</label>
               <div class="seg-row">
@@ -141,6 +135,7 @@ function setShell(value: "powershell" | "cmd") {
                 <div><span :style="{ color: terminalThemes[settings.theme]?.cyan }">C:\Users\lan&gt; </span><span class="caret">▌</span></div>
               </div>
             </section>
+            </div>
           </template>
 
           <template v-else-if="section === 'sync'">
@@ -158,15 +153,11 @@ function setShell(value: "powershell" | "cmd") {
             <div class="about">
               <div class="about-mark">邻</div>
               <div>
-                <h3>邻同步 · LAN Workspace</h3>
-                <p>面向局域网的 xTerminal 风格主机协同工具：远程终端、项目同步、文件工作区与实时主机监控。</p>
-                <p class="meta">版本 v{{ version }} · Go + Wails + Vue 3 · MIT</p>
+                <h3>邻同步</h3>
+                <p class="meta">版本 v{{ version }}</p>
               </div>
             </div>
-            <section class="set-card">
-              <div class="set-head"><span>数据与诊断</span><small>同步诊断和日志位于“同步与设备”</small></div>
-              <p class="about-note">终端会话由对方 Windows 主机托管；关闭标签页会结束对应会话。连接记录仅保存在本机。</p>
-            </section>
+            <UpdatesPanel />
           </template>
         </div>
       </div>
@@ -174,41 +165,67 @@ function setShell(value: "powershell" | "cmd") {
 </template>
 
 <style scoped>
+:global(.settings-dialog) {
+  display: flex;
+  flex-direction: column;
+  width: min(1180px, calc(100vw - 48px)) !important;
+  max-width: calc(100vw - 32px) !important;
+  height: min(820px, calc(100vh - 48px)) !important;
+  max-height: calc(100vh - 32px) !important;
+  gap: 0 !important;
+  overflow: hidden !important;
+  padding: 0 !important;
+  border-radius: 16px;
+  background: var(--card);
+  color: var(--foreground);
+}
+:global(.settings-dialog > div:first-child) {
+  min-height: 58px;
+  padding: 15px 24px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+:global(.settings-dialog > div:first-child h2) {
+  color: var(--foreground);
+  font-size: 18px;
+  letter-spacing: 0;
+}
 .sheet-body {
   flex: 1;
   min-height: 0;
   display: flex;
+  background: var(--background);
 }
 .sheet-nav {
-  width: 208px;
-  flex: 0 0 208px;
-  padding: var(--space-3) var(--space-2);
+  width: 224px;
+  flex: 0 0 224px;
+  padding: 18px 13px;
   border-right: 1px solid var(--border);
   background: var(--sidebar);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
 }
 .sheet-nav > button {
   width: 100%;
-  height: 36px;
+  height: 44px;
   min-height: 0;
-  padding: 0 var(--space-3);
+  padding: 0 14px;
   justify-content: flex-start;
-  gap: 9px;
-  border-radius: calc(var(--radius) - 2px);
+  gap: 12px;
+  border-radius: 9px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: var(--text-base);
-  font-weight: 500;
+  font-size: 16px;
+  font-weight: 550;
 }
 .sheet-nav > button:hover {
   background: var(--secondary);
   color: var(--foreground);
 }
 .sheet-nav > button.active {
-  background: color-mix(in srgb, var(--primary) 12%, transparent);
-  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 13%, var(--card));
+  color: var(--primary-text);
 }
 .sheet-nav > button.active :deep(.app-icon) {
   color: var(--primary);
@@ -217,91 +234,90 @@ function setShell(value: "powershell" | "cmd") {
   flex: 1;
 }
 .nav-meta {
-  padding: var(--space-2) var(--space-3) 0;
+  padding: 12px 13px 0;
   border-top: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-size: var(--text-xs);
+  font-size: 14px;
   display: flex;
   justify-content: space-between;
 }
 .nav-meta small {
   color: var(--muted-foreground);
-  font-family: "Cascadia Mono", Consolas, monospace;
+  font-family: var(--font-mono);
+  font-size: 14px;
 }
 .sheet-content {
   flex: 1;
   min-width: 0;
   overflow: auto;
-  padding: 24px 28px 32px;
+  padding: 22px 26px 26px;
+  background: var(--background);
 }
 .sheet-content h2 {
-  margin: 0 0 4px;
-  font-size: 17px;
+  margin: 0 0 3px;
+  font-size: 23px;
   letter-spacing: -0.01em;
   color: var(--foreground);
-  font-weight: 600;
+  font-weight: 650;
 }
-.sheet-desc {
-  margin: 0 0 18px;
-  color: var(--muted-foreground);
-  font-size: var(--text-sm);
-  line-height: 1.6;
+.terminal-settings-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  align-items: start;
+  gap: 14px;
 }
 .set-card {
+  min-width: 0;
   border: 1px solid var(--border);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--foreground) 3%, var(--card));
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: none;
   padding: 16px;
-  margin-bottom: 12px;
+  margin: 0;
 }
 .set-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 13px;
   color: var(--foreground);
-  font-size: var(--text-base);
+  font-size: 17px;
   font-weight: 600;
-}
-.set-head small {
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-  font-weight: 400;
 }
 .theme-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 11px;
 }
 .theme-swatch {
-  height: 92px;
+  height: 108px;
   min-height: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  border-radius: 7px;
-  background: transparent;
-  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--card);
+  border: 1px solid var(--border);
   overflow: hidden;
 }
 .theme-swatch.active {
   border-color: var(--primary);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 22%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 18%, transparent);
 }
 .swatch-preview {
-  height: 62px;
-  padding: 9px 10px;
-  font: 10px/1.5 "Cascadia Mono", Consolas, monospace;
+  height: 76px;
+  padding: 11px 12px;
+  font: 14px/1.6 var(--font-mono);
   text-align: left;
 }
 .swatch-name {
   flex: 1;
   display: flex;
   align-items: center;
-  padding: 0 10px;
-  font-size: var(--text-xs);
-  color: var(--muted-foreground);
+  padding: 0 12px;
+  font-size: 14px;
+  color: var(--foreground);
   background: var(--secondary);
   text-align: left;
 }
@@ -309,34 +325,34 @@ function setShell(value: "powershell" | "cmd") {
   display: inline-flex;
   padding: 3px;
   gap: 2px;
-  border-radius: 8px;
+  border-radius: 9px;
   background: var(--secondary);
   border: 1px solid var(--border);
 }
 .seg-row button {
-  height: 28px;
+  height: 34px;
   min-height: 0;
-  padding: 0 14px;
-  border-radius: 6px;
+  padding: 0 16px;
+  border-radius: 7px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: var(--text-sm);
+  font-size: 15px;
 }
 .seg-row button.active {
   background: var(--card);
   color: var(--foreground);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+  box-shadow: var(--shadow-control);
 }
 .set-card label {
   display: block;
-  margin: 10px 0 6px;
+  margin: 13px 0 7px;
   color: var(--muted-foreground);
-  font-size: var(--text-xs);
+  font-size: 14px;
 }
 .set-card select,
 .set-card input[type="range"] {
   width: 100%;
-  height: 32px;
+  height: 38px;
   margin: 0;
 }
 .set-card input[type="range"] {
@@ -358,34 +374,40 @@ function setShell(value: "powershell" | "cmd") {
   box-shadow: 0 0 0 1px var(--primary);
 }
 .set-card select {
-  width: 320px;
+  width: 100%;
   max-width: 100%;
 }
 .set-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 20px;
-  margin-top: 8px;
+  gap: 16px;
+  margin-top: 12px;
 }
-.switch-line {
+.set-grid label { margin: 0 0 8px; color: var(--foreground); font-size: 14px; }
+.set-card label.switch-line {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 0 2px;
+  width: 100%;
+  padding: 12px 0 0;
   border-top: 1px solid var(--border);
   margin-top: 12px !important;
 }
+.switch-line span {
+  flex: 1;
+}
 .switch-line input {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
+  margin-left: auto;
   accent-color: var(--primary);
 }
 .term-preview {
-  margin-top: 12px;
-  border-radius: 7px;
+  margin-top: 15px;
+  border-radius: 9px;
   border: 1px solid var(--line);
-  padding: 12px 14px;
-  min-height: 96px;
+  padding: 14px 15px;
+  min-height: 108px;
   overflow: hidden;
 }
 .term-preview .caret {
@@ -395,11 +417,11 @@ function setShell(value: "powershell" | "cmd") {
   display: flex;
   gap: 18px;
   align-items: center;
-  padding: 18px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface-2);
-  margin-bottom: 12px;
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  margin-bottom: 14px;
 }
 .about-mark {
   width: 58px;
@@ -407,50 +429,45 @@ function setShell(value: "powershell" | "cmd") {
   border-radius: 14px;
   display: grid;
   place-items: center;
-  background: linear-gradient(145deg, var(--accent), var(--accent-strong));
-  color: var(--accent-ink);
-  font-size: 28px;
+  background: var(--accent);
+  color: var(--primary-text);
+  font-size: 30px;
   font-weight: 800;
 }
 .about h3 {
   margin: 0 0 6px;
-  color: var(--text);
-  font-size: 16.5px;
+  color: var(--foreground);
+  font-size: 19px;
 }
 .about p {
   margin: 0 0 4px;
   color: var(--muted-foreground);
-  font-size: 13.5px;
+  font-size: 15px;
   line-height: 1.7;
 }
 .about .meta {
   color: var(--muted-foreground);
-  font-size: 13px;
-}
-.about-note {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: 13.5px;
-  line-height: 1.7;
+  font-size: 14px;
 }
 .sheet-content :deep(.card) {
   background: var(--surface-2);
   border: 0;
 }
 
-.settings-dialog > div:first-child {
-  padding: 18px 24px 14px;
-  border-bottom: 1px solid var(--border);
-  background: var(--card);
+@media (max-width: 1000px) {
+  .sheet-nav { width: 190px; flex-basis: 190px; }
+  .sheet-content { padding: 18px; }
+  .terminal-settings-layout { grid-template-columns: 1fr; }
 }
-.settings-dialog > div:first-child h2 {
-  font-size: 15px;
-  letter-spacing: -0.01em;
-}
-.sheet-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
+@media (max-width: 700px) {
+  :global(.settings-dialog) { width: calc(100vw - 16px) !important; max-width: calc(100vw - 16px) !important; height: calc(100vh - 16px) !important; max-height: calc(100vh - 16px) !important; }
+  .sheet-body { flex-direction: column; }
+  .sheet-nav { width: 100%; flex: 0 0 auto; flex-direction: row; gap: 4px; padding: 8px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+  .sheet-nav > button { width: auto; flex: 1 0 auto; height: 40px; padding: 0 10px; gap: 7px; font-size: 14px; }
+  .nav-sep, .nav-meta { display: none; }
+  .sheet-content { padding: 16px; }
+  .terminal-settings-layout { grid-template-columns: 1fr; }
+  .set-grid { grid-template-columns: 1fr; gap: 13px; }
 }
 </style>
 

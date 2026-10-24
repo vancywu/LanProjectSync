@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { nextTick, ref, watch } from "vue";
 import AppIcon from "./AppIcon.vue";
 
 export type MenuItem = {
   label?: string;
   icon?: string;
-  shortcut?: string;
   danger?: boolean;
   separator?: boolean;
   disabled?: boolean;
@@ -36,47 +35,13 @@ function run(item: MenuItem) {
   item.action?.();
 }
 
-const focusIndex = ref(0);
-
-function menuItems() {
-  return Array.from(menu.value?.querySelectorAll<HTMLButtonElement>(".ctx-item:not(:disabled)") || []);
-}
-function focusAt(index: number) {
-  const nodes = menuItems();
-  if (!nodes.length) return;
-  const next = (index + nodes.length) % nodes.length;
-  focusIndex.value = next;
-  nodes[next].focus();
-}
-
-function onKey(event: KeyboardEvent) {
-  if (!props.open) return;
-  if (event.key === "Escape") {
-    emit("close");
-    event.preventDefault();
-    return;
-  }
-  if (!["ArrowDown", "ArrowUp", "Home", "End", "Enter", " "].includes(event.key)) return;
-  const nodes = menuItems();
-  if (!nodes.length) return;
-  event.preventDefault();
-  if (event.key === "Enter" || event.key === " ") {
-    if (document.activeElement instanceof HTMLButtonElement) document.activeElement.click();
-    return;
-  }
-  if (event.key === "Home") focusAt(0);
-  else if (event.key === "End") focusAt(nodes.length - 1);
-  else if (event.key === "ArrowDown") focusAt(focusIndex.value + 1);
-  else focusAt(focusIndex.value - 1);
-}
-
-watch(() => [props.open, props.x, props.y], () => {
-  if (!props.open) return;
-  focusIndex.value = 0;
-  void place().then(() => nextTick(() => focusAt(0)));
-});
-onMounted(() => window.addEventListener("keydown", onKey));
-onUnmounted(() => window.removeEventListener("keydown", onKey));
+watch(
+  () => [props.open, props.x, props.y],
+  () => {
+    if (props.open) void place();
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
@@ -102,7 +67,6 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
           >
             <AppIcon v-if="item.icon" :name="item.icon" :size="14" class="ctx-icon" />
             <span class="ctx-label">{{ item.label }}</span>
-            <kbd v-if="item.shortcut">{{ item.shortcut }}</kbd>
           </button>
         </template>
       </div>
@@ -123,7 +87,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
   border-radius: 9px;
   background: var(--popover);
   border: 1px solid var(--border);
-  box-shadow: 0 16px 40px rgb(0 0 0 / 0.18);
+  box-shadow: var(--shadow-raised);
   user-select: none;
 }
 .ctx-item {
@@ -169,11 +133,6 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
 }
 .ctx-label {
   flex: 1;
-}
-.ctx-item kbd {
-  color: var(--muted-foreground);
-  font: 9.5px "Cascadia Mono", Consolas, monospace;
-  letter-spacing: 0.02em;
 }
 .ctx-sep {
   height: 1px;

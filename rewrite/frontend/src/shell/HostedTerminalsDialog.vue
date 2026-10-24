@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { State } from "../api";
+import { formatShortDateTime } from "../lib/format";
 import Button from "../components/ui/Button.vue";
 
 const props = defineProps<{ open: boolean; state: State }>();
@@ -20,15 +21,7 @@ const requests = computed(() => local.value?.requests ?? []);
 const grants = computed(() => local.value?.grants ?? []);
 
 function time(value?: number) {
-  if (!value) return "";
-  const date = new Date(value * 1000);
-  return date.toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+  return formatShortDateTime(value);
 }
 
 function stateLabel(state: string) {
@@ -127,7 +120,7 @@ function stateLabel(state: string) {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) + 4px);
-  box-shadow: 0 24px 64px rgb(0 0 0 / 0.18);
+  box-shadow: var(--shadow-dialog);
 }
 .hosted-head {
   display: flex;
@@ -139,14 +132,14 @@ function stateLabel(state: string) {
 }
 .hosted-head h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 600;
   color: var(--foreground);
 }
 .hosted-head p {
   margin: 6px 0 0;
   max-width: 54ch;
-  font-size: 12.5px;
+  font-size: 14px;
   line-height: 1.6;
   color: var(--muted-foreground);
 }
@@ -180,13 +173,13 @@ function stateLabel(state: string) {
   margin-bottom: 8px;
 }
 .hosted-title strong {
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.01em;
   color: var(--foreground);
 }
 .hosted-title span {
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--muted-foreground);
 }
 .hosted-empty {
@@ -194,7 +187,7 @@ function stateLabel(state: string) {
   border: 1px dashed var(--border);
   border-radius: var(--radius);
   text-align: center;
-  font-size: 12.5px;
+  font-size: 14px;
   color: var(--muted-foreground);
 }
 .hosted-list {
@@ -228,7 +221,7 @@ function stateLabel(state: string) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--foreground);
 }
@@ -236,7 +229,7 @@ function stateLabel(state: string) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--muted-foreground);
 }
 .hosted-state {
@@ -245,7 +238,7 @@ function stateLabel(state: string) {
   border-radius: 999px;
   background: var(--secondary);
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: 13px;
 }
 .hosted-state.running {
   background: color-mix(in srgb, var(--primary) 14%, transparent);
@@ -253,7 +246,7 @@ function stateLabel(state: string) {
 }
 .hosted-time {
   flex: 0 0 auto;
-  font-size: 11.5px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   color: var(--muted-foreground);
 }
@@ -268,7 +261,7 @@ function stateLabel(state: string) {
 }
 .hosted-hint {
   flex: 1 1 auto;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--muted-foreground);
 }
 </style>

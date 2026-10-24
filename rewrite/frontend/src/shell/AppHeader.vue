@@ -3,16 +3,26 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import AppIcon from "../components/AppIcon.vue";
 import Button from "../components/ui/Button.vue";
 import type { Workspace, WorkspaceTab } from "../composables/useWorkspace";
+import { allPanesEnded } from "../lib/terminal";
 import { Quit, WindowIsMaximised, WindowMinimise, WindowToggleMaximise } from "../../wailsjs/runtime/runtime";
 
 const props = defineProps<{
   workspace: Workspace;
   activeKind: string;
   peerName: string;
-  pendingCount: number;
+  connections: { id: string; name: string }[];
+  queueCount?: number;
   theme: "light" | "dark";
 }>();
-const emit = defineEmits<{ palette: []; settings: []; toggleSidebar: []; pending: []; theme: [] }>();
+const emit = defineEmits<{ theme: []; queue: [] }>();
+const connectionLabel = computed(() => {
+  const names = props.connections.map((item) => item.name).filter(Boolean);
+  return names.length ? names.join(" · ") : props.peerName || "未连接设备";
+});
+const connectionTitle = computed(() => {
+  const names = props.connections.map((item) => item.name).filter(Boolean);
+  return names.length ? "已连接：" + names.join("、") : "当前没有连接设备";
+});
 
 const desktop = typeof window !== "undefined" && !!(window as any).runtime?.WindowMinimise;
 const maximised = ref(false);
@@ -46,7 +56,6 @@ onUnmounted(() => window.removeEventListener("resize", syncMaximised));
 
 const tabs = computed(() => props.workspace.tabs.value);
 const activeId = computed(() => props.workspace.activeId.value);
-const terminalTabs = computed(() => tabs.value.filter((tab) => tab.kind === "terminal"));
 const pageTitle = computed(() => {
   if (props.activeKind === "terminal") return props.workspace.activeTab.value?.title || "远程终端";
   return ({ center: "主机总览", sync: "项目同步", send: "发送文件", files: "文件管理", receive: "接收申请", history: "传输历史", settings: "设置" } as Record<string, string>)[props.activeKind] || "邻同步";
@@ -59,7 +68,8 @@ function activateTab(tab: WorkspaceTab) {
     suppressClick = false;
     return;
   }
-  props.workspace.activate(tab.id);
+  if (tab.kind === "terminal" && tab.status === "suspended") props.workspace.resumeTab(tab.id);
+  else props.workspace.activate(tab.id);
 }
 
 function reorderTab(id: string, targetId: string, after: boolean) {
@@ -110,44 +120,54 @@ function pointerDown(event: PointerEvent, tab: WorkspaceTab) {
 
 function iconFor(tab: WorkspaceTab) {
   if (tab.kind === "center") return "server";
-  if (tab.kind === "terminal") return "terminal";
+  if (tab.kind === "terminal") return tab.status === "suspended" ? "moon" : "terminal";
   if (tab.kind === "files") return "folder-open";
   if (tab.kind === "sync") return "sync";
   if (tab.kind === "history") return "clock";
   return "settings";
 }
 
+function closeTerminal(tab: WorkspaceTab) {
+  if (tab.status === "suspended") {
+    if (window.confirm("结束这个已挂起的终端？对端进程也会被终止。")) void props.workspace.closeTab(tab.id);
+    return;
+  }
+  if (!tab.panes.length || allPanesEnded(tab)) {
+    void props.workspace.closeTab(tab.id);
+    return;
+  }
+  props.workspace.suspendTab(tab.id);
+}
 function close(event: MouseEvent, tab: WorkspaceTab) {
   event.stopPropagation();
-  void props.workspace.closeTab(tab.id);
+  if (tab.kind === "terminal") closeTerminal(tab);
+  else void props.workspace.closeTab(tab.id);
+}
+
+function closeTitle(tab: WorkspaceTab) {
+  if (tab.kind !== "terminal") return "关闭";
+  if (tab.status === "suspended") return "结束终端";
+  if (tab.panes.length && !allPanesEnded(tab)) return "挂起终端";
+  return "关闭终端";
 }
 </script>
 
 <template>
-  <header class="app-header" @dblclick="onHeaderDoubleClick">
+  <header class="app-header" :class="{ desktop }" @dblclick="onHeaderDoubleClick">
     <div class="header-page-title">
       <span class="header-title-mark"><AppIcon :name="activeKind === 'terminal' ? 'terminal' : activeKind === 'sync' ? 'sync' : activeKind === 'send' ? 'upload' : activeKind === 'history' ? 'clock' : activeKind === 'receive' ? 'inbox' : activeKind === 'files' ? 'folder-open' : 'grid'" :size="16" /></span>
-      <div><strong>{{ pageTitle }}</strong><small>{{ peerName ? `已连接到 ${peerName}` : "局域网设备协作" }}</small></div>
+      <div><strong>{{ pageTitle }}</strong></div>
     </div>
-    <Button
-      variant="outline"
-      class="header-search"
-      @click="emit('palette')"
-    >
-      <AppIcon name="search" :size="14" />
-      <span>搜索主机或操作</span>
-      <kbd>Ctrl K</kbd>
-    </Button>
     <div class="header-right">
-      <button v-if="pendingCount" class="header-pending" title="查看接收申请" @click="emit('pending')"><AppIcon name="inbox" :size="15" /><span>{{ pendingCount }} 项待处理</span></button>
-      <button class="link-state" :class="{ on: !!peerName }" :title="peerName ? '当前已连接设备' : '展开或收起设备列表'" @click="emit('toggleSidebar')">
-        <i></i><span>{{ peerName || "未连接设备" }}</span><AppIcon name="chevron-down" :size="13" />
-      </button>
+      <div class="link-state" :class="{ on: connections.length > 0 || !!peerName }" :title="connectionTitle" role="status">
+        <i></i><span>{{ connectionLabel }}</span>
+      </div>
+      <Button variant="ghost" size="icon" class="size-8 header-queue" title="传输队列" @click="emit('queue')">
+        <AppIcon name="activity" :size="16" />
+        <span v-if="queueCount" class="queue-badge">{{ queueCount }}</span>
+      </Button>
       <Button variant="ghost" size="icon" class="size-8" :title="theme === 'dark' ? '浅色主题' : '深色主题'" @click="emit('theme')">
         <AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" :size="16" />
-      </Button>
-      <Button variant="ghost" size="icon" class="size-8" title="设置 (Ctrl+,)" @click="emit('settings')">
-        <AppIcon name="settings" :size="16" />
       </Button>
       <div v-if="desktop" class="window-controls">
         <button class="win-btn" title="最小化" @click="minimise"><AppIcon name="minimize" :size="14" /></button>
@@ -156,33 +176,42 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
       </div>
     </div>
   </header>
-  <div v-if="activeKind === 'terminal' && terminalTabs.length" class="tab-strip">
+  <div class="tab-strip">
     <div class="tab-list">
       <button
-        v-for="tab in terminalTabs"
+        v-for="tab in tabs"
         :key="tab.id"
         class="work-tab"
         :class="{
           active: tab.id === activeId,
           terminal: tab.kind === 'terminal',
-          pinned: false,
+          suspended: tab.status === 'suspended',
+          pinned: tab.kind === 'center',
           dragging: draggingId === tab.id,
         }"
-        :title="tab.host ? tab.host.address : tab.title"
+        :title="tab.status === 'suspended' ? '已挂起 · 点击恢复' : tab.host ? tab.host.address : tab.title"
         :data-tab-id="tab.id"
         @click="activateTab(tab)"
-        @mousedown.middle.prevent="tab.kind !== 'center' && workspace.closeTab(tab.id)"
+        @mousedown.middle.prevent="tab.kind === 'terminal' ? closeTerminal(tab) : tab.kind !== 'center' && workspace.closeTab(tab.id)"
         @pointerdown="pointerDown($event, tab)"
       >
-        <AppIcon name="terminal" :size="13" />
+        <AppIcon :name="iconFor(tab)" :size="13" />
         <span class="tab-title">{{ tab.title }}</span>
+        <span v-if="tab.status === 'suspended'" class="tab-sleep">已挂起</span>
         <span v-if="tab.kind === 'terminal' && tab.status === 'waiting'" class="tab-dot waiting"></span>
         <span v-else-if="tab.kind === 'terminal' && tab.panes.length" class="tab-dot"></span>
-        <span v-if="tab.kind !== 'center'" class="tab-close" role="button" tabindex="-1" title="关闭" @click="close($event, tab)">×</span>
+        <span
+          v-if="tab.kind !== 'center'"
+          class="tab-close"
+          role="button"
+          tabindex="-1"
+          :title="closeTitle(tab)"
+          @click="close($event, tab)"
+        >×</span>
       </button>
     </div>
     <div class="tab-strip-right">
-      <span class="terminal-tabs-label">终端会话</span>
+      <span class="terminal-tabs-label">工作区</span>
     </div>
   </div>
 </template>
@@ -206,6 +235,23 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
 .window-controls {
   --wails-draggable: no-drag;
 }
+.header-queue {
+  position: relative;
+}
+.queue-badge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 9px;
+  line-height: 14px;
+  text-align: center;
+}
 .header-right {
   margin-left: auto;
   display: flex;
@@ -221,6 +267,7 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   margin-left: 2px;
   border-left: 1px solid var(--border);
 }
+.app-header.desktop { padding-right: 0; }
 .win-btn {
   width: 46px;
   height: 100%;
@@ -235,22 +282,22 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   color: var(--foreground);
 }
 .win-btn.close:hover {
-  background: #c42b1c;
-  color: #ffffff;
+  background: var(--destructive);
+  color: var(--destructive-foreground);
 }
 .link-state {
   display: flex;
   align-items: center;
   gap: 5px;
   height: 32px;
-  max-width: 190px;
+  max-width: min(320px, 30vw);
   padding: 0 9px;
   border-radius: 8px;
   background: transparent;
   border: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-size: 11px;
-  cursor: pointer;
+  font-size: 13px;
+  cursor: default;
   white-space: nowrap;
 }
 .link-state i {
@@ -305,6 +352,21 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   max-width: 220px;
   flex: 0 0 auto;
 }
+.work-tab.suspended {
+  background: var(--secondary);
+  color: var(--muted-foreground);
+}
+.work-tab.suspended .tab-title {
+  font-style: italic;
+}
+.tab-sleep {
+  padding: 1px 4px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  color: var(--muted-foreground);
+  font-size: 9px;
+  line-height: 1.4;
+}
 .work-tab:hover {
   background: color-mix(in srgb, var(--card) 60%, transparent);
   color: var(--foreground);
@@ -346,7 +408,7 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   border-radius: 4px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 14px;
+  font-size: 15px;
   display: grid;
   place-items: center;
   line-height: 1;
@@ -397,20 +459,11 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
 .header-page-title { min-width: 184px; display: flex; align-items: center; gap: 10px; }
 .header-title-mark { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; background: var(--secondary); color: var(--primary-text); }
 .header-page-title > div { display: flex; flex-direction: column; line-height: 1.25; }
-.header-page-title strong { color: var(--foreground); font-size: 13px; font-weight: 650; }
-.header-page-title small { margin-top: 3px; color: var(--muted-foreground); font-size: 10px; }
-.header-search { width: min(280px, 25vw); height: 34px; min-height: 34px; justify-content: flex-start; gap: 9px; padding: 0 9px; border-radius: 8px; color: var(--muted-foreground); font-size: 11px; font-weight: 400; }
-.header-search span { flex: 1; text-align: left; }
-.header-search kbd { padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; background: var(--background); color: var(--muted-foreground); font-family: inherit; font-size: 9px; line-height: 1.5; }
-.header-pending { height: 30px; min-height: 30px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--amber-9) 26%, var(--border)); border-radius: 8px; background: var(--amber-2); color: var(--amber-11); font-size: 11px; font-weight: 600; }
-.header-pending:hover { background: var(--amber-3); color: var(--amber-11); }
-.terminal-tabs-label { color: var(--muted-foreground); font-size: 10px; white-space: nowrap; }
+.header-page-title strong { color: var(--foreground); font-size: 14px; font-weight: 650; }
+.terminal-tabs-label { color: var(--muted-foreground); font-size: 12px; white-space: nowrap; }
 @media (max-width: 780px) {
   .app-header { gap: 8px; padding: 0 8px; }
   .header-page-title { min-width: 0; }
-  .header-page-title small, .header-search kbd, .header-pending span { display: none; }
-  .header-search { width: 34px; padding: 0; justify-content: center; }
-  .header-search span { display: none; }
   .header-right { gap: 3px; }
   .link-state { max-width: 100px; }
   .link-state > svg { display: none; }

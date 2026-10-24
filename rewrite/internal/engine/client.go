@@ -148,11 +148,14 @@ func (c *Client) DeleteSourceSnapshot(ctx context.Context, id string) error {
 	return c.Call(ctx, http.MethodDelete, "/snapshot/"+url.PathEscape(id), nil, nil, "")
 }
 
-func (c *Client) UpdateManifest(ctx context.Context) ([]byte, error) {
+func (c *Client) UpdateManifest(ctx context.Context, product string) ([]byte, error) {
+	if product != "lan-project-sync" && product != "lan-project-sync-frontend" {
+		return nil, fmt.Errorf("更新产品无效")
+	}
 	var v struct {
 		Manifest json.RawMessage `json:"manifest"`
 	}
-	if err := c.Call(ctx, http.MethodGet, "/updates/manifest", nil, &v, ""); err != nil {
+	if err := c.Call(ctx, http.MethodGet, "/updates/manifest?product="+url.QueryEscape(product), nil, &v, ""); err != nil {
 		return nil, err
 	}
 	if len(v.Manifest) == 0 || len(v.Manifest) > 256*1024 {
@@ -161,11 +164,11 @@ func (c *Client) UpdateManifest(ctx context.Context) ([]byte, error) {
 	return append([]byte(nil), v.Manifest...), nil
 }
 
-func (c *Client) UpdateChunk(ctx context.Context, manifest string, index int, expectedLength int64) ([]byte, error) {
-	if len(manifest) != 64 || index < 0 || expectedLength <= 0 || expectedLength > Chunk {
+func (c *Client) UpdateChunk(ctx context.Context, product, manifest string, index int, expectedLength int64) ([]byte, error) {
+	if (product != "lan-project-sync" && product != "lan-project-sync-frontend") || len(manifest) != 64 || index < 0 || expectedLength <= 0 || expectedLength > Chunk {
 		return nil, fmt.Errorf("更新分块请求无效")
 	}
-	route := "/updates/chunk?manifest=" + url.QueryEscape(manifest) + "&index=" + strconv.Itoa(index)
+	route := "/updates/chunk?product=" + url.QueryEscape(product) + "&manifest=" + url.QueryEscape(manifest) + "&index=" + strconv.Itoa(index)
 	res, nonce, err := c.request(ctx, http.MethodGet, route, bytes.NewReader(nil), 0, Digest(nil), "", "")
 	if err != nil {
 		return nil, err

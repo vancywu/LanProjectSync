@@ -1,23 +1,24 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onMounted, provide, ref, watch } from "vue";
 import { useApp } from "./composables/useApp";
 import { useWorkspace } from "./composables/useWorkspace";
+import { localQueue } from "./composables/useTransferQueue";
 import type { Job } from "./api";
+import type { HostRef } from "./composables/useWorkspace";
 import AppHeader from "./shell/AppHeader.vue";
 import AppIcon from "./components/AppIcon.vue";
 import SideRail from "./shell/SideRail.vue";
-import HostSidebar from "./shell/HostSidebar.vue";
 import StatusBar from "./shell/StatusBar.vue";
-import CommandPalette from "./shell/CommandPalette.vue";
 import SettingsSheet from "./shell/SettingsSheet.vue";
 import HostedTerminalsDialog from "./shell/HostedTerminalsDialog.vue";
+import TransferQueueDialog from "./shell/TransferQueueDialog.vue";
 import ConnectionCenter from "./workspace/HostDashboard.vue";
+import TerminalPicker from "./shell/TerminalPicker.vue";
 const TerminalWorkspace = defineAsyncComponent(() => import("./workspace/TerminalWorkspace.vue"));
-import SyncPage from "./pages/SyncPage.vue";
-import SendPage from "./pages/SendPage.vue";
-import FilesPage from "./pages/FilesPage.vue";
-import HistoryPage from "./pages/HistoryPage.vue";
-import ReceivePage from "./pages/ReceivePage.vue";
+const SyncPage = defineAsyncComponent(() => import("./pages/SyncPage.vue"));
+const FilesPage = defineAsyncComponent(() => import("./pages/FilesPage.vue"));
+const HistoryPage = defineAsyncComponent(() => import("./pages/HistoryPage.vue"));
+const ReceivePage = defineAsyncComponent(() => import("./pages/ReceivePage.vue"));
 
 const app = useApp();
 provide("app", app);
@@ -93,8 +94,6 @@ function handleEndAllHosted() { void endAllHostedTerminals(); }
 function handleApproveHosted(id: string) { void decideHostedTerminal(id, true); }
 function handleRejectHosted(id: string) { void decideHostedTerminal(id, false); }
 function handleRevokeHosted(id: string) { void revokeHostedTerminal(id); }
-const paletteOpen = ref(false);
-const sidebarVisible = ref(true);
 const theme = ref<"light" | "dark">(document.documentElement.dataset.theme === "dark" ? "dark" : "light");
 function toggleTheme() {
   theme.value = theme.value === "dark" ? "light" : "dark";
@@ -115,11 +114,17 @@ const tabs = computed(() => workspace.tabs.value);
 const activeId = computed(() => workspace.activeId.value);
 const activeTab = computed(() => workspace.activeTab.value);
 const activeKind = computed(() => activeTab.value?.kind || "center");
-const terminalTabs = computed(() => workspace.tabs.value.filter((tab) => tab.kind === "terminal"));
+const terminalTabs = computed(() => workspace.terminalTabs.value);
 const connectedKey = computed(() => s.peer?.id || "");
 const onlineCount = computed(() => s.devices.filter((d) => Date.now() / 1000 - (d.seen || 0) < 14).length);
 const pendingCount = computed(
   () => s.jobs.filter((job) => !job.outgoing && ["waiting", "resume-waiting"].includes(job.state) && !job.auto_approved).length,
+);
+const queueCount = computed(
+  () =>
+    (s.file_transfer.active ? 1 : 0) +
+    localQueue.value.filter((task) => task.status === "pending" || task.status === "running").length +
+    s.jobs.filter((job) => job.progress && job.progress.total > 0 && job.progress.phase !== "idle" && job.progress.phase !== "done").length,
 );
 
 function openNewHost() {
@@ -127,6 +132,9 @@ function openNewHost() {
   centerRef.value?.openHostDialog();
 }function connect(address: string) {
   command({ action: "connect", address });
+}
+function disconnect(address: string) {
+  command({ action: "disconnect", address });
 }
 function openSync(host: { key: string; address: string }) {
   if (!s.peer || s.peer.id !== host.key) connect(host.address);
@@ -154,66 +162,20 @@ watch(
     command({ action: "prepare", kind });
   },
 );
-function openTerminalForConnected() {
-  const device = s.devices.find((d) => d.id === s.peer?.id) || s.devices[0];
-  if (!device) {
-    notify("暂无可连接的局域网主机");
-    workspace.openUtility("center");
-    return;
-  }
-  void workspace.openTerminal({
-    key: device.id || device.address,
-    name: device.name || device.address,
-    address: device.address,
-    online: true,
-  });
+const terminalPickerOpen = ref(false);
+const terminalPickerHost = ref("");
+const queueOpen = ref(false);
+function openTerminalHub() {
+  if (!workspace.focusTerminal()) openTerminalPicker();
+}
+function openTerminalPicker(host?: HostRef) {
+  terminalPickerHost.value = host?.key || "";
+  terminalPickerOpen.value = true;
 }
 function hostOnline(key: string) {
   return s.devices.some((d) => (d.id || d.address) === key && Date.now() / 1000 - (d.seen || 0) < 14);
 }
 
-function isTyping(event: KeyboardEvent) {
-  const target = event.target as HTMLElement | null;
-  return !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
-}
-function onKey(event: KeyboardEvent) {
-  const ctrl = event.ctrlKey || event.metaKey;
-  if (ctrl && !event.shiftKey && event.key.toLowerCase() === "k") {
-    event.preventDefault();
-    paletteOpen.value = true;
-    return;
-  }
-  if (ctrl && event.key === ",") {
-    event.preventDefault();
-    settingsOpen.value = true;
-    return;
-  }
-  if (ctrl && event.shiftKey && event.key.toLowerCase() === "f") {
-    event.preventDefault();
-    paletteOpen.value = true;
-    return;
-  }
-  if (isTyping(event)) return;
-  if (ctrl && event.key.toLowerCase() === "w") {
-    event.preventDefault();
-    if (activeTab.value && activeTab.value.kind !== "center") void workspace.closeTab(activeTab.value.id);
-    return;
-  }
-  if (ctrl && event.key === "Tab") {
-    event.preventDefault();
-    workspace.cycle(event.shiftKey ? -1 : 1);
-    return;
-  }
-  if (ctrl && (event.key === "2" || event.key === "3") && activeTab.value?.kind === "terminal") {
-    event.preventDefault();
-    void workspace.split(activeTab.value.id, event.key === "2" ? "row" : "column");
-    return;
-  }
-  if (ctrl && event.key.toLowerCase() === "t") {
-    event.preventDefault();
-    openTerminalForConnected();
-  }
-}
 watch(
   () => s.pairing?.id,
   (id) => {
@@ -221,15 +183,14 @@ watch(
   },
 );
 watch(page, (target) => {
-  if (target === "terminal" && activeKind.value !== "terminal") openTerminalForConnected();
+  if (target === "terminal" && activeKind.value !== "terminal") openTerminalPicker();
 });
 onMounted(() => {
-  window.addEventListener("keydown", onKey);
   if (theme.value === "dark" && workspace.settings.theme === "github-light") {
     workspace.settings.theme = "one-dark";
     workspace.saveSettings();
   }
-});onUnmounted(() => window.removeEventListener("keydown", onKey));
+});
 </script>
 
 <template>
@@ -238,41 +199,22 @@ onMounted(() => {
       :workspace="workspace"
       :active-kind="activeKind"
       :peer-name="s.peer?.name || ''"
-      :pending-count="pendingCount"
+      :connections="s.connections"
+      :queue-count="queueCount"
       :theme="theme"
-      @palette="paletteOpen = true"
-      @settings="settingsOpen = true"
       @theme="toggleTheme"
-      @toggle-sidebar="sidebarVisible = !sidebarVisible"
-      @pending="workspace.openUtility('receive')"
+      @queue="queueOpen = true"
     />
     <div class="app-body">
-      <aside class="app-sidebar" :class="{ 'hosts-collapsed': !sidebarVisible }">
+      <aside class="app-sidebar">
         <SideRail
           :workspace="workspace"
           :active-kind="activeKind"
           :pending-count="pendingCount"
           :settings-active="settingsOpen"
-          @terminal="openTerminalForConnected"
+          @terminal="openTerminalHub"
           @settings="settingsOpen = true"
         />
-        <div class="sidebar-divider"></div>
-        <HostSidebar
-          :workspace="workspace"
-          :devices="s.devices"
-          :connected-key="connectedKey"
-          :collapsed="!sidebarVisible"
-          @notify="notify"
-          @connect="connect"
-          @sync="openSync"
-          @send="sendToHost"
-          @new-host="openNewHost"
-        />
-        <div class="sidebar-footer">
-          <span class="sidebar-user-mark"><AppIcon name="laptop" :size="15" /></span>
-          <span class="sidebar-user-copy"><strong>{{ s.name || '本机' }}</strong><small>局域网设备</small></span>
-          <i class="sidebar-online-dot"></i>
-        </div>
       </aside>
       <main class="work-area">
         <ConnectionCenter
@@ -281,38 +223,37 @@ onMounted(() => {
           :workspace="workspace"
           :devices="s.devices"
           :connected-key="connectedKey"
+          :visible="activeKind === 'center'"
           @notify="notify"
           @connect="connect"
+          @disconnect="disconnect"
           @sync="openSync"
           @send="sendToHost"
           @files="openFiles"
+          @terminal="openTerminalPicker"
         />
         <TerminalWorkspace
           v-for="tab in terminalTabs"
-          v-show="tab.id === activeId"
+          v-show="activeKind === 'terminal' && tab.id === activeId"
           :key="tab.id"
           :workspace="workspace"
           :tab="tab"
+          :visible="activeKind === 'terminal' && tab.id === activeId"
           :online="tab.host ? hostOnline(tab.host.key) : false"
           :hosted-count="hostedCount"
           @manage-hosted="hostedOpen = true"
+          @new-terminal="openTerminalPicker"
         />
-        <div class="sync-host" v-show="activeKind === 'sync'">
+        <div v-if="activeKind === 'sync'" class="sync-host">
           <SyncPage />
         </div>
-        <div class="send-host" v-show="activeKind === 'send'">
-          <SendPage :state="s" :connected-key="connectedKey" @send="sendToHost" @new-host="openNewHost" @history="workspace.openUtility('history')" />
-        </div>
-        <div class="legacy-pages" v-show="['history', 'receive'].includes(activeKind)">
-          <div v-if="activeKind === 'history'" class="page-bar">
-            <AppIcon :name="activeKind === 'history' ? 'clock' : 'inbox'" :size="15" />
-            <strong>{{ activeTab?.title }}</strong>
-            <span>{{ activeKind === "history" ? "传输记录、冲突副本、备份与重试" : "来自局域网设备的同步与文件发送申请" }}</span>
-          </div>
+        <div v-if="activeKind === 'history'" class="legacy-pages">
           <HistoryPage />
+        </div>
+        <div v-if="activeKind === 'receive'" class="legacy-pages">
           <ReceivePage />
         </div>
-        <div class="files-host" v-show="activeKind === 'files'">
+        <div v-if="activeKind === 'files'" class="files-host">
           <FilesPage />
         </div>
       </main>
@@ -354,16 +295,6 @@ onMounted(() => {
       </div>
     </div>
 
-    <CommandPalette
-      :open="paletteOpen"
-      :workspace="workspace"
-      :devices="s.devices"
-      @close="paletteOpen = false"
-      @notify="notify"
-      @connect="connect"
-      @new-host="openNewHost"
-      @settings="settingsOpen = true"
-    />
     <SettingsSheet
       :open="settingsOpen"
       :workspace="workspace"
@@ -382,9 +313,17 @@ onMounted(() => {
       @reject="handleRejectHosted"
       @revoke="handleRevokeHosted"
     />
+    <TerminalPicker
+      :open="terminalPickerOpen"
+      :state="s"
+      :workspace="workspace"
+      :initial-host="terminalPickerHost"
+      @close="terminalPickerOpen = false"
+    />
+    <TransferQueueDialog :open="queueOpen" :state="s" @close="queueOpen = false" />
 
     <Teleport to="body">
-    <div v-if="terminalApproval" class="overlay" @click.self="terminalApproval = null">
+    <div v-if="terminalApproval" class="overlay" @pointerdown.stop @mousedown.stop @click.self="terminalApproval = null">
       <div class="dialog terminal-approval" role="dialog" aria-modal="true">
         <h2>{{ terminalApproval.name }} · 申请终端访问</h2>
         <p>允许对方以你的 Windows 用户身份执行命令，授权将被记住。</p>
@@ -395,7 +334,7 @@ onMounted(() => {
       </div>
     </div>
 
-    <div v-if="modal" class="overlay" @click.self="closeModal">
+    <div v-if="modal" class="overlay" @pointerdown.stop @mousedown.stop @click.self="closeModal">
       <div class="dialog" role="dialog" aria-modal="true">
         <template v-if="modal === 'connect'">
           <div class="dialog-head">
@@ -481,7 +420,7 @@ onMounted(() => {
               </colgroup>
               <thead>
                 <tr>
-                  <th v-if="!incoming && review.kind === 'project'" class="scope-select-cell">选择</th>
+                  <th v-if="!incoming && review.kind === 'project'" class="scope-select-cell" aria-label="选择"></th>
                   <th>文件夹 / 文件</th>
                   <th class="scope-action-cell">操作</th>
                   <th class="scope-size-cell">大小</th>
@@ -494,7 +433,7 @@ onMounted(() => {
                   </td>
                   <td>
                     <div class="scope-row" :class="{ directory: r.kind === 'dir' }" :style="{ paddingLeft: 8 + ((r.depth || 1) - 1) * 16 + 'px' }">
-                      <img :src="r.kind === 'dir' ? '/icons/folder-open.svg' : '/icons/file-text.svg'" alt="" />
+                      <AppIcon :name="r.kind === 'dir' ? 'folder-open' : 'file-text'" :size="13" />
                       <span :title="r.path">{{ r.path }}</span>
                       <small v-if="r.kind === 'dir' && r.count">{{ r.count }} 项变更</small>
                     </div>

@@ -199,7 +199,7 @@ func SelfTest(report string) (err error) {
 		return fmt.Errorf("bundled frontend missing")
 	}
 	checks = append(checks, "Embedded Vue assets and authenticated loopback browser control")
-	app.disconnect(true)
+	app.disconnectAll(true)
 	if app.peer != nil {
 		return fmt.Errorf("disconnect state failed")
 	}

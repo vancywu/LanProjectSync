@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { State } from "../api";
+import StatusDot from "../components/ui/StatusDot.vue";
 import type { WorkspaceTab } from "../composables/useWorkspace";
 
 const props = defineProps<{ state: State; tab?: WorkspaceTab; online: number; version: string }>();
@@ -14,37 +15,24 @@ const busy = computed(() => props.state.busy || props.state.receiving);
 <template>
   <footer class="status-bar">
     <div class="status-left">
-      <span class="status-dot"></span>
+      <StatusDot tone="online" :size="6" />
       <span class="status-name">{{ state.name }}</span>
       <span class="status-sep">·</span>
       <span>{{ online }} 台设备在线</span>
     </div>
-    <div class="status-center">
-      <template v-if="tab?.kind === 'terminal'">
-        <span class="tag-host">{{ tab.host?.name }}</span>
+    <div v-if="tab?.kind === 'terminal'" class="status-center">
+      <span class="tag-host">{{ tab.title }}</span>
+      <template v-if="tab.host?.name && tab.host.name !== tab.title">
         <span class="status-sep">·</span>
-        <span>{{ tab.panes.length }} 个会话</span>
+        <span>{{ tab.host.name }}</span>
       </template>
-      <template v-else-if="tab?.kind === 'sync'">
-        <span>{{ state.peer ? `已连接 ${state.peer.name}` : "等待连接设备" }}</span>
-      </template>
-      <template v-else-if="tab?.kind === 'files'">
-        <span>{{ state.peer ? `文件工作区 · ${state.peer.name}` : "文件工作区 · 未连接" }}</span>
-      </template>
-      <template v-else-if="tab?.kind === 'send'"><span>{{ state.peer ? `发送到 ${state.peer.name}` : "发送文件" }}</span></template>
-      <template v-else-if="tab?.kind === 'receive'"><span>接收申请</span></template>
-      <template v-else-if="tab?.kind === 'history'"><span>传输历史</span></template>
-      <template v-else>
-        <span>局域网直连</span>
-      </template>
+      <span class="status-sep">·</span>
+      <span>{{ tab.panes.length }} 个会话</span>
     </div>
     <div class="status-right">
       <span v-if="busy && progress.phase !== 'idle'" class="transfer-state">
         <i class="spinner"></i>{{ progress.phase }}
         <template v-if="progress.total">{{ Math.round((progress.done / progress.total) * 100) }}%</template>
-      </span>
-      <span v-if="transfer.active" class="transfer-state file">
-        <i class="spinner"></i>{{ transfer.op }} {{ transfer.current }}
       </span>
       <button v-if="hosted" class="status-hosted" type="button" title="管理本机托管的终端" @click="emit('manage')">
         <i class="hosted-dot"></i>托管终端 {{ hosted }}
@@ -65,7 +53,7 @@ const busy = computed(() => props.state.busy || props.state.receiving);
   background: var(--card);
   border-top: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-size: 12px;
 }
 .status-left,
 .status-right {
@@ -93,7 +81,7 @@ const busy = computed(() => props.state.busy || props.state.receiving);
   border-radius: 999px;
   background: color-mix(in srgb, var(--primary) 8%, transparent);
   color: var(--primary-text);
-  font-size: 11.5px;
+  font-size: 13px;
   cursor: pointer;
 }
 .status-hosted:hover {
@@ -104,13 +92,6 @@ const busy = computed(() => props.state.busy || props.state.receiving);
   height: 6px;
   border-radius: 50%;
   background: currentColor;
-}
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--primary);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 18%, transparent);
 }
 .status-name {
   color: var(--foreground);
@@ -136,8 +117,8 @@ const busy = computed(() => props.state.busy || props.state.receiving);
 }
 .status-version {
   color: var(--muted-foreground);
-  font-family: "Cascadia Mono", Consolas, monospace;
-  font-size: 9px;
+  font-family: var(--font-ui);
+  font-size: 11px;
 }
 .transfer-state {
   display: flex;

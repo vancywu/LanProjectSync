@@ -19,8 +19,8 @@ import (
 )
 
 func main() {
-	exe := flag.String("exe", "", "LanProjectSync.exe path")
-	manifest := flag.String("manifest", "", "signed update-manifest.json path")
+	exe := flag.String("exe", "", "artifact file path")
+	manifest := flag.String("manifest", "", "signed update manifest path")
 	publicKey := flag.String("public-key", "", "Ed25519 public key PEM path")
 	version := flag.String("version", "", "expected version (optional)")
 	sequence := flag.Uint64("sequence", 0, "expected release sequence (optional)")
@@ -62,7 +62,7 @@ func verify(exe, manifestPath, publicKeyPath, expectedVersion string, expectedSe
 
 	// Recompute the manifest from the executable itself. This catches an
 	// executable that was rebuilt or modified after signing.
-	expected, err := updater.BuildManifest(exe, manifest.Version, manifest.Sequence, manifest.Notes, time.Unix(manifest.IssuedAt, 0), time.Unix(manifest.ExpiresAt, 0))
+	expected, err := updater.BuildManifestFor(manifest.Product, manifest.Asset, exe, manifest.Version, manifest.Sequence, manifest.Notes, time.Unix(manifest.IssuedAt, 0), time.Unix(manifest.ExpiresAt, 0))
 	if err != nil {
 		return fmt.Errorf("检查可执行文件失败：%w", err)
 	}
@@ -70,24 +70,26 @@ func verify(exe, manifestPath, publicKeyPath, expectedVersion string, expectedSe
 		return fmt.Errorf("可执行文件与签名清单不一致")
 	}
 
-	info, err := buildinfo.ReadFile(exe)
-	if err != nil {
-		return fmt.Errorf("读取可执行文件构建信息失败：%w", err)
-	}
-	flags := ""
-	for _, setting := range info.Settings {
-		if setting.Key == "-ldflags" {
-			flags = setting.Value
-			break
+	if manifest.Product == updater.ProductID {
+		info, err := buildinfo.ReadFile(exe)
+		if err != nil {
+			return fmt.Errorf("读取可执行文件构建信息失败：%w", err)
 		}
-	}
-	for _, value := range []string{
-		"main.appVersion=" + manifest.Version,
-		"main.releaseSequence=" + strconv.FormatUint(manifest.Sequence, 10),
-		"main.updatePublicKey=" + base64.StdEncoding.EncodeToString(rawKey),
-	} {
-		if !strings.Contains(flags, value) {
-			return fmt.Errorf("可执行文件未嵌入预期的构建参数：%s", value)
+		flags := ""
+		for _, setting := range info.Settings {
+			if setting.Key == "-ldflags" {
+				flags = setting.Value
+				break
+			}
+		}
+		for _, value := range []string{
+			"main.appVersion=" + manifest.Version,
+			"main.releaseSequence=" + strconv.FormatUint(manifest.Sequence, 10),
+			"main.updatePublicKey=" + base64.StdEncoding.EncodeToString(rawKey),
+		} {
+			if !strings.Contains(flags, value) {
+				return fmt.Errorf("可执行文件未嵌入预期的构建参数：%s", value)
+			}
 		}
 	}
 

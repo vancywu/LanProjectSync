@@ -265,31 +265,7 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 	}
 	p.Plan = plan
 	p.Metrics = engine.Summary(plan)
-	// Build the review list without a second path map: a million-action plan
-	// would otherwise allocate a map entry, a key string and a row per file.
-	folderCounts := map[string]int{}
-	for _, action := range plan.Actions {
-		size := int64(0)
-		kind := "file"
-		if action.After != nil {
-			size = action.After.Size
-			kind = action.After.Kind
-		} else if action.Before != nil {
-			kind = action.Before.Kind
-		}
-		depth := strings.Count(action.Path, "/") + 1
-		p.Rows = append(p.Rows, FileRow{Path: action.Path, Op: action.Op, Size: size, Kind: kind, Depth: depth})
-		if kind == "dir" {
-			folderCounts[action.Path]++
-		}
-		for parent := path.Dir(action.Path); parent != "." && parent != "/" && parent != ""; parent = path.Dir(parent) {
-			folderCounts[parent]++
-		}
-	}
-	for folder, count := range folderCounts {
-		p.Rows = append(p.Rows, FileRow{Path: folder, Op: "scope", Kind: "dir", Depth: strings.Count(folder, "/") + 1, Count: count})
-	}
-	sort.Slice(p.Rows, func(i, j int) bool { return pathLess(p.Rows[i].Path, p.Rows[j].Path) })
+	p.Rows = previewRows(plan.Actions)
 	var unusedSnapshot *engine.VSSSnapshot
 	var unusedRemoteSnapshot string
 	if len(plan.Actions) == 0 && pendingSnapshot != nil {
@@ -350,6 +326,43 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 	}
 	a.changed()
 	return nil
+}
+
+// previewRows builds the confirmation list. A directory can be both an action
+// (mkdir/delete) and a scope row used for "select whole folder". Merge those
+// into one row so the review table never shows the same directory twice.
+func previewRows(actions []engine.Action) []FileRow {
+	rows := make([]FileRow, 0, len(actions))
+	folderCounts := map[string]int{}
+	dirRows := map[string]int{}
+	for _, action := range actions {
+		size := int64(0)
+		kind := "file"
+		if action.After != nil {
+			size = action.After.Size
+			kind = action.After.Kind
+		} else if action.Before != nil {
+			kind = action.Before.Kind
+		}
+		depth := strings.Count(action.Path, "/") + 1
+		rows = append(rows, FileRow{Path: action.Path, Op: action.Op, Size: size, Kind: kind, Depth: depth})
+		if kind == "dir" {
+			folderCounts[action.Path]++
+			dirRows[action.Path] = len(rows) - 1
+		}
+		for parent := path.Dir(action.Path); parent != "." && parent != "/" && parent != ""; parent = path.Dir(parent) {
+			folderCounts[parent]++
+		}
+	}
+	for folder, count := range folderCounts {
+		if index, ok := dirRows[folder]; ok {
+			rows[index].Count = count
+			continue
+		}
+		rows = append(rows, FileRow{Path: folder, Op: "scope", Kind: "dir", Depth: strings.Count(folder, "/") + 1, Count: count})
+	}
+	sort.Slice(rows, func(i, j int) bool { return pathLess(rows[i].Path, rows[j].Path) })
+	return rows
 }
 
 func (a *App) Files(id string, page int) map[string]any {

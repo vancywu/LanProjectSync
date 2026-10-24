@@ -29,8 +29,8 @@ const (
 )
 
 type PeerProvider interface {
-	UpdateManifest() ([]byte, bool)
-	ReadUpdateChunk(string, int) ([]byte, error)
+	UpdateManifest(string) ([]byte, bool)
+	ReadUpdateChunk(string, string, int) ([]byte, error)
 }
 
 type Preferences struct {
@@ -76,6 +76,9 @@ type partialState struct {
 type Manager struct {
 	mu          sync.Mutex
 	data        string
+	product     string
+	asset       string
+	manifest    string
 	current     string
 	sequence    uint64
 	key         []byte
@@ -90,7 +93,6 @@ type Manager struct {
 	statePath   string
 	readyPath   string
 	chunkReady  []bool
-	provider    PeerProvider
 	cancel      context.CancelFunc
 	checkCancel context.CancelFunc
 	checkID     uint64
@@ -107,6 +109,10 @@ var updateHTTPClient = &http.Client{
 }
 
 func NewManager(data, current, sequence, publicKey string, peers func() []PeerSource, changed func()) *Manager {
+	return NewArtifactManager(data, ProductID, AssetName, "update-manifest.json", current, sequence, publicKey, peers, changed)
+}
+
+func NewArtifactManager(data, product, asset, manifestName, current, sequence, publicKey string, peers func() []PeerSource, changed func()) *Manager {
 	seq, _ := strconv.ParseUint(sequence, 10, 64)
 	var key []byte
 	if publicKey != "" {
@@ -115,9 +121,13 @@ func NewManager(data, current, sequence, publicKey string, peers func() []PeerSo
 			key, _ = ParsePublicKey(decoded)
 		}
 	}
-	root := filepath.Join(data, "updates")
+	rootName := "updates"
+	if product != ProductID {
+		rootName = product + "-updates"
+	}
+	root := filepath.Join(data, rootName)
 	_ = os.MkdirAll(root, 0700)
-	m := &Manager{data: root, current: current, sequence: seq, key: key, peers: peers, changed: changed}
+	m := &Manager{data: root, product: product, asset: asset, manifest: manifestName, current: current, sequence: seq, key: key, peers: peers, changed: changed}
 	m.view = View{CurrentVersion: current, Status: "尚未检查", HasKey: len(key) == 32, Preferences: Preferences{AutoCheck: true}}
 	m.loadPreferences()
 	m.loadLocalManifest()
@@ -135,9 +145,13 @@ func (m *Manager) UseGitee(parent context.Context) error {
 		return errors.New("更新检查或下载正在进行")
 	}
 	g := *m.gitee
-	if _, err := Verify(g.verified.Envelope, m.key, time.Now()); err != nil {
+	verified, err := Verify(g.verified.Envelope, m.key, time.Now())
+	if err != nil || verified.Manifest.Product != m.product {
 		m.mu.Unlock()
-		return err
+		if err != nil {
+			return err
+		}
+		return errors.New("更新产品不匹配")
 	}
 	g.source = UpdateSourceGitee
 	g.sourceName = "Gitee"
@@ -168,12 +182,6 @@ func (m *Manager) UseGitee(parent context.Context) error {
 		return m.Download(parent)
 	}
 	return nil
-}
-
-func (m *Manager) SetProvider(provider PeerProvider) {
-	m.mu.Lock()
-	m.provider = provider
-	m.mu.Unlock()
 }
 
 func (m *Manager) View() View {
@@ -279,13 +287,16 @@ func (m *Manager) Check(parent context.Context) error {
 	results := make(chan result, len(peers)+1)
 	go func() {
 		giteeCtx, giteeCancel := context.WithTimeout(ctx, 8*time.Second)
-		envelope, assetURL, err := discoverRelease(giteeCtx, &http.Client{Timeout: 8 * time.Second})
+		envelope, assetURL, err := discoverRelease(giteeCtx, &http.Client{Timeout: 8 * time.Second}, m.manifest, m.asset)
 		giteeCancel()
 		if err != nil {
 			results <- result{err: err}
 			return
 		}
 		v, err := Verify(envelope, m.key, time.Now())
+		if err == nil && v.Manifest.Product != m.product {
+			err = errors.New("更新产品不匹配")
+		}
 		results <- result{verified: v, assetURL: assetURL, source: UpdateSourceGitee, err: err}
 	}()
 	for _, p := range peers {
@@ -298,13 +309,16 @@ func (m *Manager) Check(parent context.Context) error {
 			client := engine.NewClient(address, peer.Code)
 			defer client.Close()
 			peerCtx, peerCancel := context.WithTimeout(ctx, 8*time.Second)
-			envelope, err := client.UpdateManifest(peerCtx)
+			envelope, err := client.UpdateManifest(peerCtx, m.product)
 			peerCancel()
 			if err != nil {
 				results <- result{err: err}
 				return
 			}
 			v, err := Verify(envelope, m.key, time.Now())
+			if err == nil && v.Manifest.Product != m.product {
+				err = errors.New("更新产品不匹配")
+			}
 			results <- result{verified: v, peer: &peer, source: UpdateSourceLAN, err: err}
 		}()
 	}
@@ -393,7 +407,7 @@ func (m *Manager) Check(parent context.Context) error {
 		m.notify()
 		return nil
 	}
-	if err := cleanupOtherCaches(m.data, best.verified.Digest); err != nil {
+	if err := cleanupOtherCaches(m.data, best.verified.Digest, m.asset); err != nil {
 		m.setError("清理旧更新缓存失败", err)
 		return err
 	}

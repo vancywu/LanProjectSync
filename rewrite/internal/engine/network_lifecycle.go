@@ -206,12 +206,14 @@ func (s *Service) Cancel(id string, reject bool) {
 func (s *Service) maintain() {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
+	lastDevicePulse := time.Now()
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
 			s.Mu.Lock()
+			devicesChanged := false
 			expired := []*Job{}
 			s.pruneNoncesLocked(time.Now())
 			s.pruneAuthFailuresLocked(time.Now())
@@ -228,6 +230,7 @@ func (s *Service) maintain() {
 				if Now()-p.ConnectionSeen > 12 && p.Connected {
 					p.Connected = false
 					s.Peers[id] = p
+					devicesChanged = true
 					go s.emit("peer-disconnected", p)
 				}
 			}
@@ -235,7 +238,10 @@ func (s *Service) maintain() {
 			for _, j := range expired {
 				s.Cancel(j.ID, false)
 			}
-			s.emit("devices", nil)
+			if devicesChanged || time.Since(lastDevicePulse) >= 15*time.Second {
+				s.emit("devices", nil)
+				lastDevicePulse = time.Now()
+			}
 		}
 	}
 }

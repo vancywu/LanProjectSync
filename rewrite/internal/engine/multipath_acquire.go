@@ -30,9 +30,15 @@ func (p *TransferPaths) acquireBuffer(ctx context.Context) (*[]byte, func(), err
 			return nil, nil, ContextError(ctx)
 		}
 	}
-	buffer := chunkBuffers.Get().(*[]byte)
+	buffer, releaseBuffer, err := chunkBuffers.acquire(ctx)
+	if err != nil {
+		if slots != nil {
+			<-slots
+		}
+		return nil, nil, err
+	}
 	return buffer, func() {
-		chunkBuffers.Put(buffer)
+		releaseBuffer()
 		if slots != nil {
 			<-slots
 		}

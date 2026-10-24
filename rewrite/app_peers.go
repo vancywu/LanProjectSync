@@ -16,6 +16,13 @@ import (
 	"lanprojectsync/internal/engine"
 )
 
+type peerLink struct {
+	client  *engine.Client
+	session string
+	info    engine.Info
+	seen    time.Time
+}
+
 func (a *App) identity(session string, announce, active bool) map[string]any {
 	a.service.Mu.Lock()
 	defer a.service.Mu.Unlock()
@@ -53,8 +60,12 @@ func (a *App) connect(ctx context.Context, address string, announce bool, sessio
 		client.Close()
 		return fmt.Errorf("请选择另一台设备")
 	}
-	a.disconnect(true)
 	a.mu.Lock()
+	previous := a.links[info.ID]
+	if a.links == nil {
+		a.links = map[string]*peerLink{}
+	}
+	a.links[info.ID] = &peerLink{client: client, session: session, info: info, seen: time.Now()}
 	a.client = client
 	a.pairing = nil
 	a.peer = &info
@@ -100,58 +111,140 @@ func (a *App) connect(ctx context.Context, address string, announce bool, sessio
 	a.message = "已连接 " + info.Name
 	a.mu.Unlock()
 	a.changed()
+	if previous != nil {
+		previous.client.Close()
+	}
 	return nil
 }
 
-func (a *App) disconnect(notify bool) {
+func (a *App) closeLink(link *peerLink, notify bool) {
+	if link == nil {
+		return
+	}
+	if !notify {
+		link.client.Close()
+		return
+	}
+	identity := a.identity(link.session, false, false)
+	go func() {
+		ctx, cn := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cn()
+		link.client.Call(ctx, "GET", "/info", identity, nil, "")
+		link.client.Close()
+	}()
+}
+
+func (a *App) disconnectHost(host string) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		a.disconnectAll(true)
+		return
+	}
+	var link *peerLink
 	a.mu.Lock()
-	client, session := a.client, a.session
+	for id, candidate := range a.links {
+		if id == host || candidate.info.ID == host || candidate.client.Address == host || candidate.info.Name == host {
+			link = candidate
+			delete(a.links, id)
+			break
+		}
+	}
+	if link != nil && a.client == link.client {
+		a.client = nil
+		a.peer = nil
+		a.session = ""
+		a.address = ""
+		a.preview = nil
+		a.scanKey = ""
+		a.generation++
+	}
+	a.mu.Unlock()
+	a.closeLink(link, true)
+	a.changed()
+}
+
+func (a *App) disconnectAll(notify bool) {
+	a.mu.Lock()
+	links := make([]*peerLink, 0, len(a.links))
+	for _, link := range a.links {
+		links = append(links, link)
+	}
+	a.links = map[string]*peerLink{}
 	a.client = nil
 	a.peer = nil
 	a.session = ""
+	a.address = ""
 	a.preview = nil
 	a.scanKey = ""
 	a.generation++
 	a.mu.Unlock()
-	if client != nil && notify {
-		identity := a.identity(session, false, false)
-		go func() {
-			ctx, cn := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cn()
-			client.Call(ctx, "GET", "/info", identity, nil, "")
-			client.Close()
-		}()
+	for _, link := range links {
+		a.closeLink(link, notify)
 	}
+	a.changed()
+}
+
+func (a *App) disconnectCurrent(notify bool) {
+	a.mu.Lock()
+	var link *peerLink
+	if a.peer != nil {
+		link = a.links[a.peer.ID]
+		delete(a.links, a.peer.ID)
+	}
+	a.client = nil
+	a.peer = nil
+	a.session = ""
+	a.address = ""
+	a.preview = nil
+	a.scanKey = ""
+	a.generation++
+	a.mu.Unlock()
+	a.closeLink(link, notify)
 	a.changed()
 }
 
 func (a *App) heartbeat(ctx context.Context) {
 	ticker := time.NewTicker(4 * time.Second)
 	defer ticker.Stop()
+	type snapshot struct {
+		id   string
+		link *peerLink
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			a.mu.Lock()
-			client, session, generation := a.client, a.session, a.generation
+			links := make([]snapshot, 0, len(a.links))
+			for id, link := range a.links {
+				links = append(links, snapshot{id: id, link: link})
+			}
 			a.mu.Unlock()
-			if client == nil {
+			if len(links) == 0 {
 				continue
 			}
-			// Reuse the authenticated keep-alive connection instead of opening a
-			// fresh TLS handshake every four seconds. This removes a continuous
-			// stream of certificate and crypto allocations on both machines.
-			q, cn := context.WithTimeout(ctx, 3*time.Second)
-			var info engine.Info
-			e := client.Call(q, "GET", "/info", a.identity(session, false, true), &info, "")
-			cn()
-			a.mu.Lock()
-			disconnect := false
-			if a.generation == generation {
+			changed := false
+			for _, item := range links {
+				// Reuse the authenticated keep-alive connection instead of opening
+				// a fresh TLS handshake every four seconds.
+				q, cn := context.WithTimeout(ctx, 3*time.Second)
+				var info engine.Info
+				e := item.link.client.Call(q, "GET", "/info", a.identity(item.link.session, false, true), &info, "")
+				cn()
+				a.mu.Lock()
+				current := a.links[item.id]
+				if current != item.link {
+					a.mu.Unlock()
+					continue
+				}
 				if e == nil {
-					a.lastSeen = time.Now()
-					a.peer = &info
+					current.info = info
+					current.seen = time.Now()
+					if a.client == current.client {
+						a.peer = &info
+						a.lastSeen = time.Now()
+					}
 					a.service.Mu.Lock()
 					p := a.service.Peers[info.ID]
 					p.Seen = engine.Now()
@@ -159,15 +252,25 @@ func (a *App) heartbeat(ctx context.Context) {
 					p.Connected = true
 					a.service.Peers[info.ID] = p
 					a.service.Mu.Unlock()
-					a.changed()
-				} else {
-					disconnect = time.Since(a.lastSeen) > 12*time.Second
+					changed = true
+				} else if time.Since(current.seen) > 12*time.Second {
+					delete(a.links, item.id)
+					if a.client == current.client {
+						a.client = nil
+						a.peer = nil
+						a.session = ""
+						a.address = ""
+						a.preview = nil
+						a.scanKey = ""
+						a.generation++
+					}
+					changed = true
+					go current.client.Close()
 				}
+				a.mu.Unlock()
 			}
-			a.mu.Unlock()
-			if disconnect {
-				a.disconnect(false)
-				a.Log("连接已断开")
+			if changed {
+				a.changed()
 			}
 		}
 	}
@@ -252,16 +355,25 @@ func validDataRoot(data string) error {
 }
 
 func (a *App) disconnectGeneration(generation int) {
+	var link *peerLink
 	a.mu.Lock()
 	if a.generation == generation {
+		if a.peer != nil {
+			link = a.links[a.peer.ID]
+			delete(a.links, a.peer.ID)
+		}
 		a.client = nil
 		a.peer = nil
 		a.session = ""
+		a.address = ""
 		a.preview = nil
 		a.scanKey = ""
 		a.generation++
 	}
 	a.mu.Unlock()
+	if link != nil {
+		link.client.Close()
+	}
 	a.changed()
 }
 

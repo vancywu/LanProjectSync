@@ -2,8 +2,10 @@ package engine
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"sync"
+	"time"
 )
 
 const (
@@ -26,20 +28,82 @@ func batchLimits(large bool) (int, int64) {
 	return legacyBatchFiles, legacyBatchFileBytes
 }
 
-var chunkBuffers = sync.Pool{New: func() any {
-	buffer := make([]byte, parallelChunkBytes)
-	return &buffer
-}}
+const (
+	maxChunkBuffers = 16
+	maxBatchBuffers = 16
+	bufferPoolIdle  = 2 * time.Minute
+)
 
-var transferWriters = sync.Pool{New: func() any { return bufio.NewWriterSize(io.Discard, Chunk) }}
+// sizedBufferPool bounds both active and retained packet memory. sync.Pool
+// may retain a separate buffer on every P, so a burst across several devices
+// can otherwise leave a large number of 8 MiB chunks resident after transfer.
+// The idle timer drops cached buffers after a quiet period; active transfers
+// hold at most capacity buffers globally.
+type sizedBufferPool struct {
+	size      int
+	slots     chan struct{}
+	idle      chan *[]byte
+	mu        sync.Mutex
+	trimTimer *time.Timer
+}
 
-// batchBuffers reuses one bounded packet buffer per in-flight sender worker.
-// The buffer is returned only after the HTTP response, so a packet never
-// becomes a leftover archive on disk.
-var batchBuffers = sync.Pool{New: func() any {
-	buffer := make([]byte, maxBatchPacketBytes)
-	return &buffer
-}}
+func newSizedBufferPool(size, capacity int) *sizedBufferPool {
+	return &sizedBufferPool{
+		size:  size,
+		slots: make(chan struct{}, capacity),
+		idle:  make(chan *[]byte, capacity),
+	}
+}
+
+func (p *sizedBufferPool) acquire(ctx context.Context) (*[]byte, func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case p.slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, nil, ContextError(ctx)
+	}
+	var buffer *[]byte
+	select {
+	case buffer = <-p.idle:
+	default:
+		data := make([]byte, p.size)
+		buffer = &data
+	}
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			select {
+			case p.idle <- buffer:
+			default:
+			}
+			p.mu.Lock()
+			if p.trimTimer == nil {
+				p.trimTimer = time.AfterFunc(bufferPoolIdle, p.trim)
+			} else {
+				p.trimTimer.Reset(bufferPoolIdle)
+			}
+			p.mu.Unlock()
+			<-p.slots
+		})
+	}
+	return buffer, release, nil
+}
+
+func (p *sizedBufferPool) trim() {
+	for {
+		select {
+		case <-p.idle:
+		default:
+			return
+		}
+	}
+}
+
+var chunkBuffers = newSizedBufferPool(parallelChunkBytes, maxChunkBuffers)
+var batchBuffers = newSizedBufferPool(maxBatchPacketBytes, maxBatchBuffers)
+var transferWriters = sync.Pool{New: func() any { return bufio.NewWriterSize(io.Discard, 512*1024) }}
 
 // TLS reads often arrive a record at a time. Coalesce those records into MiB
 // writes; the caller explicitly flushes and validates before checkpoint/ack.

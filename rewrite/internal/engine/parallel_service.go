@@ -211,6 +211,11 @@ func (s *Service) sendParallelChunk(w http.ResponseWriter, r *http.Request, j *J
 			s.releaseRange(j, name, offset)
 		}
 	}()
+	buffer, releaseBuffer, err := chunkBuffers.acquire(r.Context())
+	if err != nil {
+		return err
+	}
+	defer releaseBuffer()
 	projectRoot, err := OpenSafeRoot(j.Root)
 	if err != nil {
 		return err
@@ -237,8 +242,6 @@ func (s *Service) sendParallelChunk(w http.ResponseWriter, r *http.Request, j *J
 			return err
 		}
 	}
-	buffer := chunkBuffers.Get().(*[]byte)
-	defer chunkBuffers.Put(buffer)
 	chunk := (*buffer)[:int(length)]
 	n, err := file.ReadAt(chunk, offset)
 	if err != nil && !(err == io.EOF && int64(n) == length) {

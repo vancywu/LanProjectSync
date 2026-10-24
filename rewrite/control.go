@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"mime"
 	"net"
 	"net/http"
@@ -33,11 +32,7 @@ func NewControl(app *App) (*Control, error) {
 	}
 	c := &Control{app: app, token: engine.ID() + engine.ID(), origin: "http://" + listener.Addr().String()}
 	c.URL = c.origin + "/#" + c.token
-	assets, e := fs.Sub(assets, "frontend/dist")
-	if e != nil {
-		return nil, e
-	}
-	fileServer := http.FileServer(http.FS(assets))
+	fileServer := http.FileServer(http.FS(app.frontendAssets))
 	c.server = &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")

@@ -7,9 +7,12 @@ import (
 	"lanprojectsync/internal/engine"
 )
 
-func (m *Manager) UpdateManifest() ([]byte, bool) {
+func (m *Manager) UpdateManifest(product string) ([]byte, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if product != m.product {
+		return nil, false
+	}
 	// Never advertise a partially downloaded candidate: a LAN client would
 	// receive a manifest whose remaining chunks this host cannot serve.
 	if m.candidate != nil && m.candidateReadyLocked() {
@@ -39,8 +42,12 @@ func (m *Manager) candidateReadyLocked() bool {
 	return true
 }
 
-func (m *Manager) ReadUpdateChunk(digest string, index int) ([]byte, error) {
+func (m *Manager) ReadUpdateChunk(product, digest string, index int) ([]byte, error) {
 	m.mu.Lock()
+	if product != m.product {
+		m.mu.Unlock()
+		return nil, errors.New("该更新产品不存在")
+	}
 	c := m.candidate
 	path := ""
 	var manifest Manifest
@@ -95,6 +102,38 @@ func (m *Manager) ReadyInfo() (string, string, error) {
 		return "", "", errors.New("更新文件尚未准备好")
 	}
 	return m.readyPath, m.candidate.verified.Manifest.SHA256, nil
+}
+
+func (m *Manager) ReadyArtifact() (string, VerifiedManifest, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.view.CanInstall || m.readyPath == "" || m.candidate == nil || m.candidate.verified.Manifest.Product != m.product {
+		return "", VerifiedManifest{}, errors.New("更新文件尚未准备好")
+	}
+	return m.readyPath, m.candidate.verified, nil
+}
+
+func (m *Manager) MarkInstalled() {
+	m.mu.Lock()
+	if m.candidate != nil && m.readyPath != "" {
+		verified := m.candidate.verified
+		m.local = &verified
+		m.localPath = m.readyPath
+		m.current = verified.Manifest.Version
+		m.sequence = verified.Manifest.Sequence
+		m.view.CurrentVersion = m.current
+		m.view.Available = false
+		m.view.Downloaded = false
+		m.view.CanInstall = false
+		m.view.Status = "界面资源已更新，可重新加载界面"
+		m.view.Error = ""
+	}
+	local := m.local
+	m.mu.Unlock()
+	if local != nil {
+		m.persistShareManifest(*local)
+	}
+	m.notify()
 }
 
 func (m *Manager) setError(status string, err error) {

@@ -2,13 +2,17 @@ param(
     [string]$Destination = (Join-Path $PSScriptRoot '..'),
     [switch]$SkipChecks,
     [switch]$SkipTests,
-    [string]$Version = '0.10.1',
-    [UInt64]$ReleaseSequence = 19,
+    [string]$Version = '0.10.3',
+    [UInt64]$ReleaseSequence = 21,
+    [string]$FrontendVersion = '',
+    [UInt64]$FrontendSequence = 0,
     [string]$UpdatePublicKeyPath = '',
     [string]$CodeSignThumbprint = '',
     [string]$TimestampUrl = 'http://timestamp.digicert.com'
 )
 $ErrorActionPreference = 'Stop'
+if (-not $FrontendVersion) { $FrontendVersion = $Version }
+if ($FrontendSequence -eq 0) { $FrontendSequence = $ReleaseSequence }
 $rewriteRoot = Join-Path $PSScriptRoot 'rewrite'
 $privateGo = Join-Path $env:USERPROFILE 'Documents\Codex\.tools\lan-project-sync\go\bin\go.exe'
 if (Test-Path -LiteralPath $privateGo) { . (Join-Path $rewriteRoot 'toolchain.ps1') }
@@ -30,7 +34,7 @@ $iconImage.Dispose()
 $iconSource.Dispose()
 Push-Location $rewriteRoot
 try {
-    $ldflags = "-X main.appVersion=$Version -X main.releaseSequence=$ReleaseSequence"
+	$ldflags = "-X main.appVersion=$Version -X main.releaseSequence=$ReleaseSequence -X main.frontendVersion=$FrontendVersion -X main.frontendSequence=$FrontendSequence"
     if ($UpdatePublicKeyPath) {
         if (-not (Test-Path -LiteralPath $UpdatePublicKeyPath -PathType Leaf)) { throw "missing update public key $UpdatePublicKeyPath" }
         $keyBytes = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $UpdatePublicKeyPath).Path)

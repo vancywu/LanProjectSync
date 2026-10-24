@@ -49,37 +49,50 @@ func (a *App) Logs() []string {
 }
 
 func (a *App) events(ctx context.Context) {
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	dirty := false
+	timer := time.NewTimer(time.Hour)
+	if !timer.Stop() {
+		<-timer.C
+	}
+	defer timer.Stop()
+	var timerC <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-a.notify:
-			dirty = true
-		case <-ticker.C:
-			if !dirty {
-				continue
+			if timerC == nil {
+				timer.Reset(250 * time.Millisecond)
+				timerC = timer.C
 			}
-			dirty = false
+		case <-timerC:
+			timerC = nil
+			draining := true
+			for draining {
+				select {
+				case <-a.notify:
+				default:
+					draining = false
+				}
+			}
 			state := a.State()
 			if a.ctx != nil && !a.silent {
 				wr.EventsEmit(a.ctx, "state", state)
 			}
-			raw, _ := json.Marshal(state)
 			a.hubMu.Lock()
-			for channel := range a.subscribers {
-				select {
-				case channel <- raw:
-				default:
-					select {
-					case <-channel:
-					default:
-					}
+			if len(a.subscribers) > 0 {
+				raw, _ := json.Marshal(state)
+				for channel := range a.subscribers {
 					select {
 					case channel <- raw:
 					default:
+						select {
+						case <-channel:
+						default:
+						}
+						select {
+						case channel <- raw:
+						default:
+						}
 					}
 				}
 			}
@@ -153,6 +166,7 @@ func (a *App) onEngine(kind string, value any) {
 		a.mu.Lock()
 		can := a.client == nil && !a.busy
 		autoCheck := a.updates != nil && a.updates.Preferences().AutoCheck
+		frontendAutoCheck := a.frontendUpdates != nil && a.frontendUpdates.Preferences().AutoCheck
 		a.mu.Unlock()
 		if can {
 			a.background("正在连接设备", func(ctx context.Context) error { return a.connect(ctx, p.Address, false, p.Session) })
@@ -162,6 +176,9 @@ func (a *App) onEngine(kind string, value any) {
 		// release gets a chance without waiting for the next daily timer.
 		if autoCheck && a.updates != nil {
 			go func() { _ = a.updates.Check(a.task) }()
+		}
+		if frontendAutoCheck && a.frontendUpdates != nil {
+			go func() { _ = a.frontendUpdates.Check(a.task) }()
 		}
 	case "peer-disconnected":
 		p := value.(engine.Peer)
@@ -218,27 +235,60 @@ func (a *App) State() map[string]any {
 	devices := []engine.Peer{}
 	addresses := map[string]bool{}
 	seenIDs := map[string]bool{}
+	ownPort := a.service.Port()
+	ownAddress := fmt.Sprintf("127.0.0.1:%d", ownPort)
 	for _, p := range a.service.Peers {
+		if p.ID == a.cfg.ID || (p.Port == ownPort && p.Name == a.cfg.Name) {
+			continue
+		}
 		p.Favorite = a.favorite(p)
 		if engine.Now()-p.Seen > 12 {
 			p.Connected = false
 		}
-		p.Connected = a.peer != nil && (p.ID == a.peer.ID || p.Address == a.address)
+		connected := false
+		if _, ok := a.links[p.ID]; ok {
+			connected = true
+		} else {
+			for _, link := range a.links {
+				if link.client.Address == p.Address {
+					connected = true
+					break
+				}
+			}
+		}
+		p.Connected = connected
 		devices = append(devices, p)
 		addresses[p.Address] = true
 		seenIDs[p.ID] = true
 	}
 	for _, addr := range a.cfg.Peers {
+		if a.cfg.DeviceIDs[addr] == a.cfg.ID || addr == ownAddress {
+			continue
+		}
 		if !addresses[addr] && !seenIDs[a.cfg.DeviceIDs[addr]] {
 			name := a.cfg.DeviceNames[addr]
 			if name == "" {
 				name = addr
 			}
-			p := engine.Peer{Address: addr, Name: name, Connected: a.peer != nil && a.address == addr}
+			connected := false
+			for _, link := range a.links {
+				if link.client.Address == addr {
+					connected = true
+					break
+				}
+			}
+			p := engine.Peer{Address: addr, Name: name, Connected: connected}
 			p.Favorite = a.favorite(p)
 			devices = append(devices, p)
 		}
 	}
+	connections := []map[string]any{}
+	for _, link := range a.links {
+		connections = append(connections, map[string]any{"id": link.info.ID, "name": link.info.Name, "address": link.client.Address, "projects": link.info.Projects})
+	}
+	sort.Slice(connections, func(i, j int) bool {
+		return fmt.Sprint(connections[i]["name"]) < fmt.Sprint(connections[j]["name"])
+	})
 	sort.Slice(devices, func(i, j int) bool {
 		if devices[i].Favorite != devices[j].Favorite {
 			return devices[i].Favorite
@@ -314,11 +364,11 @@ func (a *App) State() map[string]any {
 	if len(conflicts) > 200 {
 		conflicts = conflicts[len(conflicts)-200:]
 	}
-	if time.Since(a.retriesAt) > time.Second {
+	if time.Since(a.retriesAt) > 5*time.Second {
 		a.retries = engine.ListRetryViews(a.data)
 		a.retriesAt = time.Now()
 	}
-	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "conflicts": conflicts, "retries": a.retries, "auto_sync": autoSync, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "code": a.cfg.Code, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "network_auth": networkView, "snapshot": a.snapshotView(), "snapshot_available": engine.VSSElevated(), "snapshot_storage": a.snapshotStorageView(), "resumes": a.resumeViews(), "file_transfer": a.fileTransferView()}
+	return map[string]any{"id": a.cfg.ID, "name": a.cfg.Name, "projects": projects, "devices": devices, "connections": connections, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "conflicts": conflicts, "retries": a.retries, "auto_sync": autoSync, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "code": a.cfg.Code, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "frontend_version": a.frontendVersion, "frontend_reload_required": a.frontendReload, "frontend_update": a.frontendUpdates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "network_auth": networkView, "snapshot": a.snapshotView(), "snapshot_available": engine.VSSElevated(), "snapshot_storage": a.snapshotStorageView(), "resumes": a.resumeViews(), "file_transfer": a.fileTransferView()}
 }
 
 func (a *App) favorite(p engine.Peer) bool {
@@ -377,6 +427,7 @@ func (a *App) endTask(label string, e error) {
 	a.busy = false
 	a.cancel = nil
 	a.pending = false
+	a.retriesAt = time.Time{}
 	if e != nil {
 		a.errorText = e.Error()
 		a.message = "操作未完成"

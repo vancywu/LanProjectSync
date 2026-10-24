@@ -353,8 +353,11 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 	if int64(4+len(header))+size > maxBatchPacketBytes {
 		return fmt.Errorf("批次总大小无效")
 	}
-	buffer := batchBuffers.Get().(*[]byte)
-	defer batchBuffers.Put(buffer)
+	buffer, releaseBuffer, e := batchBuffers.acquire(ctx)
+	if e != nil {
+		return e
+	}
+	defer releaseBuffer()
 	body := (*buffer)[:4+len(header)+int(size)]
 	binary.BigEndian.PutUint32(body[:4], uint32(len(header)))
 	copy(body[4:], header)

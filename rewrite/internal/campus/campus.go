@@ -169,7 +169,7 @@ func save(data string, p stored) error {
 func (m *Manager) View() View {
 	m.viewMu.Lock()
 	defer m.viewMu.Unlock()
-	if time.Since(m.lastRead) > time.Second {
+	if time.Since(m.lastRead) > 5*time.Second {
 		var r Result
 		raw, e := os.ReadFile(filepath.Join(m.data, "network-status.json"))
 		if e == nil && json.Unmarshal(raw, &r) == nil {
@@ -181,7 +181,7 @@ func (m *Manager) View() View {
 }
 func (m *Manager) Start(ctx context.Context, changed func()) {
 	go func() {
-		ticker := time.NewTicker(time.Second)
+		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		last := m.View().Result
 		for {

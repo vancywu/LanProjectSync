@@ -1,5 +1,6 @@
 import { computed, reactive, ref } from "vue";
 import * as api from "../api";
+import { MAX_TAB_PANES, MAX_TERMINAL_TABS, uniqueTerminalName } from "../lib/terminal";
 
 export type HostRef = {
   key: string;
@@ -14,6 +15,12 @@ export type Pane = {
   id: string;
   sessionId: string;
   shell: string;
+  /** Name reported by the remote terminal host, made unique for display. */
+  name: string;
+  /** Remote project id used as the shell working directory, when known. */
+  project: string;
+  /** Project-relative directory used as the shell working directory. */
+  dir: string;
   title: string;
   state: string;
   exit: number;
@@ -23,12 +30,18 @@ export type WorkspaceTab = {
   id: string;
   kind: "center" | "terminal" | "files" | "send" | "sync" | "history" | "settings" | "receive";
   title: string;
+  /** True when the user typed the terminal name; automatic names still follow the remote. */
+  customTitle?: boolean;
   host?: HostRef;
+  /** Remote project selected when the terminal was opened. */
+  project?: string;
+  projectName?: string;
+  dir?: string;
   panes: Pane[];
   activePane: string;
   layout: "row" | "column";
   ratio: number;
-  status: "idle" | "requesting" | "waiting" | "rejected" | "ready" | "error";
+  status: "idle" | "requesting" | "waiting" | "rejected" | "ready" | "error" | "suspended";
   message: string;
   maximized: boolean;
   createdAt: number;
@@ -45,8 +58,120 @@ export type TerminalSettings = {
 
 const SETTINGS_KEY = "lps.terminal.settings.v1";
 const QUICK_KEY = "lps.quick.commands.v1";
+const SUSPENDED_KEY = "lps.terminal.suspended.v1";
+const TITLE_LIMIT = 80;
+const NAME_LIMIT = 256;
+
+export const monoFontOptions = [
+  { value: "Cascadia Mono, Consolas, monospace", label: "Cascadia Mono" },
+  { value: "Consolas, monospace", label: "Consolas" },
+  { value: "JetBrains Mono, Consolas, monospace", label: "JetBrains Mono" },
+  { value: "Sarasa Mono SC, Consolas, monospace", label: "Sarasa Mono SC" },
+];
 
 export type QuickCommand = { id: string; name: string; command: string; group: string };
+
+export type SuspendedPane = {
+  sessionId: string;
+  shell: string;
+  name?: string;
+  project?: string;
+  dir?: string;
+};
+
+export type SuspendedTerminal = {
+  id: string;
+  host: HostRef;
+  title: string;
+  panes: SuspendedPane[];
+  createdAt: number;
+  project?: string;
+  projectName?: string;
+  dir?: string;
+};
+
+let uidCounter = 0;
+function uid(prefix: string): string {
+  uidCounter += 1;
+  return `${prefix}-${Date.now().toString(36)}-${uidCounter.toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+}
+
+function cleanText(value: unknown, limit: number): string {
+  if (typeof value !== "string" && typeof value !== "number") return "";
+  return String(value).replace(/\s+/g, " ").trim().slice(0, limit);
+}
+
+function errorText(error: unknown): string {
+  return String(error).replace(/^Error:\s*/, "") || "终端操作失败";
+}
+
+function asHost(value: unknown): HostRef | null {
+  if (!value || typeof value !== "object") return null;
+  const source = value as Record<string, unknown>;
+  const address = cleanText(source.address, NAME_LIMIT);
+  const key = cleanText(source.key, NAME_LIMIT) || address;
+  if (!key) return null;
+  return {
+    key,
+    name: cleanText(source.name, NAME_LIMIT) || address || key,
+    address,
+    online: !!source.online,
+    os: cleanText(source.os, 64) || undefined,
+    note: cleanText(source.note, NAME_LIMIT) || undefined,
+  };
+}
+
+function loadSuspended(): SuspendedTerminal[] {
+  try {
+    const raw = localStorage.getItem(SUSPENDED_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const result: SuspendedTerminal[] = [];
+    const usedIds = new Set<string>();
+    const usedSessions = new Set<string>();
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const source = item as Record<string, unknown>;
+      const host = asHost(source.host);
+      if (!host) continue;
+      const rawPanes = Array.isArray(source.panes) ? source.panes : [];
+      const panes: SuspendedPane[] = [];
+      for (const pane of rawPanes) {
+        if (!pane || typeof pane !== "object") continue;
+        const paneSource = pane as Record<string, unknown>;
+        const sessionId = cleanText(paneSource.sessionId, NAME_LIMIT);
+        if (!sessionId || usedSessions.has(sessionId)) continue;
+        usedSessions.add(sessionId);
+        panes.push({
+          sessionId,
+          shell: paneSource.shell === "cmd" ? "cmd" : "powershell",
+          name: cleanText(paneSource.name, NAME_LIMIT) || undefined,
+          project: cleanText(paneSource.project, NAME_LIMIT) || undefined,
+          dir: cleanText(paneSource.dir, NAME_LIMIT) || undefined,
+        });
+      }
+      if (!panes.length) continue;
+      let id = cleanText(source.id, 128) || uid("susp");
+      if (usedIds.has(id)) id = uid("susp");
+      usedIds.add(id);
+      result.push({
+        id,
+        host,
+        title: cleanText(source.title, TITLE_LIMIT) || host.name,
+        panes,
+        createdAt: Number(source.createdAt) || Date.now(),
+        project: cleanText(source.project, NAME_LIMIT) || undefined,
+        projectName: cleanText(source.projectName, TITLE_LIMIT) || undefined,
+        dir: cleanText(source.dir, NAME_LIMIT) || undefined,
+      });
+      if (result.length >= 40) break;
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
 
 function load<T>(key: string, fallback: T): T {
   try {
@@ -58,16 +183,18 @@ function load<T>(key: string, fallback: T): T {
 }
 
 export function useWorkspace(notify: (text: string) => void, setPage: (page: string) => void) {
-  const settings = reactive<TerminalSettings>(
-    load(SETTINGS_KEY, {
-      fontFamily: "Cascadia Mono, Consolas, monospace",
-      fontSize: 16,
-      lineHeight: 1.25,
-      shell: "powershell",
-      theme: "github-light",
-      cursorBlink: true,
-    }),
-  );
+  const loadedSettings = load(SETTINGS_KEY, {
+    fontFamily: monoFontOptions[0].value,
+    fontSize: 16,
+    lineHeight: 1.25,
+    shell: "powershell" as const,
+    theme: "github-light",
+    cursorBlink: true,
+  });
+  if (!monoFontOptions.some((font) => font.value === loadedSettings.fontFamily)) {
+    loadedSettings.fontFamily = monoFontOptions[0].value;
+  }
+  const settings = reactive<TerminalSettings>(loadedSettings);
   const quickCommands = ref<QuickCommand[]>(
     (() => {
       try {
@@ -104,16 +231,88 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
     },
   ]);
   const activeId = ref("center");
+  const suspended = ref<SuspendedTerminal[]>(loadSuspended());
+  const paneBusy = reactive(new Set<string>());
+  let lastTerminalId = "";
+
+  function persistSuspended() {
+    try {
+      localStorage.setItem(SUSPENDED_KEY, JSON.stringify(suspended.value));
+    } catch {}
+  }
+  function addSuspended(entry: SuspendedTerminal) {
+    const sessions = new Set(entry.panes.map((pane) => pane.sessionId));
+    const duplicate = suspended.value.some((item) =>
+      item.panes.some((pane) => sessions.has(pane.sessionId)),
+    );
+    if (duplicate) return;
+    suspended.value.unshift(entry);
+    if (suspended.value.length > 40) suspended.value = suspended.value.slice(0, 40);
+    persistSuspended();
+  }
+  function removeSuspended(entry: SuspendedTerminal) {
+    suspended.value = suspended.value.filter((item) => item.id !== entry.id);
+    persistSuspended();
+  }
+
+  // Restore suspended sessions as dormant tabs. They stay listed, but no
+  // ConPTY-backed xterm is mounted until the user resumes one.
+  const restoredTitles: string[] = [];
+  let restoredCount = 0;
+  for (const entry of suspended.value) {
+    if (restoredCount >= MAX_TERMINAL_TABS) break;
+    const paneNames: string[] = [];
+    const panes: Pane[] = entry.panes.map((pane, index) => {
+      const fallback = entry.title || entry.host.name;
+      const base = pane.name || (entry.panes.length > 1 ? `${fallback} · ${index + 1}` : fallback);
+      const name = uniqueTerminalName(base, paneNames);
+      paneNames.push(name);
+      return {
+        id: "pane-" + pane.sessionId,
+        sessionId: pane.sessionId,
+        shell: pane.shell || settings.shell,
+        name,
+        project: pane.project || entry.project || "",
+        dir: pane.dir || entry.dir || "",
+        title: entry.host.name,
+        state: "suspended",
+        exit: 0,
+      };
+    });
+    const title = uniqueTerminalName(entry.title || entry.host.name, restoredTitles);
+    restoredTitles.push(title);
+    const tab: WorkspaceTab = {
+      id: "term-restored-" + entry.id,
+      kind: "terminal",
+      title,
+      host: entry.host,
+      project: entry.project,
+      projectName: entry.projectName,
+      dir: entry.dir,
+      panes,
+      activePane: panes[0]?.id || "",
+      layout: "row",
+      ratio: 0.5,
+      status: "suspended",
+      message: "",
+      maximized: false,
+      createdAt: entry.createdAt,
+    };
+    tabs.value.push(tab);
+    lastTerminalId = tab.id;
+    restoredCount += 1;
+  }
+
   const activeTab = computed(() => tabs.value.find((t) => t.id === activeId.value) || tabs.value[0]);
+  const terminalTabs = computed(() => tabs.value.filter((tab) => tab.kind === "terminal"));
   const approved = new Map<string, boolean>();
-  const opening = new Set<string>();
-  const paneBusy = new Set<string>();
   const paneApis = new Map<string, TerminalPaneApi>();
 
   function activate(id: string) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
     activeId.value = id;
+    if (tab.kind === "terminal") lastTerminalId = tab.id;
     setPage(tab.kind === "center" ? "center" : tab.kind);
     if (tab.kind === "terminal" && tab.panes.length) {
       requestAnimationFrame(() => paneApis.get(tab.activePane)?.focus());
@@ -148,58 +347,121 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
     return host.key || host.address;
   }
 
-  async function openTerminal(host: HostRef, opts: { project?: string; splitOf?: WorkspaceTab } = {}) {
-    const hostKey = hostKeyOf(host);
-    if (!opts.splitOf && opening.has(hostKey)) return;
-    if (!opts.splitOf) opening.add(hostKey);
-    try {
-      let tab = tabs.value.find((t) => t.kind === "terminal" && t.host && hostKeyOf(t.host) === hostKey);
-      if (opts.splitOf) tab = opts.splitOf;
-      if (!tab) {
-        if (tabs.value.filter((t) => t.kind === "terminal").length >= 8) {
-          notify("终端标签最多 8 个，请关闭不用的标签");
-          return;
-        }
-        tab = {
-          id: "term-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
-          kind: "terminal",
-          title: host.name || host.address,
-          host,
-          panes: [],
-          activePane: "",
-          layout: "row",
-          ratio: 0.5,
-          status: "requesting",
-          message: "正在申请终端授权",
-          maximized: false,
-          createdAt: Date.now(),
-        };
-        tabs.value.push(tab);
-      }
-      activate(tab.id);
-      // Clicking a host that already has a live workspace focuses it instead of
-      // silently creating another ConPTY process.
-      if (!tab.panes.length) await addPane(tab, opts.project);
-      return tab;
-    } finally {
-      if (!opts.splitOf) opening.delete(hostKey);
+  function terminalTitles(exceptId?: string): string[] {
+    return tabs.value
+      .filter((tab) => tab.kind === "terminal" && tab.id !== exceptId)
+      .map((tab) => tab.title);
+  }
+
+  function focusTerminal(): boolean {
+    const list = tabs.value.filter((tab) => tab.kind === "terminal");
+    if (!list.length) {
+      const orphan = suspended.value[0];
+      if (!orphan) return false;
+      resumeTerminal(orphan);
+      return true;
     }
+    const target = list.find((tab) => tab.id === lastTerminalId) || list[list.length - 1];
+    activate(target.id);
+    return true;
+  }
+
+  function createTerminalTab(host: HostRef, opts: { project?: string; projectName?: string; dir?: string; name?: string }): WorkspaceTab {
+    const requested = cleanText(opts.name, TITLE_LIMIT);
+    const base = requested || opts.projectName || host.name || host.address || "终端";
+    return {
+      id: uid("term"),
+      kind: "terminal",
+      title: uniqueTerminalName(base, terminalTitles()),
+      customTitle: !!requested,
+      host: { ...host, key: hostKeyOf(host) },
+      project: opts.project || "",
+      projectName: opts.projectName || "",
+      dir: opts.dir || "",
+      panes: [],
+      activePane: "",
+      layout: "row",
+      ratio: 0.5,
+      status: "requesting",
+      message: "正在申请终端授权",
+      maximized: false,
+      createdAt: Date.now(),
+    };
+  }
+
+  async function openTerminal(
+    host: HostRef,
+    opts: { project?: string; projectName?: string; dir?: string; name?: string; splitOf?: WorkspaceTab; newTab?: boolean } = {},
+  ) {
+    if (opts.splitOf) {
+      return addPane(opts.splitOf, {
+        project: opts.project,
+        projectName: opts.projectName,
+        dir: opts.dir,
+        name: opts.name,
+      });
+    }
+    const hostKey = hostKeyOf(host);
+    if (!hostKey) {
+      notify("主机地址无效，请重新连接设备");
+      return undefined;
+    }
+    let tab = opts.newTab
+      ? undefined
+      : tabs.value.find((item) => item.kind === "terminal" && item.host && hostKeyOf(item.host) === hostKey);
+    if (tab?.status === "suspended") {
+      resumeTab(tab.id);
+      return tab;
+    }
+    if (!tab) {
+      if (tabs.value.filter((item) => item.kind === "terminal").length >= MAX_TERMINAL_TABS) {
+        notify(`最多同时打开 ${MAX_TERMINAL_TABS} 个终端，请先结束不用的终端`);
+        focusTerminal();
+        return undefined;
+      }
+      tab = createTerminalTab(host, opts);
+      tabs.value.push(tab);
+    } else {
+      if (opts.project) {
+        tab.project = opts.project;
+        tab.projectName = opts.projectName || tab.projectName;
+      }
+      if (opts.dir) tab.dir = opts.dir;
+      if (opts.name && !tab.panes.length) {
+        tab.title = uniqueTerminalName(opts.name, terminalTitles(tab.id));
+        tab.customTitle = true;
+      }
+    }
+    activate(tab.id);
+    if (!tab.panes.length) {
+      await addPane(tab, { project: opts.project, projectName: opts.projectName, dir: opts.dir, name: opts.name });
+    }
+    return tab;
   }
 
   async function ensureAccess(tab: WorkspaceTab): Promise<boolean> {
-    const key = hostKeyOf(tab.host!);
+    if (!tab.host) return false;
+    const key = hostKeyOf(tab.host);
+    if (!key) {
+      tab.status = "error";
+      tab.message = "主机地址无效，请重新连接设备";
+      return false;
+    }
     if (tab.panes.length || approved.get(key)) return true;
+    if (!tabs.value.includes(tab)) return false;
     tab.status = "requesting";
     tab.message = "正在申请终端授权";
     let reply: api.TerminalReply;
     try {
       reply = await api.terminal(key, { op: "request" });
     } catch (e) {
+      if (!tabs.value.includes(tab)) return false;
       tab.status = "error";
-      tab.message = String(e).replace(/^Error: /, "");
+      tab.message = errorText(e);
       notify(tab.message);
       return false;
     }
+    if (!tabs.value.includes(tab)) return false;
     if (reply.state === "approved") {
       approved.set(key, true);
       tab.status = "ready";
@@ -216,10 +478,11 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
     tab.message = "等待对方批准终端访问…";
     const id = reply.id || "";
     for (let i = 0; i < 240; i++) {
-      await new Promise((r) => setTimeout(r, 1500));
-      if (tab.status === "rejected" || !tabs.value.includes(tab)) return false;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (!tabs.value.includes(tab) || tab.status === "rejected") return false;
       try {
         const check = await api.terminal(key, { op: "permission", id });
+        if (!tabs.value.includes(tab)) return false;
         if (check.state === "approved") {
           approved.set(key, true);
           tab.status = "ready";
@@ -242,43 +505,116 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
         // transient network error; keep waiting until the attempt budget is spent
       }
     }
-    tab.status = "error";
-    tab.message = "等待授权超时";
+    if (tabs.value.includes(tab)) {
+      tab.status = "error";
+      tab.message = "等待授权超时";
+    }
     return false;
   }
 
-  async function addPane(tab: WorkspaceTab, project?: string) {
-    if (!tab.host) return;
-    if (paneBusy.has(tab.id)) return;
+  function makePane(
+    tab: WorkspaceTab,
+    reply: api.TerminalReply,
+    opts: { project?: string; projectName?: string; dir?: string; requestedName?: string; excludePaneId?: string; shell?: string },
+  ): Pane {
+    const used = tab.panes
+      .filter((pane) => pane.id !== opts.excludePaneId)
+      .map((pane) => pane.name)
+      .filter(Boolean);
+    const base = reply.name || opts.requestedName || opts.projectName || tab.host?.name || "终端";
+    return {
+      id: "pane-" + reply.id,
+      sessionId: String(reply.id || ""),
+      shell: opts.shell || settings.shell,
+      name: uniqueTerminalName(base, used),
+      project: opts.project || tab.project || "",
+      dir: opts.dir || tab.dir || "",
+      title: tab.host?.name || "",
+      state: "running",
+      exit: 0,
+    };
+  }
+
+  async function addPane(
+    tab: WorkspaceTab,
+    opts: { project?: string; projectName?: string; dir?: string; name?: string } = {},
+  ): Promise<Pane | null> {
+    if (!tab.host) {
+      notify("请选择一台主机后再新建终端");
+      return null;
+    }
+    const hostKey = hostKeyOf(tab.host);
+    if (!hostKey) {
+      notify("主机地址无效，请重新连接设备");
+      return null;
+    }
+    if (tab.status === "suspended") {
+      notify("请先恢复终端");
+      return null;
+    }
+    if (tab.panes.length >= MAX_TAB_PANES) {
+      notify(`一个终端标签最多 ${MAX_TAB_PANES} 个窗格`);
+      return null;
+    }
+    if (paneBusy.has(tab.id)) {
+      notify("正在创建终端，请稍候");
+      return null;
+    }
     paneBusy.add(tab.id);
+    const project = opts.project || tab.project || "";
+    const projectName = opts.projectName || tab.projectName || "";
+    const dir = opts.dir || tab.dir || "";
+    const requestedName = cleanText(opts.name, NAME_LIMIT);
     try {
-      if (tab.status !== "ready" && !(await ensureAccess(tab))) return;
-      const key = hostKeyOf(tab.host);
-      const reply = await api.terminal(key, {
+      if (!tabs.value.includes(tab)) return null;
+      if (tab.status !== "ready" && !(await ensureAccess(tab))) return null;
+      if (!tabs.value.includes(tab)) return null;
+      const command: api.TerminalCommand = {
         op: "create",
         shell: settings.shell,
-        project: project || "",
+        project,
         cols: 100,
         rows: 30,
-      });
-      if (!reply.id) throw new Error("对方没有返回终端会话");
-      const pane: Pane = {
-        id: "pane-" + reply.id,
-        sessionId: reply.id,
-        shell: settings.shell,
-        title: tab.host.name,
-        state: "running",
-        exit: 0,
       };
-      tab.panes.push(pane);
+      if (dir) command.dir = dir;
+      if (requestedName) command.name = requestedName;
+      const reply = await api.terminal(hostKey, command);
+      if (!reply.id) throw new Error("对端没有返回终端会话");
+      if (!tabs.value.includes(tab)) {
+        void api.terminal(hostKey, { op: "end", id: reply.id }).catch(() => undefined);
+        return null;
+      }
+      const pane = makePane(tab, reply, { project, projectName, dir, requestedName });
+      if (!tab.panes.some((item) => item.sessionId === pane.sessionId)) tab.panes.push(pane);
       tab.activePane = pane.id;
       tab.status = "ready";
       tab.message = "";
-      if (!tab.title || tab.title === tab.host.address) tab.title = tab.host.name;
+      if (project) {
+        tab.project = project;
+        tab.projectName = projectName || tab.projectName;
+      }
+      if (dir) tab.dir = dir;
+      if (!tab.customTitle && tab.panes.length === 1) {
+        tab.title = uniqueTerminalName(
+          reply.name || requestedName || projectName || tab.host.name,
+          terminalTitles(tab.id),
+        );
+      }
+      return pane;
     } catch (e) {
-      tab.status = "error";
-      tab.message = String(e).replace(/^Error: /, "");
-      notify(tab.message);
+      const message = errorText(e);
+      if (/授权|权限/.test(message)) approved.delete(hostKey);
+      if (tabs.value.includes(tab)) {
+        if (!tab.panes.length) {
+          tab.status = "error";
+          tab.message = message;
+        } else {
+          tab.status = "ready";
+          tab.message = "";
+        }
+      }
+      notify(message);
+      return null;
     } finally {
       paneBusy.delete(tab.id);
     }
@@ -287,47 +623,273 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
   async function split(tabId: string, direction: "row" | "column") {
     const tab = tabs.value.find((t) => t.id === tabId);
     if (!tab || tab.kind !== "terminal") return;
-    if (tab.panes.length >= 4) {
-      notify("一个标签页最多 4 个终端窗格");
+    if (tab.status === "suspended") {
+      notify("请先恢复终端再分屏");
+      return;
+    }
+    if (paneBusy.has(tab.id)) {
+      notify("正在创建终端，请稍候");
+      return;
+    }
+    if (tab.panes.length >= MAX_TAB_PANES) {
+      notify(`一个终端标签最多 ${MAX_TAB_PANES} 个窗格`);
       return;
     }
     tab.layout = direction;
     await addPane(tab);
   }
 
+  async function restartPane(tabId: string, paneId: string) {
+    const tab = tabs.value.find((t) => t.id === tabId);
+    if (!tab || tab.kind !== "terminal" || !tab.host) return;
+    const hostKey = hostKeyOf(tab.host);
+    if (!hostKey) {
+      notify("主机地址无效，请重新连接设备");
+      return;
+    }
+    const old = tab.panes.find((pane) => pane.id === paneId);
+    if (!old) return;
+    if (tab.status === "suspended") {
+      notify("请先恢复终端");
+      return;
+    }
+    if (paneBusy.has(tab.id)) {
+      notify("正在创建终端，请稍候");
+      return;
+    }
+    paneBusy.add(tab.id);
+    try {
+      try {
+        await api.terminal(hostKey, { op: "end", id: old.sessionId });
+      } catch {}
+      if (!tabs.value.includes(tab)) return;
+      const project = old.project || tab.project || "";
+      const dir = old.dir || tab.dir || "";
+      const shell = old.shell === "cmd" ? "cmd" : "powershell";
+      const command: api.TerminalCommand = {
+        op: "create",
+        shell,
+        project,
+        cols: 100,
+        rows: 30,
+      };
+      if (dir) command.dir = dir;
+      const requestedName = cleanText(old.name, NAME_LIMIT);
+      if (requestedName) command.name = requestedName;
+      const reply = await api.terminal(hostKey, command);
+      if (!reply.id) throw new Error("对端没有返回终端会话");
+      if (!tabs.value.includes(tab)) {
+        void api.terminal(hostKey, { op: "end", id: reply.id }).catch(() => undefined);
+        return;
+      }
+      const index = tab.panes.findIndex((pane) => pane.id === paneId);
+      if (index < 0) {
+        void api.terminal(hostKey, { op: "end", id: reply.id }).catch(() => undefined);
+        return;
+      }
+      const fresh = makePane(tab, reply, {
+        project,
+        projectName: tab.projectName,
+        dir,
+        requestedName,
+        excludePaneId: paneId,
+        shell,
+      });
+      tab.panes.splice(index, 1, fresh);
+      tab.activePane = fresh.id;
+      tab.status = "ready";
+      tab.message = "";
+    } catch (e) {
+      const message = errorText(e);
+      if (/授权|权限/.test(message)) approved.delete(hostKey);
+      notify(message);
+    } finally {
+      paneBusy.delete(tab.id);
+    }
+  }
+
   async function closePane(tabId: string, paneId: string) {
     const tab = tabs.value.find((t) => t.id === tabId);
-    if (!tab) return;
-    const pane = tab.panes.find((p) => p.id === paneId);
-    if (pane && tab.host) {
-      try {
-        await api.terminal(hostKeyOf(tab.host), { op: "end", id: pane.sessionId });
-      } catch {}
+    if (!tab || tab.kind !== "terminal") return;
+    const pane = tab.panes.find((item) => item.id === paneId);
+    if (!pane) return;
+    if (tab.panes.length <= 1) {
+      await closeTab(tab.id);
+      return;
     }
-    tab.panes = tab.panes.filter((p) => p.id !== paneId);
-    if (tab.activePane === paneId) tab.activePane = tab.panes[0]?.id || "";
-    if (!tab.panes.length) closeTab(tab.id);
+    const index = tab.panes.findIndex((item) => item.id === paneId);
+    tab.panes = tab.panes.filter((item) => item.id !== paneId);
+    if (tab.activePane === paneId) {
+      tab.activePane = tab.panes[Math.min(index, tab.panes.length - 1)]?.id || "";
+    }
+    tab.message = "";
+    if (tab.host) {
+      const key = hostKeyOf(tab.host);
+      if (key) void api.terminal(key, { op: "end", id: pane.sessionId }).catch(() => undefined);
+    }
+  }
+
+  function renameTab(id: string, value: string): boolean {
+    const tab = tabs.value.find((item) => item.id === id);
+    if (!tab || tab.kind !== "terminal") return false;
+    const clean = cleanText(value, TITLE_LIMIT);
+    if (!clean) return false;
+    tab.title = uniqueTerminalName(clean, terminalTitles(tab.id));
+    tab.customTitle = true;
+    if (tab.status === "suspended") {
+      const sessions = new Set(tab.panes.map((pane) => pane.sessionId));
+      const entry = suspended.value.find((item) => item.panes.some((pane) => sessions.has(pane.sessionId)));
+      if (entry) {
+        entry.title = tab.title;
+        persistSuspended();
+      }
+    }
+    return true;
+  }
+
+  function suspendTab(id: string) {
+    const tab = tabs.value.find((item) => item.id === id);
+    if (!tab || tab.kind !== "terminal" || tab.status === "suspended") return;
+    if (!tab.host || !tab.panes.length) return;
+    if (tab.panes.every((pane) => pane.state !== "running" && pane.state !== "suspended")) return;
+    if (paneBusy.has(tab.id)) {
+      notify("正在创建终端，请稍候");
+      return;
+    }
+    addSuspended({
+      id: uid("susp"),
+      host: { ...tab.host, key: hostKeyOf(tab.host) },
+      title: tab.title,
+      panes: tab.panes.map((pane) => ({
+        sessionId: pane.sessionId,
+        shell: pane.shell,
+        name: pane.name,
+        project: pane.project,
+        dir: pane.dir,
+      })),
+      createdAt: Date.now(),
+      project: tab.project,
+      projectName: tab.projectName,
+      dir: tab.dir,
+    });
+    tab.status = "suspended";
+    tab.message = "";
+    activate(tab.id);
+  }
+
+  function resumeTab(id: string) {
+    const tab = tabs.value.find((item) => item.id === id);
+    if (!tab || tab.kind !== "terminal" || tab.status !== "suspended") return;
+    const sessions = new Set(tab.panes.map((pane) => pane.sessionId));
+    suspended.value = suspended.value.filter((entry) => !entry.panes.some((pane) => sessions.has(pane.sessionId)));
+    persistSuspended();
+    tab.status = tab.panes.length ? "ready" : "idle";
+    tab.message = "";
+    for (const pane of tab.panes) {
+      if (pane.state === "suspended") pane.state = "running";
+    }
+    activate(tab.id);
+  }
+
+  function resumeTerminal(entry: SuspendedTerminal) {
+    const live = tabs.value.find(
+      (tab) =>
+        tab.kind === "terminal" &&
+        tab.panes.some((pane) => entry.panes.some((item) => item.sessionId === pane.sessionId)),
+    );
+    if (live) {
+      removeSuspended(entry);
+      if (live.status === "suspended") resumeTab(live.id);
+      else activate(live.id);
+      return;
+    }
+    if (tabs.value.filter((tab) => tab.kind === "terminal").length >= MAX_TERMINAL_TABS) {
+      notify(`最多同时打开 ${MAX_TERMINAL_TABS} 个终端，请先结束不用的终端`);
+      return;
+    }
+    const paneNames: string[] = [];
+    const panes: Pane[] = entry.panes.map((pane, index) => {
+      const fallback = entry.title || entry.host.name;
+      const base = pane.name || (entry.panes.length > 1 ? `${fallback} · ${index + 1}` : fallback);
+      const name = uniqueTerminalName(base, paneNames);
+      paneNames.push(name);
+      return {
+        id: "pane-" + pane.sessionId,
+        sessionId: pane.sessionId,
+        shell: pane.shell || settings.shell,
+        name,
+        project: pane.project || entry.project || "",
+        dir: pane.dir || entry.dir || "",
+        title: entry.host.name,
+        state: "running",
+        exit: 0,
+      };
+    });
+    const tab: WorkspaceTab = {
+      id: uid("term"),
+      kind: "terminal",
+      title: uniqueTerminalName(entry.title || entry.host.name, terminalTitles()),
+      host: entry.host,
+      project: entry.project,
+      projectName: entry.projectName,
+      dir: entry.dir,
+      panes,
+      activePane: panes[0]?.id || "",
+      layout: "row",
+      ratio: 0.5,
+      status: "ready",
+      message: "",
+      maximized: false,
+      createdAt: Date.now(),
+    };
+    tabs.value.push(tab);
+    removeSuspended(entry);
+    activate(tab.id);
+    notify("已恢复挂起的终端");
   }
 
   async function closeTab(id: string) {
-    const index = tabs.value.findIndex((t) => t.id === id);
+    const index = tabs.value.findIndex((tab) => tab.id === id);
     if (index < 0) return;
     const tab = tabs.value[index];
     if (tab.kind === "center") return;
-    if (tab.kind === "terminal" && tab.host) {
-      await Promise.all(
-        tab.panes.map((pane) =>
-          api.terminal(hostKeyOf(tab.host!), { op: "end", id: pane.sessionId }).catch(() => undefined),
-        ),
-      );
-    }
+    const panes = tab.panes.slice();
+    const host = tab.host;
     tabs.value.splice(index, 1);
-    if (activeId.value === id) activate(tabs.value[Math.max(0, index - 1)]?.id || "center");
+    if (lastTerminalId === id) {
+      const remaining = tabs.value.filter((item) => item.kind === "terminal");
+      lastTerminalId = remaining.length ? remaining[remaining.length - 1].id : "";
+    }
+    if (activeId.value === id) {
+      const next = tabs.value[Math.min(index, tabs.value.length - 1)] || tabs.value[0];
+      if (next) activate(next.id);
+      else {
+        activeId.value = "center";
+        setPage("center");
+      }
+    }
+    if (tab.kind === "terminal" && panes.length) {
+      const sessions = new Set(panes.map((pane) => pane.sessionId));
+      suspended.value = suspended.value.filter(
+        (entry) => !entry.panes.some((pane) => sessions.has(pane.sessionId)),
+      );
+      persistSuspended();
+    }
+    if (host) {
+      const key = hostKeyOf(host);
+      if (key) {
+        await Promise.all(
+          panes.map((pane) =>
+            api.terminal(key, { op: "end", id: pane.sessionId }).catch(() => undefined),
+          ),
+        );
+      }
+    }
   }
 
   function setPaneState(tabId: string, paneId: string, state: string, exit: number) {
-    const tab = tabs.value.find((t) => t.id === tabId);
-    const pane = tab?.panes.find((p) => p.id === paneId);
+    const tab = tabs.value.find((item) => item.id === tabId);
+    const pane = tab?.panes.find((item) => item.id === paneId);
     if (pane) {
       pane.state = state;
       pane.exit = exit;
@@ -335,13 +897,13 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
   }
 
   function setActivePane(tabId: string, paneId: string) {
-    const tab = tabs.value.find((t) => t.id === tabId);
+    const tab = tabs.value.find((item) => item.id === tabId);
     if (tab) tab.activePane = paneId;
   }
 
-  function registerPane(sessionId: string, apiRef: TerminalPaneApi | null) {
-    if (apiRef) paneApis.set(sessionId, apiRef);
-    else paneApis.delete(sessionId);
+  function registerPane(paneId: string, apiRef: TerminalPaneApi | null) {
+    if (apiRef) paneApis.set(paneId, apiRef);
+    else paneApis.delete(paneId);
   }
 
   function paneApi(tab: WorkspaceTab | undefined, paneId?: string): TerminalPaneApi | undefined {
@@ -360,7 +922,7 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
 
   function cycle(delta: number) {
     const list = tabs.value;
-    const index = list.findIndex((t) => t.id === activeId.value);
+    const index = list.findIndex((tab) => tab.id === activeId.value);
     const next = (index + delta + list.length) % list.length;
     activate(list[next].id);
   }
@@ -369,6 +931,7 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
     tabs,
     activeId,
     activeTab,
+    terminalTabs,
     settings,
     quickCommands,
     saveSettings,
@@ -376,10 +939,18 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
     activate,
     openUtility,
     openTerminal,
+    focusTerminal,
     split,
     closePane,
     closeTab,
+    restartPane,
+    renameTab,
+    suspendTab,
+    resumeTab,
+    suspended,
+    resumeTerminal,
     addPane,
+    paneBusy,
     setPaneState,
     setActivePane,
     registerPane,
@@ -402,6 +973,3 @@ export type TerminalPaneApi = {
 };
 
 export type Workspace = ReturnType<typeof useWorkspace>;
-
-
-

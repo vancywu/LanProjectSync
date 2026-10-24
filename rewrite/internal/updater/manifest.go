@@ -19,11 +19,13 @@ import (
 )
 
 const (
-	ProductID   = "lan-project-sync"
-	AssetName   = "LanProjectSync.exe"
-	ChunkSize   = int64(1 << 20)
-	MaxAsset    = int64(512 << 20)
-	MaxManifest = 256 << 10
+	ProductID         = "lan-project-sync"
+	AssetName         = "LanProjectSync.exe"
+	FrontendProductID = "lan-project-sync-frontend"
+	FrontendAssetName = "LanProjectSync-frontend.zip"
+	ChunkSize         = int64(1 << 20)
+	MaxAsset          = int64(512 << 20)
+	MaxManifest       = 256 << 10
 )
 
 var versionPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$`)
@@ -76,6 +78,17 @@ func ParsePublicKey(raw []byte) (ed25519.PublicKey, error) {
 }
 
 func Verify(raw []byte, key ed25519.PublicKey, now time.Time) (VerifiedManifest, error) {
+	return verifyEnvelope(raw, key, now, false)
+}
+
+// VerifyInstalled keeps an already installed signed UI bundle usable after
+// its release manifest expires. The signature and every artifact field remain
+// verified; expiration applies to discovering new updates, not local startup.
+func VerifyInstalled(raw []byte, key ed25519.PublicKey) (VerifiedManifest, error) {
+	return verifyEnvelope(raw, key, time.Time{}, true)
+}
+
+func verifyEnvelope(raw []byte, key ed25519.PublicKey, now time.Time, installed bool) (VerifiedManifest, error) {
 	var out VerifiedManifest
 	if len(raw) == 0 || len(raw) > MaxManifest {
 		return out, errors.New("更新清单大小无效")
@@ -94,7 +107,11 @@ func Verify(raw []byte, key ed25519.PublicKey, now time.Time) (VerifiedManifest,
 	if err := json.Unmarshal(envelope.Payload, &out.Manifest); err != nil {
 		return out, errors.New("更新清单内容无效")
 	}
-	if err := out.Manifest.Validate(now); err != nil {
+	validateAt := now
+	if installed {
+		validateAt = time.Unix(out.Manifest.IssuedAt, 0)
+	}
+	if err := out.Manifest.Validate(validateAt); err != nil {
 		return out, err
 	}
 	out.Envelope = append([]byte(nil), raw...)
@@ -104,7 +121,16 @@ func Verify(raw []byte, key ed25519.PublicKey, now time.Time) (VerifiedManifest,
 }
 
 func (m Manifest) Validate(now time.Time) error {
-	if m.Product != ProductID || m.Channel != "stable" {
+	if m.Channel != "stable" {
+		return errors.New("更新产品或发布通道不匹配")
+	}
+	assetName := ""
+	switch m.Product {
+	case ProductID:
+		assetName = AssetName
+	case FrontendProductID:
+		assetName = FrontendAssetName
+	default:
 		return errors.New("更新产品或发布通道不匹配")
 	}
 	if !versionPattern.MatchString(m.Version) || m.Sequence == 0 {
@@ -113,7 +139,7 @@ func (m Manifest) Validate(now time.Time) error {
 	if m.Platform != runtime.GOOS || m.Arch != runtime.GOARCH {
 		return errors.New("该更新不适用于此设备")
 	}
-	if m.Asset != AssetName || m.Size <= 0 || m.Size > MaxAsset || m.ChunkSize != ChunkSize {
+	if m.Asset != assetName || m.Size <= 0 || m.Size > MaxAsset || m.ChunkSize != ChunkSize {
 		return errors.New("更新文件规格无效")
 	}
 	if !validHash(m.SHA256) {
@@ -156,7 +182,14 @@ func Sign(m Manifest, key ed25519.PrivateKey) ([]byte, error) {
 }
 
 func BuildManifest(assetPath, version string, sequence uint64, notes string, issuedAt, expiresAt time.Time) (Manifest, error) {
+	return BuildManifestFor(ProductID, AssetName, assetPath, version, sequence, notes, issuedAt, expiresAt)
+}
+
+func BuildManifestFor(product, assetName, assetPath, version string, sequence uint64, notes string, issuedAt, expiresAt time.Time) (Manifest, error) {
 	var m Manifest
+	if (product != ProductID || assetName != AssetName) && (product != FrontendProductID || assetName != FrontendAssetName) {
+		return m, errors.New("更新产品或文件名无效")
+	}
 	if !versionPattern.MatchString(version) || sequence == 0 {
 		return m, errors.New("版本号或发布序号无效")
 	}
@@ -190,7 +223,7 @@ func BuildManifest(assetPath, version string, sequence uint64, notes string, iss
 			return m, readErr
 		}
 	}
-	m = Manifest{Product: ProductID, Channel: "stable", Version: strings.TrimPrefix(version, "v"), Sequence: sequence, Platform: runtime.GOOS, Arch: runtime.GOARCH, Asset: AssetName, Size: info.Size(), SHA256: hex.EncodeToString(full.Sum(nil)), ChunkSize: ChunkSize, Chunks: chunks, IssuedAt: issuedAt.Unix(), ExpiresAt: expiresAt.Unix(), Notes: notes}
+	m = Manifest{Product: product, Channel: "stable", Version: strings.TrimPrefix(version, "v"), Sequence: sequence, Platform: runtime.GOOS, Arch: runtime.GOARCH, Asset: assetName, Size: info.Size(), SHA256: hex.EncodeToString(full.Sum(nil)), ChunkSize: ChunkSize, Chunks: chunks, IssuedAt: issuedAt.Unix(), ExpiresAt: expiresAt.Unix(), Notes: notes}
 	return m, m.Validate(issuedAt)
 }
 

@@ -73,7 +73,7 @@ func TestUseGiteeAllowsAuthoritativeDowngrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &Manager{data: filepath.Join(root, "updates"), current: "1.1.0", sequence: 9, key: pub}
+	m := &Manager{data: filepath.Join(root, "updates"), product: ProductID, asset: AssetName, manifest: "update-manifest.json", current: "1.1.0", sequence: 9, key: pub}
 	m.view = View{CurrentVersion: "1.1.0", Preferences: Preferences{}}
 	if err := os.MkdirAll(m.data, 0700); err != nil {
 		t.Fatal(err)
@@ -115,23 +115,23 @@ func TestLocalManifestServesCurrentExecutableChunks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &Manager{data: filepath.Join(root, "updates"), current: "1.0.0", sequence: 8, key: pub, local: &verified, localPath: asset}
+	m := &Manager{data: filepath.Join(root, "updates"), product: ProductID, asset: AssetName, current: "1.0.0", sequence: 8, key: pub, local: &verified, localPath: asset}
 	m.view = View{CurrentVersion: "1.0.0"}
-	envelope, ok := m.UpdateManifest()
+	envelope, ok := m.UpdateManifest(ProductID)
 	if !ok || len(envelope) == 0 {
 		t.Fatal("local manifest not shared")
 	}
-	chunk, err := m.ReadUpdateChunk(verified.Digest, 0)
+	chunk, err := m.ReadUpdateChunk(ProductID, verified.Digest, 0)
 	if err != nil || len(chunk) == 0 {
 		t.Fatalf("local chunk: %v", err)
 	}
 }
 
 func TestPartialCandidateIsNotAdvertised(t *testing.T) {
-	m := &Manager{data: t.TempDir()}
+	m := &Manager{data: t.TempDir(), product: ProductID, asset: AssetName}
 	m.candidate = &candidate{verified: VerifiedManifest{Manifest: Manifest{Chunks: []string{"a", "b"}}}}
 	m.chunkReady = []bool{true, false}
-	if _, ok := m.UpdateManifest(); ok {
+	if _, ok := m.UpdateManifest(ProductID); ok {
 		t.Fatal("partial candidate was advertised to LAN peers")
 	}
 }

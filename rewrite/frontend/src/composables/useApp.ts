@@ -1,16 +1,21 @@
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
 import * as api from "../api";
+import { formatBytes, formatDateTime } from "../lib/format";
 import type { State, Command, FileRow, Preview, Job } from "../api";
 
 export function useApp() {
 
-const s = reactive<State>({
+// The Go side sends complete state snapshots. Shallow reactivity avoids
+// wrapping every nested device/job/project object in a deep proxy.
+const s = shallowReactive<State>({
 	sync_authorizations: [],
 	terminal: {supported:false, requests:[], grants:[], sessions:[]},
+  id: "",
   name: "邻同步",
   mappings: {},
   projects: [],
   devices: [],
+  connections: [],
   peer: null,
   pairing: null,
   busy: false,
@@ -27,7 +32,7 @@ const s = reactive<State>({
   snapshot: [],
   snapshot_available: false,
   snapshot_storage: { used: 0, allocated: 0, max: 0, volumes: 0, checked: 0 },
-  file_transfer: { active: false, op: "", current: "", done: 0, total: 0, bytes: 0, file_done: 0, file_total: 0 },
+  file_transfer: { active: false, op: "", current: "", done: 0, total: 0, bytes: 0, file_done: 0, file_total: 0, speed: 0, remaining: 0 },
   resumes: [],
   auto_sync: [],
   parallel: 32,
@@ -57,12 +62,34 @@ const s = reactive<State>({
     last_checked: 0,
     preferences: { auto_check: true, auto_download: false },
   },
+  frontend_version: "",
+  frontend_reload_required: false,
+  frontend_update: {
+    current_version: "",
+    latest_version: "",
+    source: "",
+    source_name: "",
+    gitee_version: "",
+    gitee_sequence: 0,
+    gitee_available: false,
+    downgrade: false,
+    available: false,
+    status: "正在准备",
+    error: "",
+    notes: "",
+    progress: 0,
+    total: 0,
+    downloaded: false,
+    can_install: false,
+    has_key: false,
+    last_checked: 0,
+    preferences: { auto_check: true, auto_download: false },
+  },
 });
 const page = ref("center"),
   nav = [
     ["sync", "同步", "folder-sync"],
     ["files", "文件", "folder-open"],
-    ["send", "发送", "send"],
     ["receive", "接收", "inbox"],
 	["terminal", "终端", "terminal-square"],
 	["network", "网络", "wifi"],
@@ -114,14 +141,23 @@ const local = ref(""),
   snapshotSync = ref(true);
 const terminalApproval = ref<api.TerminalPermission | null>(null);
 const seenTerminalRequests = new Set<string>();
-watch(() => s.terminal?.requests || [], requests => {
- if(terminalApproval.value && !requests.some(r => r.id === terminalApproval.value?.id)) terminalApproval.value = null;
- for(const request of requests) if(!seenTerminalRequests.has(request.id)) {
-  seenTerminalRequests.add(request.id);
-  notify(`收到来自${request.name}的终端访问申请`);
-  if(!terminalApproval.value) terminalApproval.value=request;
- }
-}, {deep:true});
+watch(
+  () => (s.terminal?.requests || []).map((request) => `${request.id}:${request.state}`).join("|"),
+  () => {
+    const requests = s.terminal?.requests || [];
+    if (terminalApproval.value && !requests.some((request) => request.id === terminalApproval.value?.id)) {
+      terminalApproval.value = null;
+    }
+    const currentIds = new Set(requests.map((request) => request.id));
+    for (const id of seenTerminalRequests) if (!currentIds.has(id)) seenTerminalRequests.delete(id);
+    for (const request of requests) {
+      if (seenTerminalRequests.has(request.id)) continue;
+      seenTerminalRequests.add(request.id);
+      notify(`收到来自${request.name}的终端访问申请`);
+      if (!terminalApproval.value) terminalApproval.value = request;
+    }
+  },
+);
 async function decideTerminal(approve:boolean) {
  if(!terminalApproval.value)return;
  try {await api.terminal('', {op:approve?'approve':'reject',id:terminalApproval.value.id});terminalApproval.value=null;notify(approve?'已允许终端访问':'已拒绝终端访问')}
@@ -192,7 +228,7 @@ const autoForLocal = computed(() =>
 const autoNextText = computed(() => {
   const p = autoForLocal.value;
   if (!p?.next_run) return "";
-  return new Date(p.next_run * 1000).toLocaleString();
+  return formatDateTime(p.next_run);
 });
 function loadAutoForm() {
   const p = autoForLocal.value;
@@ -339,13 +375,7 @@ const remaining = computed(() => {
   return minuteRest ? `${hours}时${minuteRest}分` : `${hours}时`;
 });
 function human(n: number) {
-  let i = 0;
-  const u = ["B", "KB", "MB", "GB", "TB"];
-  while (n >= 1024 && i < 4) {
-    n /= 1024;
-    i++;
-  }
-  return n.toFixed(1) + " " + u[i];
+  return formatBytes(n, 1, true);
 }
 const updatePercent = computed(() =>
   s.update.total > 0
@@ -443,7 +473,47 @@ watch(page, () => {
     });
   }
 });
-function ingest(value: State) {
+// Snapshots are complete, but most arrays/objects are unchanged between two
+// ticks. Keeping the previous reference when the JSON payload is identical
+// prevents idle cards, headers and terminal watchers from re-rendering 4x/s.
+const STABLE_STATE_KEYS = [
+  "terminal",
+  "devices",
+  "connections",
+  "projects",
+  "sync_authorizations",
+  "auto_sync",
+  "snapshot",
+  "snapshot_storage",
+  "resumes",
+  "file_transfer",
+  "progress",
+  "update",
+  "frontend_update",
+  "network_auth",
+  "pairing",
+  "peer",
+  "active_job",
+  "preview",
+  "mappings",
+] as const;
+
+function stabilizeSnapshot(previous: State, next: State) {
+  for (const key of STABLE_STATE_KEYS) {
+    const before = previous[key];
+    const after = next[key];
+    if (before === after) continue;
+    try {
+      if (JSON.stringify(before) === JSON.stringify(after)) {
+        (next as unknown as Record<string, unknown>)[key] = before;
+      }
+    } catch {
+      // Keep the new value if an unexpected shape cannot be compared.
+    }
+  }
+}
+
+function applyState(value: State) {
   for (const key of [
     "projects",
     "devices",
@@ -451,9 +521,12 @@ function ingest(value: State) {
     "backups",
     "conflicts",
     "auto_sync",
+    "connections",
   ] as const) {
     if (!value[key]) value[key] = [] as never;
   }
+  if (value.id) value.devices = value.devices.filter((device) => device.id !== value.id);
+  stabilizeSnapshot(s, value);
   const currentJobs = value.jobs || [];
   let terminalFailureNotified = false;
   if (seenJobStates === null) {
@@ -502,15 +575,43 @@ function ingest(value: State) {
       port: s.port,
     });
 }
+
+// State snapshots keep arriving while the window is minimized/hidden. Applying
+// them there only burns CPU and schedules renders nobody sees, so keep the most
+// recent snapshot and merge it once the window is visible again.
+let pendingState: State | null = null;
+function ingest(value: State) {
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+    pendingState = value;
+    return;
+  }
+  pendingState = null;
+  applyState(value);
+}
+function flushPendingState() {
+  if (!pendingState) return;
+  const value = pendingState;
+  pendingState = null;
+  applyState(value);
+}
+function onDocumentVisibility() {
+  if (typeof document !== "undefined" && document.visibilityState === "visible") flushPendingState();
+}
 onMounted(async () => {
+  document.addEventListener("visibilitychange", onDocumentVisibility);
+  window.addEventListener("focus", onDocumentVisibility);
   try {
-    ingest(await api.state());
+    const initial = await api.state();
+    ingest(initial);
+    if (initial.frontend_reload_required) await api.action({ action: "frontend-reloaded" });
     unsubscribe = api.subscribe(ingest);
   } catch (e) {
     notify(String(e));
   }
 });
 onUnmounted(() => {
+  document.removeEventListener("visibilitychange", onDocumentVisibility);
+  window.removeEventListener("focus", onDocumentVisibility);
   unsubscribe();
   clearTimeout(toastTimer);
 });

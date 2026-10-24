@@ -9,6 +9,7 @@ import * as api from "../api";
 import Button from "../components/ui/Button.vue";
 import Dialog from "../components/ui/Dialog.vue";
 import { xtermTheme } from "../composables/terminalThemes";
+import { MAX_WEBGL_PANES } from "../lib/terminal";
 import type { TerminalPaneApi } from "../composables/useWorkspace";
 
 const props = defineProps<{
@@ -20,6 +21,7 @@ const props = defineProps<{
   cursorBlink: boolean;
   themeKey: string;
   active: boolean;
+  visible?: boolean;
 }>();
 const emit = defineEmits<{
   exit: [number];
@@ -50,6 +52,49 @@ let writing = false;
 let resizeTimer: ReturnType<typeof setTimeout> | undefined;
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 let inputTimer: ReturnType<typeof setTimeout> | undefined;
+let webglRelease: (() => void) | undefined;
+
+// Browsers cap the number of live WebGL contexts. Terminal tabs stay mounted
+// while hidden, so allocating one context per pane quickly exhausts that budget
+// and breaks rendering. Keep a global cap and let the remaining panes use the
+// DOM renderer instead.
+let webglContexts = 0;
+
+function releaseWebgl() {
+  webglRelease?.();
+  webglRelease = undefined;
+}
+
+function enableWebgl() {
+  if (disposed || !term || webglRelease || props.visible === false) return;
+  if (webglContexts >= MAX_WEBGL_PANES) return;
+  let addon: WebglAddon | undefined;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    webglContexts = Math.max(0, webglContexts - 1);
+    if (webglRelease === release) webglRelease = undefined;
+    try {
+      addon?.dispose();
+    } catch {}
+  };
+  try {
+    addon = new WebglAddon();
+    webglContexts += 1;
+    addon.onContextLoss(release);
+    term.loadAddon(addon);
+    if (!released) webglRelease = release;
+  } catch {
+    if (!released) {
+      released = true;
+      webglContexts = Math.max(0, webglContexts - 1);
+    }
+    try {
+      addon?.dispose();
+    } catch {}
+  }
+}
 
 const theme = computed(() => xtermTheme(props.themeKey));
 
@@ -83,6 +128,10 @@ async function attach() {
   let snapshot = true;
   let failures = 0;
   while (!disposed && token === generation) {
+    if (!props.active || props.visible === false || document.visibilityState === "hidden") {
+      await sleep(500);
+      continue;
+    }
     try {
       const reply = await api.terminal(props.hostKey, {
         op: "poll",
@@ -113,7 +162,7 @@ async function attach() {
         emit("exit", reply.exit);
         return;
       }
-      if (!reply.data) await sleep(40);
+      if (!reply.data) await sleep(80);
     } catch (e) {
       if (disposed || token !== generation) return;
       failures++;
@@ -152,7 +201,7 @@ function queueInput(bytes: Uint8Array) {
   if (!inputTimer) inputTimer = setTimeout(() => {
     inputTimer = undefined;
     void flushInput();
-  }, 12);
+  }, 16);
 }
 
 async function flushInput() {
@@ -306,66 +355,6 @@ function findPrevious() {
   if (searchText.value) searchAddon?.findPrevious(searchText.value);
 }
 
-function onKey(event: KeyboardEvent) {
-  const ctrl = event.ctrlKey || event.metaKey;
-  const key = event.key.toLowerCase();
-  if (ctrl && !event.shiftKey && key === "f") {
-    event.preventDefault();
-    search();
-    return false;
-  }
-  if (ctrl && !event.shiftKey && key === "c") {
-    if (term?.hasSelection()) {
-      event.preventDefault();
-      void copySelection();
-      return false;
-    }
-    return true;
-  }
-  if (ctrl && !event.shiftKey && key === "v") {
-    // Let the browser deliver a native paste event; the capture listener
-    // handles clipboardData without needing clipboard read permission.
-    return true;
-  }
-  if (ctrl && event.shiftKey && key === "a") {
-    event.preventDefault();
-    term?.selectAll();
-    return false;
-  }
-  if (ctrl && event.shiftKey && key === "c") {
-    event.preventDefault();
-    void copySelection();
-    return false;
-  }
-  if (ctrl && event.shiftKey && key === "v") {
-    event.preventDefault();
-    void pasteClipboard();
-    return false;
-  }
-  if (ctrl && key === "l") {
-    event.preventDefault();
-    clear();
-    return false;
-  }
-  if (ctrl && (key === "=" || key === "+")) {
-    event.preventDefault();
-    emit("font-size", props.fontSize + 1);
-    return false;
-  }
-  if (ctrl && key === "-") {
-    event.preventDefault();
-    emit("font-size", props.fontSize - 1);
-    return false;
-  }
-  return true;
-}
-
-function onWheel(event: WheelEvent) {
-  if (!(event.ctrlKey || event.metaKey)) return;
-  event.preventDefault();
-  emit("font-size", props.fontSize + (event.deltaY < 0 ? 1 : -1));
-}
-
 function openContext(event: MouseEvent) {
   event.preventDefault();
   emit("context", {
@@ -393,12 +382,15 @@ function applyOptions() {
 
 watch(() => [props.fontSize, props.fontFamily, props.lineHeight, props.cursorBlink, props.themeKey], applyOptions);
 watch(
-  () => props.active,
-  (active) => {
-    if (active) {
+  () => [props.active, props.visible],
+  ([active, visible]) => {
+    if (visible !== false) {
       nextTick(() => {
-        fit();
-        term?.focus();
+        enableWebgl();
+        if (active) {
+          fit();
+          term?.focus();
+        }
       });
     }
   },
@@ -411,7 +403,7 @@ onMounted(() => {
     lineHeight: props.lineHeight,
     cursorBlink: props.cursorBlink,
     cursorStyle: "bar",
-    scrollback: 5000,
+    scrollback: 2000,
     allowProposedApi: true,
     macOptionIsMeta: true,
     theme: theme.value,
@@ -423,16 +415,8 @@ onMounted(() => {
   term.open(host.value!);
   term.textarea?.addEventListener("copy", onNativeCopy, true);
   term.textarea?.addEventListener("paste", onNativePaste, true);
-  try {
-    const webgl = new WebglAddon();
-    webgl.onContextLoss(() => webgl.dispose());
-    term.loadAddon(webgl);
-  } catch {}
+  enableWebgl();
   term.parser.registerOscHandler(52, () => true);
-  term.attachCustomKeyEventHandler((event) => {
-    if (event.type === "keydown") return onKey(event);
-    return true;
-  });
   term.onData((data) => {
     if (ended.value) return;
     queueInput(new TextEncoder().encode(data));
@@ -449,7 +433,6 @@ onMounted(() => {
   searchAddon.onDidChangeResults((result) => {
     searchInfo.value = result.resultCount ? `${result.resultIndex + 1}/${result.resultCount}` : "无结果";
   });
-  host.value?.addEventListener("wheel", onWheel, { passive: false });
   observer = new ResizeObserver(() => fit());
   observer.observe(host.value!);
   void document.fonts.ready.then(() => fit());
@@ -459,11 +442,11 @@ onMounted(() => {
 onUnmounted(() => {
   disposed = true;
   detach();
+  releaseWebgl();
   clearTimeout(resizeTimer);
   clearTimeout(searchTimer);
   clearTimeout(inputTimer);
   observer?.disconnect();
-  host.value?.removeEventListener("wheel", onWheel);
   term?.dispose();
 });
 
@@ -568,7 +551,7 @@ defineExpose(apiRef);
   border-radius: 8px;
   background: var(--surface);
   border: 1px solid var(--line);
-  box-shadow: 0 10px 30px #0f172a1a;
+  box-shadow: var(--shadow-raised);
 }
 .term-search-box input {
   width: 240px;

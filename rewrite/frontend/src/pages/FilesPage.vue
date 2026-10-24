@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { usePage } from "../composables/usePage";
-import type { Workspace } from "../composables/useWorkspace";
+import type { HostRef, Workspace } from "../composables/useWorkspace";
 import AppIcon from "../components/AppIcon.vue";
 import Button from "../components/ui/Button.vue";
 import Dialog from "../components/ui/Dialog.vue";
 import Input from "../components/ui/Input.vue";
 import Breadcrumb from "../components/ui/Breadcrumb.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
+import SearchField from "../components/ui/SearchField.vue";
 import ContextMenu from "../components/ContextMenu.vue";
 import type { MenuItem } from "../components/ContextMenu.vue";
+import { localQueue as queue, localQueuePaused as queuePaused, localQueueRunning as queueRunning, bindQueueControls, type QueueTask } from "../composables/useTransferQueue";
 import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, localCopy, localMove, remoteCopy, remoteMove, remoteTransfer, quickSyncPreview, quickSync, cancelFileTransfer, type FileEntry, type FileListing, type FileRoot } from "../api";
 
 const CodeEditor = defineAsyncComponent(() => import("../components/ui/CodeEditor.vue"));
@@ -17,31 +19,137 @@ const { s, page, human, notify, active, command } = usePage();
 const workspace = inject<Workspace | null>("workspace", null);
 const browserMode = typeof window !== "undefined" && !(window as any).go;
 
-function openHostTerminal() {
-  if (!s.peer) return;
-  const device = s.devices.find((item) => item.id === s.peer?.id);
-  void workspace?.openTerminal({
-    key: s.peer.id,
-    name: s.peer.name,
-    address: device?.address || "",
+type TerminalTarget = { host: HostRef; project: string; projectName: string; dir: string };
+
+function terminalHostFor(hostId: string): HostRef | null {
+  if (!hostId) return null;
+  const connection = s.connections.find((host) => host.id === hostId);
+  const device = s.devices.find((item) => (item.id || item.address) === hostId);
+  const peer = s.peer?.id === hostId ? s.peer : null;
+  if (!connection && !device && !peer) return null;
+  return {
+    key: hostId,
+    name: connection?.name || peer?.name || device?.name || hostId,
+    address: connection?.address || device?.address || "",
     online: true,
+  };
+}
+
+function projectsForHost(hostId: string): { id: string; name: string }[] {
+  const connection = s.connections.find((host) => host.id === hostId);
+  if (connection?.projects?.length) return connection.projects;
+  if (s.peer?.id === hostId) return (s.peer.projects || []).map((project) => ({ id: project.id, name: project.name }));
+  return [];
+}
+
+function parentRemotePath(value: string): string {
+  const normalized = value.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  const index = normalized.lastIndexOf("/");
+  return index < 0 ? "" : normalized.slice(0, index);
+}
+
+function parentLocalPath(value: string): string {
+  const normalized = value.replace(/[\\/]+$/, "");
+  const index = Math.max(normalized.lastIndexOf("\\"), normalized.lastIndexOf("/"));
+  if (index <= 0) return normalized;
+  if (index === 2 && /^[A-Za-z]:/.test(normalized)) return normalized.slice(0, 3);
+  return normalized.slice(0, index);
+}
+
+function terminalTarget(side: "local" | "remote", entry: FileEntry | null): TerminalTarget | null {
+  if (remoteHost.value && !remoteReady.value) return null;
+  const hostId = remoteHost.value || s.peer?.id || "";
+  const host = terminalHostFor(hostId);
+  if (!host) return null;
+  const projects = projectsForHost(hostId);
+  if (side === "remote") {
+    if (!remoteReady.value || !remoteProject.value) return null;
+    const project = projects.find((item) => item.id === remoteProject.value);
+    if (!project) return null;
+    const dir = entry ? (entry.dir ? entry.path : parentRemotePath(entry.path)) : remotePath.value;
+    return { host, project: project.id, projectName: project.name, dir: dir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "") };
+  }
+
+  const localDir = entry ? (entry.dir ? entry.path : parentLocalPath(entry.path)) : localPath.value;
+  const localProject = localProjectAt(localDir);
+  if (!localProject) return null;
+  const dir = relativeTo(localProject.path, localDir);
+  if (dir === null) return null;
+  const mapped = s.mappings?.[localProject.id] || "";
+  let project = projects.find((item) => item.id === mapped);
+  if (!project) {
+    const candidates = projects.filter((item) => item.name === localProject.name);
+    if (candidates.length !== 1) return null;
+    project = candidates[0];
+  }
+  return { host, project: project.id, projectName: project.name, dir };
+}
+
+function openTerminalAt(side: "local" | "remote", entry: FileEntry | null) {
+  menu.value = null;
+  const target = terminalTarget(side, entry);
+  if (!target) {
+    notify("该目录不在共享项目内，无法打开终端");
+    return;
+  }
+  void workspace?.openTerminal(target.host, {
+    project: target.project,
+    projectName: target.projectName,
+    dir: target.dir,
+    newTab: true,
   });
 }
 const roots = ref<FileRoot[]>([]);
 const localPath = ref("");
 const localListing = ref<FileListing | null>(null);
 const localSelection = ref<string[]>([]);
+const remoteHost = ref("");
 const remoteProject = ref("");
 const remotePath = ref("");
 const remoteListing = ref<FileListing | null>(null);
 const remoteSelection = ref<string[]>([]);
 const loadingLocal = ref(false);
 const loadingRemote = ref(false);
+const remoteHostInfo = computed(() => s.connections.find((host) => host.id === remoteHost.value) || null);
+const remoteProjects = computed(() => remoteHostInfo.value?.projects || []);
+const remoteReady = computed(() => !!remoteHost.value && s.peer?.id === remoteHost.value);
+
+function switchRemoteHost() {
+  remoteProject.value = "";
+  remotePath.value = "";
+  remoteListing.value = null;
+  remoteSelection.value = [];
+  localStorage.setItem("lps.files.host", remoteHost.value);
+  localStorage.removeItem("lps.files.project");
+  const host = remoteHostInfo.value;
+  if (host && s.peer?.id !== host.id) {
+    command({ action: "connect", address: host.address });
+  }
+}
+function switchRemoteProject() {
+  if (!remoteReady.value) return;
+  remotePath.value = "";
+  remoteListing.value = null;
+  remoteSelection.value = [];
+  localStorage.setItem("lps.files.project", remoteProject.value);
+  if (remoteProject.value) void loadRemote("", true);
+}
+function restoreRemoteSelection() {
+  const savedHost = localStorage.getItem("lps.files.host") || "";
+  if (!savedHost || !s.connections.some((host) => host.id === savedHost)) return;
+  remoteHost.value = savedHost;
+  const host = s.connections.find((item) => item.id === savedHost);
+  const savedProject = localStorage.getItem("lps.files.project") || "";
+  if (savedProject && host?.projects?.some((project) => project.id === savedProject)) {
+    remoteProject.value = savedProject;
+  }
+  if (host && s.peer?.id !== host.id) {
+    command({ action: "connect", address: host.address });
+  } else if (remoteProject.value && s.peer?.id === host?.id) {
+    void loadRemote("", true);
+  }
+}
 const transferring = ref(false);
-type QueueTask = { id: number; label: string; status: "pending" | "running" | "done" | "failed"; error?: string; run: () => Promise<void> };
-const queue = ref<QueueTask[]>([]);
-const queueRunning = ref(false);
-const queuePaused = ref(false);
 let queueSeq = 0;
 const editor = ref<{ side: "local" | "remote"; path: string; name: string; content: string; original: string; hash: string; saving: boolean } | null>(null);
 const clipboard = ref<{ side: "local" | "remote"; project?: string; mode: "copy" | "cut"; entries: FileEntry[] } | null>(null);
@@ -52,16 +160,8 @@ const localListEl = ref<HTMLElement | null>(null);
 const remoteListEl = ref<HTMLElement | null>(null);
 const marqueeBox = ref<{ left: number; top: number; width: number; height: number } | null>(null);
 let marqueeState: { side: "local" | "remote"; startX: number; startY: number; base: string[] } | null = null;
-const queueOpen = ref(false);
 const searchLocal = ref("");
 const searchRemote = ref("");
-const activeSearch = computed({
-  get: () => (activeSide.value === "local" ? searchLocal.value : searchRemote.value),
-  set: (value: string) => {
-    if (activeSide.value === "local") searchLocal.value = value;
-    else searchRemote.value = value;
-  },
-});
 const historyLocal = ref<string[]>([]);
 const historyLocalIndex = ref(-1);
 const historyRemote = ref<string[]>([]);
@@ -518,6 +618,11 @@ async function cancelQueueCurrent() {
   queuePaused.value = true;
   await cancelFileTransfer();
 }
+async function cancelQueueAll() {
+  queuePaused.value = true;
+  await cancelFileTransfer().catch(() => undefined);
+  queue.value = queue.value.filter((task) => task.status === "running");
+}
 
 function clearQueue() {
   queue.value = queue.value.filter((task) => task.status === "pending" || task.status === "running");
@@ -542,7 +647,6 @@ async function uploadEntries(entries: FileEntry[]) {
       else await uploadFile(project, base ? `${base}/${entry.name}` : entry.name, entry.path, true);
     });
   }
-  queueOpen.value = true;
 }
 
 async function downloadEntries(entries: FileEntry[]) {
@@ -560,7 +664,6 @@ async function downloadEntries(entries: FileEntry[]) {
       else await downloadFile(project, entry.path, targetJoin("local", localBase, entry.name), true);
     });
   }
-  queueOpen.value = true;
 }
 
 function uploadSelected() {
@@ -713,22 +816,6 @@ function focusRenameInput() {
 const activePaths = computed(() => (activeSide.value === "local" ? localSelection.value : remoteSelection.value));
 const activeEntryList = computed(() => selectedEntries(activeSide.value));
 const canPaste = computed(() => !!clipboard.value?.entries.length);
-const queuePending = computed(() => queue.value.filter((task) => task.status === "pending").length);
-const queueFailed = computed(() => queue.value.filter((task) => task.status === "failed").length);
-const queueDone = computed(() => queue.value.filter((task) => task.status === "done").length);
-const transferPercent = computed(() => {
-  const transfer = s.file_transfer;
-  const total = transfer.file_total > 0 ? transfer.file_total : transfer.total;
-  const done = transfer.file_total > 0 ? transfer.file_done : transfer.done;
-  if (!total || total <= 0) return 0;
-  return Math.min(100, Math.round((done / total) * 100));
-});
-function queueStateLabel(status: QueueTask["status"]) {
-  if (status === "running") return "进行中";
-  if (status === "done") return "完成";
-  if (status === "failed") return "失败";
-  return "等待";
-}
 function retryQueueTask(task: QueueTask) {
   task.status = "pending";
   task.error = undefined;
@@ -856,6 +943,7 @@ const menuItems = computed<MenuItem[]>(() => {
   if (!current) return [];
   const entry = current.entry;
   const side = current.side;
+  const terminal = terminalTarget(side, entry);
   const items: MenuItem[] = [];
   if (entry) {
     items.push({
@@ -873,10 +961,10 @@ const menuItems = computed<MenuItem[]>(() => {
       items.push({ label: "下载到本地", icon: "download", action: () => downloadOne(entry) });
     }
     items.push({ separator: true });
-    items.push({ label: "复制", icon: "copy", shortcut: "Ctrl+C", action: () => copySelection(side, "copy", entry) });
-    items.push({ label: "剪切", icon: "cut", shortcut: "Ctrl+X", action: () => copySelection(side, "cut", entry) });
-    items.push({ label: "重命名", icon: "edit", shortcut: "F2", disabled: !canWrite(side), action: () => beginRename(side, entry) });
-    items.push({ label: "删除", icon: "trash", shortcut: "Delete", danger: true, disabled: !canWrite(side), action: () => void deleteSelected(side) });
+    items.push({ label: "复制", icon: "copy", action: () => copySelection(side, "copy", entry) });
+    items.push({ label: "剪切", icon: "cut", action: () => copySelection(side, "cut", entry) });
+    items.push({ label: "重命名", icon: "edit", disabled: !canWrite(side), action: () => beginRename(side, entry) });
+    items.push({ label: "删除", icon: "trash", danger: true, disabled: !canWrite(side), action: () => void deleteSelected(side) });
     items.push({ separator: true });
     items.push({
       label: "复制路径",
@@ -887,18 +975,23 @@ const menuItems = computed<MenuItem[]>(() => {
         menu.value = null;
       },
     });
+    if (terminal) {
+      items.push({ label: "打开终端", icon: "terminal", action: () => openTerminalAt(side, entry) });
+    }
     if (entry.dir && side === "local") {
       items.push({ label: "同步此文件夹", icon: "sync", action: () => { openSyncDialog(); menu.value = null; } });
     }
   } else {
     items.push({ label: "新建文件夹", icon: "folder-plus", action: () => void createFolder(side) });
     if (clipboard.value?.entries.length) {
-      items.push({ label: "粘贴", icon: "paste", shortcut: "Ctrl+V", action: () => void pasteClipboard(side) });
+      items.push({ label: "粘贴", icon: "paste", action: () => void pasteClipboard(side) });
     }
     items.push({ separator: true });
     if (s.peer) {
       items.push({ label: "同步此目录", icon: "sync", action: () => { openSyncDialog(); menu.value = null; } });
-      items.push({ label: "打开终端", icon: "terminal", action: () => { openHostTerminal(); menu.value = null; } });
+    }
+    if (terminal) {
+      items.push({ label: "打开终端", icon: "terminal", action: () => openTerminalAt(side, entry) });
     }
     items.push({ label: "刷新", icon: "refresh", action: () => refreshSide(side) });
   }
@@ -943,71 +1036,6 @@ function selectIndex(side: "local" | "remote", index: number, extend = false) {
   });
 }
 
-function moveSelection(side: "local" | "remote", delta: number, extend = false) {
-  const entries = side === "local" ? localEntries.value : remoteEntries.value;
-  if (!entries.length) return;
-  const selection = side === "local" ? localSelection : remoteSelection;
-  let index = side === "local" ? localLast : remoteLast;
-  if (index < 0) index = entries.findIndex((entry) => selection.value.includes(entry.path));
-  if (index < 0) index = delta > 0 ? -1 : 0;
-  selectIndex(side, index + delta, extend);
-}
-
-function onKeydown(event: KeyboardEvent) {
-  if (page.value !== "files" || editor.value) return;
-  const target = event.target as HTMLElement | null;
-  if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
-  const side = activeSide.value;
-  const ctrl = event.ctrlKey || event.metaKey;
-  if (!ctrl) {
-    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
-      moveSelection(side, 1, event.shiftKey);
-      event.preventDefault();
-    } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
-      moveSelection(side, -1, event.shiftKey);
-      event.preventDefault();
-    } else if (event.key === "Home") {
-      selectIndex(side, 0, event.shiftKey);
-      event.preventDefault();
-    } else if (event.key === "End") {
-      const entries = side === "local" ? localEntries.value : remoteEntries.value;
-      selectIndex(side, entries.length - 1, event.shiftKey);
-      event.preventDefault();
-    } else if (event.key === "Enter") {
-      openSelected(side);
-      event.preventDefault();
-    } else if (event.key === "Backspace") {
-      if (side === "local") upLocal();
-      else upRemote();
-      event.preventDefault();
-    } else if (event.key === "F2") {
-      renameActive();
-      event.preventDefault();
-    } else if (event.key === "Delete") {
-      deleteActive();
-      event.preventDefault();
-    } else if (event.key === "Escape") {
-      if (renaming.value) cancelRename();
-      else if (side === "local") localSelection.value = [];
-      else remoteSelection.value = [];
-    }
-    return;
-  }
-  if (event.key.toLowerCase() === "a") {
-    selectAll(side);
-    event.preventDefault();
-  } else if (event.key.toLowerCase() === "c") {
-    copyActive("copy");
-    event.preventDefault();
-  } else if (event.key.toLowerCase() === "x") {
-    copyActive("cut");
-    event.preventDefault();
-  } else if (event.key.toLowerCase() === "v" && clipboard.value) {
-    pasteActive();
-    event.preventDefault();
-  }
-}
-
 let localResizeObserver: ResizeObserver | null = null;
 let remoteResizeObserver: ResizeObserver | null = null;
 function observeList(side: "local" | "remote") {
@@ -1025,12 +1053,10 @@ function observeList(side: "local" | "remote") {
 }
 
 onMounted(() => {
-  window.addEventListener("keydown", onKeydown);
   localResizeObserver = observeList("local");
   remoteResizeObserver = observeList("remote");
 });
 onUnmounted(() => {
-  window.removeEventListener("keydown", onKeydown);
   localResizeObserver?.disconnect();
   remoteResizeObserver?.disconnect();
   endMarquee();
@@ -1044,14 +1070,18 @@ function relativeTo(root: string, target: string) {
   return path.slice(base.length + 1);
 }
 
-function currentLocalProject() {
+function localProjectAt(path: string) {
   let best: { id: string; name: string; path: string } | null = null;
   for (const project of s.projects || []) {
-    const rel = relativeTo(project.path, localPath.value);
+    const rel = relativeTo(project.path, path);
     if (rel === null) continue;
     if (!best || project.path.length > best.path.length) best = project;
   }
   return best;
+}
+
+function currentLocalProject() {
+  return localProjectAt(localPath.value);
 }
 
 function openSyncDialog() {
@@ -1128,23 +1158,43 @@ onMounted(async () => {
   if (preferred) {
     await loadLocal(preferred.path);
   }
-  if (s.peer?.projects.length) {
-    remoteProject.value = s.peer.projects[0].id;
-    await loadRemote("");
-  }
+  restoreRemoteSelection();
+  bindQueueControls({
+    pause: pauseQueue,
+    resume: resumeQueue,
+    cancelCurrent: () => void cancelQueueCurrent(),
+    cancelAll: () => void cancelQueueAll(),
+    retry: retryQueueTask,
+    clear: clearQueue,
+  });
 });
 
 watch(
   () => s.peer?.id,
-  async () => {
+  async (id) => {
+    if (!remoteHost.value || id !== remoteHost.value) return;
     remoteListing.value = null;
     remotePath.value = "";
     remoteSelection.value = [];
-    if (s.peer?.projects.length) {
-      remoteProject.value = s.peer.projects[0].id;
+    if (remoteProject.value && remoteProjects.value.some((project) => project.id === remoteProject.value)) {
       await loadRemote("");
-    } else {
+    }
+  },
+);
+watch(
+  () => s.connections.length,
+  () => {
+    if (!remoteHost.value) restoreRemoteSelection();
+  },
+);
+watch(
+  () => s.connections.map((host) => host.id).join("|"),
+  () => {
+    if (remoteHost.value && !s.connections.some((host) => host.id === remoteHost.value)) {
+      remoteHost.value = "";
       remoteProject.value = "";
+      remotePath.value = "";
+      remoteListing.value = null;
     }
   },
 );
@@ -1152,29 +1202,6 @@ watch(
 
 <template>
   <section v-show="page === 'files'" class="explorer files-page">
-    <div class="exp-commandbar">
-      <div class="relative w-full max-w-[320px]">
-        <AppIcon name="search" :size="15" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-        <Input
-          v-model="activeSearch"
-          class="h-9 pl-9 pr-9"
-          :placeholder="activeSide === 'local' ? '搜索本机文件夹' : '搜索对端文件夹'"
-          spellcheck="false"
-        />
-        <button
-          v-if="activeSearch"
-          class="absolute right-2 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
-          @click="activeSearch = ''"
-        >
-          <AppIcon name="x" :size="12" />
-        </button>
-      </div>
-      <span class="cmd-grow"></span>
-      <Button variant="ghost" size="icon" :class="queueOpen ? 'bg-secondary' : ''" title="传输队列" @click="queueOpen = !queueOpen">
-        <AppIcon name="activity" :size="16" />
-        <span v-if="queue.length" class="text-xs">{{ queuePending || queue.length }}</span>
-      </Button>
-    </div>
     <div class="exp-body">
       <div class="exp-panes">
         <section class="exp-pane" :class="{ active: activeSide === 'local' }" :style="splitStyle" @mousedown="activeSide = 'local'">
@@ -1192,6 +1219,7 @@ watch(
               <Breadcrumb :items="localCrumbs()" :max="4" @navigate="navigateLocal" />
             </div>
           </header>
+          <SearchField v-model="searchLocal" placeholder="搜索本机文件夹" />
 
           <div
             ref="localListEl"
@@ -1246,10 +1274,14 @@ watch(
         <section class="exp-pane" :class="{ active: activeSide === 'remote' }" @mousedown="activeSide = 'remote'">
           <header class="pane-head">
             <AppIcon name="server" :size="16" class="pane-icon" />
-            <select v-if="s.peer?.projects.length" class="root-select" v-model="remoteProject" title="切换对端项目" @change="loadRemote('', true)">
-              <option v-for="project in s.peer.projects" :key="project.id" :value="project.id">{{ project.name }}</option>
+            <select v-model="remoteHost" class="root-select" title="选择对端主机" :disabled="!s.connections.length" @change="switchRemoteHost">
+              <option value="">{{ s.connections.length ? "选择主机" : "未连接主机" }}</option>
+              <option v-for="host in s.connections" :key="host.id" :value="host.id">{{ host.name }}</option>
             </select>
-            <span v-else class="pane-peer">{{ s.peer ? "未共享目录" : "未连接" }}</span>
+            <select v-if="remoteHost" v-model="remoteProject" class="root-select" title="选择对端项目" :disabled="!remoteProjects.length || !remoteReady" @change="switchRemoteProject">
+              <option value="">{{ !remoteReady ? "正在连接…" : remoteProjects.length ? "选择项目" : "无共享项目" }}</option>
+              <option v-for="project in remoteProjects" :key="project.id" :value="project.id">{{ project.name }}</option>
+            </select>
             <div class="pane-nav">
               <button :disabled="historyRemoteIndex <= 0" title="后退" @click="backRemote"><AppIcon name="chevron-left" :size="16" /></button>
               <button :disabled="historyRemoteIndex >= historyRemote.length - 1" title="前进" @click="forwardRemote"><AppIcon name="chevron-right" :size="16" /></button>
@@ -1259,6 +1291,7 @@ watch(
               <Breadcrumb :items="remoteCrumbs()" :max="4" @navigate="loadRemote($event, true)" />
             </div>
           </header>
+          <SearchField v-model="searchRemote" placeholder="搜索对端文件夹" />
 
           <div
             ref="remoteListEl"
@@ -1270,7 +1303,7 @@ watch(
             @dragover.prevent="dragOver = ''"
             @drop.prevent="dropOn('remote', null)"
           >
-            <template v-if="s.peer && remoteProject">
+            <template v-if="remoteHost && remoteProject">
               <div
                 v-for="(entry, index) in remoteVisibleEntries"
                 :key="entry.path"
@@ -1305,7 +1338,9 @@ watch(
                 <EmptyState compact icon="server" :title="searchRemote ? '没有匹配项' : '此文件夹为空'" :description="searchRemote ? '换个关键词试试' : '从左侧选择文件上传到这里'" />
               </div>
             </template>
-            <div v-else-if="!s.peer" class="pane-empty">尚未连接对端</div>
+            <div v-else-if="!remoteHost" class="pane-empty">请选择要访问的主机</div>
+            <div v-else-if="!remoteReady" class="pane-empty">正在连接主机…</div>
+            <div v-else-if="!remoteProject" class="pane-empty">请选择要访问的项目</div>
             <div v-else class="pane-empty">对方尚未共享目录</div>
           </div>
           <div v-if="loadingRemote" class="pane-loading"><span class="mini-spin"></span>正在读取…</div>
@@ -1313,48 +1348,6 @@ watch(
       </div>
     </div>
 
-    <div v-if="queueOpen || s.file_transfer.active" class="exp-queue">
-      <header class="queue-head">
-        <div class="queue-title">
-          <AppIcon name="activity" :size="14" />
-          <strong>传输队列</strong>
-          <span class="queue-count">{{ queue.length }}</span>
-          <span v-if="queuePending" class="queue-chip">{{ queuePending }} 等待</span>
-          <span v-if="queueFailed" class="queue-chip danger">{{ queueFailed }} 失败</span>
-        </div>
-        <span class="cmd-grow"></span>
-        <Button v-if="queueRunning && !queuePaused" variant="ghost" size="sm" @click="pauseQueue">暂停</Button>
-        <Button v-if="queuePaused" variant="ghost" size="sm" @click="resumeQueue">继续</Button>
-        <Button v-if="queueDone || queueFailed" variant="ghost" size="sm" @click="clearQueue">清理已完成</Button>
-        <Button variant="ghost" size="icon" class="size-7" title="关闭" @click="queueOpen = false">
-          <AppIcon name="x" :size="14" />
-        </Button>
-      </header>
-      <div v-if="s.file_transfer.active" class="queue-active">
-        <div class="queue-file">
-          <strong>{{ s.file_transfer.op }}</strong>
-          <span>{{ s.file_transfer.current }}</span>
-        </div>
-        <div class="queue-bar"><i :style="{ width: transferPercent + '%' }"></i></div>
-        <span class="queue-percent">{{ transferPercent }}%</span>
-        <Button variant="outline" size="sm" @click="cancelQueueCurrent">取消</Button>
-      </div>
-      <div class="queue-list">
-        <div v-for="task in queue" :key="task.id" class="queue-task" :class="task.status">
-          <span class="queue-state" :class="task.status">{{ queueStateLabel(task.status) }}</span>
-          <span class="queue-label">{{ task.label }}</span>
-          <small v-if="task.error" class="queue-error" :title="task.error">{{ task.error }}</small>
-          <Button v-if="task.status === 'failed'" variant="ghost" size="sm" @click="retryQueueTask(task)">重试</Button>
-        </div>
-        <EmptyState
-          v-if="!queue.length && !s.file_transfer.active"
-          compact
-          icon="activity"
-          title="暂无传输任务"
-          description="上传、下载或删除文件后，任务会出现在这里。"
-        />
-      </div>
-    </div>
 
     <footer class="exp-status">
       <span>{{ activePaths.length ? "已选择 " + activePaths.length + " 项" : (activeSide === "local" ? localEntries.length : remoteEntries.length) + " 个项目" }}</span>
@@ -1379,8 +1372,8 @@ watch(
       <template v-if="editor">
         <CodeEditor v-model="editor.content" :readonly="editor.saving" @save="saveEditor" />
         <footer class="flex items-center gap-2">
-          <small v-if="editorDirty()" class="text-amber-11">未保存</small>
-          <small v-else class="text-muted-foreground">Ctrl+S 保存</small>
+          <small v-if="editorDirty()" class="editor-dirty">未保存</small>
+          <small v-else class="text-muted-foreground">保存后写回文件</small>
           <span class="flex-1"></span>
           <Button variant="outline" @click="closeEditor">关闭</Button>
           <Button :disabled="editor.saving || !editorDirty() || (editor.side === 'remote' && !remoteWritable())" @click="saveEditor">
@@ -1393,15 +1386,14 @@ watch(
     <Dialog
       :open="syncOpen"
       title="同步当前目录"
-      description="项目同步会生成计划并等待审批；快速同步直接覆盖目标目录。"
       class="w-[min(520px,92vw)]"
       @update:open="(value: boolean) => { if (!value) syncOpen = false; }"
     >
       <div class="grid gap-2">
         <label class="text-sm text-muted-foreground">同步方式</label>
         <select v-model="syncMode">
-          <option value="project">项目同步（事务 / 备份 / 可审批）</option>
-          <option value="quick">快速同步（任意目标，直接覆盖）</option>
+          <option value="project">项目同步</option>
+          <option value="quick">快速同步</option>
         </select>
         <label class="text-sm text-muted-foreground">方向</label>
         <select v-model="syncDirection">
@@ -1414,9 +1406,7 @@ watch(
         <label v-if="syncMode === 'project'" class="flex items-center gap-2 text-sm text-foreground">
           <input v-model="syncSnapshot" type="checkbox" />使用一致性快照
         </label>
-        <p class="text-xs leading-6 text-muted-foreground">
-          {{ syncMode === "project" ? "项目同步要求两侧进入相同相对目录；执行前会生成同步计划并等待审批。" : "快速同步不提供回滚；镜像删除本机项会进入回收站，远端删除不可恢复。" }}
-        </p>
+        <p class="text-xs leading-6 text-muted-foreground">{{ syncMode === "project" ? "开始前预览并等待对端批准；镜像会删除目标多余项" : "直接覆盖目标；镜像删除不可恢复" }}</p>
       </div>
       <footer class="flex justify-end gap-2">
         <Button variant="outline" @click="syncOpen = false">取消</Button>
@@ -1459,7 +1449,7 @@ watch(
   background: transparent;
   border: 1px solid transparent;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 14px;
   flex: 0 0 auto;
 }
 .cmd:hover:not(:disabled) {
@@ -1507,7 +1497,7 @@ watch(
 .nav-heading {
   padding: 5px 8px 4px;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: 14px;
 }
 .nav-item {
   width: 100%;
@@ -1519,7 +1509,7 @@ watch(
   border-radius: 4px;
   background: transparent;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 14px;
   text-align: left;
 }
 .nav-item span {
@@ -1539,7 +1529,7 @@ watch(
 .nav-empty {
   padding: 6px 10px;
   color: var(--muted-2);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.6;
 }
 .exp-panes {
@@ -1581,14 +1571,14 @@ watch(
   gap: 7px;
   min-width: 0;
   color: var(--text);
-  font-size: 13.5px;
+  font-size: 14.5px;
 }
 .pane-title strong {
   font-weight: 600;
 }
 .pane-sub {
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: 14px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1603,7 +1593,7 @@ watch(
   height: 24px;
   width: auto;
   max-width: 180px;
-  font-size: 13px;
+  font-size: 14px;
   padding: 0 24px 0 7px;
 }
 .pane-badge {
@@ -1612,7 +1602,7 @@ watch(
   background: var(--surface-3);
   border: 1px solid var(--line-strong);
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: 14px;
   white-space: nowrap;
 }
 .pane-badge.writable {
@@ -1677,7 +1667,7 @@ watch(
   border-radius: 3px;
   background: transparent;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 14px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1698,7 +1688,7 @@ watch(
   padding: 40px 0;
   text-align: center;
   color: var(--muted-2);
-  font-size: 13px;
+  font-size: 14px;
 }
 .pane-empty-state {
   display: flex;
@@ -1708,11 +1698,11 @@ watch(
   gap: 7px;
   height: 100%;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: 14px;
 }
 .pane-empty-state strong {
   color: var(--text-2);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 500;
 }
 .pane-empty-state span {
@@ -1728,7 +1718,7 @@ watch(
   border-top: 1px solid var(--line-soft);
   background: var(--surface-2);
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: 14px;
   white-space: nowrap;
 }
 .pane-foot-grow {
@@ -1739,7 +1729,7 @@ watch(
   white-space: nowrap;
   text-overflow: ellipsis;
   max-width: 55%;
-  font-family: "Cascadia Mono", Consolas, monospace;
+  font-family: var(--font-mono);
   color: var(--muted-2);
 }
 .pane-loading {
@@ -1749,9 +1739,9 @@ watch(
   align-items: center;
   justify-content: center;
   gap: 8px;
-  background: #ffffffcc;
+  background: color-mix(in srgb, var(--card) 88%, transparent);
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: 14px;
 }
 .mini-spin {
   width: 14px;
@@ -1802,7 +1792,7 @@ watch(
   border-radius: 999px;
   background: var(--secondary);
   color: var(--muted-foreground);
-  font-size: 10.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .queue-chip {
@@ -1810,61 +1800,18 @@ watch(
   border-radius: 999px;
   background: color-mix(in srgb, var(--primary) 10%, transparent);
   color: var(--primary);
-  font-size: 10.5px;
+  font-size: 12px;
 }
 .queue-chip.danger {
   background: color-mix(in srgb, var(--destructive) 12%, transparent);
   color: var(--destructive);
 }
-.queue-active {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--background);
-}
-.queue-file {
+.queue-list {
   display: flex;
   flex-direction: column;
-  width: 220px;
-  min-width: 0;
-}
-.queue-file strong {
-  font-size: var(--text-xs);
-  color: var(--foreground);
-}
-.queue-file span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 10.5px;
-  color: var(--muted-foreground);
-}
-.queue-bar {
-  flex: 1;
-  height: 6px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--secondary);
-}
-.queue-bar i {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--primary);
-  transition: width 160ms ease;
-}
-.queue-percent {
-  width: 36px;
-  text-align: right;
-  font-size: 10.5px;
-  color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
-}
-.queue-list {
+  gap: 6px;
   overflow: auto;
-  padding: 4px 6px;
+  padding: 8px;
 }
 .queue-task {
   display: flex;
@@ -1884,7 +1831,7 @@ watch(
   border-radius: 999px;
   background: var(--secondary);
   color: var(--muted-foreground);
-  font-size: 10.5px;
+  font-size: 12px;
 }
 .queue-state.running,
 .queue-state.done {
@@ -1907,7 +1854,7 @@ watch(
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--destructive);
-  font-size: 10.5px;
+  font-size: 12px;
 }
 .exp-status {
   height: 28px;
@@ -1919,7 +1866,7 @@ watch(
   border-top: 1px solid var(--line);
   background: var(--surface);
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: 14px;
   white-space: nowrap;
 }
 .exp-status-detail {
@@ -1937,7 +1884,7 @@ watch(
   white-space: nowrap;
   text-overflow: ellipsis;
   max-width: 38%;
-  font-family: "Cascadia Mono", Consolas, monospace;
+  font-family: var(--font-mono);
   color: var(--muted-2);
 }
 @media (max-width: 1320px) {
@@ -1961,9 +1908,6 @@ watch(
   }
   .pane-columns .col-modified,
   .exp-row .col-modified {
-    display: none;
-  }
-  .pane-search {
     display: none;
   }
 }
@@ -1990,7 +1934,7 @@ watch(
   border: 1px solid transparent;
   border-radius: 5px;
   color: var(--text-2);
-  font-size: 13.5px;
+  font-size: 14.5px;
   cursor: default;
   user-select: none;
   text-align: center;
@@ -2029,7 +1973,7 @@ watch(
 }
 .tile-meta {
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: 14px;
 }
 .exp-tile.selected .tile-meta {
   color: var(--info);
@@ -2037,7 +1981,7 @@ watch(
 .exp-tile .rename-input {
   width: 100%;
   height: 22px;
-  font-size: 13px;
+  font-size: 14px;
   text-align: center;
 }
 .exp-search {
@@ -2065,7 +2009,7 @@ watch(
   border: 0;
   background: transparent;
   color: var(--text);
-  font-size: 14px;
+  font-size: 15px;
 }
 .exp-search button {
   width: 16px;
@@ -2080,7 +2024,7 @@ watch(
   z-index: 900;
   border: 1px solid var(--info);
   border-radius: 2px;
-  background: #2563eb24;
+  background: color-mix(in srgb, var(--info) 14%, transparent);
   pointer-events: none;
 }
 .pane-list {
@@ -2115,16 +2059,16 @@ watch(
   max-width: 158px;
   height: 32px;
   padding: 0 26px 0 9px;
-  font-size: 13.5px;
+  font-size: 14.5px;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: var(--surface);
+  background-color: var(--surface);
   color: var(--text);
   flex: 0 1 auto;
 }
 .pane-peer {
   color: var(--muted-foreground);
-  font-size: 13.5px;
+  font-size: 14.5px;
   white-space: nowrap;
 }
 .pane-nav {
@@ -2156,12 +2100,12 @@ watch(
 }
 .crumbs button {
   height: 24px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .pane-badge {
   padding: 3px 9px;
   border-radius: 5px;
-  font-size: 12.5px;
+  font-size: 14px;
   flex: 0 0 auto;
 }
 .pane-badge.writable {
@@ -2183,10 +2127,10 @@ watch(
   height: 40px;
 }
 .exp-tile .entry-name {
-  font-size: 13px;
+  font-size: 14px;
 }
 .tile-meta {
-  font-size: 12px;
+  font-size: 14px;
 }
 
 /* simplified, low-chrome surfaces */
@@ -2198,12 +2142,15 @@ watch(
 .root-select,
 .crumbs {
   border-color: transparent;
-  background: var(--surface-3);
+  background-color: var(--surface-3);
 }
 .exp-search:focus-within,
-.root-select:focus,
 .crumbs:focus-within {
   background: var(--surface);
+  border-color: var(--accent-line);
+}
+.root-select:focus {
+  background-color: var(--surface);
   border-color: var(--accent-line);
 }
 .pane-head {
@@ -2238,7 +2185,7 @@ watch(
 .root-select,
 .crumbs {
   border: 0;
-  background: transparent;
+  background-color: transparent;
 }
 .root-select {
   font-weight: 600;
@@ -2347,10 +2294,11 @@ watch(
 .exp-commandbar { height: 54px; flex-basis: 54px; gap: 8px; padding: 0 18px; border-bottom: 1px solid var(--border); background: var(--card); }
 .exp-body { padding: 14px; gap: 12px; background: var(--background); }
 .exp-panes { gap: 12px; }
-.exp-pane { overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--card); box-shadow: 0 2px 8px rgb(25 55 44 / 2%); }
+.exp-pane { overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--card); box-shadow: var(--shadow-card); }
+.editor-dirty { color: var(--warn) !important; }
 .pane-head, .exp-pane.active .pane-head { height: 46px; flex-basis: 46px; gap: 7px; padding: 0 10px; border-bottom: 1px solid var(--border); background: var(--card); }
 .pane-icon { color: var(--primary-text); }
-.root-select { max-width: 145px; height: 30px; min-height: 30px; padding: 0 22px 0 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--background); font-size: 10px; }
+.root-select { max-width: 145px; height: 30px; min-height: 30px; padding: 0 22px 0 8px; border: 1px solid var(--border); border-radius: 7px; background-color: var(--background); font-size: 12px; }
 .pane-nav { gap: 2px; }
 .pane-nav button { width: 27px; height: 27px; min-height: 27px; border-radius: 7px; color: var(--muted-foreground); }
 .pane-nav button:hover:not(:disabled) { background: var(--secondary); color: var(--foreground); }
@@ -2361,7 +2309,7 @@ watch(
 .exp-tile:hover { border-color: var(--border); background: var(--background); }
 .exp-tile.selected { border-color: color-mix(in srgb, var(--primary) 42%, transparent); background: color-mix(in srgb, var(--primary) 9%, var(--card)); }
 .pane-divider { width: 1px; flex-basis: 1px; margin: 0 -6px; }
-.exp-status { min-height: 30px; flex: 0 0 30px; padding: 0 16px; border-top: 1px solid var(--border); background: var(--card); color: var(--muted-foreground); font-size: 10px; }
+.exp-status { min-height: 30px; flex: 0 0 30px; padding: 0 16px; border-top: 1px solid var(--border); background: var(--card); color: var(--muted-foreground); font-size: 12px; }
 .exp-queue { border: 1px solid var(--border); border-radius: 12px; background: var(--card); box-shadow: var(--shadow); }
 .queue-head { min-height: 42px; border-bottom-color: var(--border); }
 @media (max-width: 820px) {
@@ -2369,7 +2317,8 @@ watch(
   .exp-panes { flex-direction: column; }
   .exp-pane { min-height: 220px; }
   .pane-divider { width: 100%; height: 1px; flex-basis: 1px; }
-}</style>
+}
+</style>
 
 
 

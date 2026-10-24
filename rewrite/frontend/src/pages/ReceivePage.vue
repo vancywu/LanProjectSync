@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { usePage } from "../composables/usePage";
+import { formatDateTime } from "../lib/format";
 import type { Job } from "../api";
 import AppIcon from "../components/AppIcon.vue";
 import Button from "../components/ui/Button.vue";
@@ -26,8 +27,7 @@ function percent(job: Job) {
   return Math.min(100, Math.round((progress.done / progress.total) * 100));
 }
 function when(value?: number) {
-  if (!value) return "";
-  return new Date(value * 1000).toLocaleString("zh-CN", { hour12: false });
+  return formatDateTime(value);
 }
 </script>
 
@@ -39,14 +39,13 @@ function when(value?: number) {
         <strong>接收申请</strong>
         <span class="count">{{ jobs.length }} 个任务</span>
       </div>
-      <p>来自局域网设备的同步与文件发送请求。批准前不会修改本机文件。</p>
+      <p>批准后才会写入本机文件</p>
     </header>
 
     <EmptyState
       v-if="!jobs.length"
       icon="inbox"
       title="暂无接收申请"
-      description="当另一台设备向你发送项目或文件时，会出现在这里。"
     />
 
     <div v-else class="request-list">

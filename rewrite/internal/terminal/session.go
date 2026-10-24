@@ -121,20 +121,16 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 		if len(name) > 256 {
 			name = "终端"
 		}
-		baseName := name
-		for number := 2; ; number++ {
-			duplicate := false
-			for _, existing := range m.sessions {
-				if existing.owner == owner && existing.view.Name == name {
-					duplicate = true
-					break
-				}
+		used := map[string]bool{}
+		for _, existing := range m.sessions {
+			if existing.owner != owner {
+				continue
 			}
-			if !duplicate {
-				break
-			}
-			name = fmt.Sprintf("%s · %d", baseName, number)
+			existing.mu.Lock()
+			used[existing.view.Name] = true
+			existing.mu.Unlock()
 		}
+		name = uniqueSessionName(name, used)
 		s := &session{view: View{ID: id, Name: name, Project: c.Project, Shell: c.Shell, State: "running", Created: time.Now().Unix(), Cols: c.Cols, Rows: c.Rows}, owner: owner, pty: pty, screen: vt.NewEmulator(c.Cols, c.Rows), modes: map[ansi.Mode]bool{}, wake: make(chan struct{}), inputs: make(chan []byte, 32), done: make(chan struct{}), readDone: make(chan struct{})}
 		s.screen.SetScrollbackSize(0)
 		s.trackScreen()
@@ -145,7 +141,7 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 		go s.input()
 		go s.wait(m.changed)
 		m.changed()
-		return Reply{ID: id, State: "running"}, nil
+		return Reply{ID: id, Name: name, State: "running"}, nil
 	}
 	s := m.sessions[c.ID]
 	if s == nil || s.owner != owner {

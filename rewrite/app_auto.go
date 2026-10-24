@@ -454,7 +454,7 @@ func (a *App) ensureAutoPeer(ctx context.Context, profile engine.AutoSync) error
 		return fmt.Errorf("找不到自动同步设备地址")
 	}
 	if client != nil {
-		a.disconnect(false)
+		a.disconnectCurrent(false)
 	}
 	return a.connect(ctx, address, false, "")
 }

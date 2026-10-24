@@ -102,7 +102,7 @@ func TestPreparePartialRechecksPersistedChunks(t *testing.T) {
 	if err := jsonWrite(statePath, partialState{Digest: verified.Digest, Chunks: []bool{true, true}}); err != nil {
 		t.Fatal(err)
 	}
-	m := &Manager{data: updateRoot}
+	m := &Manager{data: updateRoot, product: ProductID, asset: AssetName}
 	if err := m.preparePartial(&candidate{verified: verified}); err != nil {
 		t.Fatal(err)
 	}

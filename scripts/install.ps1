@@ -10,6 +10,8 @@ $source = [IO.Path]::GetFullPath($SourceDir)
 $target = [IO.Path]::GetFullPath($InstallDir)
 $exeSource = Join-Path $source 'LanProjectSync.exe'
 $manifestSource = Join-Path $source 'update-manifest.json'
+$frontendSource = Join-Path $source 'LanProjectSync-frontend.zip'
+$frontendManifestSource = Join-Path $source 'frontend-manifest.json'
 if (-not (Test-Path -LiteralPath $exeSource)) { throw "missing $exeSource" }
 if (-not (Test-Path -LiteralPath $manifestSource)) { throw "missing $manifestSource" }
 
@@ -18,6 +20,13 @@ $running = Get-Process -Name LanProjectSync -ErrorAction SilentlyContinue
 if ($running) { throw 'LanProjectSync is running. Close it before installing.' }
 Copy-Item -LiteralPath $exeSource -Destination (Join-Path $target 'LanProjectSync.exe') -Force
 Copy-Item -LiteralPath $manifestSource -Destination (Join-Path $target 'update-manifest.json') -Force
+if ((Test-Path -LiteralPath $frontendSource) -xor (Test-Path -LiteralPath $frontendManifestSource)) {
+    throw 'frontend package and signed manifest must be provided together'
+}
+if ((Test-Path -LiteralPath $frontendSource) -and (Test-Path -LiteralPath $frontendManifestSource)) {
+    Copy-Item -LiteralPath $frontendSource -Destination (Join-Path $target 'LanProjectSync-frontend.zip') -Force
+    Copy-Item -LiteralPath $frontendManifestSource -Destination (Join-Path $target 'frontend-manifest.json') -Force
+}
 $uninstallSource = Join-Path $PSScriptRoot 'uninstall.ps1'
 if (Test-Path -LiteralPath $uninstallSource) {
     Copy-Item -LiteralPath $uninstallSource -Destination (Join-Path $target 'uninstall.ps1') -Force

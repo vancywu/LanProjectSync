@@ -42,7 +42,7 @@ func downloadFixture(t *testing.T, data []byte) (*Manager, *candidate) {
 	}
 	dir := filepath.Join(root, "updates")
 	os.MkdirAll(dir, 0700)
-	m := &Manager{data: dir}
+	m := &Manager{data: dir, product: ProductID, asset: AssetName}
 	c := &candidate{verified: verified}
 	if e = m.preparePartial(c); e != nil {
 		t.Fatal(e)
@@ -184,7 +184,7 @@ func TestFallbackCancellationPreservesVerifiedChunks(t *testing.T) {
 	if !errors.Is(ctx.Err(), context.Canceled) {
 		t.Fatal("not cancelled")
 	}
-	resumed := &Manager{data: m.data}
+	resumed := &Manager{data: m.data, product: ProductID, asset: AssetName}
 	if e = resumed.preparePartial(c); e != nil {
 		t.Fatal(e)
 	}

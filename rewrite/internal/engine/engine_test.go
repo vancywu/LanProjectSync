@@ -66,8 +66,10 @@ type testUpdateProvider struct {
 	digest   string
 }
 
-func (p testUpdateProvider) UpdateManifest() ([]byte, bool) { return p.manifest, len(p.manifest) > 0 }
-func (p testUpdateProvider) ReadUpdateChunk(digest string, index int) ([]byte, error) {
+func (p testUpdateProvider) UpdateManifest(product string) ([]byte, bool) {
+	return p.manifest, len(p.manifest) > 0
+}
+func (p testUpdateProvider) ReadUpdateChunk(product, digest string, index int) ([]byte, error) {
 	if digest != p.digest || index != 0 {
 		return nil, errors.New("not found")
 	}

@@ -15,7 +15,7 @@ withDefaults(defineProps<{ options: Option[]; placeholder?: string; class?: stri
   <SelectRoot v-model="model" :disabled="disabled">
     <SelectTrigger
       :class="[
-        'flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+        'theme-shadow-control flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
         $props.class,
       ]"
     >
@@ -26,7 +26,7 @@ withDefaults(defineProps<{ options: Option[]; placeholder?: string; class?: stri
       <SelectContent
         position="popper"
         :side-offset="4"
-        class="z-50 min-w-[var(--reka-select-trigger-width)] overflow-hidden rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-xl"
+        class="theme-shadow-dialog z-50 min-w-[var(--reka-select-trigger-width)] overflow-hidden rounded-lg border border-border bg-popover p-1 text-popover-foreground"
       >
         <SelectViewport>
           <SelectItem

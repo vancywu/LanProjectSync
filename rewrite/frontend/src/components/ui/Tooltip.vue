@@ -37,7 +37,7 @@ withDefaults(
   color: var(--popover-foreground);
   font-size: var(--text-xs);
   line-height: 1.4;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.14);
+  box-shadow: var(--shadow-raised);
 }
 :global(.ui-tooltip-arrow) {
   fill: var(--popover);

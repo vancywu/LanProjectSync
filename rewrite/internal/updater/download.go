@@ -24,7 +24,7 @@ import (
 func (m *Manager) preparePartial(c *candidate) error {
 	partial := filepath.Join(m.data, c.verified.Digest+".partial")
 	statePath := filepath.Join(m.data, c.verified.Digest+".json")
-	readyPath := filepath.Join(m.data, c.verified.Digest+"-"+AssetName)
+	readyPath := filepath.Join(m.data, c.verified.Digest+"-"+m.asset)
 	chunks := make([]bool, len(c.verified.Manifest.Chunks))
 	if hash, err := hashFile(readyPath); err == nil && strings.EqualFold(hash, c.verified.Manifest.SHA256) {
 		for i := range chunks {
@@ -212,7 +212,7 @@ waitChunks:
 	if !strings.EqualFold(full, c.verified.Manifest.SHA256) {
 		return errors.New("更新文件整体校验失败")
 	}
-	ready := filepath.Join(m.data, c.verified.Digest+"-"+AssetName)
+	ready := filepath.Join(m.data, c.verified.Digest+"-"+m.asset)
 	if err := os.Rename(m.partialPath, ready); err != nil {
 		return err
 	}
@@ -253,7 +253,7 @@ func (m *Manager) downloadChunk(ctx context.Context, c *candidate, f *os.File, i
 		}
 		for retry := 0; retry < 3; retry++ {
 			peerCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			data, lastErr = client.UpdateChunk(peerCtx, c.verified.Digest, index, length)
+			data, lastErr = client.UpdateChunk(peerCtx, m.product, c.verified.Digest, index, length)
 			cancel()
 			if lastErr == nil && verifyChunk(data, c.verified.Manifest.Chunks[index]) {
 				break
@@ -456,7 +456,7 @@ func hashFile(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func cleanupOtherCaches(root, keep string) error {
+func cleanupOtherCaches(root, keep, asset string) error {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return err
@@ -464,7 +464,7 @@ func cleanupOtherCaches(root, keep string) error {
 	for _, entry := range entries {
 		name := entry.Name()
 		digest := ""
-		for _, suffix := range []string{".partial", ".json", "-" + AssetName} {
+		for _, suffix := range []string{".partial", ".json", "-" + asset} {
 			if strings.HasSuffix(name, suffix) {
 				digest = strings.TrimSuffix(name, suffix)
 				break

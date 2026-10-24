@@ -29,7 +29,7 @@ type releaseAttachment struct {
 	Size               int64  `json:"size"`
 }
 
-func discoverRelease(ctx context.Context, hc *http.Client) ([]byte, string, error) {
+func discoverRelease(ctx context.Context, hc *http.Client, manifestName, assetName string) ([]byte, string, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: 20 * time.Second}
 	}
@@ -83,14 +83,14 @@ func discoverRelease(ctx context.Context, hc *http.Client) ([]byte, string, erro
 			continue
 		}
 		switch asset.Name {
-		case "update-manifest.json":
+		case manifestName:
 			manifestURL = link
-		case AssetName:
+		case assetName:
 			assetURL = link
 		}
 	}
 	if manifestURL == "" || assetURL == "" {
-		return nil, "", errors.New("正式版本缺少更新清单或程序文件")
+		return nil, "", errors.New("正式版本缺少更新清单或文件")
 	}
 	var envelope json.RawMessage
 	if err := request(manifestURL, MaxManifest, &envelope); err != nil {

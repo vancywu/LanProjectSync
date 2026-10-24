@@ -27,14 +27,16 @@ type FileRoot struct {
 }
 
 type FileTransfer struct {
-	Active    bool   `json:"active"`
-	Op        string `json:"op"`
-	Current   string `json:"current"`
-	Done      int    `json:"done"`
-	Total     int    `json:"total"`
-	Bytes     int64  `json:"bytes"`
-	FileDone  int64  `json:"file_done"`
-	FileTotal int64  `json:"file_total"`
+	Active    bool    `json:"active"`
+	Op        string  `json:"op"`
+	Current   string  `json:"current"`
+	Done      int     `json:"done"`
+	Total     int     `json:"total"`
+	Bytes     int64   `json:"bytes"`
+	FileDone  int64   `json:"file_done"`
+	FileTotal int64   `json:"file_total"`
+	Speed     float64 `json:"speed"`
+	Remaining int64   `json:"remaining"`
 }
 
 func (a *App) fileTransferView() FileTransfer {
@@ -47,6 +49,8 @@ func (a *App) setFileTransfer(op, current string, done, total int, bytes int64, 
 	a.fileTransferMu.Lock()
 	a.fileTransfer = FileTransfer{Active: true, Op: op, Current: current, Done: done, Total: total, Bytes: bytes}
 	a.fileProgressAt = time.Now()
+	a.fileSpeedAt = time.Now()
+	a.fileSpeedDone = 0
 	if len(cancel) > 0 {
 		a.fileTransferCancel = cancel[0]
 	}
@@ -65,6 +69,17 @@ func (a *App) setFileTransferBytes(done, total int64) {
 		a.fileTransferMu.Unlock()
 		return
 	}
+	if elapsed := now.Sub(a.fileSpeedAt).Seconds(); elapsed >= 0.5 && done >= a.fileSpeedDone {
+		speed := float64(done-a.fileSpeedDone) / elapsed
+		a.fileTransfer.Speed = speed
+		if speed > 0 && total > done {
+			a.fileTransfer.Remaining = int64(float64(total-done) / speed)
+		} else {
+			a.fileTransfer.Remaining = 0
+		}
+		a.fileSpeedAt = now
+		a.fileSpeedDone = done
+	}
 	a.fileTransfer.FileDone = done
 	a.fileTransfer.FileTotal = total
 	a.fileProgressAt = now
@@ -76,6 +91,8 @@ func (a *App) clearFileTransfer() {
 	a.fileTransferMu.Lock()
 	a.fileTransfer = FileTransfer{}
 	a.fileTransferCancel = nil
+	a.fileSpeedAt = time.Time{}
+	a.fileSpeedDone = 0
 	a.fileTransferMu.Unlock()
 	a.changed()
 }

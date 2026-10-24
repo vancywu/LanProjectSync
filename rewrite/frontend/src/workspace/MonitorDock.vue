@@ -1,9 +1,10 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import * as api from "../api";
+import { formatBytes, formatSpeed, formatUptime } from "../lib/format";
 import type { HostRef } from "../composables/useWorkspace";
 
-const props = defineProps<{ host: HostRef }>();
+const props = defineProps<{ host: HostRef; visible: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 const data = ref<api.HostMetrics | null>(null);
 const error = ref("");
@@ -18,27 +19,13 @@ const upHistory = ref<number[]>([]);
 const downHistory = ref<number[]>([]);
 
 function human(value: number, digits = 1) {
-  if (!Number.isFinite(value) || value <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
-  let index = 0;
-  let number = value;
-  while (number >= 1024 && index < units.length - 1) {
-    number /= 1024;
-    index++;
-  }
-  return number.toFixed(index === 0 ? 0 : digits) + " " + units[index];
+  return formatBytes(value, digits);
 }
 function rate(value: number) {
-  return human(value) + "/s";
+  return formatSpeed(value);
 }
 function uptime(seconds: number) {
-  if (!seconds) return "—";
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  if (days > 0) return `${days} 天 ${hours} 小时`;
-  if (hours > 0) return `${hours} 小时 ${minutes} 分`;
-  return `${minutes} 分`;
+  return formatUptime(seconds);
 }
 function points(values: number[], width = 132, height = 34) {
   if (!values.length) return "";
@@ -53,11 +40,9 @@ function push(list: typeof cpuHistory, value: number) {
 }
 
 async function load() {
-  if (!alive) return;
-  if (document.visibilityState === "hidden") {
-    timer = setTimeout(load, 12000);
-    return;
-  }
+  if (!alive || loading.value || !props.visible || document.visibilityState === "hidden") return;
+  clearTimeout(timer);
+  timer = undefined;
   loading.value = true;
   try {
     const snapshot = await api.hostMetrics(props.host.key);
@@ -76,7 +61,7 @@ async function load() {
     if (failures >= 3) paused.value = true;
   } finally {
     loading.value = false;
-    if (alive) timer = setTimeout(load, paused.value ? 15000 : 4000);
+    if (alive && props.visible && document.visibilityState === "visible") timer = setTimeout(load, paused.value ? 15000 : 4000);
   }
 }
 
@@ -88,7 +73,7 @@ function resume() {
 }
 
 watch(
-  () => props.host.key,
+  () => [props.host.key, props.visible] as const,
   () => {
     data.value = null;
     cpuHistory.value = [];
@@ -97,13 +82,21 @@ watch(
     paused.value = false;
     failures = 0;
     clearTimeout(timer);
-    void load();
+    if (props.visible && document.visibilityState === "visible") void load();
   },
 );
 
-onMounted(() => void load());
+function onDocumentVisibility() {
+  if (document.visibilityState === "visible" && props.visible) void load();
+  else clearTimeout(timer);
+}
+onMounted(() => {
+  document.addEventListener("visibilitychange", onDocumentVisibility);
+  if (props.visible) void load();
+});
 onUnmounted(() => {
   alive = false;
+  document.removeEventListener("visibilitychange", onDocumentVisibility);
   clearTimeout(timer);
 });
 
@@ -254,7 +247,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
+  font-size: 15px;
   color: var(--text);
 }
 .pulse {
@@ -262,7 +255,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   height: 7px;
   border-radius: 50%;
   background: var(--accent);
-  box-shadow: 0 0 0 3px #3ecf7222;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 .monitor-actions {
   display: flex;
@@ -297,13 +290,13 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
 }
 .monitor-host strong {
   display: block;
-  font-size: 14.5px;
+  font-size: 15.5px;
   color: var(--text);
   font-weight: 600;
 }
 .monitor-host small {
   color: var(--muted-foreground);
-  font: 10.5px "Cascadia Mono", Consolas, monospace;
+  font: 12px var(--font-ui);
 }
 .os-pill {
   padding: 3px 8px;
@@ -311,7 +304,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   background: var(--accent-soft);
   border: 1px solid var(--accent-soft);
   color: var(--accent);
-  font-size: 13px;
+  font-size: 14px;
 }
 .monitor-scroll {
   flex: 1;
@@ -332,24 +325,24 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   align-items: center;
   justify-content: space-between;
   color: var(--text-2);
-  font-size: 13.5px;
+  font-size: 14.5px;
   margin-bottom: 8px;
 }
 .m-value {
   color: var(--text);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
 }
 .m-muted {
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: 14px;
 }
 .m-kv {
   display: flex;
   justify-content: space-between;
   gap: 10px;
   padding: 3px 0;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--muted-foreground);
 }
 .m-kv b {
@@ -367,7 +360,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   width: 100%;
   height: 34px;
   display: block;
-  background: linear-gradient(#ffffff03, transparent);
+  background: linear-gradient(color-mix(in srgb, var(--foreground) 3%, transparent), transparent);
   border-radius: 4px;
   margin-bottom: 6px;
 }
@@ -375,7 +368,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   display: flex;
   justify-content: space-between;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: 14px;
   margin-top: 4px;
 }
 .core-grid {
@@ -388,7 +381,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--muted-2);
 }
 .core-bar {
@@ -428,7 +421,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   background: var(--surface-2);
   display: grid;
   place-items: center;
-  font-size: 14px;
+  font-size: 15px;
   color: var(--text);
   font-weight: 600;
 }
@@ -436,7 +429,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   flex: 1;
   display: grid;
   gap: 5px;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--muted-foreground);
 }
 .mem-legend div {
@@ -473,7 +466,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--muted-foreground);
 }
 .net-row b {
@@ -499,7 +492,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .disk-name {
   color: var(--text-2);
@@ -510,12 +503,12 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   border-radius: 4px;
   background: var(--surface-3);
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: 14px;
 }
 .disk-head b {
   margin-left: auto;
   color: var(--line-strong);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
 }
 .disk-bar {
@@ -534,7 +527,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
 .disk-foot {
   display: flex;
   justify-content: space-between;
-  font-size: 12.5px;
+  font-size: 14px;
   color: var(--muted-foreground);
 }
 .proc-head,
@@ -543,7 +536,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   grid-template-columns: 1fr 46px 46px;
   gap: 6px;
   align-items: center;
-  font-size: 13px;
+  font-size: 14px;
 }
 .proc-head {
   color: var(--muted-foreground);
@@ -572,7 +565,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
 .proc-name small {
   margin-left: 5px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: 14px;
 }
 .monitor-loading,
 .monitor-error {
@@ -582,7 +575,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   gap: 10px;
   padding: 40px 10px;
   color: var(--muted-foreground);
-  font-size: 13.5px;
+  font-size: 14.5px;
   text-align: center;
 }
 .monitor-error strong {
@@ -599,7 +592,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   background: var(--warn-soft);
   border: 1px solid var(--warn-soft);
   color: var(--warn);
-  font-size: 13px;
+  font-size: 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -608,7 +601,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
 .monitor-paused button {
   min-height: 24px;
   padding: 2px 8px;
-  font-size: 13px;
+  font-size: 14px;
   background: var(--warn-soft);
   color: var(--warn);
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from "vue";
-import { EditorView, keymap } from "@codemirror/view";
+import { EditorView } from "@codemirror/view";
 import { Compartment, EditorState } from "@codemirror/state";
 import { basicSetup } from "codemirror";
 import { oneDark } from "@codemirror/theme-one-dark";
@@ -34,16 +34,6 @@ onMounted(() => {
           if (!update.docChanged || syncing) return;
           emit("update:modelValue", update.state.doc.toString());
         }),
-        keymap.of([
-          {
-            key: "Mod-s",
-            preventDefault: true,
-            run: () => {
-              emit("save");
-              return true;
-            },
-          },
-        ]),
         readonlyCompartment.of(EditorState.readOnly.of(!!props.readonly)),
         ...(isDark() ? [oneDark] : []),
       ],
@@ -95,7 +85,7 @@ onUnmounted(() => {
   height: 100%;
 }
 .code-editor :deep(.cm-scroller) {
-  font-family: "Cascadia Mono", Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.65;
 }

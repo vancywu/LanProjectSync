@@ -20,7 +20,9 @@ func main() {
 	generate := flag.Bool("generate-key", false, "生成 Ed25519 更新签名密钥")
 	privatePath := flag.String("private", "", "仓库外私钥路径")
 	publicPath := flag.String("public", "", "公钥输出路径")
-	asset := flag.String("asset", "", "LanProjectSync.exe 路径")
+	asset := flag.String("asset", "", "发布文件路径")
+	product := flag.String("product", updater.ProductID, "发布产品标识")
+	assetName := flag.String("asset-name", updater.AssetName, "发布文件名")
 	version := flag.String("version", "", "版本号")
 	sequence := flag.Uint64("sequence", 0, "严格递增的发布序号")
 	notes := flag.String("notes", "", "简短更新说明")
@@ -30,7 +32,7 @@ func main() {
 	if *generate {
 		err = generateKey(*privatePath, *publicPath)
 	} else {
-		err = signAsset(*asset, *version, *sequence, *notes, *privatePath, *out)
+		err = signAsset(*asset, *product, *assetName, *version, *sequence, *notes, *privatePath, *out)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -100,7 +102,7 @@ func generateKey(privatePath, publicPath string) error {
 	return nil
 }
 
-func signAsset(asset, version string, sequence uint64, notes, privatePath, output string) error {
+func signAsset(asset, product, assetName, version string, sequence uint64, notes, privatePath, output string) error {
 	if asset == "" || version == "" || sequence == 0 || privatePath == "" {
 		return fmt.Errorf("签名需指定 -asset、-version、-sequence 和 -private")
 	}
@@ -121,7 +123,7 @@ func signAsset(asset, version string, sequence uint64, notes, privatePath, outpu
 		return fmt.Errorf("签名私钥必须是 Ed25519")
 	}
 	now := time.Now().UTC()
-	manifest, err := updater.BuildManifest(asset, version, sequence, notes, now, now.AddDate(1, 0, 0))
+	manifest, err := updater.BuildManifestFor(product, assetName, asset, version, sequence, notes, now, now.AddDate(1, 0, 0))
 	if err != nil {
 		return err
 	}

@@ -128,10 +128,12 @@ export type State = {
 	terminal: TerminalLocal;
   pairing: { id: string; address: string; name: string } | null;
   active_job: { id: string; paused_by: string; can_resume: boolean } | null;
+  id: string;
   name: string;
   mappings: Record<string, string>;
   projects: Project[];
   devices: Peer[];
+  connections: { id: string; name: string; address: string; projects: { id: string; name: string }[] }[];
   peer: {
     id: string;
     name: string;
@@ -150,7 +152,7 @@ export type State = {
   snapshot: { id: string; project: string; root: string; created: number }[];
   snapshot_available: boolean;
   snapshot_storage: { used: number; allocated: number; max: number; volumes: number; checked: number };
-  file_transfer: { active: boolean; op: string; current: string; done: number; total: number; bytes: number; file_done: number; file_total: number };
+  file_transfer: { active: boolean; op: string; current: string; done: number; total: number; bytes: number; file_done: number; file_total: number; speed: number; remaining: number };
   resumes: { id: string; project: string; remote: string; direction: string; created: number; bytes: number; files: number }[];
   auto_sync: AutoSyncProfile[];
   parallel: number;
@@ -161,6 +163,9 @@ export type State = {
   logs: string[];
   version: string;
   update: UpdateState;
+  frontend_version: string;
+  frontend_reload_required: boolean;
+  frontend_update: UpdateState;
 };
 export type NetworkProfile={enabled:boolean;ssid:string;url:string;username:string;service:string;user_selector:string;password_selector:string;submit_selector:string};
 export type NetworkAuth=NetworkProfile&{has_password:boolean;result:{state:string;message:string;checked:number};schedule:string};
@@ -386,8 +391,8 @@ export type TerminalSession = {
 };
 export type TerminalPermission = {id: string; name: string; device: string; state: string; created: number};
 export type TerminalLocal = {supported: boolean; requests: TerminalPermission[]; grants: TerminalPermission[]; sessions: TerminalSession[]};
-export type TerminalCommand = {op: string; id?: string; project?: string; shell?: string; name?: string; data?: string; offset?: number; cols?: number; rows?: number; snapshot?: boolean};
-export type TerminalReply = {state?: string; id?: string; sessions?: TerminalSession[]; data?: string; offset: number; reset?: boolean; cols?: number; rows?: number; exit: number};
+export type TerminalCommand = {op: string; id?: string; project?: string; dir?: string; shell?: string; name?: string; data?: string; offset?: number; cols?: number; rows?: number; snapshot?: boolean};
+export type TerminalReply = {state?: string; id?: string; name?: string; sessions?: TerminalSession[]; data?: string; offset: number; reset?: boolean; cols?: number; rows?: number; exit: number};
 export async function terminal(host: string, c: TerminalCommand): Promise<TerminalReply> {
  return window.go ? window.go.main.App.Terminal(host, c) : request<TerminalReply>("/api/terminal?host=" + encodeURIComponent(host), c);
 }

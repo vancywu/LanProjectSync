@@ -1,10 +1,11 @@
 package updater
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 const shareManifestName = "share-manifest.json"
@@ -23,32 +24,77 @@ func (m *Manager) loadLocalManifest() {
 	if err != nil {
 		return
 	}
-	candidates := []string{
-		filepath.Join(m.data, shareManifestName),
-		filepath.Join(filepath.Dir(exe), "update-manifest.json"),
+	type manifestCandidate struct {
+		path string
+		raw  []byte
 	}
-	for _, path := range candidates {
-		raw, readErr := os.ReadFile(path)
-		if readErr != nil || len(raw) == 0 || len(raw) > MaxManifest {
+	paths := []string{filepath.Join(m.data, shareManifestName)}
+	var candidates []manifestCandidate
+	for _, path := range paths {
+		if raw, readErr := os.ReadFile(path); readErr == nil {
+			candidates = append(candidates, manifestCandidate{path: path, raw: raw})
+		}
+	}
+	if m.product == FrontendProductID {
+		activePath := filepath.Join(filepath.Dir(m.data), "frontend", "current.json")
+		if stored, readErr := os.ReadFile(activePath); readErr == nil && len(stored) <= MaxManifest*2 {
+			var activation struct {
+				Manifest string `json:"manifest"`
+			}
+			if json.Unmarshal(stored, &activation) == nil {
+				if raw, decodeErr := base64.StdEncoding.DecodeString(activation.Manifest); decodeErr == nil {
+					candidates = append(candidates, manifestCandidate{path: activePath, raw: raw})
+				}
+			}
+		}
+	}
+	sidecar := filepath.Join(filepath.Dir(exe), m.manifest)
+	if raw, readErr := os.ReadFile(sidecar); readErr == nil {
+		candidates = append(candidates, manifestCandidate{path: sidecar, raw: raw})
+	}
+	for _, candidate := range candidates {
+		raw := candidate.raw
+		if len(raw) == 0 || len(raw) > MaxManifest {
 			continue
 		}
-		verified, verifyErr := Verify(raw, m.key, time.Now())
-		if verifyErr != nil || !manifestMatchesExecutable(exe, verified.Manifest) {
+		verified, verifyErr := VerifyInstalled(raw, m.key)
+		if verifyErr != nil || verified.Manifest.Product != m.product {
 			continue
 		}
 		if verified.Manifest.Version != m.current || verified.Manifest.Sequence != m.sequence {
 			continue
 		}
+		assetPaths := []string{filepath.Join(m.data, verified.Digest+"-"+m.asset), filepath.Join(filepath.Dir(exe), m.asset)}
+		if m.product == FrontendProductID {
+			assetPaths = append([]string{filepath.Join(filepath.Dir(m.data), "frontend", "bundles", verified.Digest+"-"+m.asset)}, assetPaths...)
+		}
+		if m.product == ProductID {
+			assetPaths = append([]string{exe}, assetPaths...)
+		}
+		assetPath := ""
+		for _, path := range assetPaths {
+			if manifestMatchesFile(path, verified.Manifest) {
+				assetPath = path
+				break
+			}
+		}
+		if assetPath == "" {
+			continue
+		}
 		m.local = &verified
-		m.localPath = exe
-		if path != candidates[0] {
-			_ = os.WriteFile(candidates[0], raw, 0600)
+		m.localPath = assetPath
+		if candidate.path != filepath.Join(m.data, shareManifestName) {
+			_ = os.WriteFile(filepath.Join(m.data, shareManifestName), raw, 0600)
 		}
 		return
 	}
 }
 
 func manifestMatchesExecutable(exe string, manifest Manifest) bool {
+	return manifestMatchesFile(exe, manifest)
+}
+
+func manifestMatchesFile(exe string, manifest Manifest) bool {
 	info, err := os.Stat(exe)
 	if err != nil || !info.Mode().IsRegular() {
 		return false

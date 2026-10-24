@@ -68,6 +68,36 @@ func createSession(t *testing.T, m *Manager, secret string) string {
 	}
 	return r.ID
 }
+func TestUniqueSessionName(t *testing.T) {
+	used := map[string]bool{"项目": true, "项目 · 2": true}
+	for _, base := range []string{"项目", "项目 · 2"} {
+		if got := uniqueSessionName(base, used); got != "项目 · 3" {
+			t.Fatalf("uniqueSessionName(%q) = %q, want 项目 · 3", base, got)
+		}
+	}
+	if got := uniqueSessionName("  ", used); got != "终端" {
+		t.Fatalf("empty name = %q, want 终端", got)
+	}
+	if got := uniqueSessionName("新项目", used); got != "新项目" {
+		t.Fatalf("unused name = %q, want 新项目", got)
+	}
+}
+
+func TestCreateReplyCarriesUniqueName(t *testing.T) {
+	m, secret, _ := managerFixture(t)
+	dir := t.TempDir()
+	want := []string{"项目", "项目 · 2", "项目 · 3"}
+	for index, expected := range want {
+		reply, err := m.Remote(context.Background(), Command{Op: "create", Secret: secret, Shell: "cmd", Cols: 80, Rows: 24, Name: "项目"}, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reply.Name != expected {
+			t.Fatalf("create %d name = %q, want %q", index, reply.Name, expected)
+		}
+	}
+}
+
 func TestPermissionIsolationPersistenceAndRevocation(t *testing.T) {
 	m, secret, _ := managerFixture(t)
 	ctx := context.Background()

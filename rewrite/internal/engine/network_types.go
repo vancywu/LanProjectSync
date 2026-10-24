@@ -130,8 +130,8 @@ func (s *Service) SetMetrics(provider MetricsProvider) {
 }
 
 type UpdateProvider interface {
-	UpdateManifest() ([]byte, bool)
-	ReadUpdateChunk(string, int) ([]byte, error)
+	UpdateManifest(string) ([]byte, bool)
+	ReadUpdateChunk(string, string, int) ([]byte, error)
 }
 
 func (s *Service) SetTerminal(manager *terminal.Manager) {

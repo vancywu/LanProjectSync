@@ -64,12 +64,32 @@ func (a *App) Action(cmd Command) error {
 	case "check-updates":
 		go func() { _ = a.updates.Check(a.task) }()
 		return nil
+	case "check-frontend-updates":
+		go func() { _ = a.frontendUpdates.Check(a.task) }()
+		return nil
 	case "download-update":
 		return a.updates.Download(a.task)
 	case "use-gitee-update":
 		return a.updates.UseGitee(a.task)
 	case "cancel-update":
 		a.updates.Cancel()
+		return nil
+	case "download-frontend-update":
+		return a.frontendUpdates.Download(a.task)
+	case "use-gitee-frontend-update":
+		return a.frontendUpdates.UseGitee(a.task)
+	case "cancel-frontend-update":
+		a.frontendUpdates.Cancel()
+		return nil
+	case "frontend-update-preferences":
+		return a.frontendUpdates.SetPreferences(updater.Preferences{AutoCheck: cmd.AutoCheck, AutoDownload: cmd.AutoDownload})
+	case "apply-frontend-update":
+		return a.applyFrontendUpdate()
+	case "frontend-reloaded":
+		a.mu.Lock()
+		a.frontendReload = false
+		a.mu.Unlock()
+		a.changed()
 		return nil
 	case "update-preferences":
 		if err := a.updates.SetPreferences(updater.Preferences{AutoCheck: cmd.AutoCheck, AutoDownload: cmd.AutoDownload}); err != nil {
@@ -202,13 +222,17 @@ func (a *App) Action(cmd Command) error {
 	case "connect":
 		return a.background("正在连接设备", func(ctx context.Context) error { return a.connect(ctx, cmd.Address, true, "") })
 	case "disconnect":
+		if strings.TrimSpace(cmd.Address) != "" {
+			a.disconnectHost(cmd.Address)
+			return nil
+		}
 		a.mu.Lock()
 		busy := a.busy
 		a.mu.Unlock()
 		if busy {
 			return fmt.Errorf("请先结束当前任务")
 		}
-		a.disconnect(true)
+		a.disconnectAll(true)
 		return nil
 	case "prepare":
 		return a.background("正在检查文件", func(ctx context.Context) error { return a.prepare(ctx, cmd) })
@@ -463,7 +487,7 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 		old := a.cfg
 		restart := strings.TrimSpace(cmd.Code) != old.Code || port != old.Port
 		if restart {
-			a.disconnect(true)
+			a.disconnectAll(true)
 			a.service.Close()
 		}
 		a.service.Mu.Lock()
@@ -646,7 +670,7 @@ func (a *App) manage(ctx context.Context, cmd Command) error {
 			return e
 		}
 		a.terminals.Close()
-		a.disconnect(true)
+		a.disconnectAll(true)
 		a.service.Close()
 		a.cache.Close()
 		entries, e := os.ReadDir(a.data)

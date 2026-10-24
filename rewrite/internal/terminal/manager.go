@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ type Command struct {
 	Device   string `json:"device,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Project  string `json:"project,omitempty"`
+	Dir      string `json:"dir,omitempty"`
 	Shell    string `json:"shell,omitempty"`
 	Data     []byte `json:"data,omitempty"`
 	Offset   int64  `json:"offset"`
@@ -68,6 +70,7 @@ type LocalView struct {
 type Reply struct {
 	State    string `json:"state,omitempty"`
 	ID       string `json:"id,omitempty"`
+	Name     string `json:"name,omitempty"`
 	Sessions []View `json:"sessions,omitempty"`
 	Data     []byte `json:"data,omitempty"`
 	Offset   int64  `json:"offset"`
@@ -282,6 +285,37 @@ func (m *Manager) Revoke(id string) error {
 	m.changed()
 	return nil
 }
+
+// uniqueSessionName keeps terminal labels distinguishable when the same
+// project or host is opened more than once. The " · N" suffix matches the
+// naming used by the terminal UI and is stable across reconnects.
+func uniqueSessionName(base string, used map[string]bool) string {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		base = "终端"
+	}
+	if !used[base] {
+		return base
+	}
+	stem := base
+	start := 2
+	if index := strings.LastIndex(base, " · "); index > 0 {
+		if number, err := strconv.Atoi(strings.TrimSpace(base[index+len(" · "):])); err == nil && number >= 1 {
+			stem = strings.TrimSpace(base[:index])
+			start = number + 1
+		}
+	}
+	if stem == "" {
+		stem = base
+	}
+	for number := start; ; number++ {
+		candidate := fmt.Sprintf("%s · %d", stem, number)
+		if !used[candidate] {
+			return candidate
+		}
+	}
+}
+
 func dimensions(cols, rows int) bool { return cols >= 20 && cols <= 300 && rows >= 5 && rows <= 120 }
 
 func (m *Manager) EndLocal(id string) error {

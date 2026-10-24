@@ -214,9 +214,30 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cwd := ""
+		projectRoot := ""
 		if cmd.Op == "create" {
 			if cmd.Project == "" {
-				cwd, _ = os.UserHomeDir()
+				// No project was requested: start in the first shared project so a
+				// terminal opens at the project root instead of the user profile.
+				s.Mu.Lock()
+				chosenName := ""
+				var chosen Project
+				for name, project := range s.Config.Projects {
+					if chosenName == "" || name < chosenName {
+						chosenName = name
+						chosen = project
+					}
+				}
+				s.Mu.Unlock()
+				if chosenName != "" {
+					cwd = chosen.Path
+					projectRoot = chosen.Path
+					if cmd.Name == "" {
+						cmd.Name = chosen.Name
+					}
+				} else {
+					cwd, _ = os.UserHomeDir()
+				}
 			} else {
 				s.Mu.Lock()
 				project, ok := s.Config.Projects[cmd.Project]
@@ -226,9 +247,22 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				cwd = project.Path
+				projectRoot = project.Path
 				if cmd.Name == "" {
 					cmd.Name = project.Name
 				}
+			}
+			if cmd.Dir != "" {
+				if projectRoot == "" {
+					fail(fmt.Errorf("终端只能在共享项目目录内打开"))
+					return
+				}
+				resolved, err := resolveTerminalDir(projectRoot, cmd.Dir)
+				if err != nil {
+					fail(err)
+					return
+				}
+				cwd = resolved
 			}
 		}
 		result, err := manager.Remote(r.Context(), cmd, cwd)
@@ -258,7 +292,11 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			fail(fmt.Errorf("此设备没有可分享的更新"))
 			return
 		}
-		envelope, ok := s.Updates.UpdateManifest()
+		product := r.URL.Query().Get("product")
+		if product == "" {
+			product = "lan-project-sync"
+		}
+		envelope, ok := s.Updates.UpdateManifest(product)
 		if !ok || len(envelope) == 0 || len(envelope) > 256*1024 {
 			fail(fmt.Errorf("此设备没有可分享的更新"))
 			return
@@ -274,7 +312,11 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			fail(fmt.Errorf("更新分块序号无效"))
 			return
 		}
-		data, readErr := s.Updates.ReadUpdateChunk(r.URL.Query().Get("manifest"), index)
+		product := r.URL.Query().Get("product")
+		if product == "" {
+			product = "lan-project-sync"
+		}
+		data, readErr := s.Updates.ReadUpdateChunk(product, r.URL.Query().Get("manifest"), index)
 		if readErr != nil {
 			s.reply(w, r, 404, map[string]string{"error": readErr.Error()})
 			return

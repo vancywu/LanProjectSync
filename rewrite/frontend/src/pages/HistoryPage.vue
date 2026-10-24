@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { usePage } from "../composables/usePage";
+import { formatDateTime } from "../lib/format";
 import type { Job } from "../api";
 import AppIcon from "../components/AppIcon.vue";
 import Button from "../components/ui/Button.vue";
@@ -36,14 +37,12 @@ function stateLabel(state: string) {
   return states[state] || state;
 }
 function when(value?: number) {
-  if (!value) return "—";
-  return new Date(value * 1000).toLocaleString("zh-CN", { hour12: false });
+  return value ? formatDateTime(value) : "—";
 }
 function taskHint(job: Job) {
-  if (job.state === "failed") return "检查网络、权限、文件占用；可在设置页导出诊断。";
-  if (job.state === "cancelled") return "如仍保留可续传会话，可在上方“可续传”继续。";
+  if (job.state === "failed") return "检查网络、权限或文件占用；可导出诊断。";
+  if (job.state === "cancelled") return "可续传时，在上方继续。";
   if (job.state === "rejected") return "接收端拒绝了本次传输。";
-  if (job.state === "complete") return "传输已完成。";
   return "";
 }
 </script>
@@ -56,7 +55,7 @@ function taskHint(job: Job) {
           <h2>未应用文件</h2>
           <span class="count">{{ s.retries.length }} 组</span>
         </div>
-        <p class="panel-desc">目标文件被其他程序占用或权限不足；已应用的文件不会回滚。</p>
+        <p class="panel-desc">已写入的文件不会回滚</p>
       </header>
       <div v-for="r in s.retries" :key="r.id" class="retry-item">
         <div class="retry-summary">
@@ -90,7 +89,7 @@ function taskHint(job: Job) {
           <h2>可续传</h2>
           <span class="count">{{ s.resumes.length }}</span>
         </div>
-        <p class="panel-desc">快照仍保留；继续时只补未完成文件，删除会清理暂存区和快照。</p>
+        <p class="panel-desc">继续只补未完成文件；删除会清理暂存内容</p>
       </header>
       <div v-for="r in s.resumes" :key="r.id" class="resume-row">
         <div class="grow">
@@ -113,7 +112,6 @@ function taskHint(job: Job) {
       <header class="panel-head history-head">
         <div class="panel-title">
           <h2>传输记录</h2>
-          <span class="count">{{ filtered.length }} / {{ history.length }}</span>
         </div>
         <div class="panel-tools">
           <div class="filters" role="tablist" aria-label="按状态筛选">
@@ -144,14 +142,12 @@ function taskHint(job: Job) {
         v-if="!history.length"
         icon="clock"
         title="暂无传输记录"
-        description="完成一次项目同步或文件发送后，记录会出现在这里。"
       />
       <EmptyState
         v-else-if="!filtered.length"
         icon="clock"
         compact
         title="没有匹配的记录"
-        description="换一个状态筛选试试。"
       />
 
       <div v-else class="history-table" role="table">
@@ -173,7 +169,7 @@ function taskHint(job: Job) {
             @click="expanded = expanded === job.id ? null : job.id"
           >
             <span class="state" :class="job.state">{{ stateLabel(job.state) }}</span>
-            <span class="task">
+            <span class="history-task">
               <strong>{{ job.name }}</strong>
               <small v-if="job.message">{{ job.message }}</small>
             </span>
@@ -236,7 +232,7 @@ function taskHint(job: Job) {
           <span class="count">{{ s.backups.length }}</span>
         </div>
       </header>
-      <EmptyState v-if="!s.backups.length" icon="archive" compact title="暂无备份" description="开启“保留历史备份”后，覆盖前的版本会出现在这里。" />
+      <EmptyState v-if="!s.backups.length" icon="archive" compact title="暂无备份" description="开启备份后显示覆盖前的版本" />
       <div v-for="b in s.backups" :key="b.id" class="resume-row">
         <div class="grow">
           <strong>{{ b.root }}</strong>
@@ -286,7 +282,7 @@ function taskHint(job: Job) {
 }
 .panel-title h2 {
   margin: 0;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--foreground);
 }
@@ -332,7 +328,7 @@ function taskHint(job: Job) {
 .filters button.active {
   background: var(--card);
   color: var(--foreground);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+  box-shadow: var(--shadow-control);
 }
 .history-table {
   display: flex;
@@ -359,9 +355,15 @@ function taskHint(job: Job) {
   border-radius: 0;
 }
 .history-item {
+  display: grid;
   width: 100%;
+  height: auto;
+  min-height: 52px;
+  justify-content: stretch;
   border: 1px solid transparent;
   background: transparent;
+  white-space: normal;
+  box-shadow: none;
 }
 .history-item:hover {
   background: var(--secondary);
@@ -390,13 +392,19 @@ function taskHint(job: Job) {
   background: color-mix(in srgb, var(--amber-9) 16%, transparent);
   color: var(--amber-11);
 }
-.task {
+.history-task {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
-.task strong {
+.history-task strong {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -404,7 +412,9 @@ function taskHint(job: Job) {
   font-weight: 600;
   color: var(--foreground);
 }
-.task small {
+.history-task small {
+  display: block;
+  margin: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -417,7 +427,6 @@ function taskHint(job: Job) {
 }
 .chevron {
   color: var(--muted-foreground);
-  transition: transform 120ms ease;
 }
 .chevron.open {
   transform: rotate(90deg);
@@ -487,7 +496,7 @@ function taskHint(job: Job) {
   color: var(--muted-foreground);
 }
 .path {
-  font-family: "Cascadia Mono", Consolas, monospace;
+  font-family: var(--font-mono);
   overflow: hidden;
   text-overflow: ellipsis;
 }

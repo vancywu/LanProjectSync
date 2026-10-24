@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -95,6 +96,7 @@ type App struct {
 	cache              *engine.Cache
 	service            *engine.Service
 	client             *engine.Client
+	links              map[string]*peerLink
 	transferID         string
 	transferCtl        *engine.TransferControl
 	transferGrant      string
@@ -116,6 +118,8 @@ type App struct {
 	fileTransfer       FileTransfer
 	fileTransferCancel context.CancelFunc
 	fileProgressAt     time.Time
+	fileSpeedAt        time.Time
+	fileSpeedDone      int64
 	scanKey            string
 	local              engine.Manifest
 	remote             engine.Manifest
@@ -134,6 +138,11 @@ type App struct {
 	args               Args
 	progressSeen       time.Time
 	updates            *updater.Manager
+	frontendUpdates    *updater.Manager
+	frontendAssets     *frontendAssetFS
+	frontendVersion    string
+	frontendSequence   string
+	frontendReload     bool
 	terminals          *terminal.Manager
 	terminalVault      *terminal.Vault
 	networkAuth        *campus.Manager
@@ -182,6 +191,12 @@ func NewApp(args Args) (*App, error) {
 	if e := os.MkdirAll(data, 0700); e != nil {
 		return nil, e
 	}
+	baseAssets, e := fs.Sub(assets, "frontend/dist")
+	if e != nil {
+		return nil, e
+	}
+	assetFS := newFrontendAssetFS(baseAssets)
+	activeFrontendVersion, activeFrontendSequence, _ := loadFrontendActivation(data, updatePublicKey, frontendVersion, frontendSequence, assetFS)
 	engine.CleanupStaleStages(data)
 	cfg, e := engine.LoadConfig(data, legacy)
 	if e != nil {
@@ -194,7 +209,7 @@ func NewApp(args Args) (*App, error) {
 	if e != nil {
 		return nil, e
 	}
-	a := &App{outgoing: map[string]engine.JobView{}, data: data, legacy: legacy, cfg: cfg, cache: cache, notify: make(chan struct{}, 1), subscribers: map[chan []byte]bool{}, args: args, retries: []engine.RetryView{},
+	a := &App{outgoing: map[string]engine.JobView{}, data: data, legacy: legacy, cfg: cfg, cache: cache, notify: make(chan struct{}, 1), subscribers: map[chan []byte]bool{}, args: args, retries: []engine.RetryView{}, frontendAssets: assetFS, frontendVersion: activeFrontendVersion, frontendSequence: activeFrontendSequence, links: map[string]*peerLink{},
 		autoWatchers: map[string]context.CancelFunc{}, autoPending: map[string]*time.Timer{}, autoSuppress: map[string]time.Time{}}
 	a.loadConflicts()
 	a.retries = engine.ListRetryViews(data)
@@ -220,7 +235,7 @@ func NewApp(args Args) (*App, error) {
 		cache.Close()
 		return nil, e
 	}
-	a.updates = updater.NewManager(data, appVersion, releaseSequence, updatePublicKey, func() []updater.PeerSource {
+	peers := func() []updater.PeerSource {
 		s.Mu.Lock()
 		peers := make([]engine.Peer, 0, len(s.Peers))
 		for _, peer := range s.Peers {
@@ -229,12 +244,12 @@ func NewApp(args Args) (*App, error) {
 		code := a.cfg.Code
 		s.Mu.Unlock()
 		return updater.Sources(peers, code)
-	}, a.changed)
-	s.Updates = a.updates
+	}
+	a.updates = updater.NewManager(data, appVersion, releaseSequence, updatePublicKey, peers, a.changed)
+	a.frontendUpdates = updater.NewArtifactManager(data, updater.FrontendProductID, updater.FrontendAssetName, "frontend-manifest.json", a.frontendVersion, a.frontendSequence, updatePublicKey, peers, a.changed)
+	s.Updates = a
 	a.updates.Start(ctx)
-	// Warm the monitor caches once in the background: the first process table
-	// read is the expensive one, and the connection center requests it eagerly.
-	go func() { _, _ = snapshotMetrics() }()
+	a.frontendUpdates.Start(ctx)
 	a.history = engine.Backups(data, legacy)
 	a.logs = []string{"Go 同步内核已就绪"}
 	if raw, err := os.ReadFile(filepath.Join(data, "activity.log")); err == nil {
@@ -383,7 +398,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 func (a *App) shutdown(ctx context.Context) {
 	a.closeTerminalConnection()
 	a.terminals.Close()
-	a.disconnect(true)
+	a.disconnectAll(true)
 	a.stop()
 	if a.control != nil {
 		a.control.Close()
