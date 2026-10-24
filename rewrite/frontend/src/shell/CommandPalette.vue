@@ -13,7 +13,7 @@ const input = ref<HTMLInputElement>();
 
 type Item = { id: string; label: string; hint: string; icon: string; group: string; run: () => void };
 
-const items = computed<Item[]>(() => {
+const allItems = computed<Item[]>(() => {
   const list: Item[] = [];
   const seen = new Set<string>();
   for (const device of props.devices) {
@@ -58,11 +58,49 @@ const items = computed<Item[]>(() => {
   return list;
 });
 
+const RECENT_KEY = "lps.palette.recent";
+const recent = ref<string[]>([]);
+try {
+  const stored = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
+  if (Array.isArray(stored)) recent.value = stored.filter((value) => typeof value === "string").slice(0, 4);
+} catch {
+  recent.value = [];
+}
+
+const items = computed<Item[]>(() => {
+  const recentItems = recent.value
+    .map((id) => allItems.value.find((item) => item.id === id))
+    .filter((item): item is Item => !!item)
+    .map((item) => ({ ...item, group: "最近" }));
+  const rest = allItems.value.filter((item) => !recent.value.includes(item.id));
+  return [...recentItems, ...rest];
+});
+
 const filtered = computed(() => {
   const keyword = query.value.trim().toLowerCase();
   if (!keyword) return items.value.slice(0, 30);
-  return items.value.filter((item) => (item.label + " " + item.hint).toLowerCase().includes(keyword)).slice(0, 30);
+  return allItems.value.filter((item) => (item.label + " " + item.hint).toLowerCase().includes(keyword)).slice(0, 30);
 });
+
+function parts(text: string) {
+  const keyword = query.value.trim();
+  if (!keyword) return [{ text, hit: false }];
+  const at = text.toLowerCase().indexOf(keyword.toLowerCase());
+  if (at < 0) return [{ text, hit: false }];
+  return [
+    { text: text.slice(0, at), hit: false },
+    { text: text.slice(at, at + keyword.length), hit: true },
+    { text: text.slice(at + keyword.length), hit: false },
+  ].filter((part) => part.text);
+}
+
+function choose(item: Item) {
+  recent.value = [item.id, ...recent.value.filter((id) => id !== item.id)].slice(0, 4);
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(recent.value));
+  } catch {}
+  item.run();
+}
 
 watch(filtered, () => (index.value = 0));
 watch(
@@ -81,7 +119,8 @@ function move(delta: number) {
   index.value = (index.value + delta + filtered.value.length) % filtered.value.length;
 }
 function run() {
-  filtered.value[index.value]?.run();
+  const item = filtered.value[index.value];
+  if (item) choose(item);
 }
 </script>
 
@@ -111,13 +150,22 @@ function run() {
       <div class="palette-list">
         <template v-for="(item, i) in filtered" :key="item.id">
           <div v-if="i === 0 || filtered[i - 1].group !== item.group" class="palette-group">{{ item.group }}</div>
-          <button class="palette-item" :class="{ active: i === index }" @mouseenter="index = i" @click="item.run()">
+          <button class="palette-item" :class="{ active: i === index }" @mouseenter="index = i" @click="choose(item)">
             <AppIcon :name="item.icon" :size="15" />
-            <span class="palette-label">{{ item.label }}</span>
+            <span class="palette-label">
+              <template v-for="(part, partIndex) in parts(item.label)" :key="partIndex">
+                <mark v-if="part.hit">{{ part.text }}</mark>
+                <template v-else>{{ part.text }}</template>
+              </template>
+            </span>
             <span class="palette-hint">{{ item.hint }}</span>
           </button>
         </template>
-        <div v-if="!filtered.length" class="palette-empty">没有匹配项</div>
+        <div v-if="!filtered.length" class="palette-empty">
+          <AppIcon name="search" :size="18" />
+          <strong>没有匹配项</strong>
+          <span>试试主机名、项目名或“设置”</span>
+        </div>
       </div>
       <footer>
         <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
@@ -141,26 +189,29 @@ function run() {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--line);
-  color: var(--muted-2);
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground);
 }
 .palette-input input {
   flex: 1;
   height: 26px;
   border: 0;
   background: transparent;
-  color: var(--text);
-  font-size: 15.5px;
+  color: var(--foreground);
+  font-size: 15px;
   outline: none;
+}
+.palette-input input::placeholder {
+  color: var(--muted-foreground);
 }
 .palette-input kbd,
 .palette footer kbd {
   padding: 1px 5px;
   border-radius: 4px;
-  background: var(--line-soft);
-  border: 1px solid var(--line-strong);
-  color: var(--muted-2);
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
   font: 9.5px "Cascadia Mono", Consolas, monospace;
 }
 .palette-list {
@@ -169,55 +220,79 @@ function run() {
   min-height: 100px;
 }
 .palette-group {
-  padding: 8px 10px 4px;
+  padding: 10px 10px 4px;
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: 10.5px;
+  font-weight: 600;
   letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 .palette-item {
   width: 100%;
-  height: 34px;
+  height: 36px;
   min-height: 0;
   justify-content: flex-start;
   gap: 10px;
   padding: 0 10px;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
-  color: var(--text-2);
-  font-size: 14px;
+  color: var(--foreground);
+  font-size: var(--text-sm);
 }
 .palette-item.active {
-  background: var(--accent-soft);
-  color: var(--accent-strong);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary-text);
+}
+.palette-item :deep(.app-icon) {
+  color: var(--muted-foreground);
 }
 .palette-item.active :deep(.app-icon) {
-  color: var(--accent);
+  color: var(--primary-text);
 }
 .palette-label {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.palette-label mark {
+  background: transparent;
+  color: var(--primary-text);
+  font-weight: 600;
 }
 .palette-hint {
   margin-left: auto;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(--text-xs);
   max-width: 55%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .palette-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
   padding: 30px;
   text-align: center;
   color: var(--muted-foreground);
-  font-size: 14px;
+}
+.palette-empty strong {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--foreground);
+}
+.palette-empty span {
+  font-size: var(--text-xs);
 }
 .palette footer {
   display: flex;
   gap: 16px;
-  padding: 7px 14px;
-  border-top: 1px solid var(--line);
-  color: var(--muted-2);
-  font-size: 13px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: var(--text-2xs);
 }
 .palette footer span {
   display: flex;
