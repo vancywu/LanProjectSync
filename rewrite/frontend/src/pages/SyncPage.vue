@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { usePage } from "../composables/usePage";
 import AppIcon from "../components/AppIcon.vue";
+import Button from "../components/ui/Button.vue";
+import Select from "../components/ui/Select.vue";
 const {
   s,
   page,
@@ -88,6 +91,9 @@ const {
 
 } = usePage();
 
+const localOptions = computed(() => s.projects.map((p) => ({ value: p.id, label: localLabel(p) })));
+const remoteOptions = computed(() => (s.peer?.projects || []).map((p) => ({ value: p.id, label: remoteLabel(p) })));
+
 function autoErrorHint(message: string) {
   const text = (message || "").toLowerCase();
   if (text.includes("管理员") || text.includes("权限") || text.includes("access is denied")) {
@@ -115,8 +121,8 @@ function autoErrorHint(message: string) {
             <span class="sync-peer">{{ s.peer ? "已连接 " + s.peer.name : "未连接主机" }}</span>
           </div>
           <div class="sync-bar-actions">
-            <button v-if="s.peer" @click="page = 'terminal'">终端</button>
-            <button class="primary" :disabled="!ready" @click="prepare">检查并同步</button>
+            <Button v-if="s.peer" variant="outline" @click="page = 'terminal'">终端</Button>
+            <Button variant="default" :disabled="!ready" @click="prepare">检查并同步</Button>
           </div>
         </div>
         <div class="sync-scroll"><div class="sync-wrap">
@@ -148,35 +154,24 @@ function autoErrorHint(message: string) {
         <div class="card">
           <div class="card-head">
             <h2>项目</h2>
-            <button
-              :disabled="active"
-              @click="command({ action: 'add-project' })"
-            >
+            <Button variant="outline" size="sm" :disabled="active" @click="command({ action: 'add-project' })">
               <AppIcon name="plus" :size="14" />添加项目
-            </button>
+            </Button>
           </div>
-          <label>本机项目</label
-          ><select v-model="local" :disabled="active || !s.projects.length">
-            <option v-if="!s.projects.length" value="">先添加项目</option>
-            <option v-for="p in s.projects" :key="p.id" :value="p.id">
-              {{ localLabel(p) }}
-            </option></select
-          ><label>另一台设备的项目</label
-          ><select
+          <label>本机项目</label>
+          <Select
+            v-model="local"
+            :options="localOptions"
+            :disabled="active || !s.projects.length"
+            placeholder="先添加项目"
+          />
+          <label>另一台设备的项目</label>
+          <Select
             v-model="remote"
+            :options="remoteOptions"
             :disabled="active || !s.peer?.projects.length"
-          >
-            <option value="" disabled>
-              {{ s.peer?.projects.length ? "选择对端项目" : "先连接设备" }}
-            </option>
-            <option
-              v-for="p in s.peer?.projects || []"
-              :key="p.id"
-              :value="p.id"
-            >
-              {{ remoteLabel(p) }}
-            </option>
-          </select>
+            placeholder="先连接设备"
+          />
           <div class="sync-options">
             <div class="segments">
               <button
@@ -320,19 +315,14 @@ function autoErrorHint(message: string) {
   font-weight: 600;
 }
 .sync-peer {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .sync-bar-actions {
   margin-left: auto;
   display: flex;
-  gap: 6px;
-}
-.sync-bar-actions .primary {
-  height: 28px;
-  min-height: 0;
-  padding: 0 16px;
-  font-size: 13px;
+  align-items: center;
+  gap: 8px;
 }
 .sync-scroll {
   flex: 1;

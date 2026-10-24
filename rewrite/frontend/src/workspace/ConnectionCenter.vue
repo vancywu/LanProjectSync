@@ -1,6 +1,8 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import AppIcon from "../components/AppIcon.vue";
+import Button from "../components/ui/Button.vue";
+import Input from "../components/ui/Input.vue";
 import ContextMenu from "../components/ContextMenu.vue";
 import type { MenuItem } from "../components/ContextMenu.vue";
 import * as api from "../api";
@@ -212,14 +214,22 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
         <span class="center-count">{{ visibleRows.length }} 台</span>
       </div>
       <div class="head-actions">
-        <button class="ghost" :disabled="refreshing" @click="refreshMetrics(true)"><AppIcon name="refresh" :size="13" />刷新</button>
+        <Button variant="outline" size="sm" :disabled="refreshing" @click="refreshMetrics(true)">
+          <AppIcon name="refresh" :size="13" />刷新
+        </Button>
       </div>
     </div>
     <div class="center-toolbar">
-      <div class="center-search">
-        <AppIcon name="search" :size="13" />
-        <input v-model="search" placeholder="搜索主机名、IP 地址…" spellcheck="false" />
-        <button v-if="search" class="clear" @click="search = ''"><AppIcon name="x" :size="12" /></button>
+      <div class="relative w-full max-w-[460px]">
+        <AppIcon name="search" :size="15" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+        <Input v-model="search" class="h-9 pl-9 pr-9" placeholder="搜索主机名、IP 地址…" spellcheck="false" />
+        <button
+          v-if="search"
+          class="absolute right-2 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+          @click="search = ''"
+        >
+          <AppIcon name="x" :size="12" />
+        </button>
       </div>
       <div class="center-tools">
         <button :class="{ on: showInfo }" title="显示主机信息" @click="showInfo = !showInfo"><AppIcon name="info" :size="14" /></button>
@@ -263,9 +273,11 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
             <span v-else class="muted small">{{ seenText(row.seen) }}</span>
           </span>
           <span class="col-actions">
-            <button class="primary connect" :disabled="!row.online" @click.stop="connectSync(row)">同步</button>
-            <button class="ghost" :disabled="!row.online" @click.stop="openTerminal(row)">终端</button>
-            <button class="ghost more" title="更多操作" @click.stop="openMenu($event, row)"><AppIcon name="more" :size="14" /></button>
+            <Button size="sm" :disabled="!row.online" @click.stop="connectSync(row)">同步</Button>
+            <Button variant="outline" size="sm" :disabled="!row.online" @click.stop="openTerminal(row)">终端</Button>
+            <Button variant="ghost" size="icon" class="size-8" title="更多操作" @click.stop="openMenu($event, row)">
+              <AppIcon name="more" :size="14" />
+            </Button>
           </span>
         </div>
       </div>
@@ -329,7 +341,7 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
   font-weight: 600;
 }
 .head-title :deep(.app-icon) {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .head-actions {
   margin-left: auto;
@@ -362,41 +374,8 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
   border-bottom: 1px solid var(--line-soft);
 }
 .center-count {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13px;
-}
-.center-search {
-  flex: 1;
-  max-width: 460px;
-  display: flex;
-  align-items: center;
-  height: 34px;
-  border-radius: 7px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  padding: 0 10px;
-}
-.center-search:focus-within {
-  border-color: #3a6a4c;
-  box-shadow: 0 0 0 2px #3ecf7215;
-}
-.center-search input {
-  flex: 1;
-  height: 100%;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font-size: 13.5px;
-  outline: none;
-}
-.center-search .clear {
-  width: 20px;
-  height: 20px;
-  min-height: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--muted-2);
 }
 .center-tools {
   margin-left: auto;
@@ -411,7 +390,7 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
   border-radius: 5px;
   border: 1px solid transparent;
   background: transparent;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .center-tools button:hover,
 .center-tools button.on {
@@ -443,7 +422,7 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
   height: 36px;
   background: var(--surface);
   border-bottom: 1px solid var(--surface-3);
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13px;
   letter-spacing: 0.02em;
 }
@@ -466,11 +445,11 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
   min-height: 0;
   padding: 0;
   background: transparent;
-  color: #3f444b;
+  color: var(--line-strong);
   font-size: 16.5px;
 }
 .star:hover {
-  color: #c9a23c;
+  color: var(--warn);
 }
 .star.on {
   color: var(--warn);
@@ -482,7 +461,7 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
   height: 22px;
   border-radius: 4px;
   background: var(--selected);
-  color: #7fb3ff;
+  color: var(--info);
   font: 600 9.5px "Cascadia Mono", Consolas, monospace;
 }
 .os-icon.offline {
@@ -493,7 +472,7 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
   display: flex;
   align-items: center;
   gap: 5px;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .lat-dot {
@@ -522,7 +501,7 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
   padding: 1px 6px;
   border-radius: 8px;
   background: var(--accent-soft);
-  border: 1px solid #2e4b39;
+  border: 1px solid var(--accent-soft);
   color: var(--accent);
   font-size: 12.5px;
 }
@@ -571,7 +550,7 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
   border-radius: 3px;
   background: transparent;
   border: 1px solid var(--line);
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 12.5px;
   font-style: normal;
 }
@@ -590,27 +569,6 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
   justify-content: flex-end;
   gap: 5px;
 }
-.col-actions button {
-  min-height: 26px;
-  height: 26px;
-  padding: 0 11px;
-  border-radius: 5px;
-  font-size: 13px;
-}
-.col-actions .primary.connect {
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-weight: 600;
-}
-.col-actions .primary.connect:hover {
-  background: #3ecf6e;
-}
-.col-actions .ghost {
-  background: var(--surface-3);
-  border: 0;
-  color: var(--text-2);
-  font-weight: 500;
-}
 .col-actions .ghost:hover {
   background: var(--surface-3);
 }
@@ -626,7 +584,7 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
   align-items: center;
   justify-content: center;
   gap: 6px;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .empty-art {
   width: 76px;
@@ -634,14 +592,14 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
   display: grid;
   place-items: center;
   border-radius: 12px;
-  border: 1px dashed #35393f;
+  border: 1px dashed var(--line-strong);
   color: #565c64;
   font-size: 28px;
   margin-bottom: 4px;
 }
 .center-empty h3 {
   margin: 0;
-  color: #b7bcc3;
+  color: var(--text-2);
   font-size: 15.5px;
   font-weight: 500;
 }
@@ -669,7 +627,7 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
   min-height: 0;
   padding: 0;
   background: transparent;
-  color: #8d939b;
+  color: var(--muted-foreground);
 }
 .host-dialog {
   width: min(460px, 90%);
@@ -680,22 +638,48 @@ watch(() => props.devices.map((d) => d.id + d.address).join("|"), () => void ref
   font-size: 13px;
   line-height: 1.7;
 }
-.center-search {
+.host-table {
+  margin: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  overflow: auto;
+  flex: 0 0 auto;
+  height: auto;
+  max-height: calc(100% - 28px);
+}
+.host-thead {
+  background: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+.host-row {
+  border-bottom: 1px solid var(--border);
+}
+.host-row:last-child {
+  border-bottom: 0;
+}.host-thead,
+.host-row {
+  grid-template-columns: 26px 54px 72px minmax(150px, 1fr) minmax(140px, 0.9fr) minmax(360px, 2fr) 146px;
+}
+.col-info .chip:first-child {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}.chip {
+  background: var(--secondary);
   border-color: transparent;
-  background: var(--surface-3);
-}
-.center-search:focus-within {
-  background: var(--surface);
-  border-color: var(--accent-line);
-  box-shadow: none;
-}
-.host-row .primary,
-.host-row .ghost {
-  height: 30px;
-  min-height: 30px;
-  padding: 0 12px;
-  border-radius: 7px;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  padding: 2px 7px;
 }</style>
+
+
+
+
+
+
 
 
 

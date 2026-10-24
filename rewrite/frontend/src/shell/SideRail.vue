@@ -67,7 +67,7 @@ function open(kind: string) {
   padding: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--muted);
+  color: var(--muted-foreground);
   border: 1px solid transparent;
 }
 .rail-item:hover {
@@ -77,7 +77,7 @@ function open(kind: string) {
 .rail-item.active {
   background: var(--accent-soft);
   color: var(--accent);
-  border-color: #2b4637;
+  border-color: var(--accent-soft);
 }
 .rail-item.active::before {
   content: "";

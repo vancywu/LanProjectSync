@@ -194,7 +194,7 @@ const menuItems = computed<MenuItem[]>(() => {
   min-height: 0;
   padding: 0;
   background: transparent;
-  color: var(--muted);
+  color: var(--muted-foreground);
   border-radius: 4px;
 }
 .quick-dock > header button:hover {
@@ -246,7 +246,7 @@ const menuItems = computed<MenuItem[]>(() => {
   font-size: 14px;
 }
 .quick-cmd {
-  color: #757b83;
+  color: var(--muted-foreground);
   font: 10.5px "Cascadia Mono", Consolas, monospace;
   white-space: nowrap;
   overflow: hidden;
@@ -256,7 +256,7 @@ const menuItems = computed<MenuItem[]>(() => {
 .quick-empty {
   padding: 24px 0;
   text-align: center;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 14px;
 }
 .quick-dock > footer {
@@ -278,7 +278,7 @@ const menuItems = computed<MenuItem[]>(() => {
   padding: 20px;
   border-radius: 11px;
   background: var(--surface-2);
-  border: 1px solid #34373d;
+  border: 1px solid var(--line-strong);
   box-shadow: 0 24px 60px #000a;
 }
 .quick-editor h4 {

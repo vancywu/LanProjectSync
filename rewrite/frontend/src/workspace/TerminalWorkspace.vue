@@ -4,6 +4,7 @@ import TerminalPane from "./TerminalPane.vue";
 import QuickCommands from "./QuickCommands.vue";
 import MonitorDock from "./MonitorDock.vue";
 import AppIcon from "../components/AppIcon.vue";
+import Button from "../components/ui/Button.vue";
 import ContextMenu from "../components/ContextMenu.vue";
 import type { MenuItem } from "../components/ContextMenu.vue";
 import * as api from "../api";
@@ -193,10 +194,18 @@ onUnmounted(() => {
         <span v-if="tab.panes.length" class="term-session-count">{{ tab.panes.length }} 个窗格</span>
       </div>
       <div class="term-actions">
-        <button title="水平分屏 (Ctrl+2)" @click="split('row')"><AppIcon name="split-h" :size="14" /></button>
-        <button title="垂直分屏 (Ctrl+3)" @click="split('column')"><AppIcon name="split-v" :size="14" /></button>
-        <button :class="{ on: quickOpen }" title="快捷命令" @click="toggleQuick"><AppIcon name="command" :size="13" />命令</button>
-        <button :class="{ on: monitorOpen }" title="主机监控" @click="toggleMonitor"><AppIcon name="activity" :size="13" />监控</button>
+        <Button variant="ghost" size="icon" class="size-8" title="水平分屏 (Ctrl+2)" @click="split('row')">
+          <AppIcon name="split-h" :size="14" />
+        </Button>
+        <Button variant="ghost" size="icon" class="size-8" title="垂直分屏 (Ctrl+3)" @click="split('column')">
+          <AppIcon name="split-v" :size="14" />
+        </Button>
+        <Button variant="ghost" size="sm" :class="quickOpen ? 'bg-secondary text-foreground' : ''" title="快捷命令" @click="toggleQuick">
+          <AppIcon name="command" :size="13" />命令
+        </Button>
+        <Button variant="ghost" size="sm" :class="monitorOpen ? 'bg-secondary text-foreground' : ''" title="主机监控" @click="toggleMonitor">
+          <AppIcon name="activity" :size="13" />监控
+        </Button>
       </div>
     </div>
     <div class="term-body">
@@ -208,8 +217,8 @@ onUnmounted(() => {
             <p v-if="tab.status === 'waiting'">首次连接需要对方确认；授权后会记住该设备。</p>
             <p v-if="tab.status === 'error' || tab.status === 'rejected'">{{ tab.message }}</p>
             <footer>
-              <button @click="workspace.closeTab(tab.id)">关闭标签</button>
-              <button class="primary" @click="newTerminal">重试</button>
+              <Button variant="outline" @click="workspace.closeTab(tab.id)">关闭标签</Button>
+              <Button @click="newTerminal">重试</Button>
             </footer>
           </div>
         </div>
@@ -297,31 +306,13 @@ onUnmounted(() => {
   font-size: 13px;
 }
 .term-session-count {
-  color: #6d7278;
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .term-actions {
   display: flex;
+  align-items: center;
   gap: 4px;
-}
-.term-actions button {
-  min-height: 30px;
-  height: 30px;
-  padding: 0 9px;
-  border-radius: 5px;
-  font-size: 14px;
-  color: var(--text-2);
-  background: transparent;
-  border: 1px solid transparent;
-}
-.term-actions button:hover {
-  background: var(--surface-3);
-  border-color: var(--line-strong);
-}
-.term-actions button.on {
-  background: var(--accent-soft);
-  color: var(--accent);
-  border-color: #2e4a38;
 }
 .term-body {
   flex: 1;
@@ -361,7 +352,7 @@ onUnmounted(() => {
   padding: 0;
   border-radius: 4px;
   background: #eef2f699;
-  color: var(--muted);
+  color: var(--muted-foreground);
   opacity: 0;
   font-size: 15px;
   z-index: 3;
@@ -396,7 +387,7 @@ onUnmounted(() => {
   flex: 1;
   display: grid;
   place-items: center;
-  color: #6f757c;
+  color: var(--muted-foreground);
   font-size: 14px;
 }
 .term-gate {
@@ -405,16 +396,16 @@ onUnmounted(() => {
   z-index: 6;
   display: grid;
   place-items: center;
-  background: #ffffffee;
+  background: color-mix(in srgb, var(--background) 88%, transparent);
 }
 .term-gate-card {
   width: min(440px, 82%);
-  padding: 26px;
+  padding: 24px;
   text-align: center;
   border-radius: 12px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  box-shadow: 0 20px 50px #0007;
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.08);
 }
 .term-gate-card strong {
   display: block;
@@ -424,7 +415,7 @@ onUnmounted(() => {
 }
 .term-gate-card p {
   margin: 8px 0 0;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 14px;
   line-height: 1.6;
 }

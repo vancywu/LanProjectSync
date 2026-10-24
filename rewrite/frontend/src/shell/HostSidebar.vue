@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import AppIcon from "../components/AppIcon.vue";
+import Button from "../components/ui/Button.vue";
 import ContextMenu from "../components/ContextMenu.vue";
 import type { MenuItem } from "../components/ContextMenu.vue";
 import * as api from "../api";
@@ -112,7 +113,9 @@ onUnmounted(() => clearInterval(timer));
   <aside class="host-side" :class="{ collapsed }" @click="menu = null">
     <div class="side-head">
       <span class="side-title">主机</span>
-      <button class="add" title="添加主机" @click="emit('newHost')"><AppIcon name="plus" :size="13" />主机</button>
+      <Button variant="outline" size="sm" class="ml-auto" title="添加主机" @click="emit('newHost')">
+        <AppIcon name="plus" :size="13" />主机
+      </Button>
     </div>
 
     <div class="side-scroll">
@@ -272,7 +275,7 @@ onUnmounted(() => clearInterval(timer));
   text-overflow: ellipsis;
 }
 .fav {
-  color: #d8ae45;
+  color: var(--warn);
   font-size: 12.5px;
 }
 .tree-empty {

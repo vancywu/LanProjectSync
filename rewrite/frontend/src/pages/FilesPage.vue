@@ -1,8 +1,11 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { usePage } from "../composables/usePage";
 import type { Workspace } from "../composables/useWorkspace";
 import AppIcon from "../components/AppIcon.vue";
+import Button from "../components/ui/Button.vue";
+import Dialog from "../components/ui/Dialog.vue";
+import Input from "../components/ui/Input.vue";
 import ContextMenu from "../components/ContextMenu.vue";
 import type { MenuItem } from "../components/ContextMenu.vue";
 import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, localCopy, localMove, remoteCopy, remoteMove, remoteTransfer, quickSyncPreview, quickSync, cancelFileTransfer, type FileEntry, type FileListing, type FileRoot } from "../api";
@@ -966,16 +969,27 @@ watch(
 <template>
   <section v-show="page === 'files'" class="explorer files-page">
     <div class="exp-commandbar">
-      <label class="exp-search">
-        <AppIcon name="search" :size="15" />
-        <input v-model="activeSearch" :placeholder="activeSide === 'local' ? '搜索本机文件夹' : '搜索对端文件夹'" spellcheck="false" />
-        <button v-if="activeSearch" @click="activeSearch = ''"><AppIcon name="x" :size="13" /></button>
-      </label>
+      <div class="relative w-full max-w-[320px]">
+        <AppIcon name="search" :size="15" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          v-model="activeSearch"
+          class="h-9 pl-9 pr-9"
+          :placeholder="activeSide === 'local' ? '搜索本机文件夹' : '搜索对端文件夹'"
+          spellcheck="false"
+        />
+        <button
+          v-if="activeSearch"
+          class="absolute right-2 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+          @click="activeSearch = ''"
+        >
+          <AppIcon name="x" :size="12" />
+        </button>
+      </div>
       <span class="cmd-grow"></span>
-      <button class="cmd" :class="{ on: queueOpen }" title="传输队列" @click="queueOpen = !queueOpen">
+      <Button variant="ghost" size="icon" :class="queueOpen ? 'bg-secondary' : ''" title="传输队列" @click="queueOpen = !queueOpen">
         <AppIcon name="activity" :size="16" />
-        <span v-if="queue.length">{{ queuePending || queue.length }}</span>
-      </button>
+        <span v-if="queue.length" class="text-xs">{{ queuePending || queue.length }}</span>
+      </Button>
     </div>
     <div class="exp-body">
       <div class="exp-panes">
@@ -1153,61 +1167,66 @@ watch(
       :style="{ left: marqueeBox.left + 'px', top: marqueeBox.top + 'px', width: marqueeBox.width + 'px', height: marqueeBox.height + 'px' }"
     ></div>
 
-    <Teleport to="body">
-      <div v-if="editor" class="exp-modal" @click.self="closeEditor">
-        <div class="exp-editor">
-          <header>
-            <div class="exp-editor-title">
-              <strong>{{ editor.name }}</strong>
-              <small>{{ editor.side === "local" ? "本机" : "对端" }} · {{ editor.path }}</small>
-            </div>
-            <button class="icon-only" aria-label="关闭" @click="closeEditor"><AppIcon name="x" :size="15" /></button>
-          </header>
-          <textarea v-model="editor.content" spellcheck="false" :readonly="editor.saving" @keydown.ctrl.s.prevent="saveEditor"></textarea>
-          <footer>
-            <small v-if="editorDirty()" class="dirty">未保存</small>
-            <small v-else>Ctrl+S 保存</small>
-            <span class="cmd-grow"></span>
-            <button @click="closeEditor">关闭</button>
-            <button class="primary" :disabled="editor.saving || !editorDirty() || (editor.side === 'remote' && !remoteWritable())" @click="saveEditor">
-              {{ editor.saving ? "保存中…" : "保存" }}
-            </button>
-          </footer>
-        </div>
-      </div>
+    <Dialog
+      :open="!!editor"
+      :title="editor?.name || ''"
+      :description="editor ? `${editor.side === 'local' ? '本机' : '对端'} · ${editor.path}` : ''"
+      class="h-[min(720px,86vh)] w-[min(920px,92vw)] p-5"
+      @update:open="(value: boolean) => { if (!value) closeEditor(); }"
+    >
+      <template v-if="editor">
+        <textarea
+          v-model="editor.content"
+          class="min-h-0 flex-1 resize-none rounded-lg border border-input bg-background p-4 font-mono text-[13px] leading-6 text-foreground outline-none focus:ring-2 focus:ring-ring"
+          spellcheck="false"
+          :readonly="editor.saving"
+          @keydown.ctrl.s.prevent="saveEditor"
+        ></textarea>
+        <footer class="flex items-center gap-2">
+          <small v-if="editorDirty()" class="text-amber-11">未保存</small>
+          <small v-else class="text-muted-foreground">Ctrl+S 保存</small>
+          <span class="flex-1"></span>
+          <Button variant="outline" @click="closeEditor">关闭</Button>
+          <Button :disabled="editor.saving || !editorDirty() || (editor.side === 'remote' && !remoteWritable())" @click="saveEditor">
+            {{ editor.saving ? "保存中…" : "保存" }}
+          </Button>
+        </footer>
+      </template>
+    </Dialog>
 
-      <div v-if="syncOpen" class="exp-modal" @click.self="syncOpen = false">
-        <div class="exp-dialog">
-          <header>
-            <div>
-              <strong>同步当前目录</strong>
-              <small v-if="syncMode === 'project'">项目同步：本机项目内的相对目录 → 对端项目内同相对路径。</small>
-              <small v-else>快速同步：直接以当前两侧目录为目标，不生成事务或备份。</small>
-            </div>
-            <button class="icon-only" @click="syncOpen = false"><AppIcon name="x" :size="15" /></button>
-          </header>
-          <label>同步方式</label>
-          <select v-model="syncMode">
-            <option value="project">项目同步（事务 / 备份 / 可审批）</option>
-            <option value="quick">快速同步（任意目标，直接覆盖）</option>
-          </select>
-          <label>方向</label>
-          <select v-model="syncDirection">
-            <option value="push">本机 → 对端</option>
-            <option value="pull">对端 → 本机</option>
-          </select>
-          <label class="check"><input v-model="syncMirror" type="checkbox" />镜像（删除目标多余项，执行前显示预览）</label>
-          <label v-if="syncMode === 'project'" class="check"><input v-model="syncSnapshot" type="checkbox" />使用一致性快照</label>
-          <p class="exp-dialog-note">
-            {{ syncMode === "project" ? "项目同步要求两侧进入相同相对目录；执行前会生成同步计划并等待审批。" : "快速同步不提供回滚；镜像删除本机项会进入回收站，远端删除不可恢复。" }}
-          </p>
-          <footer>
-            <button @click="syncOpen = false">取消</button>
-            <button class="primary" :disabled="transferring" @click="runSync">进入预览</button>
-          </footer>
-        </div>
+    <Dialog
+      :open="syncOpen"
+      title="同步当前目录"
+      description="项目同步会生成计划并等待审批；快速同步直接覆盖目标目录。"
+      class="w-[min(520px,92vw)]"
+      @update:open="(value: boolean) => { if (!value) syncOpen = false; }"
+    >
+      <div class="grid gap-2">
+        <label class="text-sm text-muted-foreground">同步方式</label>
+        <select v-model="syncMode">
+          <option value="project">项目同步（事务 / 备份 / 可审批）</option>
+          <option value="quick">快速同步（任意目标，直接覆盖）</option>
+        </select>
+        <label class="text-sm text-muted-foreground">方向</label>
+        <select v-model="syncDirection">
+          <option value="push">本机 → 对端</option>
+          <option value="pull">对端 → 本机</option>
+        </select>
+        <label class="flex items-center gap-2 text-sm text-foreground">
+          <input v-model="syncMirror" type="checkbox" />镜像（删除目标多余项，执行前显示预览）
+        </label>
+        <label v-if="syncMode === 'project'" class="flex items-center gap-2 text-sm text-foreground">
+          <input v-model="syncSnapshot" type="checkbox" />使用一致性快照
+        </label>
+        <p class="text-xs leading-6 text-muted-foreground">
+          {{ syncMode === "project" ? "项目同步要求两侧进入相同相对目录；执行前会生成同步计划并等待审批。" : "快速同步不提供回滚；镜像删除本机项会进入回收站，远端删除不可恢复。" }}
+        </p>
       </div>
-    </Teleport>
+      <footer class="flex justify-end gap-2">
+        <Button variant="outline" @click="syncOpen = false">取消</Button>
+        <Button :disabled="transferring" @click="runSync">进入预览</Button>
+      </footer>
+    </Dialog>
   </section>
 </template>
 
@@ -1291,7 +1310,7 @@ watch(
 }
 .nav-heading {
   padding: 5px 8px 4px;
-  color: #6d737b;
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .nav-item {
@@ -1372,7 +1391,7 @@ watch(
   font-weight: 600;
 }
 .pane-sub {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13px;
   overflow: hidden;
   white-space: nowrap;
@@ -1396,7 +1415,7 @@ watch(
   border-radius: 3px;
   background: var(--surface-3);
   border: 1px solid var(--line-strong);
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 12.5px;
   white-space: nowrap;
 }
@@ -1426,7 +1445,7 @@ watch(
   padding: 0;
   border-radius: 4px;
   background: transparent;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .pane-nav button:hover:not(:disabled) {
   background: var(--line-soft);
@@ -1501,7 +1520,7 @@ watch(
   font-weight: 500;
 }
 .pane-empty-state span {
-  color: #686e76;
+  color: var(--muted-foreground);
 }
 .pane-foot {
   height: 28px;
@@ -1512,7 +1531,7 @@ watch(
   padding: 0 10px;
   border-top: 1px solid var(--line-soft);
   background: var(--surface-2);
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 12.5px;
   white-space: nowrap;
 }
@@ -1535,7 +1554,7 @@ watch(
   justify-content: center;
   gap: 8px;
   background: #ffffffcc;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .mini-spin {
@@ -1571,7 +1590,7 @@ watch(
   font-size: 13px;
 }
 .exp-queue > header small {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 12.5px;
 }
 .exp-queue > header button {
@@ -1600,7 +1619,7 @@ watch(
   font-size: 13px;
 }
 .exp-task.done {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .exp-task.failed {
   color: var(--danger);
@@ -1612,7 +1631,7 @@ watch(
   text-overflow: ellipsis;
 }
 .exp-task small {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 12.5px;
 }
 .exp-task-error {
@@ -1655,7 +1674,7 @@ watch(
   padding: 0 10px;
   border-top: 1px solid var(--line);
   background: var(--surface);
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 12.5px;
   white-space: nowrap;
 }
@@ -1663,11 +1682,11 @@ watch(
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: var(--muted);
+  color: var(--muted-foreground);
   max-width: 55%;
 }
 .exp-status-side {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .exp-status-path {
   overflow: hidden;
@@ -1677,136 +1696,6 @@ watch(
   font-family: "Cascadia Mono", Consolas, monospace;
   color: var(--muted-2);
 }
-.exp-modal {
-  position: fixed;
-  inset: 0;
-  z-index: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: #0f172a6624;
-}
-.exp-editor {
-  width: min(920px, 92vw);
-  height: min(720px, 86vh);
-  display: flex;
-  flex-direction: column;
-  border-radius: 9px;
-  background: var(--surface);
-  border: 1px solid var(--line-strong);
-  box-shadow: 0 30px 80px #0f172a662e;
-  overflow: hidden;
-}
-.exp-editor > header,
-.exp-dialog > header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
-}
-.exp-editor-title {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  gap: 2px;
-}
-.exp-editor-title strong {
-  color: var(--text);
-  font-size: 14px;
-}
-.exp-editor-title small {
-  color: var(--muted-2);
-  font-size: 12.5px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.exp-editor textarea {
-  flex: 1;
-  margin: 8px;
-  min-height: 0;
-  resize: none;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: var(--surface);
-  color: var(--text);
-  padding: 10px;
-  font: 11.5px/1.6 "Cascadia Mono", Consolas, monospace;
-  tab-size: 4;
-}
-.exp-editor > footer,
-.exp-dialog > footer {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-top: 1px solid var(--line);
-}
-.exp-editor > footer small,
-.exp-dialog > footer small {
-  color: var(--muted-2);
-  font-size: 13px;
-}
-.exp-editor > footer small.dirty {
-  color: var(--warn);
-}
-.exp-editor .icon-only,
-.exp-dialog .icon-only {
-  width: 26px;
-  height: 26px;
-  min-height: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--muted);
-}
-.exp-dialog {
-  width: min(500px, 92vw);
-  display: flex;
-  flex-direction: column;
-  border-radius: 9px;
-  background: var(--surface);
-  border: 1px solid var(--line-strong);
-  box-shadow: 0 30px 80px #0f172a662e;
-  padding-bottom: 2px;
-}
-.exp-dialog > header div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.exp-dialog > header strong {
-  color: var(--text);
-  font-size: 14.5px;
-}
-.exp-dialog > header small {
-  color: var(--muted-2);
-  font-size: 13px;
-}
-.exp-dialog > label {
-  margin: 10px 12px 4px;
-}
-.exp-dialog > select {
-  margin: 0 12px;
-  width: calc(100% - 24px);
-  height: 28px;
-  font-size: 13px;
-}
-.exp-dialog > .check {
-  margin: 8px 12px;
-}
-.exp-dialog-note {
-  margin: 8px 12px 4px;
-  color: var(--muted-2);
-  font-size: 13px;
-  line-height: 1.6;
-}
-.exp-dialog > footer {
-  margin-top: 8px;
-  justify-content: flex-end;
-}
-
 @media (max-width: 1320px) {
   .pane-columns,
   .exp-row {
@@ -1868,7 +1757,7 @@ watch(
 }
 .exp-tile.selected {
   background: var(--selected);
-  border-color: #93c5fd;
+  border-color: var(--accent-line);
   color: var(--text);
 }
 .exp-tile.drop-target {
@@ -1895,11 +1784,11 @@ watch(
   word-break: break-all;
 }
 .tile-meta {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 12.5px;
 }
 .exp-tile.selected .tile-meta {
-  color: #1e40af;
+  color: var(--info);
 }
 .exp-tile .rename-input {
   width: 100%;
@@ -1919,7 +1808,7 @@ watch(
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--surface);
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .exp-search:focus-within {
   border-color: var(--accent-line);
@@ -1973,7 +1862,7 @@ watch(
   background: var(--surface-2);
 }
 .pane-icon {
-  color: var(--muted);
+  color: var(--muted-foreground);
   flex: 0 0 auto;
 }
 .root-select {
@@ -1990,7 +1879,7 @@ watch(
   flex: 0 1 auto;
 }
 .pane-peer {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13.5px;
   white-space: nowrap;
 }
@@ -2006,7 +1895,7 @@ watch(
   padding: 0;
   border-radius: 5px;
   background: transparent;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .pane-nav button:hover:not(:disabled) {
   background: var(--surface-3);
@@ -2086,7 +1975,7 @@ watch(
 }
 .exp-tile:hover {
   border-color: transparent;
-  background: #f1f4f8;
+  background: var(--surface-3);
 }
 .exp-tile.selected {
   border-color: transparent;
@@ -2126,6 +2015,9 @@ watch(
 .exp-tile .entry-name {
   font-size: 14px;
 }</style>
+
+
+
 
 
 

@@ -1,6 +1,7 @@
 ﻿<script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import AppIcon from "../components/AppIcon.vue";
+import Dialog from "../components/ui/Dialog.vue";
 import * as api from "../api";
 import type { Workspace } from "../composables/useWorkspace";
 
@@ -84,8 +85,13 @@ function run() {
 </script>
 
 <template>
-  <Teleport to="body">
-  <div v-if="open" class="palette-mask" @click.self="emit('close')" @keydown.esc="emit('close')">
+  <Dialog
+    :open="open"
+    title="命令面板"
+    bare
+    class="w-[min(640px,90vw)] gap-0 overflow-hidden p-0"
+    @update:open="(value: boolean) => { if (!value) emit('close'); }"
+  >
     <div class="palette">
       <div class="palette-input">
         <AppIcon name="search" :size="17" />
@@ -118,30 +124,16 @@ function run() {
         <span><kbd>Esc</kbd> 关闭</span>
       </footer>
     </div>
-  </div>
-  </Teleport>
+  </Dialog>
 </template>
 
 <style scoped>
-.palette-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 500;
-  display: flex;
-  justify-content: center;
-  padding-top: 12vh;
-  background: #0f172a661a;
-}
 .palette {
-  width: min(640px, 90vw);
   height: fit-content;
+  min-height: 0;
   max-height: 70vh;
   display: flex;
   flex-direction: column;
-  border-radius: 11px;
-  background: var(--surface-2);
-  border: 1px solid var(--line-strong);
-  box-shadow: 0 30px 80px #0f172a662e;
   overflow: hidden;
 }
 .palette-input {
@@ -190,7 +182,7 @@ function run() {
   padding: 0 10px;
   border-radius: 6px;
   background: transparent;
-  color: #c8ccd2;
+  color: var(--text-2);
   font-size: 14px;
 }
 .palette-item.active {
@@ -205,7 +197,7 @@ function run() {
 }
 .palette-hint {
   margin-left: auto;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13px;
   max-width: 55%;
   overflow: hidden;
@@ -215,7 +207,7 @@ function run() {
 .palette-empty {
   padding: 30px;
   text-align: center;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 14px;
 }
 .palette footer {
@@ -231,6 +223,14 @@ function run() {
   align-items: center;
   gap: 4px;
 }
-</style>
+.palette-input input,
+.palette-input input:focus,
+.palette-input input:focus-visible {
+  border: 0;
+  outline: none;
+  box-shadow: none;
+}</style>
+
+
 
 

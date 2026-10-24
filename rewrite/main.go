@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"context"
@@ -18,8 +18,8 @@ import (
 	"lanprojectsync/internal/updater"
 )
 
-var appVersion = "0.9.3"
-var releaseSequence = "16"
+var appVersion = "0.9.4"
+var releaseSequence = "17"
 var updatePublicKey = ""
 
 //go:embed all:frontend/dist

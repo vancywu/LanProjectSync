@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import AppIcon from "../components/AppIcon.vue";
+import Button from "../components/ui/Button.vue";
 import type { Workspace, WorkspaceTab } from "../composables/useWorkspace";
 import { Quit, WindowIsMaximised, WindowMinimise, WindowToggleMaximise } from "../../wailsjs/runtime/runtime";
 
@@ -62,19 +63,25 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
 
 <template>
   <header class="app-header" @dblclick="onHeaderDoubleClick">
-    <button class="global-search" @click="emit('palette')">
+    <Button
+      variant="outline"
+      class="h-8 w-full max-w-[380px] justify-start gap-2 px-3 font-normal text-muted-foreground"
+      @click="emit('palette')"
+    >
       <AppIcon name="search" :size="14" />
-      <span>搜索主机、命令或操作</span>
+      <span class="flex-1 text-left">搜索主机、命令或操作</span>
       <kbd>Ctrl K</kbd>
-    </button>
+    </Button>
     <div class="header-right">
       <span class="link-state" :class="{ on: !!peerName }">
         <i></i>{{ peerName ? "已连接 " + peerName : "等待连接" }}
       </span>
-      <button class="header-icon" :title="theme === 'dark' ? '浅色主题' : '深色主题'" @click="emit('theme')">
+      <Button variant="ghost" size="icon" class="size-8" :title="theme === 'dark' ? '浅色主题' : '深色主题'" @click="emit('theme')">
         <AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" :size="16" />
-      </button>
-      <button class="header-icon" title="设置 (Ctrl+,)" @click="emit('settings')"><AppIcon name="settings" :size="16" /></button>
+      </Button>
+      <Button variant="ghost" size="icon" class="size-8" title="设置 (Ctrl+,)" @click="emit('settings')">
+        <AppIcon name="settings" :size="16" />
+      </Button>
       <div v-if="desktop" class="window-controls">
         <button class="win-btn" title="最小化" @click="minimise"><AppIcon name="minimize" :size="14" /></button>
         <button class="win-btn" :title="maximised ? '还原' : '最大化'" @click="toggleMaximise"><AppIcon :name="maximised ? 'restore' : 'maximize'" :size="12" /></button>
@@ -126,36 +133,6 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
 .window-controls {
   --wails-draggable: no-drag;
 }
-.global-search {
-  flex: 0 1 420px;
-  height: 28px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 9px;
-  border-radius: 5px;
-  background: var(--surface-2);
-  border: 1px solid var(--line-strong);
-  color: #7b8188;
-  font-size: 13.5px;
-  justify-content: flex-start;
-}
-.global-search:hover {
-  border-color: var(--line-strong);
-  background: var(--surface-3);
-}
-.global-search span {
-  flex: 1;
-  text-align: left;
-}
-.global-search kbd {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--line-soft);
-  border: 1px solid var(--line-strong);
-  color: var(--muted-2);
-  font: 10px "Cascadia Mono", Consolas, monospace;
-}
 .header-right {
   margin-left: auto;
   display: flex;
@@ -178,7 +155,7 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   padding: 0;
   border-radius: 0;
   background: transparent;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .win-btn:hover {
   background: var(--line-soft);
@@ -196,7 +173,7 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   border-radius: 20px;
   background: var(--surface-2);
   border: 1px solid var(--line-strong);
-  color: #7d838a;
+  color: var(--muted-foreground);
   font-size: 13px;
   white-space: nowrap;
 }
@@ -214,20 +191,6 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
 .link-state.on i {
   background: var(--accent);
   box-shadow: 0 0 0 2px #3ecf7222;
-}
-.header-icon {
-  width: 28px;
-  height: 28px;
-  min-height: 0;
-  padding: 0;
-  border-radius: 6px;  background: transparent;
-  color: #8c9299;
-  border: 1px solid transparent;
-}
-.header-icon:hover {
-  background: var(--surface-3);
-  border-color: var(--line);
-  color: var(--text);
 }
 .tab-strip {
   height: 40px;
@@ -257,7 +220,7 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   gap: 8px;
   border-radius: 0;
   background: transparent;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 14px;
   border-right: 0;
   max-width: 240px;
@@ -299,7 +262,7 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   margin-left: 2px;
   border-radius: 4px;
   background: transparent;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 15px;
   display: grid;
   place-items: center;
@@ -320,7 +283,7 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
   padding: 2px 8px;
   border-radius: 10px;
   background: var(--warn-soft);
-  border: 1px solid #fcd34d;
+  border: 1px solid var(--warn);
   color: var(--warn);
   font-size: 13px;
   height: 22px;
@@ -341,9 +304,17 @@ function close(event: MouseEvent, tab: WorkspaceTab) {
 }
 .strip-icon:hover {
   background: var(--surface-3);
-  color: #cbd0d6;
+  color: var(--text-2);
+}
+
+.strip-icon {
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  border-radius: 8px;
 }
 </style>
+
 
 
 

@@ -6,6 +6,8 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { SearchAddon } from "@xterm/addon-search";
 import "@xterm/xterm/css/xterm.css";
 import * as api from "../api";
+import Button from "../components/ui/Button.vue";
+import Dialog from "../components/ui/Dialog.vue";
 import { xtermTheme } from "../composables/terminalThemes";
 import type { TerminalPaneApi } from "../composables/useWorkspace";
 
@@ -507,17 +509,19 @@ defineExpose(apiRef);
       <span>会话已结束（退出码 {{ exitCode }}）</span>
       <button @click="emit('restart')">新建会话</button>
     </div>
-    <div v-if="pasteText" class="term-paste-mask" @click.self="pasteText = ''">
-      <div class="term-paste">
-        <h4>粘贴多行内容</h4>
-        <p>内容包含多行，粘贴后将立即执行。确定继续？</p>
-        <pre>{{ pasteText.slice(0, 600) }}</pre>
-        <footer>
-          <button @click="pasteText = ''">取消</button>
-          <button class="primary" @click="confirmPaste">粘贴</button>
-        </footer>
-      </div>
-    </div>
+    <Dialog
+      :open="!!pasteText"
+      title="粘贴多行内容"
+      description="内容包含多行，粘贴后将立即执行。确定继续？"
+      class="w-[min(560px,92vw)]"
+      @update:open="(value: boolean) => { if (!value) pasteText = ''; }"
+    >
+      <pre class="max-h-[260px] overflow-auto rounded-md border border-border bg-muted p-3 font-mono text-xs leading-5 text-muted-foreground">{{ pasteText.slice(0, 600) }}</pre>
+      <footer class="flex justify-end gap-2">
+        <Button variant="outline" @click="pasteText = ''">取消</Button>
+        <Button @click="confirmPaste">粘贴</Button>
+      </footer>
+    </Dialog>
   </div>
 </template>
 
@@ -608,14 +612,14 @@ defineExpose(apiRef);
   padding: 9px 14px;
   border-radius: 8px;
   background: var(--danger-soft);
-  border: 1px solid #5a3333;
+  border: 1px solid var(--danger-strong);
   color: var(--danger);
   font-size: 14px;
   z-index: 4;
 }
 .term-ended {
   background: var(--accent-soft);
-  border-color: #2f4a3c;
+  border-color: var(--accent-soft);
   color: var(--accent-strong);
 }
 .term-error button,
@@ -625,46 +629,6 @@ defineExpose(apiRef);
   background: var(--danger-soft);
   color: var(--danger);
 }
-.term-paste-mask {
-  position: absolute;
-  inset: 0;
-  z-index: 8;
-  display: grid;
-  place-items: center;
-  background: #0f172a6624;
-}
-.term-paste {
-  width: min(520px, 80%);
-  padding: 18px;
-  border-radius: 10px;
-  background: var(--line-soft);
-  border: 1px solid var(--line-strong);
-  color: var(--text-2);
-}
-.term-paste h4 {
-  margin: 0 0 8px;
-  font-size: 15.5px;
-}
-.term-paste p {
-  margin: 0 0 10px;
-  color: #969ca4;
-  font-size: 14px;
-}
-.term-paste pre {
-  max-height: 160px;
-  overflow: auto;
-  padding: 10px;
-  border-radius: 6px;
-  background: var(--surface);
-  color: #b9c0c8;
-  font: 11px/1.5 "Cascadia Mono", Consolas, monospace;
-  white-space: pre-wrap;
-}
-.term-paste footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 14px;
-}
 </style>
+
 

@@ -1,6 +1,8 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, defineAsyncComponent, ref, watch } from "vue";
 import AppIcon from "../components/AppIcon.vue";
+import Dialog from "../components/ui/Dialog.vue";
+import Select from "../components/ui/Select.vue";
 const SettingsPage = defineAsyncComponent(() => import("../pages/SettingsPage.vue"));
 const NetworkPanel = defineAsyncComponent(() => import("../NetworkPanel.vue"));
 import { terminalThemes } from "../composables/terminalThemes";
@@ -19,6 +21,13 @@ const sections = [
 ] as const;
 
 const themeList = computed(() => Object.values(terminalThemes));
+const fontOptions = [
+  { value: "Cascadia Mono, Consolas, monospace", label: "Cascadia Mono" },
+  { value: "Consolas, monospace", label: "Consolas" },
+  { value: "JetBrains Mono, Consolas, monospace", label: "JetBrains Mono" },
+  { value: "Sarasa Mono SC, Consolas, monospace", label: "Sarasa Mono SC" },
+  { value: "Microsoft YaHei UI, Consolas, monospace", label: "微软雅黑 UI" },
+];
 const settings = computed(() => props.workspace.settings);
 
 watch(
@@ -31,7 +40,8 @@ function updateTheme(value: string) {
   settings.value.theme = value;
   props.workspace.saveSettings();
 }
-function updateFont(value: string) {
+function updateFont(value?: string) {
+  if (!value) return;
   settings.value.fontFamily = value;
   props.workspace.saveSettings();
 }
@@ -51,13 +61,12 @@ function setShell(value: "powershell" | "cmd") {
 </script>
 
 <template>
-  <Teleport to="body">
-  <div v-if="open" class="settings-mask" @click.self="emit('close')">
-    <div class="settings-sheet">
-      <header>
-        <div class="sheet-title"><AppIcon name="settings" :size="16" /><span>系统配置</span></div>
-        <button class="sheet-close" @click="emit('close')"><AppIcon name="x" :size="16" /></button>
-      </header>
+  <Dialog
+    :open="open"
+    title="系统配置"
+    class="settings-dialog flex h-[min(820px,90vh)] w-[min(1040px,94vw)] flex-col gap-0 overflow-hidden p-0"
+    @update:open="(value: boolean) => { if (!value) emit('close'); }"
+  >
       <div class="sheet-body">
         <nav class="sheet-nav">
           <button
@@ -98,13 +107,12 @@ function setShell(value: "powershell" | "cmd") {
             <section class="set-card">
               <div class="set-head"><span>字体</span></div>
               <label>字体</label>
-              <select :value="settings.fontFamily" @change="updateFont(($event.target as HTMLSelectElement).value)">
-                <option value="Cascadia Mono, Consolas, monospace">Cascadia Mono</option>
-                <option value="Consolas, monospace">Consolas</option>
-                <option value="JetBrains Mono, Consolas, monospace">JetBrains Mono</option>
-                <option value="Sarasa Mono SC, Consolas, monospace">Sarasa Mono SC</option>
-                <option value="Microsoft YaHei UI, Consolas, monospace">微软雅黑 UI</option>
-              </select>
+              <Select
+                :model-value="settings.fontFamily"
+                :options="fontOptions"
+                class="w-[320px] max-w-full"
+                @update:model-value="updateFont"
+              />
               <div class="set-grid">
                 <div>
                   <label>字号 {{ settings.fontSize }} px</label>
@@ -162,63 +170,10 @@ function setShell(value: "powershell" | "cmd") {
           </template>
         </div>
       </div>
-    </div>
-  </div>
-  </Teleport>
+  </Dialog>
 </template>
 
 <style scoped>
-.settings-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 400;
-  display: grid;
-  place-items: center;
-  background: #0f172a6624;
-}
-.settings-sheet {
-  width: min(1000px, 92vw);
-  height: min(700px, 84vh);
-  display: flex;
-  flex-direction: column;
-  border-radius: 12px;
-  background: var(--surface-2);
-  border: 1px solid var(--line-strong);
-  box-shadow: 0 40px 100px #000c;
-  overflow: hidden;
-}
-.settings-sheet > header {
-  height: 48px;
-  flex: 0 0 48px;
-  display: flex;
-  align-items: center;
-  padding: 0 14px 0 18px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface-2);
-}
-.sheet-title {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  color: var(--text);
-  font-size: 15px;
-  font-weight: 600;
-}
-.sheet-close {
-  margin-left: auto;
-  width: 28px;
-  height: 28px;
-  min-height: 0;
-  padding: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 18px;
-}
-.sheet-close:hover {
-  background: var(--surface-3);
-  color: var(--text);
-}
 .sheet-body {
   flex: 1;
   min-height: 0;
@@ -243,7 +198,7 @@ function setShell(value: "powershell" | "cmd") {
   gap: 9px;
   border-radius: 6px;
   background: transparent;
-  color: #a3a9b1;
+  color: var(--muted-2);
   font-size: 14px;
 }
 .sheet-nav > button:hover {
@@ -286,7 +241,7 @@ function setShell(value: "powershell" | "cmd") {
 }
 .sheet-desc {
   margin: 0 0 16px;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13.5px;
 }
 .set-card {
@@ -305,7 +260,7 @@ function setShell(value: "powershell" | "cmd") {
   font-size: 14.5px;
 }
 .set-head small {
-  color: #737980;
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .theme-grid {
@@ -314,6 +269,8 @@ function setShell(value: "powershell" | "cmd") {
   gap: 9px;
 }
 .theme-swatch {
+  height: auto;
+  min-height: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -358,12 +315,12 @@ function setShell(value: "powershell" | "cmd") {
 }
 .seg-row button.active {
   background: var(--accent-soft);
-  color: #c9f0d8;
+  color: var(--accent-strong);
 }
 .set-card label {
   display: block;
   margin: 10px 0 5px;
-  color: #8b9199;
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .set-card select,
@@ -422,7 +379,7 @@ function setShell(value: "powershell" | "cmd") {
   border-radius: 14px;
   display: grid;
   place-items: center;
-  background: linear-gradient(145deg, #3ed373, #1d9a4c);
+  background: linear-gradient(145deg, var(--accent), var(--accent-strong));
   color: var(--accent-ink);
   font-size: 28px;
   font-weight: 800;
@@ -434,17 +391,17 @@ function setShell(value: "powershell" | "cmd") {
 }
 .about p {
   margin: 0 0 4px;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13.5px;
   line-height: 1.7;
 }
 .about .meta {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .about-note {
   margin: 0;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13.5px;
   line-height: 1.7;
 }
@@ -452,7 +409,21 @@ function setShell(value: "powershell" | "cmd") {
   background: var(--surface-2);
   border: 0;
 }
+
+.settings-dialog > div:first-child {
+  padding: 20px 24px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.sheet-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
 </style>
+
+
+
+
 
 
 

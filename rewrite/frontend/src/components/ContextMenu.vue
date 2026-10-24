@@ -76,7 +76,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
   padding: 4px;
   border-radius: 7px;
   background: var(--surface-3);
-  border: 1px solid #363a40;
+  border: 1px solid var(--line-strong);
   box-shadow: 0 14px 36px #000a;
   user-select: none;
 }
@@ -90,7 +90,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
   border-radius: 4px;
   background: transparent;
   border: 0;
-  color: #ced3d9;
+  color: var(--text-2);
   font-size: 13.5px;
   text-align: left;
 }
@@ -109,7 +109,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
   color: var(--danger-strong);
 }
 .ctx-icon {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .ctx-item:hover:not(:disabled) .ctx-icon {
   color: var(--text-2);
@@ -118,7 +118,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
   flex: 1;
 }
 .ctx-item kbd {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font: 9.5px "Cascadia Mono", Consolas, monospace;
   letter-spacing: 0.02em;
 }

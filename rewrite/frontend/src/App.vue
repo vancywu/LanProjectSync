@@ -85,6 +85,7 @@ const theme = ref<"light" | "dark">(document.documentElement.dataset.theme === "
 function toggleTheme() {
   theme.value = theme.value === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = theme.value;
+  document.documentElement.classList.toggle("dark", theme.value === "dark");
   localStorage.setItem("lps.theme", theme.value);
   if (theme.value === "dark" && workspace.settings.theme === "github-light") {
     workspace.settings.theme = "one-dark";

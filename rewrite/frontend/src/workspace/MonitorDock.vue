@@ -275,7 +275,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   padding: 0;
   border-radius: 4px;
   background: transparent;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .monitor-actions button:hover {
   background: var(--line-soft);
@@ -302,14 +302,14 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   font-weight: 600;
 }
 .monitor-host small {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font: 10.5px "Cascadia Mono", Consolas, monospace;
 }
 .os-pill {
   padding: 3px 8px;
   border-radius: 10px;
   background: var(--accent-soft);
-  border: 1px solid #2e4637;
+  border: 1px solid var(--accent-soft);
   color: var(--accent);
   font-size: 13px;
 }
@@ -341,7 +341,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   font-weight: 600;
 }
 .m-muted {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13px;
 }
 .m-kv {
@@ -350,7 +350,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   gap: 10px;
   padding: 3px 0;
   font-size: 13px;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .m-kv b {
   color: var(--line-strong);
@@ -374,7 +374,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
 .m-sub {
   display: flex;
   justify-content: space-between;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13px;
   margin-top: 4px;
 }
@@ -437,7 +437,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   display: grid;
   gap: 5px;
   font-size: 13px;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .mem-legend div {
   display: flex;
@@ -446,7 +446,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
 }
 .mem-legend b {
   margin-left: auto;
-  color: #cdd2d8;
+  color: var(--text-2);
   font-weight: 500;
 }
 .dot {
@@ -474,7 +474,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   align-items: center;
   gap: 5px;
   font-size: 13px;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .net-row b {
   margin-left: auto;
@@ -509,7 +509,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   padding: 1px 5px;
   border-radius: 4px;
   background: var(--surface-3);
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 12.5px;
 }
 .disk-head b {
@@ -535,7 +535,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   display: flex;
   justify-content: space-between;
   font-size: 12.5px;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .proc-head,
 .proc-row {
@@ -546,7 +546,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   font-size: 13px;
 }
 .proc-head {
-  color: var(--muted);
+  color: var(--muted-foreground);
   padding-bottom: 5px;
   border-bottom: 1px solid var(--line-soft);
 }
@@ -571,7 +571,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
 }
 .proc-name small {
   margin-left: 5px;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 12px;
 }
 .monitor-loading,
@@ -581,7 +581,7 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
   align-items: center;
   gap: 10px;
   padding: 40px 10px;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 13.5px;
   text-align: center;
 }
@@ -590,14 +590,14 @@ const diskUsed = computed(() => data.value?.disks.reduce((sum, disk) => sum + di
 }
 .monitor-error p {
   margin: 0;
-  color: #8a6f6f;
+  color: var(--muted-2);
   line-height: 1.6;
 }
 .monitor-paused {
   padding: 8px 10px;
   border-radius: 7px;
   background: var(--warn-soft);
-  border: 1px solid #4a3a2a;
+  border: 1px solid var(--warn-soft);
   color: var(--warn);
   font-size: 13px;
   display: flex;
