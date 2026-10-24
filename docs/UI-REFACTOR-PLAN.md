@@ -42,8 +42,9 @@
 
 ### P1 设计系统与外壳（第 1–2 周）
 
-- [ ] P1.1 Tokens：字号 11/12/13/15/18、间距 4px 网格、控件高度 28/32/36、焦点环、危险态。
+- [x] P1.1 Tokens：字号 11/12/13/15/18、间距 4px 网格、控件高度 28/32/36、焦点环、危险态。
 - [ ] P1.2 组件：DropdownMenu、ContextMenu、Tooltip、Tabs、ScrollArea、Skeleton、Empty、Breadcrumb、Command、Sonner、Resizable（Reka Splitter）、Table。
+  - 已完成：Tooltip、Skeleton、EmptyState、Breadcrumb（4/11）
 - [ ] P1.3 外壳：AppShell（顶栏 + 标签 + 左栏 + 状态栏），标签支持中键关闭、拖拽排序、溢出滚动。
 - [ ] P1.4 状态通道：`state` 拆为 `hosts` / `jobs` / `progress` / `logs`；大数组用 `shallowRef`，xterm 用 `markRaw`。
 - [ ] P1.5 清理重复 CSS 与页面内联样式，建立 `components/ui` 单一来源。

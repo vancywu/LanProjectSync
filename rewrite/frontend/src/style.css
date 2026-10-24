@@ -40,6 +40,31 @@
   --overlay: rgb(0 0 0 / 0.38);
   --control-h: 2.25rem;
 
+  /* Typography scale */
+  --text-2xs: 10.5px;
+  --text-xs: 11.5px;
+  --text-sm: 12.5px;
+  --text-base: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 18px;
+
+  /* Spacing scale (4px grid) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Control heights */
+  --control-sm: 28px;
+  --control-md: 32px;
+  --control-lg: 36px;
+  --rail-width: 48px;
+  --status-height: 28px;
+
   /* Legacy aliases used by the existing shell while pages migrate. */
   --bg: var(--background);
   --bg-deep: var(--slate-2);

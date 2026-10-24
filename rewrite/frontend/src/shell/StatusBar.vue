@@ -62,16 +62,16 @@ const busy = computed(() => props.state.busy || props.state.receiving);
 
 <style scoped>
 .status-bar {
-  height: 30px;
-  flex: 0 0 30px;
+  height: var(--status-height);
+  flex: 0 0 var(--status-height);
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 0 12px;
-  background: var(--surface);
-  border-top: 1px solid var(--line-soft);
+  gap: var(--space-3);
+  padding: 0 var(--space-3);
+  background: var(--card);
+  border-top: 1px solid var(--border);
   color: var(--muted-foreground);
-  font-size: 13.5px;
+  font-size: var(--text-sm);
 }
 .status-left,
 .status-right {
@@ -115,17 +115,19 @@ const busy = computed(() => props.state.busy || props.state.receiving);
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 2px #3ecf7218;
+  background: var(--primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 18%, transparent);
 }
 .status-name {
-  color: var(--muted-2);
+  color: var(--foreground);
+  font-weight: 600;
 }
 .status-sep {
-  color: var(--line-strong);
+  color: var(--border);
 }
 .tag-host {
-  color: #8fdcaa;
+  color: var(--primary);
+  font-weight: 600;
 }
 .status-right {
   margin-left: auto;
@@ -133,35 +135,35 @@ const busy = computed(() => props.state.busy || props.state.receiving);
 .status-chip {
   padding: 1px 6px;
   border-radius: 4px;
-  background: var(--surface-2);
-  border: 1px solid #282b2f;
-  color: var(--muted-2);
-  font-size: 12.5px;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: var(--text-2xs);
 }
 .status-version {
-  color: #5b6168;
+  color: var(--muted-foreground);
   font-family: "Cascadia Mono", Consolas, monospace;
-  font-size: 12.5px;
+  font-size: var(--text-2xs);
 }
 .transfer-state {
   display: flex;
   align-items: center;
   gap: 5px;
-  color: var(--accent-strong);
+  color: var(--primary);
   max-width: 300px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 .transfer-state.file {
-  color: #8fb8e8;
+  color: var(--info);
 }
 .spinner {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  border: 1.5px solid #3e7a5a;
-  border-top-color: var(--accent);
+  border: 1.5px solid color-mix(in srgb, var(--primary) 30%, transparent);
+  border-top-color: var(--primary);
   animation: spin 0.8s linear infinite;
 }
 @keyframes spin {

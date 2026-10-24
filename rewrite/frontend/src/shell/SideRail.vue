@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import AppIcon from "../components/AppIcon.vue";
+import Tooltip from "../components/ui/Tooltip.vue";
 import type { Workspace } from "../composables/useWorkspace";
 
 const props = defineProps<{ workspace: Workspace; activeKind: string }>();
@@ -33,74 +34,80 @@ function open(kind: string) {
 
 <template>
   <nav class="side-rail">
-    <button
-      v-for="item in items"
-      :key="item.kind"
-      class="rail-item"
-      :class="{ active: activeKind === item.kind }"
-      :title="item.label"
-      @click="open(item.kind)"
-    >
-      <AppIcon :name="item.icon" :size="18" />
-      <span v-if="item.kind === 'terminal' && terminalCount" class="rail-count">{{ terminalCount }}</span>
-    </button>
+    <Tooltip v-for="item in items" :key="item.kind" :text="item.label" side="right">
+      <button
+        class="rail-item"
+        :class="{ active: activeKind === item.kind }"
+        :aria-label="item.label"
+        :aria-current="activeKind === item.kind ? 'page' : undefined"
+        @click="open(item.kind)"
+      >
+        <AppIcon :name="item.icon" :size="18" />
+        <span v-if="item.kind === 'terminal' && terminalCount" class="rail-count">{{ terminalCount }}</span>
+      </button>
+    </Tooltip>
   </nav>
 </template>
 
 <style scoped>
 .side-rail {
-  width: 52px;
-  flex: 0 0 44px;
+  width: var(--rail-width);
+  flex: 0 0 var(--rail-width);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
-  padding: 8px 0;
-  background: var(--surface-2);
-  border-right: 1px solid var(--surface-3);
+  gap: 2px;
+  padding: var(--space-2) 0;
+  background: var(--sidebar);
+  border-right: 1px solid var(--border);
 }
 .rail-item {
   position: relative;
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   min-height: 0;
   padding: 0;
-  border-radius: 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   background: transparent;
   color: var(--muted-foreground);
-  border: 1px solid transparent;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 .rail-item:hover {
-  background: var(--surface-2);
-  color: var(--line-strong);
+  background: var(--secondary);
+  color: var(--foreground);
 }
 .rail-item.active {
-  background: var(--accent-soft);
-  color: var(--accent);
-  border-color: var(--accent-soft);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 22%, transparent);
 }
 .rail-item.active::before {
   content: "";
   position: absolute;
-  left: -6px;
-  top: 7px;
-  bottom: 7px;
+  left: -7px;
+  top: 9px;
+  bottom: 9px;
   width: 2px;
   border-radius: 2px;
-  background: var(--accent);
+  background: var(--primary);
+}
+.rail-item:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
 }
 .rail-count {
   position: absolute;
-  top: 1px;
-  right: 0;
-  min-width: 12px;
-  height: 12px;
+  top: 3px;
+  right: 3px;
+  min-width: 13px;
+  height: 13px;
   padding: 0 3px;
-  border-radius: 6px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-size: 11px;
-  line-height: 12px;
+  border-radius: 7px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 10px;
+  line-height: 13px;
   font-weight: 700;
 }
 </style>
