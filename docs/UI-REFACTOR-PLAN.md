@@ -59,7 +59,7 @@
 - [x] P2.4 选择模型：单击/框选/Shift/Ctrl、方向键、Home/End、Shift 扩选、Enter、F2、Delete。
 - [ ] P2.5 右键菜单（ContextMenu）统一文件操作；拖拽上传/下载。
 - [x] P2.6 传输队列重做：状态徽标、进度条、暂停/取消/重试、EmptyState；Inspector 侧栏待做。
-- [ ] P2.7 文本编辑器替换为 CodeMirror 6，保留哈希冲突检测。
+- [x] P2.7 文本编辑器替换为 CodeMirror 6（懒加载 389KB chunk），保留哈希冲突检测与 Ctrl+S。
 
 **验收**：10,000 项目录首屏 < 300 ms，滚动 ≥ 55 fps；键盘可完成打开/重命名/删除。
 

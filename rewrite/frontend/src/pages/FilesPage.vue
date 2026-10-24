@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { usePage } from "../composables/usePage";
 import type { Workspace } from "../composables/useWorkspace";
 import AppIcon from "../components/AppIcon.vue";
@@ -12,6 +12,7 @@ import ContextMenu from "../components/ContextMenu.vue";
 import type { MenuItem } from "../components/ContextMenu.vue";
 import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, localCopy, localMove, remoteCopy, remoteMove, remoteTransfer, quickSyncPreview, quickSync, cancelFileTransfer, type FileEntry, type FileListing, type FileRoot } from "../api";
 
+const CodeEditor = defineAsyncComponent(() => import("../components/ui/CodeEditor.vue"));
 const { s, page, human, notify, active, command } = usePage();
 const workspace = inject<Workspace | null>("workspace", null);
 const browserMode = typeof window !== "undefined" && !(window as any).go;
@@ -1376,13 +1377,7 @@ watch(
       @update:open="(value: boolean) => { if (!value) closeEditor(); }"
     >
       <template v-if="editor">
-        <textarea
-          v-model="editor.content"
-          class="min-h-0 flex-1 resize-none rounded-lg border border-input bg-background p-4 font-mono text-[13px] leading-6 text-foreground outline-none focus:ring-2 focus:ring-ring"
-          spellcheck="false"
-          :readonly="editor.saving"
-          @keydown.ctrl.s.prevent="saveEditor"
-        ></textarea>
+        <CodeEditor v-model="editor.content" :readonly="editor.saving" @save="saveEditor" />
         <footer class="flex items-center gap-2">
           <small v-if="editorDirty()" class="text-amber-11">未保存</small>
           <small v-else class="text-muted-foreground">Ctrl+S 保存</small>
