@@ -70,6 +70,8 @@ func NewControl(app *App) (*Control, error) {
 			switch r.URL.Path {
 			case "/api/state":
 				json.NewEncoder(w).Encode(app.State())
+			case "/api/logs":
+				json.NewEncoder(w).Encode(app.Logs())
 			case "/api/files":
 				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 				json.NewEncoder(w).Encode(app.Files(r.URL.Query().Get("id"), page))

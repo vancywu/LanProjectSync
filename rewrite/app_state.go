@@ -37,6 +37,17 @@ func (a *App) Log(text string) {
 	a.changed()
 }
 
+// Logs returns a snapshot of the activity log on demand. Logs are deliberately
+// excluded from State because they change often and would otherwise be copied
+// into every 250ms state event.
+func (a *App) Logs() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]string, len(a.logs))
+	copy(out, a.logs)
+	return out
+}
+
 func (a *App) events(ctx context.Context) {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
@@ -307,7 +318,7 @@ func (a *App) State() map[string]any {
 		a.retries = engine.ListRetryViews(a.data)
 		a.retriesAt = time.Now()
 	}
-	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "conflicts": conflicts, "retries": a.retries, "auto_sync": autoSync, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "code": a.cfg.Code, "logs": a.logs, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "network_auth": networkView, "snapshot": a.snapshotView(), "snapshot_available": engine.VSSElevated(), "snapshot_storage": a.snapshotStorageView(), "resumes": a.resumeViews(), "file_transfer": a.fileTransferView()}
+	return map[string]any{"name": a.cfg.Name, "projects": projects, "devices": devices, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "conflicts": conflicts, "retries": a.retries, "auto_sync": autoSync, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "code": a.cfg.Code, "port": a.service.Port(), "version": appVersion, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "network_auth": networkView, "snapshot": a.snapshotView(), "snapshot_available": engine.VSSElevated(), "snapshot_storage": a.snapshotStorageView(), "resumes": a.resumeViews(), "file_transfer": a.fileTransferView()}
 }
 
 func (a *App) favorite(p engine.Peer) bool {

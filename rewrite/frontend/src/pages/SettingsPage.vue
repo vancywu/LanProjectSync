@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { onMounted } from "vue";
 import { usePage } from "../composables/usePage";
+import * as api from "../api";
 defineProps<{ embedded?: boolean }>();
 const {
   s,
@@ -80,6 +82,15 @@ const {
   states,
 
 } = usePage();
+
+onMounted(() => {
+  void api
+    .logs()
+    .then((list) => {
+      s.logs = list;
+    })
+    .catch(() => {});
+});
 </script>
 
 <template>

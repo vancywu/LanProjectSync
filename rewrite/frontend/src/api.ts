@@ -185,6 +185,7 @@ declare global {
       main: {
         App: {
           State(): Promise<State>;
+          Logs(): Promise<string[]>;
           Action(c: Command): Promise<void>;
           Files(
             id: string,
@@ -260,6 +261,9 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
 }
 export async function state(): Promise<State> {
   return window.go ? window.go.main.App.State() : request<State>("/api/state");
+}
+export async function logs(): Promise<string[]> {
+  return window.go ? window.go.main.App.Logs() : request<string[]>("/api/logs");
 }
 export async function fileRoots(): Promise<FileRoot[]> {
   if (window.go) return window.go.main.App.FileRoots();

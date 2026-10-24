@@ -451,7 +451,6 @@ function ingest(value: State) {
     "backups",
     "conflicts",
     "auto_sync",
-    "logs",
   ] as const) {
     if (!value[key]) value[key] = [] as never;
   }
@@ -643,6 +642,7 @@ function saveSettings() {
 async function clearLogs() {
   try {
     await api.action({ action: "clear-logs" });
+    s.logs = [];
     notify("日志已清空");
   } catch (e) {
     notify(String(e).replace(/^Error: /, ""));
