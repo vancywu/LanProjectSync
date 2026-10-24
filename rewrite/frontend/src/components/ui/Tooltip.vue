@@ -28,8 +28,8 @@ withDefaults(
 </template>
 
 <style scoped>
-.ui-tooltip {
-  z-index: 90;
+:global(.ui-tooltip) {
+  z-index: 1000;
   padding: 4px 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -39,7 +39,7 @@ withDefaults(
   line-height: 1.4;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.14);
 }
-.ui-tooltip-arrow {
+:global(.ui-tooltip-arrow) {
   fill: var(--popover);
 }
 </style>
