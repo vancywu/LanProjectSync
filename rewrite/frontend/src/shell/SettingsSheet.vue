@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, defineAsyncComponent, ref, watch } from "vue";
 import AppIcon from "../components/AppIcon.vue";
 import Dialog from "../components/ui/Dialog.vue";
@@ -86,6 +86,7 @@ function setShell(value: "powershell" | "cmd") {
         <div class="sheet-content">
           <template v-if="section === 'terminal'">
             <h2>终端外观</h2>
+            <p class="sheet-desc">配色、字体与 Shell 会立即应用到现有终端。</p>
             <section class="set-card">
               <div class="set-head"><span>终端配色</span><small>{{ themeList.length }} 套主题</small></div>
               <div class="theme-grid">
@@ -105,8 +106,7 @@ function setShell(value: "powershell" | "cmd") {
               </div>
             </section>
             <section class="set-card">
-              <div class="set-head"><span>字体</span></div>
-              <label>字体</label>
+              <div class="set-head"><span>字体与排版</span><small>等宽字体效果最佳</small></div>
               <Select
                 :model-value="settings.fontFamily"
                 :options="fontOptions"
@@ -180,11 +180,11 @@ function setShell(value: "powershell" | "cmd") {
   display: flex;
 }
 .sheet-nav {
-  width: 196px;
-  flex: 0 0 196px;
-  padding: 12px 10px;
-  border-right: 1px solid var(--line);
-  background: var(--surface-2);
+  width: 208px;
+  flex: 0 0 208px;
+  padding: var(--space-3) var(--space-2);
+  border-right: 1px solid var(--border);
+  background: var(--sidebar);
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -193,83 +193,89 @@ function setShell(value: "powershell" | "cmd") {
   width: 100%;
   height: 36px;
   min-height: 0;
-  padding: 0 12px;
+  padding: 0 var(--space-3);
   justify-content: flex-start;
   gap: 9px;
-  border-radius: 6px;
+  border-radius: calc(var(--radius) - 2px);
   background: transparent;
-  color: var(--muted-2);
-  font-size: 14px;
+  color: var(--muted-foreground);
+  font-size: var(--text-base);
+  font-weight: 500;
 }
 .sheet-nav > button:hover {
-  background: var(--surface-3);
-  color: var(--text);
+  background: var(--secondary);
+  color: var(--foreground);
 }
 .sheet-nav > button.active {
-  background: var(--accent-soft);
-  color: var(--accent-strong);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary);
 }
 .sheet-nav > button.active :deep(.app-icon) {
-  color: var(--accent);
+  color: var(--primary);
 }
 .nav-sep {
   flex: 1;
 }
 .nav-meta {
-  padding: 10px 12px 2px;
-  border-top: 1px solid var(--line-soft);
-  color: var(--muted-2);
-  font-size: 13px;
+  padding: var(--space-2) var(--space-3) 0;
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
   display: flex;
   justify-content: space-between;
 }
 .nav-meta small {
-  color: #5f656c;
+  color: var(--muted-foreground);
   font-family: "Cascadia Mono", Consolas, monospace;
 }
 .sheet-content {
   flex: 1;
   min-width: 0;
   overflow: auto;
-  padding: 20px 24px 32px;
+  padding: 24px 28px 32px;
 }
 .sheet-content h2 {
   margin: 0 0 4px;
-  font-size: 18px;
-  color: var(--text);
+  font-size: 17px;
+  letter-spacing: -0.01em;
+  color: var(--foreground);
   font-weight: 600;
 }
 .sheet-desc {
-  margin: 0 0 16px;
+  margin: 0 0 18px;
   color: var(--muted-foreground);
-  font-size: 13.5px;
+  font-size: var(--text-sm);
+  line-height: 1.6;
 }
 .set-card {
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--surface-2);
-  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--foreground) 3%, var(--card));
+  padding: 16px;
   margin-bottom: 12px;
 }
 .set-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin-bottom: 10px;
-  color: var(--text-2);
-  font-size: 14.5px;
+  gap: 12px;
+  margin-bottom: 12px;
+  color: var(--foreground);
+  font-size: var(--text-base);
+  font-weight: 600;
 }
 .set-head small {
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(--text-xs);
+  font-weight: 400;
 }
 .theme-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 9px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
 }
 .theme-swatch {
-  height: auto;
+  height: 92px;
   min-height: 0;
   padding: 0;
   display: flex;
@@ -280,54 +286,76 @@ function setShell(value: "powershell" | "cmd") {
   overflow: hidden;
 }
 .theme-swatch.active {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px #3ecf7222;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 22%, transparent);
 }
 .swatch-preview {
-  height: 54px;
-  padding: 9px 9px;
-  font: 9.5px/1.5 "Cascadia Mono", Consolas, monospace;
+  height: 62px;
+  padding: 9px 10px;
+  font: 10px/1.5 "Cascadia Mono", Consolas, monospace;
   text-align: left;
 }
 .swatch-name {
-  padding: 5px 8px;
-  font-size: 13px;
-  color: var(--text-2);
-  background: var(--surface-3);
+  flex: 1;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  font-size: var(--text-xs);
+  color: var(--muted-foreground);
+  background: var(--secondary);
   text-align: left;
 }
 .seg-row {
   display: inline-flex;
   padding: 3px;
   gap: 2px;
-  border-radius: 7px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--secondary);
+  border: 1px solid var(--border);
 }
 .seg-row button {
-  height: 27px;
+  height: 28px;
   min-height: 0;
   padding: 0 14px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
-  color: var(--muted-2);
-  font-size: 13.5px;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
 }
 .seg-row button.active {
-  background: var(--accent-soft);
-  color: var(--accent-strong);
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
 }
 .set-card label {
   display: block;
-  margin: 10px 0 5px;
+  margin: 10px 0 6px;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(--text-xs);
 }
 .set-card select,
 .set-card input[type="range"] {
   width: 100%;
   height: 32px;
   margin: 0;
+}
+.set-card input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border);
+  cursor: pointer;
+}
+.set-card input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--card);
+  background: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
 }
 .set-card select {
   width: 320px;
@@ -343,14 +371,14 @@ function setShell(value: "powershell" | "cmd") {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 9px 0 2px;
-  border-top: 1px solid var(--line-strong);
+  padding: 10px 0 2px;
+  border-top: 1px solid var(--border);
   margin-top: 12px !important;
 }
 .switch-line input {
   width: 15px;
   height: 15px;
-  accent-color: var(--accent);
+  accent-color: var(--primary);
 }
 .term-preview {
   margin-top: 12px;
@@ -411,8 +439,13 @@ function setShell(value: "powershell" | "cmd") {
 }
 
 .settings-dialog > div:first-child {
-  padding: 20px 24px 12px;
+  padding: 18px 24px 14px;
   border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+.settings-dialog > div:first-child h2 {
+  font-size: 15px;
+  letter-spacing: -0.01em;
 }
 .sheet-body {
   flex: 1;
