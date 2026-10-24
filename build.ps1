@@ -2,8 +2,8 @@ param(
     [string]$Destination = (Join-Path $PSScriptRoot '..'),
     [switch]$SkipChecks,
     [switch]$SkipTests,
-    [string]$Version = '0.9.4',
-    [UInt64]$ReleaseSequence = 17,
+    [string]$Version = '0.10.0',
+    [UInt64]$ReleaseSequence = 18,
     [string]$UpdatePublicKeyPath = '',
     [string]$CodeSignThumbprint = '',
     [string]$TimestampUrl = 'http://timestamp.digicert.com'
