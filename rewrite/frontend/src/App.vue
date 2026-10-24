@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { useApp } from "./composables/useApp";
 import { useWorkspace } from "./composables/useWorkspace";
 import type { Job } from "./api";
@@ -12,7 +12,7 @@ import CommandPalette from "./shell/CommandPalette.vue";
 import SettingsSheet from "./shell/SettingsSheet.vue";
 import HostedTerminalsDialog from "./shell/HostedTerminalsDialog.vue";
 import ConnectionCenter from "./workspace/ConnectionCenter.vue";
-import TerminalWorkspace from "./workspace/TerminalWorkspace.vue";
+const TerminalWorkspace = defineAsyncComponent(() => import("./workspace/TerminalWorkspace.vue"));
 import SyncPage from "./pages/SyncPage.vue";
 import FilesPage from "./pages/FilesPage.vue";
 import HistoryPage from "./pages/HistoryPage.vue";

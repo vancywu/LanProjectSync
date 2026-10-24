@@ -1,0 +1,118 @@
+# 前端重构计划（0.9.5 → 0.10.0）
+
+> 依据：[UI-REDESIGN-RESEARCH.md](../../research/UI-REDESIGN-RESEARCH.md) ｜ 开始：2026-10-24 ｜ 目标：保留 Wails + Go + Vue，重做表现层
+
+## 1. 目标与约束
+
+**目标**
+
+- 视觉达到 shadcn-vue / Vben 5 的完成度：统一字号、间距、圆角、焦点态、空态、加载态。
+- 交互覆盖键盘、框选、右键、拖拽、批量操作；文件区与终端区不再依赖页面内手写控件。
+- 性能达标：首屏 JS < 350 KB（gzip）、1,000 项文件滚动 ≥ 55 fps、传输中 state 事件 ≤ 4 次/秒。
+
+**约束**
+
+- 不迁 React、不换 Tauri、不整包 fork Electron 应用。
+- 每阶段必须可运行、可构建、可回滚；每个阶段独立提交。
+- 旧 UI 逐步替换，不一次性删除可用功能。
+
+## 2. 基线（2026-10-24）
+
+| 指标 | 重构前 | 当前（P0 部分完成） |
+| --- | ---: | ---: |
+| 首屏 JS | 853 KB / 254 KB gzip | **352 KB / 121 KB gzip** |
+| 终端 JS | 打进首屏 | **501 KB / 133 KB gzip，按需加载** |
+| 首屏 CSS | 103 KB / 20 KB gzip | **85 KB / 17 KB gzip** |
+| 文件网格 | 全量渲染，无虚拟滚动 | 待 P2 |
+| state 推送 | 250 ms 全量快照 | 待 P1 |
+
+## 3. 阶段计划
+
+### P0 紧急修复与止血（进行中）
+
+- [x] 托管终端无法结束导致无法退出（提交 `8efc6f8`）
+- [x] 本机托管终端管理弹窗：列表、单个结束、全部结束、审批、撤销授权
+- [x] 关闭提示：统计托管终端/传输，确认后全部终止并强制退出
+- [x] 终端工作区改为 `defineAsyncComponent` 懒加载
+- [ ] 文件网格虚拟滚动
+- [ ] 双栏可拖拽分隔
+- [ ] 全局焦点态与对比度修正
+
+**验收**：能人为制造“远端终端占住本机”的场景并正常退出；首屏不再加载 xterm。
+
+### P1 设计系统与外壳（第 1–2 周）
+
+- [ ] P1.1 Tokens：字号 11/12/13/15/18、间距 4px 网格、控件高度 28/32/36、焦点环、危险态。
+- [ ] P1.2 组件：DropdownMenu、ContextMenu、Tooltip、Tabs、ScrollArea、Skeleton、Empty、Breadcrumb、Command、Sonner、Resizable（Reka Splitter）、Table。
+- [ ] P1.3 外壳：AppShell（顶栏 + 标签 + 左栏 + 状态栏），标签支持中键关闭、拖拽排序、溢出滚动。
+- [ ] P1.4 状态通道：`state` 拆为 `hosts` / `jobs` / `progress` / `logs`；大数组用 `shallowRef`，xterm 用 `markRaw`。
+- [ ] P1.5 清理重复 CSS 与页面内联样式，建立 `components/ui` 单一来源。
+
+**验收**：新外壳在 1024/1440/1920 三档宽度无溢出；所有控件有 hover/focus/disabled 三态。
+
+### P2 文件工作区（第 3–4 周）
+
+- [ ] P2.1 网格/列表双视图，`@tanstack/vue-virtual` 或 `vue-virtual-scroller` 虚拟化。
+- [ ] P2.2 可拖拽双栏 + 宽度记忆（Reka `Splitter`），空态插画与文案。
+- [ ] P2.3 Breadcrumb 组件替换灰底输入框；路径过长省略。
+- [ ] P2.4 选择模型：单击/框选/Shift/Ctrl、方向键 + Enter、F2 重命名、Delete。
+- [ ] P2.5 右键菜单（ContextMenu）统一文件操作；拖拽上传/下载。
+- [ ] P2.6 传输队列与 Inspector 侧栏；进度、暂停、取消、重试。
+- [ ] P2.7 文本编辑器替换为 CodeMirror 6，保留哈希冲突检测。
+
+**验收**：10,000 项目录首屏 < 300 ms，滚动 ≥ 55 fps；键盘可完成打开/重命名/删除。
+
+### P3 终端、同步、历史与设置（第 5–6 周）
+
+- [ ] P3.1 终端标签/分屏布局照 Wave：标签栏、会话状态、断线重连卡片、右键菜单。
+- [ ] P3.2 命令面板统一入口（主机、项目、终端、设置）。
+- [ ] P3.3 同步向导三步：选择 → 清单 → 执行；进度使用独立通道。
+- [ ] P3.4 历史页使用 TanStack Table：排序、筛选、列宽、批量清理。
+- [ ] P3.5 设置改为 Dialog + Tabs，主题卡片固定高度，表单统一组件。
+- [ ] P3.6 托管终端管理并入终端工作区入口，保留状态栏快捷入口。
+
+**验收**：终端 4 分屏切换不掉线；设置页无重复标签、无高度跳动。
+
+### P4 性能与收尾（第 7 周）
+
+- [ ] P4.1 路由/页面级拆包，首屏 JS < 350 KB gzip。
+- [ ] P4.2 state 增量事件，空闲 0 次/秒，传输中 ≤ 4 次/秒且 payload < 100 KB。
+- [ ] P4.3 CSS 按页拆分，首屏 CSS < 60 KB gzip。
+- [ ] P4.4 可访问性：对比度 ≥ 4.5:1、键盘可达、焦点可见。
+- [ ] P4.5 冒烟：干净 Windows 设备安装、同步、终端、退出。
+
+## 4. 目标目录
+
+~~~text
+src/
+  components/ui/          # shadcn-vue 全量组件（源码复制）
+  components/blocks/      # sidebar / command / data-table / empty
+  layouts/AppShell.vue
+  features/hosts/
+  features/files/
+  features/terminal/
+  features/sync/
+  features/monitor/
+  features/settings/
+  composables/
+~~~
+
+## 5. 提交策略
+
+每个阶段一个提交，消息格式：
+
+- `fix: ...` 紧急缺陷
+- `perf: ...` 性能
+- `feat(ui): ...` 新外壳/组件
+- `refactor(files): ...` 文件区重写
+
+每次提交前必须通过：`npm run build`、`go test ./...`、`go vet ./...`、Wails 构建自检。
+
+## 6. 风险
+
+| 风险 | 应对 |
+| --- | --- |
+| 旧页面与新组件混用导致样式冲突 | 新组件全部走 shadcn token；旧页面保留到 P2/P3 替换 |
+| 虚拟滚动破坏框选/拖拽 | 先做列表视图，再做网格；保留全量索引，仅渲染视口 |
+| 状态拆分影响旧页面 | 保留兼容的 `state` 聚合字段，新页面订阅细分通道，逐步迁移 |
+| Wails v3 仍为 beta | 继续使用 v2.15；P4 后再评估 |
