@@ -1,4 +1,4 @@
-import { computed, reactive, ref } from "vue";
+import { computed, onScopeDispose, reactive, ref, watch } from "vue";
 import * as api from "../api";
 import { MAX_TAB_PANES, MAX_TERMINAL_TABS, uniqueTerminalName } from "../lib/terminal";
 
@@ -9,6 +9,7 @@ export type HostRef = {
   online: boolean;
   os?: string;
   note?: string;
+  projects?: { id: string; name: string }[];
 };
 
 export type Pane = {
@@ -59,6 +60,7 @@ export type TerminalSettings = {
 const SETTINGS_KEY = "lps.terminal.settings.v1";
 const QUICK_KEY = "lps.quick.commands.v1";
 const SUSPENDED_KEY = "lps.terminal.suspended.v1";
+const TERMINAL_TABS_KEY = "lps.terminal.tabs.v1";
 const TITLE_LIMIT = 80;
 const NAME_LIMIT = 256;
 
@@ -88,6 +90,21 @@ export type SuspendedTerminal = {
   project?: string;
   projectName?: string;
   dir?: string;
+};
+
+type PersistedTerminal = {
+  title: string;
+  customTitle?: boolean;
+  host: HostRef;
+  project?: string;
+  projectName?: string;
+  dir?: string;
+  panes: SuspendedPane[];
+  activePane?: string;
+  layout?: "row" | "column";
+  ratio?: number;
+  status?: "running" | "suspended";
+  createdAt?: number;
 };
 
 let uidCounter = 0;
@@ -164,6 +181,59 @@ function loadSuspended(): SuspendedTerminal[] {
         project: cleanText(source.project, NAME_LIMIT) || undefined,
         projectName: cleanText(source.projectName, TITLE_LIMIT) || undefined,
         dir: cleanText(source.dir, NAME_LIMIT) || undefined,
+      });
+      if (result.length >= 40) break;
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+function loadPersistedTabs(): PersistedTerminal[] {
+  try {
+    const raw = localStorage.getItem(TERMINAL_TABS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const result: PersistedTerminal[] = [];
+    const usedSessions = new Set<string>();
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const source = item as Record<string, unknown>;
+      const host = asHost(source.host);
+      if (!host) continue;
+      const rawPanes = Array.isArray(source.panes) ? source.panes : [];
+      const panes: SuspendedPane[] = [];
+      for (const pane of rawPanes) {
+        if (!pane || typeof pane !== "object") continue;
+        const paneSource = pane as Record<string, unknown>;
+        const sessionId = cleanText(paneSource.sessionId, NAME_LIMIT);
+        if (!sessionId || usedSessions.has(sessionId)) continue;
+        usedSessions.add(sessionId);
+        panes.push({
+          sessionId,
+          shell: paneSource.shell === "cmd" ? "cmd" : "powershell",
+          name: cleanText(paneSource.name, NAME_LIMIT) || undefined,
+          project: cleanText(paneSource.project, NAME_LIMIT) || undefined,
+          dir: cleanText(paneSource.dir, NAME_LIMIT) || undefined,
+        });
+      }
+      if (!panes.length) continue;
+      const ratio = Number(source.ratio);
+      result.push({
+        title: cleanText(source.title, TITLE_LIMIT) || host.name,
+        customTitle: !!source.customTitle,
+        host,
+        project: cleanText(source.project, NAME_LIMIT) || undefined,
+        projectName: cleanText(source.projectName, TITLE_LIMIT) || undefined,
+        dir: cleanText(source.dir, NAME_LIMIT) || undefined,
+        panes,
+        activePane: cleanText(source.activePane, NAME_LIMIT) || undefined,
+        layout: source.layout === "column" ? "column" : "row",
+        ratio: Number.isFinite(ratio) ? Math.min(0.85, Math.max(0.15, ratio)) : 0.5,
+        status: source.status === "suspended" ? "suspended" : "running",
+        createdAt: Number(source.createdAt) || Date.now(),
       });
       if (result.length >= 40) break;
     }
@@ -255,19 +325,21 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
     persistSuspended();
   }
 
-  // Restore suspended sessions as dormant tabs. They stay listed, but no
-  // ConPTY-backed xterm is mounted until the user resumes one.
-  const restoredTitles: string[] = [];
-  let restoredCount = 0;
-  for (const entry of suspended.value) {
-    if (restoredCount >= MAX_TERMINAL_TABS) break;
+  function restoreTabEntry(
+    entry: PersistedTerminal,
+    titleUsed: string[],
+    sessionUsed: Set<string>,
+  ): WorkspaceTab | null {
     const paneNames: string[] = [];
-    const panes: Pane[] = entry.panes.map((pane, index) => {
+    const panes: Pane[] = [];
+    for (const [index, pane] of entry.panes.entries()) {
+      if (sessionUsed.has(pane.sessionId)) continue;
       const fallback = entry.title || entry.host.name;
       const base = pane.name || (entry.panes.length > 1 ? `${fallback} · ${index + 1}` : fallback);
       const name = uniqueTerminalName(base, paneNames);
       paneNames.push(name);
-      return {
+      sessionUsed.add(pane.sessionId);
+      panes.push({
         id: "pane-" + pane.sessionId,
         sessionId: pane.sessionId,
         shell: pane.shell || settings.shell,
@@ -275,33 +347,124 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
         project: pane.project || entry.project || "",
         dir: pane.dir || entry.dir || "",
         title: entry.host.name,
-        state: "suspended",
+        state: entry.status === "suspended" ? "suspended" : "running",
         exit: 0,
-      };
-    });
-    const title = uniqueTerminalName(entry.title || entry.host.name, restoredTitles);
-    restoredTitles.push(title);
-    const tab: WorkspaceTab = {
-      id: "term-restored-" + entry.id,
+      });
+    }
+    if (!panes.length) return null;
+    const title = uniqueTerminalName(entry.title || entry.host.name, titleUsed);
+    titleUsed.push(title);
+    const activePane =
+      panes.find((pane) => pane.id === entry.activePane)?.id || panes[0].id;
+    return {
+      id: uid("term"),
       kind: "terminal",
       title,
+      customTitle: entry.customTitle,
       host: entry.host,
       project: entry.project,
       projectName: entry.projectName,
       dir: entry.dir,
       panes,
-      activePane: panes[0]?.id || "",
-      layout: "row",
-      ratio: 0.5,
-      status: "suspended",
+      activePane,
+      layout: entry.layout === "column" ? "column" : "row",
+      ratio: entry.ratio ?? 0.5,
+      status: entry.status === "suspended" ? "suspended" : "ready",
       message: "",
       maximized: false,
-      createdAt: entry.createdAt,
+      createdAt: entry.createdAt || Date.now(),
     };
+  }
+
+  // Restore persisted terminal tabs first (running and suspended). This is what
+  // makes a normal app restart reattach to the remote sessions instead of
+  // silently dropping the whole terminal workspace.
+  const restoredTitles: string[] = [];
+  const restoredSessions = new Set<string>();
+  let restoredCount = 0;
+  for (const entry of loadPersistedTabs()) {
+    if (restoredCount >= MAX_TERMINAL_TABS) break;
+    const tab = restoreTabEntry(entry, restoredTitles, restoredSessions);
+    if (!tab) continue;
     tabs.value.push(tab);
     lastTerminalId = tab.id;
     restoredCount += 1;
   }
+
+  // Migration path for older versions that only persisted suspended entries.
+  for (const entry of suspended.value) {
+    if (restoredCount >= MAX_TERMINAL_TABS) break;
+    const tab = restoreTabEntry(
+      {
+        title: entry.title,
+        host: entry.host,
+        project: entry.project,
+        projectName: entry.projectName,
+        dir: entry.dir,
+        panes: entry.panes,
+        status: "suspended",
+        createdAt: entry.createdAt,
+      },
+      restoredTitles,
+      restoredSessions,
+    );
+    if (!tab) continue;
+    tabs.value.push(tab);
+    lastTerminalId = tab.id;
+    restoredCount += 1;
+  }
+
+  function persistTerminalTabs() {
+    try {
+      const entries: PersistedTerminal[] = [];
+      for (const tab of tabs.value) {
+        if (tab.kind !== "terminal" || !tab.host || !tab.panes.length) continue;
+        entries.push({
+          title: tab.title,
+          customTitle: tab.customTitle,
+          host: { ...tab.host, key: hostKeyOf(tab.host) },
+          project: tab.project,
+          projectName: tab.projectName,
+          dir: tab.dir,
+          panes: tab.panes.map((pane) => ({
+            sessionId: pane.sessionId,
+            shell: pane.shell,
+            name: pane.name,
+            project: pane.project,
+            dir: pane.dir,
+          })),
+          activePane: tab.activePane,
+          layout: tab.layout,
+          ratio: tab.ratio,
+          status: tab.status === "suspended" ? "suspended" : "running",
+          createdAt: tab.createdAt,
+        });
+      }
+      localStorage.setItem(TERMINAL_TABS_KEY, JSON.stringify(entries));
+    } catch {}
+  }
+  persistTerminalTabs();
+
+  let persistTimer: ReturnType<typeof setTimeout> | undefined;
+  const stopPersistWatch = watch(
+    tabs,
+    () => {
+      clearTimeout(persistTimer);
+      persistTimer = setTimeout(persistTerminalTabs, 150);
+    },
+    { deep: true },
+  );
+  const persistOnPageHide = () => {
+    clearTimeout(persistTimer);
+    persistTerminalTabs();
+  };
+  if (typeof window !== "undefined") window.addEventListener("pagehide", persistOnPageHide);
+  onScopeDispose(() => {
+    stopPersistWatch();
+    clearTimeout(persistTimer);
+    if (typeof window !== "undefined") window.removeEventListener("pagehide", persistOnPageHide);
+    persistTerminalTabs();
+  });
 
   const activeTab = computed(() => tabs.value.find((t) => t.id === activeId.value) || tabs.value[0]);
   const terminalTabs = computed(() => tabs.value.filter((tab) => tab.kind === "terminal"));
@@ -364,6 +527,82 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
     const target = list.find((tab) => tab.id === lastTerminalId) || list[list.length - 1];
     activate(target.id);
     return true;
+  }
+
+  let recoveryPromise: Promise<number> | null = null;
+  async function recoverRemoteSessions(hosts: HostRef[]): Promise<number> {
+    if (recoveryPromise) return recoveryPromise;
+    recoveryPromise = (async () => {
+      const uniqueHosts = new Map<string, HostRef>();
+      for (const host of hosts) {
+        const key = hostKeyOf(host);
+        if (key) uniqueHosts.set(key, { ...host, key });
+      }
+      if (!uniqueHosts.size) return 0;
+      const known = new Set<string>();
+      for (const tab of tabs.value) {
+        if (tab.kind === "terminal") for (const pane of tab.panes) known.add(pane.sessionId);
+      }
+      for (const entry of suspended.value) {
+        for (const pane of entry.panes) known.add(pane.sessionId);
+      }
+      let added = 0;
+      for (const host of uniqueHosts.values()) {
+        if (tabs.value.filter((tab) => tab.kind === "terminal").length >= MAX_TERMINAL_TABS) break;
+        let sessions: api.TerminalSession[] = [];
+        try {
+          const reply = await api.terminal(hostKeyOf(host), { op: "list" });
+          sessions = reply.sessions || [];
+        } catch {
+          continue;
+        }
+        for (const session of sessions) {
+          if (!session.id || session.state !== "running" || known.has(session.id)) continue;
+          if (tabs.value.filter((tab) => tab.kind === "terminal").length >= MAX_TERMINAL_TABS) break;
+          const projectName = host.projects?.find((project) => project.id === session.project)?.name || "";
+          const base = session.name || projectName || host.name || "终端";
+          const title = uniqueTerminalName(base, terminalTitles());
+          const pane: Pane = {
+            id: "pane-" + session.id,
+            sessionId: session.id,
+            shell: session.shell === "cmd" ? "cmd" : "powershell",
+            name: base,
+            project: session.project || "",
+            dir: session.dir || "",
+            title: host.name,
+            state: "running",
+            exit: 0,
+          };
+          const tab: WorkspaceTab = {
+            id: uid("term"),
+            kind: "terminal",
+            title,
+            customTitle: false,
+            host: { ...host, key: hostKeyOf(host) },
+            project: session.project || "",
+            projectName,
+            dir: session.dir || "",
+            panes: [pane],
+            activePane: pane.id,
+            layout: "row",
+            ratio: 0.5,
+            status: "ready",
+            message: "",
+            maximized: false,
+            createdAt: (session.created || 0) * 1000 || Date.now(),
+          };
+          tabs.value.push(tab);
+          known.add(session.id);
+          lastTerminalId = tab.id;
+          added += 1;
+        }
+      }
+      if (added) persistTerminalTabs();
+      return added;
+    })().finally(() => {
+      recoveryPromise = null;
+    });
+    return recoveryPromise;
   }
 
   function createTerminalTab(host: HostRef, opts: { project?: string; projectName?: string; dir?: string; name?: string }): WorkspaceTab {
@@ -940,6 +1179,7 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
     openUtility,
     openTerminal,
     focusTerminal,
+    recoverRemoteSessions,
     split,
     closePane,
     closeTab,

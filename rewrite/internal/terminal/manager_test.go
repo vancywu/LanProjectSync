@@ -83,6 +83,20 @@ func TestUniqueSessionName(t *testing.T) {
 	}
 }
 
+func TestListReturnsWorkingDirectory(t *testing.T) {
+	m, secret, _ := managerFixture(t)
+	if _, err := m.Remote(context.Background(), Command{Op: "create", Secret: secret, Shell: "cmd", Cols: 80, Rows: 24, Dir: "src/ui"}, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := m.Remote(context.Background(), Command{Op: "list", Secret: secret}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reply.Sessions) != 1 || reply.Sessions[0].Dir != "src/ui" {
+		t.Fatalf("list dir = %+v", reply.Sessions)
+	}
+}
+
 func TestCreateReplyCarriesUniqueName(t *testing.T) {
 	m, secret, _ := managerFixture(t)
 	dir := t.TempDir()

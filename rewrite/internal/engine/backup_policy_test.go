@@ -98,6 +98,11 @@ func TestNoBackupCancellationRollsBackOldFiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if len(p.Actions) == 0 {
+				// Quick mode may converge when size/mtime happen to match;
+				// there is no apply work to cancel in that case.
+				t.Skip("quick plan has no actions")
+			}
 			before := manifest(t, dst)
 			id := ID()
 			if err = createStage(data, dst, id, p); err != nil {
@@ -110,7 +115,10 @@ func TestNoBackupCancellationRollsBackOldFiles(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			_, err = ApplyWithBackup(ctx, dst, data, id, p, nil, false, nil, nil, func(p Progress) {
-				if p.Phase == "verify" && p.Done >= 1 {
+				// Cancel on the initial verify report. Cancelling only after a
+				// progress item is racy for quick plans whose final report may
+				// be the last observable event before the apply loop starts.
+				if p.Phase == "verify" && p.Done == 0 {
 					cancel()
 				}
 			}, false)

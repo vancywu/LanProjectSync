@@ -386,7 +386,7 @@ export function subscribe(callback: (s: State) => void): () => void {
 }
 
 export type TerminalSession = {
- id: string; name: string; project: string; shell: string;
+ id: string; name: string; project: string; dir?: string; shell: string;
  state: string; created: number; cols: number; rows: number; exit: number;
 };
 export type TerminalPermission = {id: string; name: string; device: string; state: string; created: number};

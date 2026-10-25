@@ -131,7 +131,7 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 			existing.mu.Unlock()
 		}
 		name = uniqueSessionName(name, used)
-		s := &session{view: View{ID: id, Name: name, Project: c.Project, Shell: c.Shell, State: "running", Created: time.Now().Unix(), Cols: c.Cols, Rows: c.Rows}, owner: owner, pty: pty, screen: vt.NewEmulator(c.Cols, c.Rows), modes: map[ansi.Mode]bool{}, wake: make(chan struct{}), inputs: make(chan []byte, 32), done: make(chan struct{}), readDone: make(chan struct{})}
+		s := &session{view: View{ID: id, Name: name, Project: c.Project, Dir: c.Dir, Shell: c.Shell, State: "running", Created: time.Now().Unix(), Cols: c.Cols, Rows: c.Rows}, owner: owner, pty: pty, screen: vt.NewEmulator(c.Cols, c.Rows), modes: map[ansi.Mode]bool{}, wake: make(chan struct{}), inputs: make(chan []byte, 32), done: make(chan struct{}), readDone: make(chan struct{})}
 		s.screen.SetScrollbackSize(0)
 		s.trackScreen()
 		m.sessions[id] = s

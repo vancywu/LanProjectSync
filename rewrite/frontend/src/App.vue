@@ -165,8 +165,53 @@ watch(
 const terminalPickerOpen = ref(false);
 const terminalPickerHost = ref("");
 const queueOpen = ref(false);
-function openTerminalHub() {
-  if (!workspace.focusTerminal()) openTerminalPicker();
+function terminalHosts(): HostRef[] {
+  const hosts = new Map<string, HostRef>();
+  for (const connection of s.connections) {
+    const key = connection.id || connection.address;
+    if (!key) continue;
+    hosts.set(key, {
+      key,
+      name: connection.name || connection.address,
+      address: connection.address,
+      online: true,
+      projects: connection.projects,
+    });
+  }
+  if (s.peer) {
+    const key = s.peer.id;
+    if (key && !hosts.has(key)) {
+      const device = s.devices.find((item) => item.id === key);
+      hosts.set(key, {
+        key,
+        name: s.peer.name,
+        address: device?.address || "",
+        online: true,
+        projects: s.peer.projects.map((project) => ({ id: project.id, name: project.name })),
+      });
+    }
+  }
+  return [...hosts.values()];
+}
+async function recoverTerminals(silent = false) {
+  const hosts = terminalHosts();
+  if (!hosts.length) {
+    if (!silent) notify("请先连接一台设备");
+    return 0;
+  }
+  const count = await workspace.recoverRemoteSessions(hosts);
+  if (count > 0) {
+    notify(`已找回 ${count} 个远端终端`);
+    workspace.focusTerminal();
+  } else if (!silent) {
+    notify("没有发现可恢复的远端终端");
+  }
+  return count;
+}
+async function openTerminalHub() {
+  if (workspace.focusTerminal()) return;
+  if ((await recoverTerminals(true)) > 0) return;
+  openTerminalPicker();
 }
 function openTerminalPicker(host?: HostRef) {
   terminalPickerHost.value = host?.key || "";
@@ -183,7 +228,7 @@ watch(
   },
 );
 watch(page, (target) => {
-  if (target === "terminal" && activeKind.value !== "terminal") openTerminalPicker();
+  if (target === "terminal" && activeKind.value !== "terminal") void openTerminalHub();
 });
 onMounted(() => {
   if (theme.value === "dark" && workspace.settings.theme === "github-light") {
@@ -243,6 +288,7 @@ onMounted(() => {
           :hosted-count="hostedCount"
           @manage-hosted="hostedOpen = true"
           @new-terminal="openTerminalPicker"
+          @recover-remote="recoverTerminals"
         />
         <div v-if="activeKind === 'sync'" class="sync-host">
           <SyncPage />

@@ -40,6 +40,7 @@ type View struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Project string `json:"project"`
+	Dir     string `json:"dir"`
 	Shell   string `json:"shell"`
 	State   string `json:"state"`
 	Created int64  `json:"created"`

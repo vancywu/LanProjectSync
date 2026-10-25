@@ -18,10 +18,10 @@ import (
 	"lanprojectsync/internal/updater"
 )
 
-var appVersion = "0.10.4"
-var releaseSequence = "22"
-var frontendVersion = "0.10.4"
-var frontendSequence = "22"
+var appVersion = "0.10.5"
+var releaseSequence = "23"
+var frontendVersion = "0.10.5"
+var frontendSequence = "23"
 var updatePublicKey = ""
 
 //go:embed all:frontend/dist

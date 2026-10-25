@@ -135,6 +135,12 @@ func applyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 			Report(report, "verify", done, total, a.Path)
 		}
 	}
+	// A reporter may cancel after the final verify progress event. Do not start
+	// applying (or report success) when that cancellation arrived at the end of
+	// the loop, since there is no next iteration to observe it.
+	if e = ContextError(ctx); e != nil {
+		return "", e
+	}
 	// Backup() already copies and verifies each old file. Rehashing the entire
 	// backup tree here doubled backup I/O for large projects.
 	j := Journal{TemporaryOld: !backup, Format: 3, ID: id, Root: root, State: "applying", Time: Now(), Summary: Summary(p)}

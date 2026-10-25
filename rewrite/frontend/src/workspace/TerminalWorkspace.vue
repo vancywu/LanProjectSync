@@ -19,7 +19,7 @@ import {
 } from "../lib/terminal";
 
 const props = defineProps<{ workspace: Workspace; tab: WorkspaceTab; online: boolean; visible: boolean; hostedCount?: number }>();
-const emit = defineEmits<{ "manage-hosted": []; "new-terminal": [] }>();
+const emit = defineEmits<{ "manage-hosted": []; "new-terminal": []; "recover-remote": [] }>();
 const menu = ref<{ x: number; y: number; paneId: string; hasSelection: boolean } | null>(null);
 const quickOpen = ref(false);
 const monitorOpen = ref(false);
@@ -269,6 +269,7 @@ const menuItems = computed<MenuItem[]>(() => {
         :workspace="workspace"
         :hosted-count="hostedCount"
         @new="emit('new-terminal')"
+        @recover="emit('recover-remote')"
         @manage-hosted="emit('manage-hosted')"
       />
       <div class="term-main">

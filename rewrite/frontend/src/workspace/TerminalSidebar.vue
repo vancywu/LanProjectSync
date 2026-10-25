@@ -17,7 +17,7 @@ import ContextMenu from "../components/ContextMenu.vue";
 import type { MenuItem } from "../components/ContextMenu.vue";
 
 const props = defineProps<{ workspace: Workspace; hostedCount?: number }>();
-const emit = defineEmits<{ new: []; "manage-hosted": [] }>();
+const emit = defineEmits<{ new: []; recover: []; "manage-hosted": [] }>();
 
 const query = ref("");
 const menu = ref<{ x: number; y: number; tab: WorkspaceTab } | null>(null);
@@ -206,9 +206,14 @@ const menuItems = computed<MenuItem[]>(() => {
         <span>终端</span>
         <span v-if="total" class="term-side-count">{{ total }}</span>
       </div>
-      <button type="button" class="term-side-add" title="新建远程终端" @click="emit('new')">
-        <AppIcon name="plus" :size="15" />
-      </button>
+      <div class="term-side-actions">
+        <button type="button" class="term-side-add" title="找回远端终端" aria-label="找回远端终端" @click="emit('recover')">
+          <AppIcon name="refresh" :size="14" />
+        </button>
+        <button type="button" class="term-side-add" title="新建远程终端" aria-label="新建远程终端" @click="emit('new')">
+          <AppIcon name="plus" :size="15" />
+        </button>
+      </div>
     </header>
 
     <label v-if="searchVisible" class="term-side-search">
@@ -421,6 +426,11 @@ const menuItems = computed<MenuItem[]>(() => {
   justify-content: space-between;
   gap: 8px;
   padding: 10px 10px 8px 14px;
+}
+.term-side-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 .term-side-heading {
   display: flex;
