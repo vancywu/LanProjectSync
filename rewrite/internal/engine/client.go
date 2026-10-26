@@ -129,10 +129,25 @@ func (c *Client) ManifestSnapshot(ctx context.Context, id string, rules []string
 }
 
 func (c *Client) CreateSourceSnapshot(ctx context.Context, project string) (string, error) {
+	body := []byte(`{}`)
+	res, nonce, err := c.request(ctx, http.MethodPost, "/snapshot/"+url.PathEscape(project), bytes.NewReader(body), int64(len(body)), Digest(body), "", "")
+	if err != nil {
+		return "", err
+	}
+	if res.StatusCode != http.StatusOK {
+		responseErr := c.response(res, nonce, nil)
+		if res.Header.Get("X-LPS-Snapshot-Unsupported") == "network" {
+			return "", fmt.Errorf("%w：%v", ErrVSSNetworkPath, responseErr)
+		}
+		if responseErr != nil {
+			return "", responseErr
+		}
+		return "", fmt.Errorf("对端快照请求失败")
+	}
 	var v struct {
 		ID string `json:"id"`
 	}
-	if err := c.Call(ctx, http.MethodPost, "/snapshot/"+url.PathEscape(project), nil, &v, ""); err != nil {
+	if err := c.response(res, nonce, &v); err != nil {
 		return "", err
 	}
 	if v.ID == "" {

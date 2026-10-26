@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -698,6 +699,160 @@ func TestMultipathCandidatesAllowSameRemoteInterface(t *testing.T) {
 	candidates := buildPathCandidates([]NetworkPath{wired, wifi}, []NetworkPath{remote}, map[string]bool{primary: true})
 	if len(candidates) != 1 || candidates[0].local.InterfaceIndex != wifi.InterfaceIndex {
 		t.Fatalf("expected the second local adapter to the shared remote Wi-Fi, got %+v", candidates)
+	}
+}
+
+func TestBulkSwapsFullyReplacedExistingSubtree(t *testing.T) {
+	source, target, data, service, client := fixture(t)
+	put(t, target, "keep.txt", "outside tree")
+	put(t, target, "dir/unchanged.txt", "same content")
+	put(t, source, "dir/unchanged.txt", "same content")
+	put(t, target, "dir/target-only.txt", "target extra")
+	for i := 0; i < 12; i++ {
+		name := fmt.Sprintf("dir/file%02d.txt", i)
+		put(t, target, name, strings.Repeat("old content\n", 64))
+		put(t, source, name, strings.Repeat(fmt.Sprintf("new content %d\n", i), 64))
+	}
+	p, err := BuildPlan(manifest(t, source), manifest(t, target), []string{""}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		ID string `json:"id"`
+	}
+	if err := client.Call(context.Background(), http.MethodPost, "/jobs", Request{Project: "project", Direction: "push", Plan: p, Requester: "Sender", RequestID: ID()}, &response, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Approve(response.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	status, err := service.Status(response.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, _ := status["grant"].(string)
+	if _, err := Transfer(context.Background(), client, response.ID, source, data, p, "push", grant, nil, 16, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 12; i++ {
+		name := fmt.Sprintf("dir/file%02d.txt", i)
+		want, _ := os.ReadFile(filepath.Join(source, filepath.FromSlash(name)))
+		got, err := os.ReadFile(filepath.Join(target, filepath.FromSlash(name)))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("swapped file %s mismatch: %v", name, err)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(target, "keep.txt")); err != nil || string(got) != "outside tree" {
+		t.Fatalf("unrelated target content changed: %q %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(target, "dir", "unchanged.txt")); err != nil || string(got) != "same content" {
+		t.Fatalf("unchanged target content changed: %q %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(target, "dir", "target-only.txt")); err != nil || string(got) != "target extra" {
+		t.Fatalf("target-only content was lost: %q %v", got, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(data, "backups", response.ID, "journal.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var journal Journal
+	if err := json.Unmarshal(raw, &journal); err != nil {
+		t.Fatal(err)
+	}
+	if !journal.BulkSwap || journal.Bulk != "dir" || journal.State != "complete" {
+		t.Fatalf("expected completed bulk swap journal, got %+v", journal)
+	}
+}
+
+func TestBulkSwapHonorsMirrorDeletes(t *testing.T) {
+	source, target, data, service, client := fixture(t)
+	put(t, target, "dir/one.txt", "old")
+	put(t, target, "dir/remove.txt", "remove me")
+	put(t, source, "dir/one.txt", "new")
+	p, err := BuildPlan(manifest(t, source), manifest(t, target), []string{""}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		ID string `json:"id"`
+	}
+	if err := client.Call(context.Background(), http.MethodPost, "/jobs", Request{Project: "project", Direction: "push", Plan: p, Requester: "Sender", RequestID: ID()}, &response, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Approve(response.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	status, err := service.Status(response.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, _ := status["grant"].(string)
+	if _, err := Transfer(context.Background(), client, response.ID, source, data, p, "push", grant, nil, 16, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(target, "dir", "one.txt")); err != nil || string(got) != "new" {
+		t.Fatalf("copied file mismatch: %q %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "dir", "remove.txt")); !os.IsNotExist(err) {
+		t.Fatalf("mirror delete was not applied: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(data, "backups", response.ID, "journal.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var journal Journal
+	if err := json.Unmarshal(raw, &journal); err != nil {
+		t.Fatal(err)
+	}
+	if !journal.BulkSwap || journal.Bulk != "dir" {
+		t.Fatalf("expected mirror bulk swap, got %+v", journal)
+	}
+}
+
+func TestBulkSwapFallsBackWhenTargetContainsLink(t *testing.T) {
+	source, target, data, service, client := fixture(t)
+	put(t, target, "dir/keep.txt", "old")
+	put(t, source, "dir/keep.txt", "new")
+	outside := t.TempDir()
+	put(t, outside, "secret.txt", "secret")
+	makeDirLink(t, outside, filepath.Join(target, "dir", "linked"))
+	p, err := BuildPlan(manifest(t, source), manifest(t, target), []string{""}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		ID string `json:"id"`
+	}
+	if err := client.Call(context.Background(), http.MethodPost, "/jobs", Request{Project: "project", Direction: "push", Plan: p, Requester: "Sender", RequestID: ID()}, &response, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Approve(response.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	status, err := service.Status(response.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, _ := status["grant"].(string)
+	if _, err := Transfer(context.Background(), client, response.ID, source, data, p, "push", grant, nil, 16, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(target, "dir", "keep.txt")); err != nil || string(got) != "new" {
+		t.Fatalf("target file mismatch: %q %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "dir", "linked")); err != nil {
+		t.Fatalf("link was lost: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(data, "backups", response.ID, "journal.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var journal Journal
+	if err := json.Unmarshal(raw, &journal); err != nil {
+		t.Fatal(err)
+	}
+	if journal.BulkSwap {
+		t.Fatal("bulk swap must not replace a tree containing a skipped link")
 	}
 }
 

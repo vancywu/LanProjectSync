@@ -67,6 +67,22 @@ func (c *Client) upload(ctx context.Context, id, name, rootPath string, expected
 	return c.uploadWhole(ctx, id, name, rootPath, expected, grant, fast, tick)
 }
 
+// Git and IDEs can briefly hold a file open for writing while a sync starts.
+// Retry the source open instead of failing a complete project over a sharing
+// violation; the file's size/mtime/hash are still verified before sending.
+func openSourceRetry(ctx context.Context, root *os.Root, local string) (*os.File, error) {
+	var file *os.File
+	_, err := retryFileAction(ctx, newRetryBudget(), func() error {
+		var openErr error
+		file, openErr = root.Open(local)
+		return openErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return file, nil
+}
+
 func (c *Client) uploadWhole(ctx context.Context, id, name, rootPath string, expected Entry, grant string, fast bool, tick func(int64)) error {
 	root, e := OpenSafeRoot(rootPath)
 	if e != nil {
@@ -77,7 +93,7 @@ func (c *Client) uploadWhole(ctx context.Context, id, name, rootPath string, exp
 	if e != nil {
 		return e
 	}
-	f, e := root.Open(local)
+	f, e := openSourceRetry(ctx, root, local)
 	if e != nil {
 		return e
 	}
@@ -228,7 +244,7 @@ func (c *Client) uploadResumable(ctx context.Context, id, name, rootPath string,
 	if err != nil {
 		return err
 	}
-	f, err := root.Open(local)
+	f, err := openSourceRetry(ctx, root, local)
 	if err != nil {
 		return err
 	}
@@ -330,14 +346,15 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 		return e
 	}
 	defer rootFS.Close()
-	maxFiles, maxFileBytes := batchLimits(c.Info.Capabilities["batch_v2"])
-	if len(actions) == 0 || len(actions) > maxFiles {
+	version := batchVersionFor(c.Info.Capabilities)
+	profile := batchProfileFor(version)
+	if len(actions) == 0 || len(actions) > profile.MaxFiles {
 		return fmt.Errorf("批次文件数量无效")
 	}
 	names := make([]string, len(actions))
 	size := int64(0)
 	for i, action := range actions {
-		if action.After == nil || action.After.Kind != "file" || action.After.Size < 0 || action.After.Size > maxFileBytes || action.After.Size > batchPayloadBytes-size {
+		if action.After == nil || action.After.Kind != "file" || action.After.Size < 0 || action.After.Size > profile.MaxFileBytes || action.After.Size > profile.PayloadBytes-size {
 			return fmt.Errorf("批次文件大小无效")
 		}
 		names[i] = action.Path
@@ -347,13 +364,13 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 	if e != nil {
 		return e
 	}
-	if len(header) > Chunk {
+	if len(header) > profile.HeaderBytes {
 		return fmt.Errorf("批次清单过大")
 	}
-	if int64(4+len(header))+size > maxBatchPacketBytes {
+	if int64(4+len(header))+size > profile.PacketBytes {
 		return fmt.Errorf("批次总大小无效")
 	}
-	buffer, releaseBuffer, e := batchBuffers.acquire(ctx)
+	buffer, releaseBuffer, e := batchBufferPool(version).acquire(ctx)
 	if e != nil {
 		return e
 	}
@@ -370,7 +387,7 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 		if e != nil {
 			return e
 		}
-		file, e := rootFS.Open(local)
+		file, e := openSourceRetry(ctx, rootFS, local)
 		if e != nil {
 			return e
 		}
@@ -397,22 +414,30 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 		}
 		offset += len(payload)
 	}
+	if offset != len(body) {
+		return fmt.Errorf("批次总大小无效")
+	}
+	wireBody := body
+	encoding := ""
+	if c.Info.Capabilities["batch_gzip"] && batchAllText(names) {
+		if compressed := gzipBatch(body); compressed != nil {
+			wireBody = compressed
+			encoding = "gzip"
+		}
+	}
 	wire := int64(0)
 	counted := int64(0)
-	reader := &countedReader{bytes.NewReader(body), ctx, nil, func(n int64) {
+	reader := &countedReader{bytes.NewReader(wireBody), ctx, nil, func(n int64) {
 		wire += n
-		progress := size * wire / int64(len(body))
+		progress := size * wire / int64(len(wireBody))
 		delta := progress - counted
 		counted = progress
 		if tick != nil {
 			tick(delta)
 		}
 	}}
-	route := "/jobs/" + id + "/batch"
-	if c.Info.Capabilities["batch_v2"] {
-		route += "?v=2"
-	}
-	res, nonce, e := c.request(ctx, "PUT", route, reader, int64(len(body)), Digest(body), grant, "")
+	route := "/jobs/" + id + "/batch" + batchRoute(version)
+	res, nonce, e := c.request(ctx, "PUT", route, reader, int64(len(wireBody)), Digest(wireBody), grant, encoding)
 	if e != nil {
 		return e
 	}

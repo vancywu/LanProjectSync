@@ -59,13 +59,28 @@ const {
   deleteOK,
   rows,
   totalRows,
+  allRows,
   rowPage,
+  rowSearch,
+  rowStatus,
+  rowKind,
+  rowDir,
+  rowCounts,
+  rowDirs,
   loadingRows,
   selection,
+  canUndoSelection,
   isSelected,
   selectedParent,
   toggle,
+  undoSelection,
+  clearSelection,
+  applyRowFilters,
+  jumpToDirectory,
+  parentDirectory,
+  clearRowFilters,
   actionNames,
+  statusNames,
   submit,
   authorizeSync,
   terminalApproval,
@@ -455,12 +470,54 @@ onMounted(() => {
             <button class="icon" @click="modal = ''" aria-label="关闭"><AppIcon name="x" :size="15" /></button>
           </div>
           <p>{{ reviewSummary.copy }} 个文件写入 · {{ reviewSummary.mkdir }} 个文件夹 · {{ human(reviewSummary.bytes) }}<span v-if="reviewSummary.delete"> · 移除 {{ reviewSummary.delete }} 项</span></p>
-          <p v-if="!incoming && review.kind === 'project'" class="scope-help">勾选文件夹可包含其中全部变更，也可单独选择文件</p>
+          <p class="review-counts">
+            新增 {{ rowCounts.new }} · 覆盖 {{ rowCounts.overwrite }} · 删除 {{ rowCounts.delete }}
+            <span v-if="totalRows !== allRows">（筛选后 {{ totalRows }} / {{ allRows }} 项）</span>
+          </p>
+          <p v-if="!incoming && review.kind === 'project'" class="scope-help">勾选文件夹可包含其中全部变更，也可单独选择文件；筛选只影响当前列表，不会改变已勾选范围</p>
+          <div class="review-tools">
+            <input
+              v-model="rowSearch"
+              class="review-search"
+              type="search"
+              placeholder="搜索目录 / 文件，支持 * 通配符"
+              aria-label="搜索同步项目"
+              @keyup.enter="applyRowFilters"
+            />
+            <div class="review-status-tabs" role="group" aria-label="按同步状态筛选">
+              <button :class="{ active: !rowStatus }" @click="rowStatus = ''">全部</button>
+              <button :class="{ active: rowStatus === 'new' }" @click="rowStatus = 'new'">新增</button>
+              <button :class="{ active: rowStatus === 'overwrite' }" @click="rowStatus = 'overwrite'">覆盖</button>
+              <button :class="{ active: rowStatus === 'delete' }" @click="rowStatus = 'delete'">删除</button>
+            </div>
+            <select v-model="rowKind" aria-label="按类型筛选">
+              <option value="">全部类型</option>
+              <option value="file">文件</option>
+              <option value="dir">目录</option>
+            </select>
+            <div class="review-dir-jump">
+              <input
+                v-model="rowDir"
+                type="search"
+                list="preview-dirs"
+                placeholder="跳转到目录，如 src/components"
+                aria-label="跳转目录"
+                @keyup.enter="jumpToDirectory()"
+              />
+              <datalist id="preview-dirs">
+                <option v-for="dir in rowDirs" :key="dir" :value="dir" />
+              </datalist>
+              <button :disabled="!rowDir" @click="parentDirectory">上级</button>
+              <button @click="jumpToDirectory()">跳转</button>
+              <button v-if="rowSearch || rowStatus || rowKind || rowDir" @click="clearRowFilters">清除筛选</button>
+            </div>
+          </div>
           <div class="table-scroll">
             <table class="scope-table">
               <colgroup>
                 <col v-if="!incoming && review.kind === 'project'" class="scope-select-col" />
                 <col class="scope-path-col" />
+                <col class="scope-status-col" />
                 <col class="scope-action-col" />
                 <col class="scope-size-col" />
               </colgroup>
@@ -468,6 +525,7 @@ onMounted(() => {
                 <tr>
                   <th v-if="!incoming && review.kind === 'project'" class="scope-select-cell" aria-label="选择"></th>
                   <th>文件夹 / 文件</th>
+                  <th class="scope-status-cell">状态</th>
                   <th class="scope-action-cell">操作</th>
                   <th class="scope-size-cell">大小</th>
                 </tr>
@@ -480,23 +538,40 @@ onMounted(() => {
                   <td>
                     <div class="scope-row" :class="{ directory: r.kind === 'dir' }" :style="{ paddingLeft: 8 + ((r.depth || 1) - 1) * 16 + 'px' }">
                       <AppIcon :name="r.kind === 'dir' ? 'folder-open' : 'file-text'" :size="13" />
-                      <span :title="r.path">{{ r.path }}</span>
+                      <button v-if="r.kind === 'dir'" class="scope-dir-link" :title="'跳转到 ' + r.path" @click="jumpToDirectory(r.path)">{{ r.path }}</button>
+                      <span v-else :title="r.path">{{ r.path }}</span>
                       <small v-if="r.kind === 'dir' && r.count">{{ r.count }} 项变更</small>
                     </div>
                   </td>
+                  <td class="scope-status-cell">
+                    <span v-if="r.status" class="status-badge" :class="'status-' + r.status">{{ statusNames[r.status] }}</span>
+                    <span v-else class="status-none">—</span>
+                  </td>
                   <td class="scope-action-cell">{{ r.op === 'scope' ? '整个文件夹' : actionNames[r.op] }}</td>
                   <td class="scope-size-cell">{{ r.op === "copy" ? human(r.size) : "" }}</td>
+                </tr>
+                <tr v-if="!rows.length">
+                  <td :colspan="incoming || review.kind !== 'project' ? 4 : 5" class="scope-empty">
+                    {{ loadingRows ? "正在加载…" : "没有匹配的同步项" }}
+                  </td>
                 </tr>
               </tbody>
             </table>
           </div>
           <div class="pagination">
+            <button :disabled="rowPage === 0 || loadingRows" @click="rowPage = 0; loadRows()">首页</button>
             <button :disabled="rowPage === 0 || loadingRows" @click="rowPage--; loadRows()">上一页</button>
-            <span>{{ rowPage + 1 }} / {{ Math.max(1, Math.ceil(totalRows / 100)) }}</span>
+            <span>
+              {{ totalRows ? rowPage * 100 + 1 : 0 }}–{{ Math.min((rowPage + 1) * 100, totalRows) }} / {{ totalRows }}
+              · 第 {{ rowPage + 1 }} / {{ Math.max(1, Math.ceil(totalRows / 100)) }} 页
+            </span>
             <button :disabled="(rowPage + 1) * 100 >= totalRows || loadingRows" @click="rowPage++; loadRows()">下一页</button>
+            <button :disabled="(rowPage + 1) * 100 >= totalRows || loadingRows" @click="rowPage = Math.max(0, Math.ceil(totalRows / 100) - 1); loadRows()">末页</button>
           </div>
-          <div v-if="!incoming && review.kind === 'project'" class="row">
+          <div v-if="!incoming && review.kind === 'project'" class="row selection-footer">
             <span>已勾选 {{ selection.size }} 项</span>
+            <button :disabled="!canUndoSelection" @click="undoSelection">撤销上一步</button>
+            <button :disabled="!selection.size" @click="clearSelection">清空选择</button>
             <button :disabled="!selection.size" @click="selected">使用所选范围</button>
           </div>
           <label v-if="incoming && review.kind === 'project' && (review as Job).state === 'waiting' && (review as Job).can_authorize && !(review as Job).auto_approved" class="check">

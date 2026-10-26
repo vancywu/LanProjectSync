@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"time"
 
 	"lanprojectsync/internal/engine"
 )
@@ -18,23 +20,40 @@ func (a *App) loadResumes() {
 		a.quarantineCorruptStore(a.resumeFile, err.Error())
 		return
 	}
-	keep := resumes
-	if engine.VSSElevated() {
-		keep = make([]TransferResume, 0, len(resumes))
-		for _, resume := range resumes {
-			if resume.SchemaVersion == 0 {
-				resume.SchemaVersion = 1
-			}
-			if resume.Direction == "push" {
-				if resume.Snapshot == nil {
-					continue
-				}
-				if info, statErr := os.Stat(resume.Snapshot.Root); statErr != nil || !info.IsDir() {
-					continue
-				}
-			}
-			keep = append(keep, resume)
+	keep := make([]TransferResume, 0, len(resumes))
+	dropped := make([]TransferResume, 0)
+	for _, resume := range resumes {
+		if resume.SchemaVersion == 0 {
+			resume.SchemaVersion = 1
 		}
+		last := resume.Touched
+		if last <= 0 {
+			last = resume.Created
+		}
+		if last > 0 && time.Since(time.Unix(int64(last), 0)) > engine.ResumeRetention {
+			dropped = append(dropped, resume)
+			continue
+		}
+		if resume.Direction == "push" && engine.VSSElevated() {
+			if resume.Snapshot == nil {
+				dropped = append(dropped, resume)
+				continue
+			}
+			if info, statErr := os.Stat(resume.Snapshot.Root); statErr != nil || !info.IsDir() {
+				dropped = append(dropped, resume)
+				continue
+			}
+		}
+		if resume.Direction == "pull" {
+			// A pull resume without its local project root can never be used
+			// again. The remote snapshot is left for the remote's own cleanup
+			// path because the peer may not be connected during startup.
+			if info, statErr := os.Stat(resume.SourceRoot); statErr != nil || !info.IsDir() {
+				dropped = append(dropped, resume)
+				continue
+			}
+		}
+		keep = append(keep, resume)
 	}
 	a.mu.Lock()
 	a.resumes = keep
@@ -42,9 +61,13 @@ func (a *App) loadResumes() {
 	a.mu.Unlock()
 	if saveErr != nil {
 		a.Log("保存清理后的续传记录失败：" + saveErr.Error())
+		return
 	}
-	if len(keep) != len(resumes) {
-		a.Log(fmt.Sprintf("启动对账：清理了 %d 个源快照已不存在的续传记录", len(resumes)-len(keep)))
+	for i := range dropped {
+		a.discardResumeArtifacts(dropped[i], nil, false)
+	}
+	if len(dropped) > 0 {
+		a.Log(fmt.Sprintf("启动对账：清理了 %d 个已不可用的续传记录", len(dropped)))
 	}
 }
 
@@ -55,6 +78,9 @@ func (a *App) saveResumesLocked() error {
 func (a *App) upsertResume(resume TransferResume) error {
 	if resume.SchemaVersion == 0 {
 		resume.SchemaVersion = 1
+	}
+	if resume.Touched <= 0 {
+		resume.Touched = engine.Now()
 	}
 	a.mu.Lock()
 	replaced := false
@@ -84,7 +110,49 @@ func (a *App) removeResume(id string) error {
 	a.resumes = kept
 	err := a.saveResumesLocked()
 	a.mu.Unlock()
+	if err == nil {
+		a.changed()
+	}
 	return err
+}
+
+// discardResumeArtifacts is the single cleanup path for a resume pointer that
+// has become terminal or unreachable. It deliberately runs only after the
+// record was removed successfully: deleting a snapshot while a stale record
+// still exists on disk would make the next restart resume an invalid session.
+func (a *App) discardResumeArtifacts(resume TransferResume, client *engine.Client, samePeer bool) {
+	if resume.Snapshot != nil {
+		if err := a.discardSnapshotID(resume.Snapshot.ID); err != nil {
+			a.Log("清理续传快照失败：" + err.Error())
+		}
+	}
+	if resume.Direction != "pull" {
+		return
+	}
+	engine.CleanupTransferStage(a.data, resume.SourceRoot, resume.ID)
+	if resume.RemoteSnapshot == "" {
+		return
+	}
+	if !samePeer || client == nil {
+		a.Log("续传已失效，但原设备未连接；对端快照将在对端过期后清理")
+		return
+	}
+	q, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if err := client.DeleteSourceSnapshot(q, resume.RemoteSnapshot); err != nil {
+		a.Log("删除对端快照失败：" + err.Error())
+	}
+}
+
+// dropResumeAndArtifacts removes a stale local pointer and its retained
+// resources. It returns the save error so callers do not delete a snapshot
+// when the pointer is still present on disk.
+func (a *App) dropResumeAndArtifacts(resume TransferResume, client *engine.Client, samePeer bool) error {
+	if err := a.removeResume(resume.ID); err != nil {
+		return err
+	}
+	a.discardResumeArtifacts(resume, client, samePeer)
+	return nil
 }
 
 func (a *App) resumeViews() any {

@@ -60,6 +60,24 @@ func TestVSSResultSideChannel(t *testing.T) {
 	}
 }
 
+func TestVSSNetworkPathDetection(t *testing.T) {
+	if !vssNetworkPath(`\\server\share\project`) {
+		t.Fatal("UNC project path was not recognized")
+	}
+	if vssNetworkPath(t.TempDir()) {
+		t.Fatal("local temporary directory was classified as a network share")
+	}
+	if _, err := CreateVSSSnapshot(`\\server\share\project`); err == nil || !VSSNetworkUnsupported(err) {
+		t.Fatalf("network snapshot should be a typed fallback, got %v", err)
+	}
+	if !VSSNetworkUnsupported(errors.New("一致性快照暂不支持网络路径")) {
+		t.Fatal("legacy peer network error was not recognized")
+	}
+	if VSSNetworkUnsupported(errors.New("管理员权限不足")) {
+		t.Fatal("unrelated snapshot error was classified as a network fallback")
+	}
+}
+
 func TestVSSSnapshotRequiresElevation(t *testing.T) {
 	if VSSElevated() {
 		t.Skip("test only covers the non-elevated error path")

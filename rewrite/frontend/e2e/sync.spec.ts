@@ -76,6 +76,7 @@ test.beforeEach(async ({ page }) => {
           State: async () => fixture,
           Action: async () => undefined,
           Files: async () => ({ rows: [], total: 0 }),
+          PreviewFiles: async () => ({ rows: [], total: 0, all: 0, page: 0, counts: { new: 0, overwrite: 0, delete: 0 }, dirs: [] }),
           OpenBrowser: async () => undefined,
           Terminal: async () => ({ sessions: [] }),
           FileRoots: async () => [{ id: "project:p1", name: "项目 · DMSFusion", path: "C:\\Demo", kind: "project", writable: true }],
@@ -174,4 +175,57 @@ test("text file opens in the built-in editor", async ({ page }) => {
   await page.getByText("demo.txt").dblclick();
   await expect(page.locator(".file-editor")).toBeVisible();
   await expect(page.locator(".file-editor textarea")).toHaveValue("hello from local");
+});
+
+test("sync preview supports status filters, directory jump and selection undo", async ({ page }) => {
+  await page.addInitScript(() => {
+    const app = (window as any).go.main.App;
+    const originalState = app.State;
+    const allRows = [
+      { path: "src/new.go", op: "copy", status: "new", kind: "file", depth: 2, size: 12 },
+      { path: "src/old.go", op: "copy", status: "overwrite", kind: "file", depth: 2, size: 8 },
+      { path: "src/gone.go", op: "delete", status: "delete", kind: "file", depth: 2 },
+      { path: "src", op: "scope", status: "", kind: "dir", depth: 1, count: 3 },
+    ];
+    app.State = async () => ({
+      ...(await originalState()),
+      preview: {
+        id: "preview-e2e",
+        kind: "project",
+        name: "DMSFusion",
+        summary: { copy: 3, mkdir: 0, delete: 1, bytes: 20 },
+        count: allRows.length,
+      },
+    });
+    app.PreviewFiles = async (_id: string, page: number, search: string, status: string, kind: string, dir: string) => {
+      let rows = allRows;
+      if (search) rows = rows.filter((row) => row.path.toLowerCase().includes(search.toLowerCase()));
+      if (status) rows = rows.filter((row) => row.status === status);
+      if (kind) rows = rows.filter((row) => row.kind === kind);
+      if (dir) rows = rows.filter((row) => row.path === dir || row.path.startsWith(dir + "/"));
+      const counts = { new: 1, overwrite: 1, delete: 1 };
+      return { rows: rows.slice(page * 100, page * 100 + 100), total: rows.length, all: allRows.length, page, counts, dirs: ["src"] };
+    };
+  });
+  await page.reload();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(page.getByText("src/old.go")).toBeVisible();
+
+  await page.getByRole("button", { name: "新增", exact: true }).click();
+  await expect(page.getByText("src/new.go")).toBeVisible();
+  await expect(page.getByText("src/old.go")).toHaveCount(0);
+
+  await page.getByPlaceholder("搜索目录 / 文件，支持 * 通配符").fill("new");
+  await expect(page.getByText("src/new.go")).toBeVisible();
+  await page.getByPlaceholder("搜索目录 / 文件，支持 * 通配符").fill("");
+  await page.getByRole("button", { name: "全部", exact: true }).click();
+  await page.getByRole("button", { name: "src", exact: true }).click();
+  await expect(page.getByPlaceholder("跳转到目录，如 src/components")).toHaveValue("src");
+
+  const checkbox = page.getByLabel("选择 src/new.go");
+  await checkbox.check();
+  await expect(checkbox).toBeChecked();
+  await page.getByRole("button", { name: "撤销上一步" }).click();
+  await expect(checkbox).not.toBeChecked();
 });

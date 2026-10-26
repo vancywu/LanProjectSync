@@ -12,6 +12,11 @@ type ResumeReply struct {
 	Completed []string `json:"completed"`
 }
 
+// ResumeRetention bounds how long a resumable job may sit without progress.
+// The receiver owns a plan, staging area and possibly a source snapshot for
+// every such job, so explicit discard cannot be the only cleanup path.
+const ResumeRetention = 7 * 24 * time.Hour
+
 // Suspend keeps a snapshot transfer resumable when the sender cancels. A
 // receiver-side rejection remains terminal and must use Cancel.
 func (s *Service) Suspend(id, message string) bool {
@@ -56,7 +61,9 @@ func (s *Service) Interrupt(j *Job, message string) {
 	for _, cancel := range cancels {
 		cancel()
 	}
-	s.persistInterrupted()
+	if err := s.persistInterrupted(j.ID); err != nil {
+		s.emit("log", "保存续传状态失败："+err.Error())
+	}
 	s.emit("state", nil)
 }
 
@@ -65,30 +72,87 @@ func (s *Service) Interrupt(j *Job, message string) {
 func (s *Service) DiscardInterrupted(id, grant string) error {
 	s.Mu.Lock()
 	j := s.Jobs[id]
-	ok := j != nil && j.State == "interrupted" && hmac.Equal([]byte(grant), []byte(j.Grant))
+	matches := j != nil && (hmac.Equal([]byte(grant), []byte(j.Grant)) ||
+		(j.ResumeGrant != "" && hmac.Equal([]byte(grant), []byte(j.ResumeGrant))))
+	state := ""
+	if j != nil {
+		state = j.State
+	}
 	s.Mu.Unlock()
-	if !ok {
+	if !matches {
 		return fmt.Errorf("续传已失效")
 	}
-	s.Finish(j, "cancelled", "用户放弃续传")
-	s.removeInterrupted(id)
+	switch state {
+	case "interrupted", "resume-waiting", "approved", "transferring", "paused":
+		s.Finish(j, "cancelled", "用户放弃续传")
+	case "cancelled", "complete", "failed", "rejected", "expired":
+		// Already terminal; make repeated delete idempotent.
+	default:
+		return fmt.Errorf("续传已失效")
+	}
+	if err := s.removeInterrupted(id); err != nil {
+		return fmt.Errorf("清理续传记录失败：%w", err)
+	}
 	return nil
 }
 
 // RequestResume turns an interrupted task into a waiting approval. The sender
 // still needs the receiver to approve, so an old grant cannot silently restart
-// a long transfer.
+// a long transfer. The operation is idempotent across retries and across the
+// approval race: a sender that lost the response may ask again while the task
+// is already resume-waiting, approved, transferring, or paused. In those states
+// the existing state is kept and the caller polls Status for the current grant.
+// A pause is explicitly not terminal; deleting the sender's record here would
+// force a new scan for a session that can still be resumed.
 func (s *Service) RequestResume(id, grant string) error {
+	s.ResumeStoreMu.Lock()
 	s.Mu.Lock()
 	j := s.Jobs[id]
-	if j == nil || j.State != "interrupted" || !hmac.Equal([]byte(grant), []byte(j.Grant)) {
+	if j == nil {
 		s.Mu.Unlock()
+		s.ResumeStoreMu.Unlock()
 		return fmt.Errorf("续传已失效，请重新检查")
 	}
-	j.State = "resume-waiting"
-	j.Message = "等待对端同意续传"
-	j.Touched = time.Now()
+	matches := hmac.Equal([]byte(grant), []byte(j.Grant)) ||
+		(j.ResumeGrant != "" && hmac.Equal([]byte(grant), []byte(j.ResumeGrant)))
+	oldState, oldMessage, oldTouched := j.State, j.Message, j.Touched
+	switch j.State {
+	case "interrupted":
+		if !matches {
+			s.Mu.Unlock()
+			s.ResumeStoreMu.Unlock()
+			return fmt.Errorf("续传授权已失效")
+		}
+		j.State = "resume-waiting"
+		j.Message = "等待对端同意续传"
+		j.Touched = time.Now()
+	case "resume-waiting", "approved", "transferring", "paused":
+		if !matches {
+			s.Mu.Unlock()
+			s.ResumeStoreMu.Unlock()
+			return fmt.Errorf("续传授权已失效")
+		}
+		// A pause is an arena state, not a terminal one. Keep the request
+		// idempotent and let the sender observe the paused status with a
+		// specific message instead of deleting its only resume record as
+		// "gone".
+		j.Touched = time.Now()
+	default:
+		s.Mu.Unlock()
+		s.ResumeStoreMu.Unlock()
+		return fmt.Errorf("续传已失效，请重新检查")
+	}
+	record := interruptedRecord(j)
+	if err := s.writeInterruptedRecordLocked(record); err != nil {
+		// A sender must not observe a wait/approve transition that will vanish
+		// after this process restarts.
+		j.State, j.Message, j.Touched = oldState, oldMessage, oldTouched
+		s.Mu.Unlock()
+		s.ResumeStoreMu.Unlock()
+		return fmt.Errorf("保存续传状态失败：%w", err)
+	}
 	s.Mu.Unlock()
+	s.ResumeStoreMu.Unlock()
 	s.emit("state", nil)
 	return nil
 }
@@ -97,20 +161,40 @@ func (s *Service) RequestResume(id, grant string) error {
 // issues a fresh grant but does not re-run approval stage preparation: the
 // interrupted task already owns its plan and staging area.
 func (s *Service) ApproveResume(id string) error {
+	s.ResumeStoreMu.Lock()
 	s.Mu.Lock()
 	j := s.Jobs[id]
 	if j == nil || j.State != "resume-waiting" {
 		s.Mu.Unlock()
+		s.ResumeStoreMu.Unlock()
 		return fmt.Errorf("续传申请已失效")
 	}
+	oldCtx, oldCancel := j.Ctx, j.Cancel
+	oldGrant, oldResumeGrant := j.Grant, j.ResumeGrant
+	oldState, oldMessage, oldTouched := j.State, j.Message, j.Touched
 	ctx, cancel := context.WithCancel(s.ctx)
 	j.Ctx = ctx
 	j.Cancel = cancel
+	j.ResumeGrant = oldGrant
 	j.Grant = ID() + ID()
 	j.State = "approved"
 	j.Message = "已同意续传"
 	j.Touched = time.Now()
+	// Persist the rotated grant before the sender can observe it. Holding the
+	// state lock across one small per-job write also means a failed write can
+	// roll back cleanly instead of leaving an approval that disappears on the
+	// next restart.
+	if err := s.writeInterruptedRecordLocked(interruptedRecord(j)); err != nil {
+		cancel()
+		j.Ctx, j.Cancel = oldCtx, oldCancel
+		j.Grant, j.ResumeGrant = oldGrant, oldResumeGrant
+		j.State, j.Message, j.Touched = oldState, oldMessage, oldTouched
+		s.Mu.Unlock()
+		s.ResumeStoreMu.Unlock()
+		return fmt.Errorf("保存续传授权失败：%w", err)
+	}
 	s.Mu.Unlock()
+	s.ResumeStoreMu.Unlock()
 	s.emit("state", nil)
 	return nil
 }
@@ -119,7 +203,7 @@ func (s *Service) ResumeInfo(id, grant string) (ResumeReply, error) {
 	s.Mu.Lock()
 	defer s.Mu.Unlock()
 	j := s.Jobs[id]
-	if j == nil || (j.State != "approved" && j.State != "transferring") || !hmac.Equal([]byte(grant), []byte(j.Grant)) {
+	if j == nil || (j.State != "approved" && j.State != "transferring" && j.State != "paused") || !hmac.Equal([]byte(grant), []byte(j.Grant)) {
 		return ResumeReply{}, fmt.Errorf("续传授权已失效")
 	}
 	completed := make([]string, 0, len(j.Verified))

@@ -127,6 +127,7 @@ LanProjectSync/
     │   │   ├── network*.go   # 入站服务、路由、作业、传输、生命周期
     │   │   ├── client*.go    # 出站客户端、请求、上传、下载、传输
     │   │   ├── fs.go         # 路径与哈希
+    │   │   ├── filestore.go  # 统一的暂存、校验、ACL 与原子替换
     │   │   ├── scan.go       # 扫描
     │   │   ├── plan.go       # 差异计划
     │   │   ├── cache.go      # 扫描缓存

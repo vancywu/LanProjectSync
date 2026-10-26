@@ -38,28 +38,33 @@ type Job struct {
 	State         string
 	Message       string
 	Grant         string
-	Root          string
-	Created       float64
-	Touched       time.Time
-	Ctx           context.Context
-	Cancel        context.CancelFunc
-	Locks         []string
-	Busy          int
-	Applying      bool
-	Batches       int
-	Delta         bool
-	Compressed    bool
-	Active        map[string]bool
-	Verified      map[string]string
-	Copy          map[string]*Entry
-	SourceStamps  map[string]string
-	RangeStates   map[string]*parallelChunkState
-	RangeActive   map[string]map[int64]bool
-	Progress      Progress
-	Summary       Metrics
-	Skip          []string
-	PausedBy      string
-	Cancels       map[string]context.CancelFunc
+	// ResumeGrant is the grant that was valid before the receiver approved a
+	// resume and rotated the active grant. Keeping it lets a sender that
+	// crashed between approval and /resume-info retry idempotently instead of
+	// being told that the session has expired.
+	ResumeGrant  string
+	Root         string
+	Created      float64
+	Touched      time.Time
+	Ctx          context.Context
+	Cancel       context.CancelFunc
+	Locks        []string
+	Busy         int
+	Applying     bool
+	Batches      int
+	Delta        bool
+	Compressed   bool
+	Active       map[string]bool
+	Verified     map[string]string
+	Copy         map[string]*Entry
+	SourceStamps map[string]string
+	RangeStates  map[string]*parallelChunkState
+	RangeActive  map[string]map[int64]bool
+	Progress     Progress
+	Summary      Metrics
+	Skip         []string
+	PausedBy     string
+	Cancels      map[string]context.CancelFunc
 }
 
 func Terminal(state string) bool {
@@ -86,6 +91,7 @@ type JobView struct {
 
 type Service struct {
 	Mu             sync.Mutex
+	ResumeStoreMu  sync.Mutex
 	Data           string
 	Config         *Config
 	Cache          *Cache

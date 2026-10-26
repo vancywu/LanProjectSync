@@ -1,9 +1,7 @@
 package engine
 
 import (
-	"bytes"
 	"compress/gzip"
-	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -15,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, batch bool, sha string) error {
@@ -53,133 +50,7 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 		case <-r.Context().Done():
 			return ContextError(r.Context())
 		}
-		encoding := strings.TrimSpace(strings.ToLower(r.Header.Get("Content-Encoding")))
-		if encoding != "" && encoding != "gzip" {
-			return fmt.Errorf("不支持的批次压缩格式")
-		}
-		maxFiles, maxFileBytes := batchLimits(r.URL.Query().Get("v") == "2")
-		var body []byte
-		if r.ContentLength >= 4 && r.ContentLength <= legacyMaxBatchPacketBytes {
-			body = make([]byte, int(r.ContentLength))
-			_, e = io.ReadFull(r.Body, body)
-		} else {
-			return fmt.Errorf("批次长度无效")
-		}
-		if e != nil || len(body) < 4 || len(body) > legacyMaxBatchPacketBytes || Digest(body) != sha {
-			return fmt.Errorf("批次校验失败")
-		}
-		if encoding == "gzip" {
-			gz, err := gzip.NewReader(bytes.NewReader(body))
-			if err != nil {
-				return fmt.Errorf("批次解压失败")
-			}
-			body, err = io.ReadAll(io.LimitReader(gz, legacyMaxBatchPacketBytes+1))
-			gz.Close()
-			if err != nil || len(body) > legacyMaxBatchPacketBytes {
-				return fmt.Errorf("批次解压失败或过大")
-			}
-			s.Mu.Lock()
-			j.Compressed = true
-			s.Mu.Unlock()
-		}
-		header := int(binary.BigEndian.Uint32(body[:4]))
-		if header < 1 || header > Chunk || header+4 > len(body) {
-			return fmt.Errorf("批次清单无效")
-		}
-		var names []string
-		if json.Unmarshal(body[4:4+header], &names) != nil || len(names) == 0 || len(names) > maxFiles {
-			return fmt.Errorf("批次清单无效")
-		}
-		seen := map[string]bool{}
-		offset := 4 + header
-		contents := [][]byte{}
-		hashes := []string{}
-		for _, name := range names {
-			s.Mu.Lock()
-			expected := j.Copy[name]
-			if expected != nil {
-				copyOfExpected := *expected
-				expected = &copyOfExpected
-			}
-			s.Mu.Unlock()
-			if seen[name] || expected == nil || expected.Size < 0 || expected.Size > maxFileBytes {
-				return fmt.Errorf("文件不在获批范围")
-			}
-			seen[name] = true
-			end := int64(offset) + expected.Size
-			if end > int64(len(body)) {
-				return fmt.Errorf("批次长度无效")
-			}
-			content := body[offset:int(end)]
-			hash := Digest(content)
-			if !(j.Req.Fast || j.Req.Plan.Quick) && hash != expected.Hash() {
-				return fmt.Errorf("文件校验失败")
-			}
-			contents = append(contents, content)
-			hashes = append(hashes, hash)
-			offset = int(end)
-		}
-		if offset != len(body) {
-			return fmt.Errorf("批次含多余数据")
-		}
-		if e = s.reserve(j, names); e != nil {
-			return e
-		}
-		defer s.release(j, names)
-		s.Mu.Lock()
-		j.Batches++
-		s.Mu.Unlock()
-		workerCtx, cancel := context.WithCancel(r.Context())
-		defer cancel()
-		// Packet-level concurrency carries the 32-way budget: up to 32 packets
-		// are in flight, each writing one file at a time. This avoids turning 32
-		// packets into hundreds of simultaneous fsyncs.
-		workers := 1
-		indices := make(chan int)
-		var wg sync.WaitGroup
-		var failureMu sync.Mutex
-		var failure error
-		for i := 0; i < min(workers, len(names)); i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for index := range indices {
-					if ContextError(workerCtx) != nil {
-						continue
-					}
-					if err := RootWriteStage(workerCtx, stageRoot, names[index], bytes.NewReader(contents[index]), 0600); err != nil {
-						failureMu.Lock()
-						if failure == nil {
-							failure = err
-							cancel()
-						}
-						failureMu.Unlock()
-						continue
-					}
-					s.received(j, names[index], hashes[index], stageRoot)
-				}
-			}()
-		}
-		for i := range names {
-			select {
-			case indices <- i:
-			case <-workerCtx.Done():
-				break
-			}
-			if workerCtx.Err() != nil {
-				break
-			}
-		}
-		close(indices)
-		wg.Wait()
-		if failure != nil {
-			return failure
-		}
-		if err := ContextError(r.Context()); err != nil {
-			return err
-		}
-		s.reply(w, r, 200, map[string]bool{"ok": true})
-		return nil
+		return s.receiveBatch(w, r, j, stageRoot, sha)
 	}
 	name := r.URL.Query().Get("path")
 	expected := j.Copy[name]
@@ -289,6 +160,128 @@ func (s *Service) received(j *Job, name, hash string, root *os.Root) {
 	} else {
 		delete(j.Verified, name)
 	}
+}
+
+func (s *Service) receiveBatch(w http.ResponseWriter, r *http.Request, j *Job, stageRoot *os.Root, sha string) error {
+	encoding := strings.TrimSpace(strings.ToLower(r.Header.Get("Content-Encoding")))
+	if encoding != "" && encoding != "gzip" {
+		return fmt.Errorf("不支持的批次压缩格式")
+	}
+	profile := batchProfileForRequest(r)
+	if r.ContentLength < 4 || r.ContentLength > profile.PacketBytes {
+		return fmt.Errorf("批次长度无效")
+	}
+	bodyHash := sha256.New()
+	var wire io.Reader = io.TeeReader(r.Body, bodyHash)
+	var gz *gzip.Reader
+	if encoding == "gzip" {
+		var err error
+		gz, err = gzip.NewReader(wire)
+		if err != nil {
+			return fmt.Errorf("批次解压失败")
+		}
+		wire = gz
+		s.Mu.Lock()
+		j.Compressed = true
+		s.Mu.Unlock()
+	}
+	// The packet is self-delimited by the name table and each entry size. The
+	// limit is a defence against a malformed gzip stream expanding without
+	// bound; it is one byte over the maximum so trailing data is detectable.
+	wire = io.LimitReader(wire, profile.PacketBytes+1)
+	var length [4]byte
+	if _, err := io.ReadFull(wire, length[:]); err != nil {
+		return fmt.Errorf("批次包头不完整")
+	}
+	headerLen := int(binary.BigEndian.Uint32(length[:]))
+	if headerLen < 1 || headerLen > profile.HeaderBytes {
+		return fmt.Errorf("批次清单无效")
+	}
+	header := make([]byte, headerLen)
+	if _, err := io.ReadFull(wire, header); err != nil {
+		return fmt.Errorf("批次清单不完整")
+	}
+	var names []string
+	if json.Unmarshal(header, &names) != nil || len(names) == 0 || len(names) > profile.MaxFiles {
+		return fmt.Errorf("批次清单无效")
+	}
+	seen := make(map[string]bool, len(names))
+	expectedEntries := make([]Entry, len(names))
+	total := int64(0)
+	for i, name := range names {
+		s.Mu.Lock()
+		expected := j.Copy[name]
+		if expected != nil {
+			expectedEntries[i] = *expected
+		}
+		s.Mu.Unlock()
+		if seen[name] || expected == nil || expected.Size < 0 || expected.Size > profile.MaxFileBytes {
+			return fmt.Errorf("文件不在获批范围")
+		}
+		seen[name] = true
+		total += expected.Size
+		if total > profile.PayloadBytes {
+			return fmt.Errorf("批次总大小无效")
+		}
+	}
+	if err := s.reserve(j, names); err != nil {
+		return err
+	}
+	defer s.release(j, names)
+	s.Mu.Lock()
+	j.Batches++
+	s.Mu.Unlock()
+
+	hashes := make([]string, 0, len(names))
+	written := make([]string, 0, len(names))
+	success := false
+	defer func() {
+		if success {
+			return
+		}
+		for _, name := range written {
+			if local, err := RootSafe(stageRoot, name); err == nil {
+				_ = stageRoot.Remove(local)
+			}
+		}
+	}()
+	for i, name := range names {
+		if err := ContextError(r.Context()); err != nil {
+			return err
+		}
+		hash := sha256.New()
+		limited := &io.LimitedReader{R: wire, N: expectedEntries[i].Size}
+		if err := RootWriteStage(r.Context(), stageRoot, name, io.TeeReader(limited, hash), 0600); err != nil {
+			return err
+		}
+		written = append(written, name)
+		if limited.N != 0 {
+			return fmt.Errorf("批次文件不完整")
+		}
+		actual := hex.EncodeToString(hash.Sum(nil))
+		if !(j.Req.Fast || j.Req.Plan.Quick) && actual != expectedEntries[i].Hash() {
+			return fmt.Errorf("文件校验失败")
+		}
+		hashes = append(hashes, actual)
+	}
+	var extra [1]byte
+	if n, err := io.ReadFull(wire, extra[:]); n != 0 || err != io.EOF {
+		return fmt.Errorf("批次含多余数据")
+	}
+	if gz != nil {
+		if err := gz.Close(); err != nil {
+			return fmt.Errorf("批次解压失败")
+		}
+	}
+	if hex.EncodeToString(bodyHash.Sum(nil)) != sha {
+		return fmt.Errorf("批次校验失败")
+	}
+	for i, name := range names {
+		s.received(j, name, hashes[i], stageRoot)
+	}
+	success = true
+	s.reply(w, r, 200, map[string]bool{"ok": true})
+	return nil
 }
 
 func (s *Service) send(w http.ResponseWriter, r *http.Request, id string) error {

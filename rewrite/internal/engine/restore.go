@@ -113,6 +113,9 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 	}
 	defer ops.Close()
 	if j.Bulk != "" {
+		if j.BulkSwap {
+			return restoreBulkSwap(ctx, record, rootFS, &j, p, store)
+		}
 		intended := j.Format <= 2 && ops.Len() > 0 || ops.bulkIntent
 		if !intended {
 			j.State = "restored"

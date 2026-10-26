@@ -412,6 +412,16 @@ func deltaEligible(c *Client, action Action) bool {
 		action.After.Size > 0
 }
 
+// deltaPullEligible mirrors deltaEligible for the reverse direction. The
+// receiver owns the old base file and uploads only its CDC signature.
+func deltaPullEligible(c *Client, action Action) bool {
+	return c != nil && c.Info.Capabilities["delta_pull"] &&
+		action.Op == "copy" && action.Before != nil && action.After != nil &&
+		action.Before.Kind == "file" && action.After.Kind == "file" &&
+		action.Before.Size >= deltaMinFile && action.After.Size >= deltaMinFile &&
+		action.After.Size > 0
+}
+
 func patchDigest(path string) (string, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {

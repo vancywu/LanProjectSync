@@ -94,6 +94,71 @@ func TestFileUploadDownloadRoundTrip(t *testing.T) {
 	}
 }
 
+func TestFileListHidesAtomicStages(t *testing.T) {
+	_, remote, _, _, client := fixture(t)
+	put(t, remote, "visible.txt", "hello")
+	put(t, remote, ".lps-stage-"+ID(), "partial")
+	var listing FileListing
+	if err := client.Call(context.Background(), "GET", "/fs/list?project=project&path=", nil, &listing, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(listing.Entries) != 1 || listing.Entries[0].Name != "visible.txt" {
+		t.Fatalf("internal stage leaked into listing: %+v", listing.Entries)
+	}
+}
+
+func TestFileUploadRejectsInternalTarget(t *testing.T) {
+	_, _, _, service, client := fixture(t)
+	service.Mu.Lock()
+	project := service.Config.Projects["project"]
+	project.FileWrite = true
+	service.Config.Projects["project"] = project
+	service.Mu.Unlock()
+	local := filepath.Join(t.TempDir(), "source.txt")
+	if err := os.WriteFile(local, []byte("payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.UploadFS(context.Background(), "project", ".lps-stage-"+ID(), local, false); err == nil || !strings.Contains(err.Error(), "内部文件") {
+		t.Fatalf("internal upload target was accepted: %v", err)
+	}
+}
+
+func TestCopyTreeSkipsInternalFiles(t *testing.T) {
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	put(t, srcDir, "source/a.txt", "a")
+	put(t, srcDir, "source/sub/b.txt", "b")
+	put(t, srcDir, "source/.lps-stage-"+ID(), "partial")
+	srcRoot, err := OpenSafeRoot(srcDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srcRoot.Close()
+	dstRoot, err := OpenSafeRoot(dstDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dstRoot.Close()
+	if err := copyBetween(srcRoot, dstRoot, "source", "copy"); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"copy/a.txt": "a", "copy/sub/b.txt": "b"} {
+		raw, err := os.ReadFile(filepath.Join(dstDir, filepath.FromSlash(name)))
+		if err != nil || string(raw) != want {
+			t.Fatalf("%s = %q, %v", name, raw, err)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(dstDir, "copy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".lps-") {
+			t.Fatalf("internal file copied: %s", entry.Name())
+		}
+	}
+}
+
 func TestFileTextLimit(t *testing.T) {
 	_, remote, _, _, client := fixture(t)
 	large := make([]byte, maxTextFile+1)

@@ -9,28 +9,7 @@ import (
 )
 
 const (
-	// Smaller packets keep 32-way small-file transfer bounded in RAM while
-	// still carrying thousands of tiny files per packet.
-	batchPayloadBytes   = 2 * Chunk
-	maxBatchPacketBytes = batchPayloadBytes + Chunk
-	// Older peers can still send the previous 8 MiB payload + 1 MiB header.
-	legacyMaxBatchPacketBytes = 9 * Chunk
-	legacyBatchFiles          = 256
-	legacyBatchFileBytes      = 256 * 1024
-	largeBatchFiles           = 1024
-	largeBatchFileBytes       = Chunk
-)
-
-func batchLimits(large bool) (int, int64) {
-	if large {
-		return largeBatchFiles, largeBatchFileBytes
-	}
-	return legacyBatchFiles, legacyBatchFileBytes
-}
-
-const (
 	maxChunkBuffers = 16
-	maxBatchBuffers = 16
 	bufferPoolIdle  = 2 * time.Minute
 )
 
@@ -64,6 +43,24 @@ func (p *sizedBufferPool) acquire(ctx context.Context) (*[]byte, func(), error) 
 	case <-ctx.Done():
 		return nil, nil, ContextError(ctx)
 	}
+	buffer, release := p.take()
+	return buffer, release, nil
+}
+
+// tryAcquire is the non-blocking variant used when a caller can fall back to a
+// streaming path instead of waiting for a bounded buffer. It never blocks and
+// never returns a partial reservation.
+func (p *sizedBufferPool) tryAcquire() (*[]byte, func(), bool) {
+	select {
+	case p.slots <- struct{}{}:
+	default:
+		return nil, nil, false
+	}
+	buffer, release := p.take()
+	return buffer, release, true
+}
+
+func (p *sizedBufferPool) take() (*[]byte, func()) {
 	var buffer *[]byte
 	select {
 	case buffer = <-p.idle:
@@ -88,7 +85,7 @@ func (p *sizedBufferPool) acquire(ctx context.Context) (*[]byte, func(), error) 
 			<-p.slots
 		})
 	}
-	return buffer, release, nil
+	return buffer, release
 }
 
 func (p *sizedBufferPool) trim() {
@@ -102,8 +99,22 @@ func (p *sizedBufferPool) trim() {
 }
 
 var chunkBuffers = newSizedBufferPool(parallelChunkBytes, maxChunkBuffers)
-var batchBuffers = newSizedBufferPool(maxBatchPacketBytes, maxBatchBuffers)
+var batchBuffersV1 = newSizedBufferPool(int(batchProfileV1.PacketBytes), batchProfileV1.BufferSlots)
+var batchBuffersV2 = newSizedBufferPool(int(batchProfileV2.PacketBytes), batchProfileV2.BufferSlots)
+var batchBuffersV3 = newSizedBufferPool(int(batchProfileV3.PacketBytes), batchProfileV3.BufferSlots)
+var batchResponseBuffers = newSizedBufferPool(int(batchProfileV3.PacketBytes), maxBufferedBatchResponses)
 var transferWriters = sync.Pool{New: func() any { return bufio.NewWriterSize(io.Discard, 512*1024) }}
+
+func batchBufferPool(version int) *sizedBufferPool {
+	switch {
+	case version >= batchVersionV3:
+		return batchBuffersV3
+	case version == batchVersionV2:
+		return batchBuffersV2
+	default:
+		return batchBuffersV1
+	}
+}
 
 // TLS reads often arrive a record at a time. Coalesce those records into MiB
 // writes; the caller explicitly flushes and validates before checkpoint/ack.

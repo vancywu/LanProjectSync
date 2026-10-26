@@ -61,6 +61,63 @@ func Transfer(ctx context.Context, c *Client, id, root, data string, p Plan, dir
 	return TransferControlled(ctx, c, id, root, data, p, direction, grant, rules, workers, cache, NewTransferControl(), report)
 }
 
+// runFallbackActions runs isolated packet-failure retries with a bounded worker
+// set. The errors are indexed by the original action order so callers can keep
+// deterministic failure reporting even when files complete concurrently.
+func runFallbackActions(ctx context.Context, actions []Action, workers int, slots chan struct{}, transfer func(Action) error) []error {
+	errs := make([]error, len(actions))
+	if len(actions) == 0 {
+		return errs
+	}
+	workers = min(max(1, workers), len(actions))
+	jobs := make(chan int, workers)
+	dispatched := 0
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for index := range jobs {
+				if err := ContextError(ctx); err != nil {
+					errs[index] = err
+					continue
+				}
+				if slots != nil {
+					select {
+					case slots <- struct{}{}:
+					case <-ctx.Done():
+						errs[index] = ContextError(ctx)
+						continue
+					}
+				}
+				errs[index] = transfer(actions[index])
+				if slots != nil {
+					<-slots
+				}
+			}
+		}()
+	}
+dispatch:
+	for index := range actions {
+		select {
+		case jobs <- index:
+			dispatched++
+		case <-ctx.Done():
+			break dispatch
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	if dispatched < len(actions) {
+		for index := dispatched; index < len(actions); index++ {
+			if errs[index] == nil {
+				errs[index] = ContextError(ctx)
+			}
+		}
+	}
+	return errs
+}
+
 type TransferOptions struct {
 	BackupEnabled bool
 	// KeepStage preserves the pull staging tree on failure (and success; the
@@ -235,6 +292,107 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 		paths.SetConcurrency(workers)
 	}
 
+	// transferOne is the isolated fallback used when a batch packet fails.
+	// Re-sending the whole packet would repeat every already-good file and can
+	// loop forever when one source/target entry is locked. File-level retries
+	// bound the damage to the failing entry while the rest of the packet
+	// completes.
+	transferOne := func(action Action) error {
+		if action.After == nil {
+			return fmt.Errorf("批次文件无效：%s", action.Path)
+		}
+		attemptLimit := 3
+		var last error
+		for attempt := 0; attempt < attemptLimit; {
+			if err := control.Wait(ctx); err != nil {
+				return err
+			}
+			attemptCtx, releaseAttempt := control.attemptContext(ctx)
+			var attemptMu sync.Mutex
+			attemptBytes := int64(0)
+			progress := func(n int64) {
+				attemptMu.Lock()
+				attemptBytes += n
+				attemptMu.Unlock()
+				tick(n, action.Path)
+			}
+			var err error
+			if direction == "push" {
+				err = c.Upload(attemptCtx, id, action.Path, root, *action.After, grant, action.After.SHA == nil, progress, paths)
+			} else {
+				stage, stageErr := StageDir(root, id)
+				if stageErr != nil {
+					err = stageErr
+				} else {
+					err = c.DownloadEntry(attemptCtx, id, action.Path, stage, action.After, grant, progress, paths)
+					if err == nil {
+						stageRoot, openErr := OpenSafeRoot(stage)
+						if openErr != nil {
+							err = openErr
+						} else {
+							stamp, stampErr := rootEntryIdentity(stageRoot, action.Path)
+							stageRoot.Close()
+							mu.Lock()
+							p.Source[action.Path] = *action.After
+							if stampErr == nil {
+								verified[action.Path] = stamp
+							}
+							mu.Unlock()
+						}
+					}
+				}
+			}
+			releaseAttempt()
+			attemptMu.Lock()
+			attempted := attemptBytes
+			attemptMu.Unlock()
+			if err == nil {
+				return nil
+			}
+			if attempted > 0 {
+				tick(-attempted, action.Path)
+			}
+			last = err
+			if ctx.Err() != nil {
+				return ContextError(ctx)
+			}
+			if control.PausedBy() != "" {
+				continue
+			}
+			if !retryableTransferError(err) {
+				return err
+			}
+			delay := time.Duration(attempt+1) * 250 * time.Millisecond
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ContextError(ctx)
+			case <-timer.C:
+			}
+			attempt++
+		}
+		return last
+	}
+	// A failed packet can contain thousands of files. Retrying that fallback
+	// serially makes one bad entry hold up every other file in the packet, so
+	// run the isolated file transfers through a small bounded worker set. The
+	// shared fallback budget keeps a burst of failed packets from multiplying
+	// the normal worker count, while each packet still makes progress in
+	// parallel with its siblings.
+	fallbackBudget := min(workers, max(2, workers/2))
+	fallbackSlots := make(chan struct{}, max(1, fallbackBudget))
+	transferIndividually := func(actions []Action) error {
+		fallbackWorkers := min(len(actions), min(8, max(1, workers)))
+		errs := runFallbackActions(ctx, actions, fallbackWorkers, fallbackSlots, transferOne)
+		for _, err := range errs {
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
 	wg := sync.WaitGroup{}
 	var failure error
 	for i := 0; i < workers; i++ {
@@ -251,6 +409,12 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 				var e error
 				largeTransfer := len(unit.actions) == 1 && unit.actions[0].Op == "copy" && unit.actions[0].After != nil && unit.actions[0].After.Size >= resumeLargeThreshold && c.Info.Capabilities["resume_large"]
 				attemptLimit := 3
+				if len(unit.actions) > 1 {
+					// Do not replay a whole packet just because one entry in it
+					// failed. The file-level fallback below isolates the failed
+					// entry after the first packet error.
+					attemptLimit = 1
+				}
 				if largeTransfer {
 					attemptLimit = 20
 				}
@@ -298,7 +462,16 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 							}
 						} else {
 							stage, _ := StageDir(root, id)
-							e = c.DownloadEntry(attemptCtx, id, a.Path, stage, a.After, grant, progress, paths)
+							if !deltaTried && deltaPullEligible(c, a) {
+								deltaTried = true
+								if deltaErr := c.downloadDelta(attemptCtx, id, a.Path, root, stage, a.After, *a.Before, grant, progress); deltaErr == nil {
+									e = nil
+								} else {
+									e = c.DownloadEntry(attemptCtx, id, a.Path, stage, a.After, grant, progress, paths)
+								}
+							} else {
+								e = c.DownloadEntry(attemptCtx, id, a.Path, stage, a.After, grant, progress, paths)
+							}
 							if e == nil {
 								stageRoot, openErr := OpenSafeRoot(stage)
 								if openErr != nil {
@@ -362,6 +535,9 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 					}
 					attempt++
 				}
+				if e != nil && len(unit.actions) > 1 && ctx.Err() == nil && control.PausedBy() == "" {
+					e = transferIndividually(unit.actions)
+				}
 				if e != nil {
 					mu.Lock()
 					if failure == nil {
@@ -376,9 +552,11 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 			}
 		}()
 	}
-	maxBatchFiles, maxBatchFileBytes := batchLimits(c.Info.Capabilities["batch_v2"])
+	batchVersion := batchVersionFor(c.Info.Capabilities)
+	maxBatchFiles, maxBatchFileBytes := batchProfileFor(batchVersion).MaxFiles, batchProfileFor(batchVersion).MaxFileBytes
 	canPack := direction == "push" && c.Info.Capabilities["batch_files"] ||
 		direction == "pull" && c.Info.Capabilities["batch_download"]
+	profile := batchProfileFor(batchVersion)
 	var packs [][]Action
 	singles := []Action{}
 	if canPack {
@@ -393,15 +571,8 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 			}
 			small = append(small, action)
 		}
-		targetFiles := maxBatchFiles
-		// Spread a modest tree over up to 32 packets so packet-level
-		// concurrency, not one giant request, carries the parallel budget.
-		totalBatch := len(small)
 		groups := min(maxConcurrentBatchPacks, max(1, workers))
-		if totalBatch > 0 && groups > 1 {
-			targetFiles = min(maxBatchFiles, max(4, (totalBatch+groups-1)/groups))
-		}
-		packed, packedSingles := packBatchActions(small, targetFiles, batchPayloadBytes, maxBatchHeaderBytes)
+		packed, packedSingles := packBatchActions(small, maxBatchFiles, profile.PayloadBytes, profile.HeaderBytes, groups)
 		packs = append(packs, packed...)
 		singles = append(singles, packedSingles...)
 	} else {
@@ -411,11 +582,18 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 			}
 		}
 	}
-	// Seed the packet window first, then use otherwise-idle workers for large
-	// files. Sending every packet before any single file left up to
-	// workers-maxConcurrentBatchPacks workers idle for the whole small-file
-	// phase, which made mixed transfers slower as the batch cap was reached.
-	packSlots := make(chan struct{}, min(maxConcurrentBatchPacks, max(1, workers)))
+	// Seed the packet window first, then use a dedicated single-file lane for
+	// large files. The old code filled all packets before touching the singles,
+	// which made the tail of a large tree wait behind every small-file packet
+	// (and could starve completely when only one worker was configured).
+	// Keeping a separate lane means a large file starts immediately and keeps
+	// making progress while the packet queue drains.
+	reserve := 0
+	if len(packs) > 0 && len(singles) > 0 {
+		reserve = min(max(1, workers/4), max(1, workers/2), len(singles))
+	}
+	packCap := min(maxConcurrentBatchPacks, max(1, workers-reserve))
+	packSlots := make(chan struct{}, packCap)
 	enqueue := func(u unit) bool {
 		select {
 		case units <- u:
@@ -435,21 +613,40 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 		}
 		return enqueue(unit{actions: pack, release: func() { <-packSlots }})
 	}
+	singleSlots := make(chan struct{}, workers)
+	if len(packs) > 0 {
+		singleSlots = make(chan struct{}, reserve)
+	} else if len(singles) > 0 {
+		reserve = workers
+		singleSlots = make(chan struct{}, reserve)
+	}
+	singleDone := make(chan struct{})
+	singleIndex := 0
+	if reserve > 0 {
+		go func() {
+			defer close(singleDone)
+			for singleIndex < len(singles) {
+				select {
+				case singleSlots <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				action := singles[singleIndex]
+				singleIndex++
+				if !enqueue(unit{actions: []Action{action}, release: func() { <-singleSlots }}) {
+					return
+				}
+			}
+		}()
+	} else {
+		close(singleDone)
+	}
 	packIndex := 0
-	for packIndex < len(packs) && packIndex < cap(packSlots) {
+	for packIndex < len(packs) && packIndex < packCap {
 		if !sendPack(packs[packIndex]) {
 			break
 		}
 		packIndex++
-	}
-	singleIndex := 0
-	// Fill the workers that are not carrying a packet. Remaining packets still
-	// overtake the rest of the singles as soon as a packet slot frees.
-	for singleIndex < len(singles) && singleIndex < workers-packIndex {
-		if !enqueue(unit{actions: []Action{singles[singleIndex]}}) {
-			break
-		}
-		singleIndex++
 	}
 	for packIndex < len(packs) {
 		if !sendPack(packs[packIndex]) {
@@ -457,12 +654,7 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 		}
 		packIndex++
 	}
-	for singleIndex < len(singles) {
-		if !enqueue(unit{actions: []Action{singles[singleIndex]}}) {
-			break
-		}
-		singleIndex++
-	}
+	<-singleDone
 	close(units)
 	wg.Wait()
 	if e := remoteErr(); e != nil {

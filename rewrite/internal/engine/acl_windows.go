@@ -1,10 +1,6 @@
 package engine
 
 import (
-	"os"
-	"path"
-	"path/filepath"
-
 	"golang.org/x/sys/windows"
 )
 
@@ -35,20 +31,4 @@ func copyWindowsACL(source, destination string) error {
 	// Copying owner/group can require restore privileges; the access-control
 	// list is the part that determines who can read/write the synced file.
 	return windows.SetNamedSecurityInfo(longPath(destination), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
-}
-
-// preserveStageACL best-effort copies the ACL of the file being replaced (or
-// the destination parent for a new file) onto the staged file before the
-// rename. If the target object had explicit permissions, they survive the
-// replace instead of silently becoming the staging directory's ACL.
-func preserveStageACL(root, stage, name string, before *Entry) {
-	source := filepath.Join(root, filepath.FromSlash(path.Dir(name)))
-	if before != nil && before.Kind == "file" {
-		source = filepath.Join(root, filepath.FromSlash(name))
-	}
-	destination := filepath.Join(stage, filepath.FromSlash(name))
-	if fi, err := os.Lstat(destination); err != nil || !fi.Mode().IsRegular() {
-		return
-	}
-	_ = copyWindowsACL(source, destination)
 }

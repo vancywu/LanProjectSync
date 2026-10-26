@@ -1,7 +1,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
 import * as api from "../api";
 import { formatBytes, formatDateTime } from "../lib/format";
-import type { State, Command, FileRow, Preview, Job } from "../api";
+import type { State, Command, FileRow, FileStatusCounts, Preview, Job } from "../api";
 
 export function useApp() {
 
@@ -202,7 +202,16 @@ let unsubscribe: () => void = () => {};
 const rowPage = ref(0),
   rows = ref<FileRow[]>([]),
   totalRows = ref(0),
+  allRows = ref(0),
+  rowSearch = ref(""),
+  rowStatus = ref(""),
+  rowKind = ref(""),
+  rowDir = ref(""),
+  rowCounts = reactive<FileStatusCounts>({ new: 0, overwrite: 0, delete: 0 }),
+  rowDirs = ref<string[]>([]),
   selection = ref(new Set<string>()),
+  selectionHistory = ref<Set<string>[]>([]),
+  canUndoSelection = computed(() => selectionHistory.value.length > 0),
   review = ref<Preview | Job | null>(null),
   deleteOK = ref(false),
   incoming = ref(false);
@@ -453,9 +462,7 @@ watch(
     if (id && s.preview) {
       review.value = s.preview;
       incoming.value = false;
-      selection.value = new Set();
-      deleteOK.value = false;
-      rowPage.value = 0;
+      resetReviewFilters();
       await loadRows();
       modal.value = "review";
     }
@@ -615,26 +622,94 @@ onUnmounted(() => {
   unsubscribe();
   clearTimeout(toastTimer);
 });
+let rowRequest = 0;
+let rowTimer: ReturnType<typeof setTimeout> | undefined;
+function resetReviewFilters() {
+  rowPage.value = 0;
+  rowSearch.value = "";
+  rowStatus.value = "";
+  rowKind.value = "";
+  rowDir.value = "";
+  rowCounts.new = 0;
+  rowCounts.overwrite = 0;
+  rowCounts.delete = 0;
+  rowDirs.value = [];
+  selection.value = new Set();
+  selectionHistory.value = [];
+  deleteOK.value = false;
+  allRows.value = 0;
+  totalRows.value = 0;
+  rows.value = [];
+}
+function scheduleRows() {
+  if (rowTimer) clearTimeout(rowTimer);
+  rowTimer = setTimeout(() => {
+    rowTimer = undefined;
+    void loadRows();
+  }, 180);
+}
 async function loadRows() {
   if (!review.value) return;
+  const request = ++rowRequest;
   loadingRows.value = true;
   try {
-    const result = await api.files(review.value.id, rowPage.value);
+    const result = await api.previewFiles(
+      review.value.id,
+      rowPage.value,
+      rowSearch.value,
+      rowStatus.value,
+      rowKind.value,
+      rowDir.value,
+    );
+    if (request !== rowRequest) return;
     rows.value = result.rows || [];
     totalRows.value = result.total;
+    allRows.value = result.all ?? result.total;
+    rowCounts.new = result.counts?.new || 0;
+    rowCounts.overwrite = result.counts?.overwrite || 0;
+    rowCounts.delete = result.counts?.delete || 0;
+    if (result.dirs?.length) rowDirs.value = result.dirs;
   } catch (e) {
-    notify(String(e));
+    if (request === rowRequest) notify(String(e));
   } finally {
-    loadingRows.value = false;
+    if (request === rowRequest) loadingRows.value = false;
   }
 }
+function applyRowFilters() {
+  if (rowTimer) {
+    clearTimeout(rowTimer);
+    rowTimer = undefined;
+  }
+  rowPage.value = 0;
+  void loadRows();
+}
+function jumpToDirectory(dir = rowDir.value) {
+  rowDir.value = String(dir || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  applyRowFilters();
+}
+function parentDirectory() {
+  const dir = rowDir.value.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!dir) return;
+  const index = dir.lastIndexOf("/");
+  jumpToDirectory(index < 0 ? "" : dir.slice(0, index));
+}
+function clearRowFilters() {
+  rowSearch.value = "";
+  rowStatus.value = "";
+  rowKind.value = "";
+  rowDir.value = "";
+  applyRowFilters();
+}
+watch([rowSearch, rowStatus, rowKind, rowDir], () => {
+  if (!review.value) return;
+  rowPage.value = 0;
+  scheduleRows();
+});
 async function reviewJob(job: Job) {
-	authorizeSync.value=false;
+  authorizeSync.value = false;
   review.value = job;
   incoming.value = true;
-  rowPage.value = 0;
-  deleteOK.value = false;
-  selection.value = new Set();
+  resetReviewFilters();
   await loadRows();
   modal.value = "review";
 }
@@ -649,6 +724,12 @@ function selectedParent(path: string) {
 function isSelected(path: string) {
   return selection.value.has(path) || !!selectedParent(path);
 }
+function rememberSelection() {
+  selectionHistory.value = [
+    ...selectionHistory.value.slice(-49),
+    new Set(selection.value),
+  ];
+}
 function toggle(path: string, folder = false) {
   if (selectedParent(path)) return;
   const copy = new Set(selection.value);
@@ -662,7 +743,19 @@ function toggle(path: string, folder = false) {
       }
     }
   }
+  rememberSelection();
   selection.value = copy;
+}
+function undoSelection() {
+  const previous = selectionHistory.value[selectionHistory.value.length - 1];
+  if (!previous) return;
+  selectionHistory.value = selectionHistory.value.slice(0, -1);
+  selection.value = new Set(previous);
+}
+function clearSelection() {
+  if (!selection.value.size) return;
+  rememberSelection();
+  selection.value = new Set();
 }
 function localLabel(p: { name: string; path: string }) {
   return s.projects.filter((v) => v.name === p.name).length > 1
@@ -755,6 +848,11 @@ const actionNames: Record<string, string> = {
   delete: "移除",
   scope: "文件夹",
 };
+const statusNames: Record<string, string> = {
+  new: "新增",
+  overwrite: "覆盖",
+  delete: "删除",
+};
 const states: Record<string, string> = {
   waiting: "待批准",
   checking: "检查中",
@@ -809,7 +907,15 @@ const states: Record<string, string> = {
     rowPage,
     rows,
     totalRows,
+    allRows,
+    rowSearch,
+    rowStatus,
+    rowKind,
+    rowDir,
+    rowCounts,
+    rowDirs,
     selection,
+    canUndoSelection,
     review,
     deleteOK,
     incoming,
@@ -858,10 +964,16 @@ const states: Record<string, string> = {
     match,
     ingest,
     loadRows,
+    applyRowFilters,
+    jumpToDirectory,
+    parentDirectory,
+    clearRowFilters,
     reviewJob,
     selectedParent,
     isSelected,
     toggle,
+    undoSelection,
+    clearSelection,
     localLabel,
     remoteLabel,
     prepare,
@@ -873,6 +985,7 @@ const states: Record<string, string> = {
     saveSettings,
     clearLogs,
     actionNames,
+    statusNames,
     states,
 
   };

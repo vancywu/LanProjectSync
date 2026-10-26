@@ -92,6 +92,7 @@ func TestLargeBatchTransferAndLegacyFallback(t *testing.T) {
 			put(t, source, "folder/medium", string(bytes.Repeat([]byte("m"), 900*1024)))
 			put(t, source, "empty", "")
 			client.Info.Capabilities["batch_v2"] = large
+			client.Info.Capabilities["batch_v3"] = large
 			plan, err := BuildPlanMode(quickManifest(t, source), Manifest{}, []string{""}, false, true)
 			if err != nil {
 				t.Fatal(err)
@@ -311,6 +312,7 @@ func BenchmarkSmallFileTransfer(b *testing.B) {
 					b.Fatal(err)
 				}
 				client.Info.Capabilities["batch_v2"] = large
+				client.Info.Capabilities["batch_v3"] = large
 				client.Info.Capabilities["multipath"] = false
 				b.ReportAllocs()
 				b.SetBytes(512 * 2048)
@@ -346,4 +348,26 @@ func BenchmarkSmallFileTransfer(b *testing.B) {
 			})
 		}
 	}
+}
+
+func TestSizedBufferPoolTryAcquireIsBounded(t *testing.T) {
+	pool := newSizedBufferPool(32, 2)
+	first, releaseFirst, ok := pool.tryAcquire()
+	if !ok || len(*first) != 32 {
+		t.Fatalf("first tryAcquire = %v %d", ok, len(*first))
+	}
+	second, releaseSecond, ok := pool.tryAcquire()
+	if !ok || second == first {
+		t.Fatalf("second tryAcquire did not return a distinct buffer: ok=%v same=%v", ok, second == first)
+	}
+	if _, _, ok := pool.tryAcquire(); ok {
+		t.Fatal("tryAcquire exceeded the pool slot budget")
+	}
+	releaseFirst()
+	reused, releaseReused, ok := pool.tryAcquire()
+	if !ok || reused != first {
+		t.Fatalf("released buffer was not reused: ok=%v same=%v", ok, reused == first)
+	}
+	releaseReused()
+	releaseSecond()
 }

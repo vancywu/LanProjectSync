@@ -52,6 +52,20 @@ func (a *App) ExportDiagnostics(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
+	if entries, err := os.ReadDir(filepath.Join(a.data, "interrupted")); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			raw, readErr := os.ReadFile(filepath.Join(a.data, "interrupted", entry.Name()))
+			if readErr != nil {
+				continue
+			}
+			if err := add("interrupted/"+entry.Name(), redactDiagnosticJSON(raw)); err != nil {
+				return "", err
+			}
+		}
+	}
 	for _, file := range []string{"activity.log", "activity.log.1", "activity.jsonl", "activity.jsonl.1"} {
 		raw, err := os.ReadFile(filepath.Join(a.data, file))
 		if err != nil {

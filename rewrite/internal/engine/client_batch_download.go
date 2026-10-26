@@ -19,25 +19,28 @@ type batchDownloadRequest struct {
 }
 
 // BatchDownload fetches several approved small files as one bounded packet.
-// The server streams the packet, so neither side creates an archive on disk.
+// A v3 peer returns an exact Content-Length and X-Proof header; v2 peers keep
+// the historical streaming response with an X-Proof trailer. Neither side
+// creates an archive on disk.
 func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []Action, grant string, tick func(int64), paths ...*TransferPaths) error {
 	if len(actions) < 2 {
 		return fmt.Errorf("批次文件数量无效")
 	}
-	maxFiles, maxFileBytes := batchLimits(c.Info.Capabilities["batch_v2"])
-	if len(actions) > maxFiles {
+	version := batchVersionFor(c.Info.Capabilities)
+	profile := batchProfileFor(version)
+	if len(actions) > profile.MaxFiles {
 		return fmt.Errorf("批次文件数量无效")
 	}
 	names := make([]string, len(actions))
 	total := int64(0)
 	for i, action := range actions {
-		if action.After == nil || action.After.Kind != "file" || action.After.Size < 0 || action.After.Size > maxFileBytes {
+		if action.After == nil || action.After.Kind != "file" || action.After.Size < 0 || action.After.Size > profile.MaxFileBytes {
 			return fmt.Errorf("批次文件大小无效")
 		}
 		names[i] = action.Path
 		total += action.After.Size
 	}
-	if total > batchPayloadBytes {
+	if total > profile.PayloadBytes {
 		return fmt.Errorf("批次总大小无效")
 	}
 	if len(paths) > 0 && paths[0] != nil {
@@ -53,10 +56,17 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 	if err != nil {
 		return err
 	}
-	if len(body) > maxBatchHeaderBytes+4096 {
+	if len(body) > profile.HeaderBytes+4096 {
 		return fmt.Errorf("批次清单过大")
 	}
-	res, nonce, err := c.request(ctx, http.MethodPost, "/jobs/"+id+"/batch-download", bytes.NewReader(body), int64(len(body)), Digest(body), grant, "")
+	route := "/jobs/" + id + "/batch-download" + batchRoute(version)
+	if version >= batchVersionV3 && c.Info.Capabilities["batch_length"] {
+		route += "&length=1"
+	}
+	if c.Info.Capabilities["batch_gzip"] && batchAllText(names) {
+		route += "&compress=gzip"
+	}
+	res, nonce, err := c.request(ctx, http.MethodPost, route, bytes.NewReader(body), int64(len(body)), Digest(body), grant, "")
 	if err != nil {
 		return err
 	}
@@ -64,6 +74,9 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 		return c.response(res, nonce, nil)
 	}
 	defer res.Body.Close()
+	if res.TLS == nil || len(res.TLS.PeerCertificates) == 0 {
+		return fmt.Errorf("对端证书缺失")
+	}
 	fp := Digest(res.TLS.PeerCertificates[0].Raw)
 
 	var wire io.Reader = res.Body
@@ -86,7 +99,7 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 		return fmt.Errorf("批次包头不完整")
 	}
 	header := int(binary.BigEndian.Uint32(length[:]))
-	if header < 1 || header > maxBatchHeaderBytes {
+	if header < 1 || header > profile.HeaderBytes {
 		return fmt.Errorf("批次包头无效")
 	}
 	headerBytes := make([]byte, header)
@@ -158,12 +171,22 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 	}
 	// A well-formed packet ends exactly after the declared files.
 	var extra [1]byte
-	n, readErr := wire.Read(extra[:])
-	if n > 0 || readErr != nil && readErr != io.EOF {
+	n, readErr := io.ReadFull(wire, extra[:])
+	if n != 0 || readErr != io.EOF {
 		return fmt.Errorf("批次包含多余数据")
 	}
+	if _, err := io.Copy(io.Discard, res.Body); err != nil {
+		return fmt.Errorf("批次读取失败")
+	}
 	proof := MAC(c.Key, nonce+"|200|"+hex.EncodeToString(packHash.Sum(nil))+"|"+fp)
-	if !hmac.Equal([]byte(proof), []byte(res.Trailer.Get("X-Proof"))) {
+	remoteProof := res.Header.Get("X-Proof")
+	if remoteProof == "" {
+		// Compatibility with an older peer that streamed the packet with a
+		// trailer, and with a current peer whose bounded response-buffer pool
+		// was exhausted and therefore chose the streaming fallback.
+		remoteProof = res.Trailer.Get("X-Proof")
+	}
+	if !hmac.Equal([]byte(proof), []byte(remoteProof)) {
 		return fmt.Errorf("批次响应校验失败，请重新连接")
 	}
 	c.mu.Lock()

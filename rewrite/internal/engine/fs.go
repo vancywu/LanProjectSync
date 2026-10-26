@@ -367,6 +367,11 @@ func RootWrite(ctx context.Context, root *os.Root, name string, source io.Reader
 // of thousands of tiny files spends most of its time in the temp-file create +
 // rename path. Staging files are not user-visible and are only recorded as
 // verified after this call returns, so direct replacement is safe there.
+//
+// The staging tree is disposable: a crash or checksum failure can discard it
+// and the packet can be retried. Syncing every staged file here turned a large
+// packet into hundreds of FlushFileBuffers calls and dominated small-file
+// throughput. Durability is established by the final apply/commit path instead.
 func RootWriteStage(ctx context.Context, root *os.Root, name string, source io.Reader, mode os.FileMode) error {
 	local, err := RootSafe(root, name)
 	if err != nil {
@@ -393,15 +398,11 @@ func RootWriteStage(ctx context.Context, root *os.Root, name string, source io.R
 	buffer := copyBuffers.Get().(*[]byte)
 	defer copyBuffers.Put(buffer)
 	_, copyErr := io.CopyBuffer(out, source, *buffer)
-	syncErr := out.Sync()
 	closeErr := out.Close()
-	if copyErr != nil || syncErr != nil || closeErr != nil {
+	if copyErr != nil || closeErr != nil {
 		_ = root.Remove(local)
 		if copyErr != nil {
 			return copyErr
-		}
-		if syncErr != nil {
-			return syncErr
 		}
 		return closeErr
 	}
@@ -669,15 +670,50 @@ func ownedStageName(name string) bool {
 	if name == ".lps-conflicts" || strings.HasPrefix(name, ".lps-conflicts/") {
 		return true
 	}
-	for _, prefix := range []string{".lps-transfer-", ".lps-rollback-"} {
-		if strings.HasPrefix(name, prefix) && len(name) == len(prefix)+32 {
-			_, err := hex.DecodeString(strings.TrimPrefix(name, prefix))
-			return err == nil
+	// Atomic writes put their stage/old files next to the target, which may be
+	// a nested project directory. Never expose or synchronize one.
+	for _, part := range strings.Split(name, "/") {
+		for _, prefix := range []string{".lps-transfer-", ".lps-rollback-"} {
+			if strings.HasPrefix(part, prefix) && len(part) == len(prefix)+32 {
+				if _, err := hex.DecodeString(strings.TrimPrefix(part, prefix)); err == nil {
+					return true
+				}
+			}
+		}
+		if part == ".lps-old" || strings.HasSuffix(part, ".lps-old") {
+			return true
+		}
+		for _, prefix := range []string{".lps-stage-", ".lps-old-", ".lps-edit-", ".lps-upload-", ".lps-download-", ".lps-partial-"} {
+			if strings.HasPrefix(part, prefix) && len(part) > len(prefix) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
 func InternalPath(name string) bool { return ownedStageName(name) }
+
+// syncSkipPath is the narrower rule used while building a project manifest.
+// Per-file atomic-write temp names are deliberately not excluded here: a user
+// can legitimately keep such names in a project, and a stale temp file must not
+// silently make a "complete" sync incomplete. Only the app's project-level
+// transaction/rollback trees and conflict store are always excluded because
+// including them would make the plan self-referential or unsafe.
+func syncSkipPath(name string) bool {
+	if name == ".lps-conflicts" || strings.HasPrefix(name, ".lps-conflicts/") {
+		return true
+	}
+	for _, part := range strings.Split(name, "/") {
+		for _, prefix := range []string{".lps-transfer-", ".lps-rollback-"} {
+			if strings.HasPrefix(part, prefix) && len(part) == len(prefix)+32 {
+				if _, err := hex.DecodeString(strings.TrimPrefix(part, prefix)); err == nil {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
 
 func ValidateRoot(root string) error { return rootValid(root) }

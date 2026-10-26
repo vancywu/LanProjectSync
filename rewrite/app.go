@@ -36,15 +36,23 @@ type Preview struct {
 	RemoteSnapshot string
 	Client         *engine.Client
 	Rows           []FileRow
+	RowCounts      FileStatusCounts
+	Dirs           []string
 	Metrics        engine.Metrics
 }
 type FileRow struct {
-	Path  string `json:"path"`
-	Op    string `json:"op"`
-	Size  int64  `json:"size"`
-	Kind  string `json:"kind"`
-	Count int    `json:"count,omitempty"`
-	Depth int    `json:"depth,omitempty"`
+	Path   string `json:"path"`
+	Op     string `json:"op"`
+	Status string `json:"status,omitempty"`
+	Size   int64  `json:"size"`
+	Kind   string `json:"kind"`
+	Count  int    `json:"count,omitempty"`
+	Depth  int    `json:"depth,omitempty"`
+}
+type FileStatusCounts struct {
+	New       int `json:"new"`
+	Overwrite int `json:"overwrite"`
+	Delete    int `json:"delete"`
 }
 type PreviewView struct {
 	ID      string         `json:"id"`
@@ -74,6 +82,7 @@ type TransferResume struct {
 	Snapshot       *engine.VSSSnapshot `json:"snapshot,omitempty"`
 	RemoteSnapshot string              `json:"remote_snapshot,omitempty"`
 	Created        float64             `json:"created"`
+	Touched        float64             `json:"touched,omitempty"`
 }
 
 type App struct {

@@ -70,6 +70,16 @@ func NewControl(app *App) (*Control, error) {
 			case "/api/files":
 				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 				json.NewEncoder(w).Encode(app.Files(r.URL.Query().Get("id"), page))
+			case "/api/preview-files":
+				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+				json.NewEncoder(w).Encode(app.PreviewFiles(
+					r.URL.Query().Get("id"),
+					page,
+					r.URL.Query().Get("search"),
+					r.URL.Query().Get("status"),
+					r.URL.Query().Get("kind"),
+					r.URL.Query().Get("dir"),
+				))
 			case "/api/fs/roots":
 				json.NewEncoder(w).Encode(app.FileRoots())
 			case "/api/fs/local":

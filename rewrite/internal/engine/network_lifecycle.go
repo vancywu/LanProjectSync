@@ -122,7 +122,9 @@ func (s *Service) Finish(j *Job, state, message string) {
 		j.Active = nil
 	}
 	s.Mu.Unlock()
-	s.removeInterrupted(j.ID)
+	if err := s.removeInterrupted(j.ID); err != nil {
+		s.emit("log", "清理续传记录失败："+err.Error())
+	}
 	for _, cancel := range cancels {
 		cancel()
 	}
@@ -142,7 +144,9 @@ func (s *Service) Finish(j *Job, state, message string) {
 	}
 	if !busy && j.SnapshotID != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		_ = s.deleteSourceSnapshot(ctx, j.SnapshotID)
+		if err := s.deleteSourceSnapshot(ctx, j.SnapshotID); err != nil {
+			s.emit("log", "清理任务快照失败："+err.Error())
+		}
 		cancel()
 	}
 	s.Report(Progress{Phase: "idle"})
@@ -203,6 +207,19 @@ func (s *Service) Cancel(id string, reject bool) {
 	}
 }
 
+// resumableIdleExpired reports whether a resumable job has been idle long
+// enough to reclaim its plan, stage and snapshot. Busy/applying jobs and jobs
+// with no touched timestamp are never expired by this path.
+func resumableIdleExpired(j *Job, now time.Time) bool {
+	if j == nil || !j.Resumable || j.Busy != 0 || j.Applying || j.Touched.IsZero() {
+		return false
+	}
+	if !resumableStoreState(j.State) {
+		return false
+	}
+	return now.Sub(j.Touched) >= ResumeRetention
+}
+
 func (s *Service) maintain() {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
@@ -212,17 +229,28 @@ func (s *Service) maintain() {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
+			now := time.Now()
 			s.Mu.Lock()
 			devicesChanged := false
 			expired := []*Job{}
-			s.pruneNoncesLocked(time.Now())
-			s.pruneAuthFailuresLocked(time.Now())
+			expiredResumable := []*Job{}
+			s.pruneNoncesLocked(now)
+			s.pruneAuthFailuresLocked(now)
 			for id, j := range s.Jobs {
-				if Terminal(j.State) && j.Busy == 0 && !j.Applying && time.Since(j.Touched) > 30*time.Minute {
+				if Terminal(j.State) && j.Busy == 0 && !j.Applying && now.Sub(j.Touched) > 30*time.Minute {
 					delete(s.Jobs, id)
 					continue
 				}
-				if !Terminal(j.State) && j.State != "interrupted" && !j.Applying && j.Busy == 0 && time.Since(j.Touched) > 10*time.Minute {
+				// A resumable job can legitimately sit through a reconnect or
+				// an approval decision. Keep it, but reclaim it after a bounded
+				// idle period instead of retaining its plan/stage/snapshot
+				// forever when the other side disappears.
+				if resumableIdleExpired(j, now) {
+					expiredResumable = append(expiredResumable, j)
+					continue
+				}
+				if !Terminal(j.State) && !j.Applying && j.Busy == 0 && now.Sub(j.Touched) > 10*time.Minute &&
+					(!j.Resumable || !resumableStoreState(j.State)) {
 					expired = append(expired, j)
 				}
 			}
@@ -237,6 +265,9 @@ func (s *Service) maintain() {
 			s.Mu.Unlock()
 			for _, j := range expired {
 				s.Cancel(j.ID, false)
+			}
+			for _, j := range expiredResumable {
+				s.Finish(j, "expired", "续传会话超过 7 天未活动，已自动结束并清理")
 			}
 			if devicesChanged || time.Since(lastDevicePulse) >= 15*time.Second {
 				s.emit("devices", nil)

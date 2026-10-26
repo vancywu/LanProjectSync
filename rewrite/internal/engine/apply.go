@@ -181,23 +181,36 @@ func applyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 			}
 		}
 		if j.Bulk != "" {
+			local, err := RootName(candidate)
+			if err != nil {
+				return "", err
+			}
+			info, statErr := projectFS.Lstat(local)
+			switch {
+			case os.IsNotExist(statErr):
+				// A new subtree can be promoted with one rename.
+			case statErr != nil:
+				j.Bulk = ""
+			case !info.IsDir():
+				j.Bulk = ""
+			default:
+				eligible, swapErr := bulkSwapEligible(ctx, projectFS, candidate, p)
+				if swapErr != nil {
+					return "", swapErr
+				}
+				if !eligible {
+					j.Bulk = ""
+				} else {
+					j.BulkSwap = true
+				}
+			}
+		}
+		if j.Bulk != "" && !j.BulkSwap {
 			for targetName := range p.Target {
 				if targetName == candidate || strings.HasPrefix(targetName, candidate+"/") {
 					j.Bulk = ""
 					break
 				}
-			}
-		}
-		if j.Bulk != "" {
-			// p.Target omits skipped links/invalid names. Require the actual
-			// destination to be absent so a bulk rename cannot overwrite a
-			// skipped target link that has no manifest entry.
-			local, err := RootName(candidate)
-			if err != nil {
-				return "", err
-			}
-			if _, statErr := projectFS.Lstat(local); !os.IsNotExist(statErr) {
-				j.Bulk = ""
 			}
 		}
 		// Missing implicit parents require ordinary logged creation so restore
@@ -233,6 +246,9 @@ func applyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 				if e := ContextError(ctx); e != nil {
 					return e
 				}
+				if a.Op == "delete" {
+					continue
+				}
 				if a.Op == "mkdir" {
 					local, err := RootName(a.Path)
 					if err != nil {
@@ -267,6 +283,17 @@ func applyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 					Report(report, "apply", int64(i+1), int64(len(p.Actions)), a.Path)
 				}
 			}
+			bulkExpected := p.Source
+			if j.BulkSwap {
+				desired, ok := bulkSwapDesired(p, j.Bulk)
+				if !ok {
+					return fmt.Errorf("接收目录与批准内容不一致")
+				}
+				if e = prepareBulkSwapStage(ctx, projectFS, stageFS, stageRootName, p, desired); e != nil {
+					return e
+				}
+				bulkExpected = desired
+			}
 			bulkRoot, e := stageFS.OpenRoot(filepath.FromSlash(j.Bulk))
 			if e != nil {
 				return e
@@ -280,11 +307,11 @@ func applyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 			for name, entry := range children {
 				actual[name] = entry
 			}
-			if len(actual) != len(p.Source) {
+			if len(actual) != len(bulkExpected) {
 				return fmt.Errorf("暂存目录含未获批内容")
 			}
 			for name, v := range actual {
-				expected, ok := p.Source[name]
+				expected, ok := bulkExpected[name]
 				if !ok || v.Kind != expected.Kind || v.Kind == "file" && v.Size != expected.Size {
 					return fmt.Errorf("暂存目录与批准内容不一致")
 				}
@@ -297,8 +324,10 @@ func applyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 			if e != nil {
 				return e
 			}
-			if _, e = projectFS.Lstat(to); !os.IsNotExist(e) {
-				return fmt.Errorf("接收目录已出现，请重新申请")
+			if !j.BulkSwap {
+				if _, e = projectFS.Lstat(to); !os.IsNotExist(e) {
+					return fmt.Errorf("接收目录已出现，请重新申请")
+				}
 			}
 			stageInfo, e := projectFS.Stat(from)
 			if e != nil {
@@ -310,6 +339,13 @@ func applyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 			}
 			j.BulkIdentity = objectIdentityFromFile(stageFile, stageInfo)
 			stageFile.Close()
+			if j.BulkSwap {
+				if e = commitBulkSwap(ctx, projectFS, stageFS, stageRootName, j.Bulk, p, &j, record, filepath.Join(folder, "operations.jsonl")); e != nil {
+					return e
+				}
+				applied = len(p.Actions)
+				return nil
+			}
 			if e = AtomicJSON(record, j); e != nil {
 				return e
 			}
@@ -420,13 +456,13 @@ func applyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 				}
 				a := p.Actions[i]
 				to := toNames[i-start]
-				if a.Op == "copy" && a.Before != nil && a.Before.Kind == "file" {
-					preserveStageACL(root, stage, a.Path, a.Before)
-				}
-				movedOld := false
 				attempts := 0
 				var opErr error
-				if !backup && a.Before != nil && a.Before.Kind == "file" {
+				movedOld := false
+				// A delete has no staged replacement, so move the old file into
+				// the rollback tree here. Copies use the same shared swap helper
+				// as FileStore, which performs this move itself.
+				if !backup && a.Op == "delete" && a.Before != nil && a.Before.Kind == "file" {
 					if dir := filepath.Dir(to); dir != "." && !oldDirs[dir] {
 						n, err := retryFileAction(ctx, retryBudget, func() error { return oldFS.MkdirAll(dir, 0700) })
 						attempts += n
@@ -458,25 +494,27 @@ func applyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 							}
 						}
 					case "copy":
-						if dir := filepath.Dir(to); dir != "." && !ensuredDirs[dir] {
-							n, err := retryFileAction(ctx, retryBudget, func() error { return projectFS.MkdirAll(dir, 0700) })
-							attempts += n
-							opErr = err
-							if err == nil {
-								ensuredDirs[dir] = true
-							}
+						oldName := ""
+						if !backup && a.Before != nil && a.Before.Kind == "file" {
+							oldName = to
 						}
+						n, err := commitStaged(ctx, retryBudget, stagedCommit{
+							Root:        projectFS,
+							Target:      to,
+							StageRoot:   stageFS,
+							Stage:       a.Path,
+							OldRoot:     oldFS,
+							Old:         oldName,
+							KeepOld:     true,
+							PreserveACL: true,
+						})
+						attempts += n
+						opErr = err
 						if opErr == nil {
-							from := filepath.Join(stageRootName, to)
-							n, err := retryFileAction(ctx, retryBudget, func() error { return projectFS.Rename(from, to) })
-							attempts += n
-							opErr = err
-							if err == nil {
-								mt := time.Unix(0, a.After.MTime)
-								// mtime is best-effort: the file content is already
-								// in place and must not be reported as unapplied.
-								_, _ = retryFileAction(ctx, retryBudget, func() error { return projectFS.Chtimes(to, mt, mt) })
-							}
+							mt := time.Unix(0, a.After.MTime)
+							// mtime is best-effort: the file content is already
+							// in place and must not be reported as unapplied.
+							_, _ = retryFileAction(ctx, retryBudget, func() error { return projectFS.Chtimes(to, mt, mt) })
 						}
 					case "delete":
 						if a.Before.Kind == "dir" {
@@ -568,6 +606,10 @@ func applyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 	j.State = "complete"
 	if e = AtomicJSON(record, j); e != nil {
 		return record, e
+	}
+	if j.BulkSwap {
+		// The old tree is no longer needed after the journal is complete.
+		_ = projectFS.RemoveAll(rollbackName)
 	}
 	retrySaved := false
 	if partial && len(failures) > 0 {

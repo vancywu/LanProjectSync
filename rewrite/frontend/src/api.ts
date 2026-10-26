@@ -34,6 +34,7 @@ export type Preview = {
   kind: string;
   summary: Metrics;
   count: number;
+  counts?: FileStatusCounts;
 };
 export type Job = {
 	can_authorize?: boolean;
@@ -172,10 +173,20 @@ export type NetworkAuth=NetworkProfile&{has_password:boolean;result:{state:strin
 export type FileRow = {
   path: string;
   op: string;
+  status?: "new" | "overwrite" | "delete" | "";
   size: number;
   kind: "file" | "dir";
   count?: number;
   depth?: number;
+};
+export type FileStatusCounts = { new: number; overwrite: number; delete: number };
+export type PreviewPage = {
+  rows: FileRow[];
+  total: number;
+  all: number;
+  page: number;
+  counts: FileStatusCounts;
+  dirs: string[];
 };
 export type FileRoot = { id: string; name: string; path: string; kind: string; writable: boolean };
 export type FileEntry = { name: string; path: string; dir: boolean; link: boolean; size: number; modified: number; mode: string };
@@ -196,6 +207,14 @@ declare global {
             id: string,
             page: number,
           ): Promise<{ rows: FileRow[]; total: number }>;
+          PreviewFiles(
+            id: string,
+            page: number,
+            search: string,
+            status: string,
+            kind: string,
+            dir: string,
+          ): Promise<PreviewPage>;
           OpenBrowser(): Promise<void>;
 		  Terminal(host: string, c: TerminalCommand): Promise<TerminalReply>;
 		  HostMetrics(host: string): Promise<HostMetrics>;
@@ -375,6 +394,27 @@ export async function files(
   return window.go
     ? window.go.main.App.Files(id, page)
     : request("/api/files?id=" + encodeURIComponent(id) + "&page=" + page);
+}
+export async function previewFiles(
+  id: string,
+  page: number,
+  search: string,
+  status: string,
+  kind: string,
+  dir: string,
+): Promise<PreviewPage> {
+  if (window.go) {
+    return window.go.main.App.PreviewFiles(id, page, search, status, kind, dir);
+  }
+  const query = new URLSearchParams({
+    id,
+    page: String(page),
+    search,
+    status,
+    kind,
+    dir,
+  });
+  return request("/api/preview-files?" + query.toString());
 }
 export function subscribe(callback: (s: State) => void): () => void {
   if (window.runtime) return window.runtime.EventsOn("state", callback);

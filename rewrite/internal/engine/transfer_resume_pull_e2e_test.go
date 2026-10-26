@@ -102,7 +102,7 @@ func TestCanceledPullResumeCompletes(t *testing.T) {
 		completed[name] = true
 	}
 	remaining := p
-	remaining.Actions = remaining.Actions[:0]
+	remaining.Actions = make([]Action, 0, len(p.Actions))
 	for _, action := range p.Actions {
 		if !completed[action.Path] {
 			remaining.Actions = append(remaining.Actions, action)

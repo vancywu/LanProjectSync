@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -55,6 +57,10 @@ func (s *Service) handleFileList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if InternalPath(rel) {
+		s.reply(w, r, 400, map[string]string{"error": "内部目录不可访问"})
+		return
+	}
 	root, err := OpenSafeRoot(project.Path)
 	if err != nil {
 		s.reply(w, r, 400, map[string]string{"error": err.Error()})
@@ -92,6 +98,9 @@ func (s *Service) handleFileList(w http.ResponseWriter, r *http.Request) {
 		child := entry.Name()
 		if rel != "" {
 			child = rel + "/" + child
+		}
+		if InternalPath(child) {
+			continue
 		}
 		listing.Entries = append(listing.Entries, FileEntry{
 			Name: entry.Name(), Path: child, Dir: entry.IsDir(),
@@ -150,6 +159,10 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 			return
 		}
 	}
+	if rel != "" && InternalPath(rel) {
+		s.reply(w, r, 400, map[string]string{"error": "内部文件不可操作"})
+		return
+	}
 	switch req.Op {
 	case "mkdir":
 		if rel == "" {
@@ -201,6 +214,10 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 			s.reply(w, r, 400, map[string]string{"error": "目标路径无效"})
 			return
 		}
+		if InternalPath(target) {
+			s.reply(w, r, 400, map[string]string{"error": "不能写入内部文件"})
+			return
+		}
 		if target == rel || strings.HasPrefix(target, rel+"/") {
 			s.reply(w, r, 400, map[string]string{"error": "目标不能是源目录自身或子目录"})
 			return
@@ -226,45 +243,26 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 }
 
 func copyFileTree(root *os.Root, src, dst string) error {
-	source, err := root.Open(src)
-	if err != nil {
-		return err
-	}
-	info, err := source.Stat()
-	if err != nil {
-		source.Close()
-		return err
-	}
-	if info.IsDir() {
-		entries, err := source.ReadDir(-1)
-		source.Close()
-		if err != nil {
-			return err
-		}
-		if err := root.Mkdir(dst, 0700); err != nil {
-			return err
-		}
-		for _, entry := range entries {
-			if entry.Type()&os.ModeSymlink != 0 {
-				continue
-			}
-			if err := copyFileTree(root, path.Join(src, entry.Name()), path.Join(dst, entry.Name())); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	defer source.Close()
-	target, err := root.Create(dst)
-	if err != nil {
-		return err
-	}
-	defer target.Close()
-	_, err = io.Copy(target, source)
-	return err
+	return copyTree(root, root, src, dst)
 }
 
 func copyBetween(srcRoot, dstRoot *os.Root, src, dst string) error {
+	return copyTree(srcRoot, dstRoot, src, dst)
+}
+
+// copyTree is shared by the same-project copy and the cross-project transfer.
+// File content always lands through FileStore.WriteFile, so a copied tree
+// cannot overwrite a target with a half-written file.
+func copyTree(srcRoot, dstRoot *os.Root, src, dst string) error {
+	store, err := OpenFileStore(dstRoot.Name())
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	return copyTreeInto(srcRoot, dstRoot, store, src, dst)
+}
+
+func copyTreeInto(srcRoot, dstRoot *os.Root, store *FileStore, src, dst string) error {
 	source, err := srcRoot.Open(src)
 	if err != nil {
 		return err
@@ -284,22 +282,19 @@ func copyBetween(srcRoot, dstRoot *os.Root, src, dst string) error {
 			return err
 		}
 		for _, entry := range entries {
-			if entry.Type()&os.ModeSymlink != 0 {
+			if entry.Type()&os.ModeSymlink != 0 || InternalPath(entry.Name()) {
 				continue
 			}
-			if err := copyBetween(srcRoot, dstRoot, path.Join(src, entry.Name()), path.Join(dst, entry.Name())); err != nil {
+			if err := copyTreeInto(srcRoot, dstRoot, store, path.Join(src, entry.Name()), path.Join(dst, entry.Name())); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	defer source.Close()
-	target, err := dstRoot.Create(dst)
-	if err != nil {
-		return err
-	}
-	defer target.Close()
-	_, err = io.Copy(target, source)
+	_, err = store.WriteFile(context.Background(), dst, source, AtomicOptions{
+		PreserveACL: true,
+	})
 	return err
 }
 
@@ -333,6 +328,10 @@ func (s *Service) handleFileTransfer(w http.ResponseWriter, r *http.Request, bod
 	dst, err := Relative(strings.TrimSpace(req.TargetPath))
 	if err != nil {
 		s.reply(w, r, 400, map[string]string{"error": "目标路径无效"})
+		return
+	}
+	if InternalPath(src) || InternalPath(dst) {
+		s.reply(w, r, 400, map[string]string{"error": "内部文件不可传输"})
 		return
 	}
 	srcRoot, err := OpenSafeRoot(sourceProject.Path)
@@ -389,6 +388,10 @@ func (s *Service) handleFileDownload(w http.ResponseWriter, r *http.Request) err
 		s.reply(w, r, 400, map[string]string{"error": err.Error()})
 		return nil
 	}
+	if InternalPath(rel) {
+		s.reply(w, r, 400, map[string]string{"error": "内部文件不可下载"})
+		return nil
+	}
 	root, err := OpenSafeRoot(project.Path)
 	if err != nil {
 		s.reply(w, r, 400, map[string]string{"error": err.Error()})
@@ -437,72 +440,41 @@ func (s *Service) handleFileUpload(w http.ResponseWriter, r *http.Request, expec
 		s.reply(w, r, 400, map[string]string{"error": err.Error()})
 		return nil
 	}
-	overwrite := r.URL.Query().Get("overwrite") == "1"
-	root, err := OpenSafeRoot(project.Path)
-	if err != nil {
-		s.reply(w, r, 400, map[string]string{"error": err.Error()})
+	if InternalPath(rel) {
+		s.reply(w, r, 400, map[string]string{"error": "不能写入内部文件"})
 		return nil
 	}
-	defer root.Close()
-	if existing, statErr := root.Stat(rel); statErr == nil {
-		if existing.IsDir() {
-			s.reply(w, r, 400, map[string]string{"error": "目标是目录"})
-			return nil
-		}
-		if !overwrite {
-			s.reply(w, r, 409, map[string]string{"error": "目标文件已存在"})
-			return nil
-		}
-	}
-	if err := root.MkdirAll(path.Dir(rel), 0700); err != nil {
-		s.reply(w, r, 400, map[string]string{"error": "目标目录不可创建"})
-		return nil
-	}
-	tmp, err := os.CreateTemp(project.Path, ".lps-upload-*")
-	if err != nil {
-		s.reply(w, r, 400, map[string]string{"error": "无法创建临时文件"})
-		return nil
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	hash := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(r.Body, maxFileUpload+1))
-	closeErr := tmp.Close()
-	if copyErr != nil || closeErr != nil {
-		s.reply(w, r, 400, map[string]string{"error": "上传中断"})
-		return nil
-	}
-	if n > maxFileUpload {
+	if r.ContentLength > maxFileUpload {
 		s.reply(w, r, 413, map[string]string{"error": "文件超过 16 GiB 上限"})
 		return nil
 	}
-	if hex.EncodeToString(hash.Sum(nil)) != expectedDigest {
-		s.reply(w, r, 400, map[string]string{"error": "上传内容校验失败"})
+	result, err := WriteFileAtomic(r.Context(), project.Path, rel, r.Body, AtomicOptions{
+		Overwrite:    r.URL.Query().Get("overwrite") == "1",
+		PreserveACL:  true,
+		ExpectedHash: expectedDigest,
+		MaxBytes:     maxFileUpload,
+	})
+	if err != nil {
+		s.replyUploadError(w, r, err)
 		return nil
 	}
-	backup := ""
-	if overwrite {
-		if _, err := root.Stat(rel); err == nil {
-			backup = path.Join(path.Dir(rel), ".lps-old-"+filepath.Base(tmpName))
-			_ = root.Remove(backup)
-			if err := root.Rename(rel, backup); err != nil {
-				s.reply(w, r, 400, map[string]string{"error": "无法替换目标文件"})
-				return nil
-			}
-		}
-	}
-	if err := root.Rename(filepath.Base(tmpName), rel); err != nil {
-		if backup != "" {
-			_ = root.Rename(backup, rel)
-		}
-		s.reply(w, r, 400, map[string]string{"error": "保存上传文件失败"})
-		return nil
-	}
-	if backup != "" {
-		_ = root.Remove(backup)
-	}
-	s.reply(w, r, 200, map[string]any{"ok": true, "path": rel, "size": n})
+	s.reply(w, r, 200, map[string]any{"ok": true, "path": rel, "size": result.Size, "sha256": result.SHA})
 	return nil
+}
+
+func (s *Service) replyUploadError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, ErrFileExists):
+		s.reply(w, r, 409, map[string]string{"error": "目标文件已存在"})
+	case errors.Is(err, ErrFileTooLarge):
+		s.reply(w, r, 413, map[string]string{"error": "文件超过 16 GiB 上限"})
+	case errors.Is(err, ErrDigestMismatch):
+		s.reply(w, r, 400, map[string]string{"error": "上传内容校验失败"})
+	case errors.Is(err, ErrFileChanged):
+		s.reply(w, r, 409, map[string]string{"error": "文件已被修改，请重新打开后再保存"})
+	default:
+		s.reply(w, r, 400, map[string]string{"error": "上传失败：" + err.Error()})
+	}
 }
 
 type textFile struct {
@@ -526,6 +498,10 @@ func (s *Service) handleFileReadText(w http.ResponseWriter, r *http.Request) {
 	rel, err := Relative(strings.TrimSpace(r.URL.Query().Get("path")))
 	if err != nil {
 		s.reply(w, r, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	if InternalPath(rel) {
+		s.reply(w, r, 400, map[string]string{"error": "内部文件不可读取"})
 		return
 	}
 	root, err := OpenSafeRoot(project.Path)
@@ -584,6 +560,10 @@ func (s *Service) handleFileWriteText(w http.ResponseWriter, r *http.Request, bo
 		s.reply(w, r, 400, map[string]string{"error": err.Error()})
 		return
 	}
+	if InternalPath(rel) {
+		s.reply(w, r, 400, map[string]string{"error": "不能写入内部文件"})
+		return
+	}
 	root, err := OpenSafeRoot(project.Path)
 	if err != nil {
 		s.reply(w, r, 400, map[string]string{"error": err.Error()})
@@ -599,48 +579,18 @@ func (s *Service) handleFileWriteText(w http.ResponseWriter, r *http.Request, bo
 		s.reply(w, r, 413, map[string]string{"error": "原文件超过 2 MiB，不能在线保存"})
 		return
 	}
-	file, err := root.Open(rel)
+	result, err := WriteBytesAtomic(r.Context(), project.Path, rel, []byte(req.Content), AtomicOptions{
+		Overwrite:   true,
+		PreserveACL: true,
+		ReplaceHash: req.Hash,
+	})
 	if err != nil {
-		s.reply(w, r, 400, map[string]string{"error": "文件不存在"})
+		if errors.Is(err, ErrFileChanged) {
+			s.reply(w, r, 409, map[string]string{"error": "文件已被修改，请重新打开后再保存"})
+			return
+		}
+		s.reply(w, r, 400, map[string]string{"error": "保存失败：" + err.Error()})
 		return
 	}
-	current, err := io.ReadAll(io.LimitReader(file, maxTextFile+1))
-	file.Close()
-	if err != nil || len(current) > maxTextFile {
-		s.reply(w, r, 413, map[string]string{"error": "原文件超过 2 MiB，不能在线保存"})
-		return
-	}
-	if req.Hash != "" && Digest(current) != req.Hash {
-		s.reply(w, r, 409, map[string]string{"error": "文件已被修改，请重新打开后再保存"})
-		return
-	}
-	tmp, err := os.CreateTemp(project.Path, ".lps-edit-*")
-	if err != nil {
-		s.reply(w, r, 400, map[string]string{"error": "无法创建临时文件"})
-		return
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.WriteString(req.Content); err != nil {
-		tmp.Close()
-		s.reply(w, r, 400, map[string]string{"error": "写入失败"})
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		s.reply(w, r, 400, map[string]string{"error": "写入失败"})
-		return
-	}
-	backup := path.Join(path.Dir(rel), ".lps-old-"+filepath.Base(tmpName))
-	_ = root.Remove(backup)
-	if err := root.Rename(rel, backup); err != nil {
-		s.reply(w, r, 400, map[string]string{"error": "无法替换目标文件"})
-		return
-	}
-	if err := root.Rename(filepath.Base(tmpName), rel); err != nil {
-		_ = root.Rename(backup, rel)
-		s.reply(w, r, 400, map[string]string{"error": "保存失败"})
-		return
-	}
-	_ = root.Remove(backup)
-	s.reply(w, r, 200, map[string]any{"ok": true, "hash": Digest([]byte(req.Content))})
+	s.reply(w, r, 200, map[string]any{"ok": true, "hash": result.SHA})
 }

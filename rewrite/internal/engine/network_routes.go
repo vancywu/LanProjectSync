@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -64,6 +65,23 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if route == "/fs/batch-download" && r.Method == http.MethodPost {
+		committed, e := s.handleFileBatchDownload(w, r, sha)
+		if e != nil && !committed {
+			fail(e)
+		}
+		return
+	}
+	if route == "/fs/batch-upload" && r.Method == http.MethodPut {
+		if e := s.handleFileBatchUpload(w, r, sha); e != nil {
+			if errors.Is(e, ErrFileExists) {
+				s.reply(w, r, http.StatusConflict, map[string]string{"error": e.Error()})
+			} else {
+				fail(e)
+			}
+		}
+		return
+	}
 	if route == "/fs/upload" && r.Method == http.MethodPut {
 		if e := s.handleFileUpload(w, r, sha); e != nil {
 			fail(e)
@@ -103,6 +121,12 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "POST" && len(parts) == 3 && parts[0] == "jobs" && parts[2] == "batch-download" {
 		if e := s.sendBatch(w, r, parts[1], sha); e != nil {
+			fail(e)
+		}
+		return
+	}
+	if r.Method == "POST" && len(parts) == 3 && parts[0] == "jobs" && parts[2] == "delta-pull" {
+		if e := s.receiveDeltaPull(w, r, parts[1]); e != nil {
 			fail(e)
 		}
 		return
@@ -183,6 +207,9 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		case http.MethodPost:
 			id, createErr := s.SnapshotProject(r.Context(), parts[1])
 			if createErr != nil {
+				if errors.Is(createErr, ErrVSSNetworkPath) {
+					w.Header().Set("X-LPS-Snapshot-Unsupported", "network")
+				}
 				fail(createErr)
 				return
 			}

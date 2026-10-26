@@ -71,6 +71,7 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 	var source, target engine.Manifest
 	var sourceSkipped, targetSkipped []string
 	var e error
+	snapshotFallback := false
 	warnings := []string{}
 	if kind == "file" || kind == "directory" {
 		selected := cmd.Path
@@ -178,24 +179,36 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 			a.LogEvent("info", "snapshot.create_start", "remote source snapshot requested", map[string]any{"project": cmd.Project, "remote": cmd.Remote})
 			snapshotID, snapshotErr := client.CreateSourceSnapshot(ctx, cmd.Remote)
 			if snapshotErr != nil {
-				a.LogEvent("error", "snapshot.create_failed", snapshotErr.Error(), map[string]any{"project": cmd.Project, "remote": cmd.Remote})
-				return snapshotErr
+				if engine.VSSNetworkUnsupported(snapshotErr) {
+					snapshotFallback = true
+					a.LogEvent("warn", "snapshot.fallback", "remote project is on a network share; continuing without VSS", map[string]any{"project": cmd.Project, "remote": cmd.Remote})
+				} else {
+					a.LogEvent("error", "snapshot.create_failed", snapshotErr.Error(), map[string]any{"project": cmd.Project, "remote": cmd.Remote})
+					return snapshotErr
+				}
+			} else {
+				pendingRemoteSnapshot = snapshotID
+				p.RemoteSnapshot = snapshotID
+				a.LogEvent("info", "snapshot.created", "remote source snapshot created", map[string]any{"project": cmd.Project, "snapshot_id": snapshotID})
 			}
-			pendingRemoteSnapshot = snapshotID
-			p.RemoteSnapshot = snapshotID
-			a.LogEvent("info", "snapshot.created", "remote source snapshot created", map[string]any{"project": cmd.Project, "snapshot_id": snapshotID})
 		} else if cmd.Snapshot {
 			a.LogEvent("info", "snapshot.create_start", "local snapshot requested", map[string]any{"project": cmd.Project})
 			snapshot, snapshotErr := engine.CreateVSSSnapshotContext(ctx, project.Path)
 			if snapshotErr != nil {
-				a.LogEvent("error", "snapshot.create_failed", snapshotErr.Error(), map[string]any{"project": cmd.Project})
-				return snapshotErr
+				if engine.VSSNetworkUnsupported(snapshotErr) {
+					snapshotFallback = true
+					a.LogEvent("warn", "snapshot.fallback", "local project is on a network share; continuing without VSS", map[string]any{"project": cmd.Project})
+				} else {
+					a.LogEvent("error", "snapshot.create_failed", snapshotErr.Error(), map[string]any{"project": cmd.Project})
+					return snapshotErr
+				}
+			} else {
+				pendingSnapshot = snapshot
+				p.Snapshot = snapshot
+				p.SourceRoot = snapshot.Root
+				scanRoot = snapshot.Root
+				a.LogEvent("info", "snapshot.created", "local snapshot created", map[string]any{"project": cmd.Project, "snapshot_id": snapshot.ID})
 			}
-			pendingSnapshot = snapshot
-			p.Snapshot = snapshot
-			p.SourceRoot = snapshot.Root
-			scanRoot = snapshot.Root
-			a.LogEvent("info", "snapshot.created", "local snapshot created", map[string]any{"project": cmd.Project, "snapshot_id": snapshot.ID})
 		}
 		quick := !a.cfg.FullCheck && client.Info.Capabilities["quick_sync"]
 		snapshotKey := p.RemoteSnapshot
@@ -266,6 +279,8 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 	p.Plan = plan
 	p.Metrics = engine.Summary(plan)
 	p.Rows = previewRows(plan.Actions)
+	p.RowCounts = countFileRows(p.Rows)
+	p.Dirs = previewDirs(p.Rows)
 	var unusedSnapshot *engine.VSSSnapshot
 	var unusedRemoteSnapshot string
 	if len(plan.Actions) == 0 && pendingSnapshot != nil {
@@ -292,6 +307,9 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 		}
 	} else if len(plan.Skipped) > 0 {
 		a.message = fmt.Sprintf("请确认传输内容（已跳过 %d 项链接、保留名称或无效路径）", len(plan.Skipped))
+	}
+	if snapshotFallback {
+		a.message += "（网络共享项目未使用一致性快照）"
 	}
 	a.mu.Unlock()
 	if pendingSnapshot != nil {
@@ -345,7 +363,14 @@ func previewRows(actions []engine.Action) []FileRow {
 			kind = action.Before.Kind
 		}
 		depth := strings.Count(action.Path, "/") + 1
-		rows = append(rows, FileRow{Path: action.Path, Op: action.Op, Size: size, Kind: kind, Depth: depth})
+		rows = append(rows, FileRow{
+			Path:   action.Path,
+			Op:     action.Op,
+			Status: actionStatus(action),
+			Size:   size,
+			Kind:   kind,
+			Depth:  depth,
+		})
 		if kind == "dir" {
 			folderCounts[action.Path]++
 			dirRows[action.Path] = len(rows) - 1
@@ -365,43 +390,218 @@ func previewRows(actions []engine.Action) []FileRow {
 	return rows
 }
 
-func (a *App) Files(id string, page int) map[string]any {
-	if page < 0 {
-		page = 0
+func actionStatus(action engine.Action) string {
+	switch action.Op {
+	case "copy":
+		if action.Before == nil {
+			return "new"
+		}
+		return "overwrite"
+	case "mkdir":
+		return "new"
+	case "delete":
+		return "delete"
+	default:
+		return ""
 	}
+}
+
+func countFileRows(rows []FileRow) FileStatusCounts {
+	var counts FileStatusCounts
+	for _, row := range rows {
+		switch row.Status {
+		case "new":
+			counts.New++
+		case "overwrite":
+			counts.Overwrite++
+		case "delete":
+			counts.Delete++
+		}
+	}
+	return counts
+}
+
+func normalizePreviewFilter(value string) string {
+	return strings.ToLower(strings.TrimSpace(strings.ReplaceAll(value, "\\", "/")))
+}
+
+func previewDirs(rows []FileRow) []string {
+	seen := map[string]struct{}{}
+	for _, row := range rows {
+		dir := row.Path
+		if row.Kind != "dir" {
+			dir = path.Dir(row.Path)
+		}
+		for dir != "." && dir != "/" && dir != "" {
+			seen[dir] = struct{}{}
+			dir = path.Dir(dir)
+		}
+	}
+	dirs := make([]string, 0, len(seen))
+	for dir := range seen {
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+	if len(dirs) > 1000 {
+		dirs = dirs[:1000]
+	}
+	return dirs
+}
+
+func previewRowMatches(row FileRow, terms []string, status, kind, dir string) bool {
+	if status != "" && row.Status != status {
+		return false
+	}
+	if kind != "" && row.Kind != kind {
+		return false
+	}
+	if dir != "" {
+		pathValue := strings.ToLower(row.Path)
+		if pathValue != dir && !strings.HasPrefix(pathValue, dir+"/") {
+			return false
+		}
+	}
+	pathValue := strings.ToLower(row.Path)
+	for _, term := range terms {
+		if strings.ContainsAny(term, "*?[") {
+			matched, err := path.Match(term, pathValue)
+			if err == nil && matched {
+				continue
+			}
+			matched, err = path.Match(term, path.Base(pathValue))
+			if err == nil && matched {
+				continue
+			}
+			return false
+		}
+		if !strings.Contains(pathValue, term) {
+			return false
+		}
+	}
+	return true
+}
+
+func filterPreviewRows(rows []FileRow, search, status, kind, dir string) []FileRow {
+	status = strings.ToLower(strings.TrimSpace(status))
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	dir = strings.TrimSuffix(normalizePreviewFilter(dir), "/")
+	terms := strings.Fields(normalizePreviewFilter(search))
+	if status == "" && kind == "" && dir == "" && len(terms) == 0 {
+		return rows
+	}
+	out := make([]FileRow, 0, len(rows))
+	for _, row := range rows {
+		if previewRowMatches(row, terms, status, kind, dir) {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+func (a *App) previewRowsFor(id string) ([]FileRow, FileStatusCounts, []string) {
 	a.mu.Lock()
-	p := a.preview
-	if p != nil && p.ID == id {
-		start := min(page*100, len(p.Rows))
-		end := min(start+100, len(p.Rows))
-		rows := append([]FileRow{}, p.Rows[start:end]...)
+	if p := a.preview; p != nil && p.ID == id {
+		rows := p.Rows
+		counts := p.RowCounts
+		dirs := p.Dirs
+		if counts == (FileStatusCounts{}) {
+			counts = countFileRows(rows)
+		}
 		a.mu.Unlock()
-		return map[string]any{"rows": rows, "total": len(p.Rows)}
+		return rows, counts, dirs
 	}
 	a.mu.Unlock()
 	a.service.Mu.Lock()
 	defer a.service.Mu.Unlock()
 	j := a.service.Jobs[id]
 	if j == nil {
-		return map[string]any{"rows": []FileRow{}, "total": 0}
+		return nil, FileStatusCounts{}, nil
 	}
-	start := min(page*100, len(j.Req.Plan.Actions))
-	end := min(start+100, len(j.Req.Plan.Actions))
-	rows := []FileRow{}
-	for _, v := range j.Req.Plan.Actions[start:end] {
-		size := int64(0)
-		if v.After != nil {
-			size = v.After.Size
-		}
-		kind := "file"
-		if v.After != nil {
-			kind = v.After.Kind
-		} else if v.Before != nil {
-			kind = v.Before.Kind
-		}
-		rows = append(rows, FileRow{Path: v.Path, Op: v.Op, Size: size, Kind: kind})
+	rows := previewRows(j.Req.Plan.Actions)
+	return rows, countFileRows(rows), nil
+}
+
+// PreviewFiles returns a filtered page of the confirmation list. The old Files
+// method is kept for bindings/peers that only need page zero; the desktop UI
+// uses this method so search/filter/jump never has to load the whole plan.
+func (a *App) PreviewFiles(id string, page int, search, status, kind, dir string) map[string]any {
+	if page < 0 {
+		page = 0
 	}
-	return map[string]any{"rows": rows, "total": len(j.Req.Plan.Actions)}
+	allRows, counts, dirs := a.previewRowsFor(id)
+	filtered := filterPreviewRows(allRows, search, status, kind, dir)
+	start := min(page*100, len(filtered))
+	end := min(start+100, len(filtered))
+	rows := append([]FileRow{}, filtered[start:end]...)
+	if page != 0 || strings.TrimSpace(search) != "" || strings.TrimSpace(status) != "" || strings.TrimSpace(kind) != "" || strings.TrimSpace(dir) != "" {
+		dirs = nil
+	} else if dirs == nil {
+		dirs = previewDirs(allRows)
+	}
+	return map[string]any{
+		"rows":   rows,
+		"total":  len(filtered),
+		"all":    len(allRows),
+		"page":   page,
+		"counts": counts,
+		"dirs":   dirs,
+	}
+}
+
+func (a *App) Files(id string, page int) map[string]any {
+	return a.PreviewFiles(id, page, "", "", "", "")
+}
+
+func isResumeGone(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	return strings.Contains(message, "续传已失效") ||
+		strings.Contains(message, "续传授权已失效") ||
+		strings.Contains(message, "任务不存在")
+}
+
+// resumePeerMatches prevents a resume record from being sent to whichever
+// peer happens to be connected now. Job IDs and grants are scoped to the
+// original receiver; sending them to another receiver can look like a terminal
+// job and trigger the stale-record cleanup path.
+func resumePeerMatches(client *engine.Client, resume TransferResume) bool {
+	if client == nil {
+		return false
+	}
+	if resume.PeerID != "" {
+		return client.Info.ID == resume.PeerID
+	}
+	if resume.PeerAddress != "" {
+		// Compatibility for records written before PeerID was added.
+		return strings.EqualFold(strings.TrimSpace(client.Address), strings.TrimSpace(resume.PeerAddress))
+	}
+	return true
+}
+
+func resumePeerMismatch(resume TransferResume) error {
+	peer := resume.PeerAddress
+	if peer == "" {
+		peer = resume.PeerID
+	}
+	if peer == "" {
+		peer = "原设备"
+	}
+	return fmt.Errorf("该续传会话属于设备 %s，请先连接原设备后再继续", peer)
+}
+
+// pausedResumeError tells the user which side has to resume first. On a push
+// the remote receiver owns the pause; on a pull the remote sender does.
+func pausedResumeError(direction, message string) error {
+	target := "接收端"
+	if direction == "pull" {
+		target = "发送端"
+	}
+	if message != "" && message != "传输已暂停" {
+		return fmt.Errorf("对端已暂停续传：%s；请在%s恢复后重试", message, target)
+	}
+	return fmt.Errorf("对端已暂停续传，请在%s恢复后重试", target)
 }
 
 func (a *App) resumeTransfer(ctx context.Context, id string) error {
@@ -420,6 +620,9 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	if !found || client == nil {
 		return fmt.Errorf("续传会话不存在或设备未连接")
 	}
+	if !resumePeerMatches(client, resume) {
+		return resumePeerMismatch(resume)
+	}
 	if !client.Info.Capabilities["snapshot_vss"] {
 		return fmt.Errorf("对端版本不支持一致性快照续传，请先把两台设备升级到同一版本")
 	}
@@ -429,7 +632,10 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 			return fmt.Errorf("快照续传记录无效")
 		}
 		if info, err := os.Stat(resume.Snapshot.Root); err != nil || !info.IsDir() {
-			return fmt.Errorf("源快照已不可用，请重新检查并开始新的同步")
+			if removeErr := a.dropResumeAndArtifacts(resume, client, true); removeErr != nil {
+				a.Log("清理源快照失效的续传记录失败：" + removeErr.Error())
+			}
+			return fmt.Errorf("源快照已不可用，已清理本地续传记录；请重新检查并开始新的同步")
 		}
 	} else if resume.Direction == "pull" {
 		if resume.RemoteSnapshot == "" {
@@ -443,16 +649,34 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	}
 	var reply engine.ResumeReply
 	if err := client.Call(ctx, "POST", "/jobs/"+id+"/resume-request", nil, nil, resume.Grant); err != nil {
+		if isResumeGone(err) {
+			// A record left by a terminal/removed peer job otherwise stays in
+			// the history forever and every retry only produces a delete
+			// prompt. Remove the pointer first, then cascade local stage and
+			// snapshot cleanup.
+			if removeErr := a.dropResumeAndArtifacts(resume, client, true); removeErr != nil {
+				a.Log("清理失效续传记录失败：" + removeErr.Error())
+			}
+			return fmt.Errorf("对端续传会话已失效，已清理本地记录；请重新检查并开始新的同步")
+		}
 		return err
 	}
 	var state engine.Status
+	approved := false
 	deadline := time.Now().Add(10 * time.Minute)
 	for time.Now().Before(deadline) {
 		if err := client.Call(ctx, "GET", "/jobs/"+id, nil, &state, ""); err != nil {
+			if isResumeGone(err) {
+				if removeErr := a.dropResumeAndArtifacts(resume, client, true); removeErr != nil {
+					a.Log("清理失效续传记录失败：" + removeErr.Error())
+				}
+				return fmt.Errorf("对端续传会话已失效，已清理本地记录；请重新检查并开始新的同步")
+			}
 			return err
 		}
 		switch state.State {
 		case "approved", "transferring":
+			approved = true
 		case "resume-waiting":
 			select {
 			case <-ctx.Done():
@@ -460,7 +684,16 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 			case <-time.After(time.Second):
 			}
 			continue
+		case "paused":
+			// Pausing is not terminal: keep the local record and grant so the
+			// user can click continue after the receiving side resumes. Do not
+			// let this fall into the generic "异常状态" branch, which made the
+			// saved session look unusable.
+			return pausedResumeError(resume.Direction, state.Message)
 		case "cancelled", "rejected", "expired", "failed":
+			if removeErr := a.dropResumeAndArtifacts(resume, client, true); removeErr != nil {
+				a.Log("清理已结束的续传记录失败：" + removeErr.Error())
+			}
 			if state.Message != "" {
 				return fmt.Errorf("%s", state.Message)
 			}
@@ -470,10 +703,19 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 		}
 		break
 	}
+	if !approved {
+		return fmt.Errorf("等待对端同意续传超时")
+	}
 	if state.Grant == "" {
 		return fmt.Errorf("等待对端同意续传超时")
 	}
 	if err := client.Call(ctx, "POST", "/jobs/"+id+"/resume-info", nil, &reply, state.Grant); err != nil {
+		if isResumeGone(err) {
+			if removeErr := a.dropResumeAndArtifacts(resume, client, true); removeErr != nil {
+				a.Log("清理失效续传记录失败：" + removeErr.Error())
+			}
+			return fmt.Errorf("对端续传会话已失效，已清理本地记录；请重新检查并开始新的同步")
+		}
 		return err
 	}
 	completed := make(map[string]bool, len(reply.Completed))
@@ -497,6 +739,7 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 		}
 	}
 	resume.Grant = reply.Grant
+	resume.Touched = engine.Now()
 	if err := a.upsertResume(resume); err != nil {
 		a.Log("更新续传记录失败：" + err.Error())
 	}
@@ -531,13 +774,11 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	}
 	if err := a.removeResume(id); err != nil {
 		a.Log("清理续传记录失败：" + err.Error())
-	}
-	if resume.Direction == "push" && resume.Snapshot != nil {
+	} else if resume.Direction == "push" && resume.Snapshot != nil {
 		if err := a.discardSnapshotID(resume.Snapshot.ID); err != nil {
 			a.Log("续传完成但删除快照失败：" + err.Error())
 		}
-	}
-	if resume.Direction == "pull" {
+	} else if resume.Direction == "pull" {
 		engine.CleanupTransferStage(a.data, resume.SourceRoot, id)
 		q, cn := context.WithTimeout(context.Background(), 8*time.Second)
 		if err := client.DeleteSourceSnapshot(q, resume.RemoteSnapshot); err != nil {
@@ -569,7 +810,14 @@ func (a *App) discardTransferSession(ctx context.Context, id string) error {
 	if !found {
 		return nil
 	}
-	if client != nil {
+	samePeer := client != nil && resumePeerMatches(client, resume)
+	if client != nil && !samePeer {
+		// Do not delete the local pointer while connected to another device:
+		// the original receiver keeps the resumable job and stage indefinitely,
+		// and the user would lose the only record that can clean it up.
+		return resumePeerMismatch(resume)
+	}
+	if samePeer {
 		q, cn := context.WithTimeout(ctx, 8*time.Second)
 		_ = client.Call(q, "POST", "/jobs/"+id+"/discard", nil, nil, resume.Grant)
 		cn()
@@ -584,14 +832,23 @@ func (a *App) discardTransferSession(ctx context.Context, id string) error {
 	}
 	if resume.Direction == "pull" {
 		engine.CleanupTransferStage(a.data, resume.SourceRoot, id)
-		q, cn := context.WithTimeout(context.Background(), 8*time.Second)
-		if err := client.DeleteSourceSnapshot(q, resume.RemoteSnapshot); err != nil {
-			a.Log("删除对端快照失败：" + err.Error())
+		if samePeer {
+			q, cn := context.WithTimeout(context.Background(), 8*time.Second)
+			if err := client.DeleteSourceSnapshot(q, resume.RemoteSnapshot); err != nil {
+				a.Log("删除对端快照失败：" + err.Error())
+			}
+			cn()
 		}
-		cn()
+	}
+	if !samePeer {
+		a.Log("未连接续传会话的原设备；已清理本地记录，对端暂存区保留")
 	}
 	a.mu.Lock()
-	a.message = "已放弃续传"
+	if samePeer {
+		a.message = "已放弃续传"
+	} else {
+		a.message = "已清理本地续传记录；未连接原设备，对端暂存区未清理"
+	}
 	a.mu.Unlock()
 	a.changed()
 	return nil
@@ -776,7 +1033,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 			Project: p.PID, Remote: p.RID, Direction: p.Direction,
 			Grant: state.Grant, SourceRoot: sourceRoot, Plan: p.Plan,
 			Rules:    p.Project.Excludes,
-			Snapshot: p.Snapshot, RemoteSnapshot: p.RemoteSnapshot, Created: engine.Now(),
+			Snapshot: p.Snapshot, RemoteSnapshot: p.RemoteSnapshot, Created: engine.Now(), Touched: engine.Now(),
 		}); err != nil {
 			a.Log("保存续传记录失败：" + err.Error())
 		}
@@ -814,21 +1071,21 @@ func (a *App) submit(ctx context.Context, id string) error {
 	if p.Direction == "push" && p.Snapshot != nil {
 		if err := a.removeResume(response.ID); err != nil {
 			a.Log("清理续传记录失败：" + err.Error())
-		}
-		if err := a.discardSnapshot(); err != nil {
+		} else if err := a.discardSnapshot(); err != nil {
 			a.Log("传输完成但删除快照失败：" + err.Error())
 		}
 	}
 	if p.Direction == "pull" && p.RemoteSnapshot != "" {
 		if err := a.removeResume(response.ID); err != nil {
 			a.Log("清理续传记录失败：" + err.Error())
+		} else {
+			engine.CleanupTransferStage(a.data, p.Project.Path, response.ID)
+			q, cn := context.WithTimeout(context.Background(), 8*time.Second)
+			if err := p.Client.DeleteSourceSnapshot(q, p.RemoteSnapshot); err != nil {
+				a.Log("传输完成但删除对端快照失败：" + err.Error())
+			}
+			cn()
 		}
-		engine.CleanupTransferStage(a.data, p.Project.Path, response.ID)
-		q, cn := context.WithTimeout(context.Background(), 8*time.Second)
-		if err := p.Client.DeleteSourceSnapshot(q, p.RemoteSnapshot); err != nil {
-			a.Log("传输完成但删除对端快照失败：" + err.Error())
-		}
-		cn()
 	}
 	a.mu.Lock()
 	a.message = result.Message

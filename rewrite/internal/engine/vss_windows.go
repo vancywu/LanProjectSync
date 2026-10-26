@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +15,25 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+// ErrVSSNetworkPath marks a project that cannot be snapshotted because it
+// lives on a UNC share or a mapped remote drive. Callers may fall back to a
+// normal (non-snapshot) scan and tell the user that consistency is weaker.
+var ErrVSSNetworkPath = errors.New("一致性快照不支持网络共享路径")
+
+// VSSNetworkUnsupported recognizes both the typed local error and the older
+// peer's text-only rejection, so an upgrade on one side still allows a safe
+// non-snapshot fallback.
+func VSSNetworkUnsupported(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrVSSNetworkPath) {
+		return true
+	}
+	message := err.Error()
+	return strings.Contains(message, "网络路径") || strings.Contains(message, "网络共享") || strings.Contains(message, "UNC")
+}
 
 // VSS operations are serialized machine-wide. Concurrent Create/Delete calls
 // against the same volume are a known source of provider failures and orphaned
@@ -56,6 +76,28 @@ func VSSElevated() bool {
 	return windows.GetCurrentProcessToken().IsElevated()
 }
 
+// vssNetworkPath covers both UNC paths and mapped drives. VSS snapshots the
+// local volume containing a mapping, not the remote share's contents, so a
+// mapped network project must use the same non-snapshot fallback as UNC.
+func vssNetworkPath(abs string) bool {
+	if strings.HasPrefix(abs, `\\?\UNC\`) {
+		return true
+	}
+	normalized := strings.TrimPrefix(abs, `\\?\`)
+	if strings.HasPrefix(normalized, `\\`) {
+		return true
+	}
+	volume := filepath.VolumeName(normalized)
+	if volume == "" {
+		return false
+	}
+	root, err := windows.UTF16PtrFromString(volume + `\`)
+	if err != nil {
+		return false
+	}
+	return windows.GetDriveType(root) == windows.DRIVE_REMOTE
+}
+
 func CreateVSSSnapshot(projectPath string) (*VSSSnapshot, error) {
 	return CreateVSSSnapshotContext(context.Background(), projectPath)
 }
@@ -64,16 +106,19 @@ func CreateVSSSnapshot(projectPath string) (*VSSSnapshot, error) {
 // A cancelled PowerShell process can still race with WMI, so callers should
 // treat a cancelled create as "unknown until reconciled".
 func CreateVSSSnapshotContext(ctx context.Context, projectPath string) (*VSSSnapshot, error) {
-	if !VSSElevated() {
-		return nil, fmt.Errorf("一致性快照需要管理员权限，请以管理员身份运行本软件")
-	}
 	abs, err := filepath.Abs(projectPath)
 	if err != nil {
 		return nil, err
 	}
+	if vssNetworkPath(abs) {
+		return nil, fmt.Errorf("%w：%s", ErrVSSNetworkPath, abs)
+	}
+	if !VSSElevated() {
+		return nil, fmt.Errorf("一致性快照需要管理员权限，请以管理员身份运行本软件")
+	}
 	volume := filepath.VolumeName(abs)
-	if volume == "" || strings.HasPrefix(abs, `\\`) {
-		return nil, fmt.Errorf("一致性快照暂不支持网络路径")
+	if volume == "" {
+		return nil, fmt.Errorf("项目路径不在可快照卷内")
 	}
 	volumeRoot := volume + `\`
 	rel, err := filepath.Rel(volumeRoot, abs)

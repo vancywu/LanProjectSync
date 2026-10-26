@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,14 +30,23 @@ func (p *progressReader) Read(buf []byte) (int, error) {
 }
 
 func (c *Client) DownloadFS(ctx context.Context, project, remotePath, localPath string, overwrite bool, progress ...func(done, total int64)) (int64, error) {
+	target, err := filepath.Abs(localPath)
+	if err != nil {
+		return 0, err
+	}
 	if !overwrite {
-		if _, err := os.Stat(localPath); err == nil {
+		if _, err := os.Lstat(target); err == nil {
 			return 0, fmt.Errorf("本地文件已存在")
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(localPath), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 		return 0, err
 	}
+	store, err := OpenFileStore(filepath.Dir(target))
+	if err != nil {
+		return 0, err
+	}
+	defer store.Close()
 	route := "/fs/download?project=" + url.QueryEscape(project) + "&path=" + url.QueryEscape(remotePath)
 	res, nonce, err := c.request(ctx, "GET", route, nil, 0, Digest(nil), "", "")
 	if err != nil {
@@ -57,39 +67,54 @@ func (c *Client) DownloadFS(ctx context.Context, project, remotePath, localPath 
 		return 0, fmt.Errorf("对端证书缺失")
 	}
 	fp := Digest(res.TLS.PeerCertificates[0].Raw)
-	tmp, err := os.CreateTemp(filepath.Dir(localPath), ".lps-download-*")
+	opts := AtomicOptions{
+		Overwrite:   overwrite,
+		PreserveACL: true,
+		MaxBytes:    maxFileUpload,
+		Verify: func(sum string) error {
+			proof := MAC(c.Key, nonce+"|200|"+sum+"|"+fp)
+			if !hmac.Equal([]byte(proof), []byte(res.Header.Get("X-Proof"))) {
+				return fmt.Errorf("下载内容校验失败")
+			}
+			return nil
+		},
+	}
+	file, err := store.Create(filepath.Base(target), opts)
+	if errors.Is(err, ErrFileExists) {
+		return 0, fmt.Errorf("本地文件已存在")
+	}
 	if err != nil {
 		return 0, err
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	hash := sha256.New()
+	defer file.Abort()
 	var reader io.Reader = res.Body
 	if len(progress) > 0 {
 		reader = &progressReader{r: res.Body, total: res.ContentLength, cb: progress[0]}
 	}
-	n, copyErr := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(reader, maxFileUpload+1))
-	closeErr := tmp.Close()
-	if copyErr != nil || closeErr != nil {
-		return 0, fmt.Errorf("下载中断")
+	n, err := file.CopyFrom(ctx, io.LimitReader(reader, maxFileUpload+1))
+	if err != nil {
+		if errors.Is(err, ErrFileTooLarge) {
+			return 0, fmt.Errorf("文件超过 16 GiB 上限")
+		}
+		return 0, fmt.Errorf("下载中断：%w", err)
 	}
 	if n > maxFileUpload {
 		return 0, fmt.Errorf("文件超过 16 GiB 上限")
 	}
-	proof := MAC(c.Key, nonce+"|200|"+hex.EncodeToString(hash.Sum(nil))+"|"+fp)
-	if !hmac.Equal([]byte(proof), []byte(res.Header.Get("X-Proof"))) {
-		return 0, fmt.Errorf("下载内容校验失败")
+	if res.ContentLength >= 0 && n != res.ContentLength {
+		return 0, fmt.Errorf("下载内容长度不一致")
 	}
-	if overwrite {
-		_ = os.Remove(localPath)
+	result, err := file.Commit()
+	if errors.Is(err, ErrFileExists) {
+		return 0, fmt.Errorf("本地文件已存在")
 	}
-	if err := os.Rename(tmpName, localPath); err != nil {
+	if err != nil {
 		return 0, err
 	}
 	c.mu.Lock()
 	c.Fingerprint = fp
 	c.mu.Unlock()
-	return n, nil
+	return result.Size, nil
 }
 
 func (c *Client) UploadFS(ctx context.Context, project, remotePath, localPath string, overwrite bool, progress ...func(done, total int64)) (int64, error) {
@@ -106,7 +131,7 @@ func (c *Client) UploadFS(ctx context.Context, project, remotePath, localPath st
 		return 0, fmt.Errorf("文件超过 16 GiB 上限")
 	}
 	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
+	if _, err := io.Copy(hash, &contextReader{ctx: ctx, r: file}); err != nil {
 		return 0, err
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
@@ -130,6 +155,10 @@ func (c *Client) UploadFS(ctx context.Context, project, remotePath, localPath st
 	}
 	if err := c.response(res, nonce, &reply); err != nil {
 		return 0, err
+	}
+	after, err := os.Stat(localPath)
+	if err != nil || after.Size() != info.Size() || after.ModTime() != info.ModTime() {
+		return 0, fmt.Errorf("发送期间文件发生变化")
 	}
 	return reply.Size, nil
 }

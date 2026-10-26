@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 type scanItem struct {
@@ -27,6 +28,96 @@ const maxPlanEntries = 3_000_000
 const maxConcurrentScans = 1
 
 var scanSlots = make(chan struct{}, maxConcurrentScans)
+
+// retryScanIO absorbs short sharing violations from Git/IDE/indexers that hold
+// a project file open for a moment. A permanent denial still fails the scan so
+// the user can fix it instead of silently receiving an incomplete project.
+func retryScanIO(ctx context.Context, action func() error) error {
+	_, err := retryFileAction(ctx, newRetryBudget(), action)
+	return err
+}
+
+const scanHashRetries = 5
+
+// hashStableScanItem hashes a file and verifies that its identity and metadata
+// did not change while it was being read. Git updates .git/index regularly;
+// retrying here turns a transient "file changed during scan" into a complete
+// sync instead of failing the whole project.
+func hashStableScanItem(ctx context.Context, rootFS *os.Root, item *scanItem) ([32]byte, os.FileInfo, error) {
+	var lastErr error
+	for attempt := 0; attempt <= scanHashRetries; attempt++ {
+		if err := ContextError(ctx); err != nil {
+			return [32]byte{}, nil, err
+		}
+		sha, hashErr := hashReaderArray(ctx, item.file)
+		if hashErr == nil {
+			var after os.FileInfo
+			statErr := retryScanIO(ctx, func() error {
+				var err error
+				after, err = rootFS.Lstat(item.local)
+				return err
+			})
+			if statErr == nil && after.Mode().IsRegular() && after.Mode()&os.ModeSymlink == 0 && !linked(item.full, after) &&
+				after.Size() == item.info.Size() && after.ModTime() == item.info.ModTime() {
+				identityOK := item.identity == ""
+				if !identityOK {
+					identityOK = os.SameFile(after, item.info) && identityFile(item.file) == item.identity
+				}
+				if identityOK {
+					if item.cachePath != "" {
+						item.stamp = fmt.Sprintf("%d|%d|%s", after.Size(), after.ModTime().UnixNano(), item.identity)
+					}
+					return sha, after, nil
+				}
+			}
+			if statErr != nil {
+				lastErr = statErr
+			} else {
+				lastErr = fmt.Errorf("扫描期间文件发生变化：%s", item.name)
+			}
+		} else {
+			lastErr = hashErr
+			if ctx.Err() != nil {
+				return [32]byte{}, nil, hashErr
+			}
+		}
+		_ = item.file.Close()
+		item.file = nil
+		if attempt == scanHashRetries {
+			break
+		}
+		timer := time.NewTimer(time.Duration(40*(attempt+1)) * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return [32]byte{}, nil, ContextError(ctx)
+		case <-timer.C:
+		}
+		var next *os.File
+		if err := retryScanIO(ctx, func() error {
+			var openErr error
+			next, openErr = rootFS.Open(item.local)
+			return openErr
+		}); err != nil {
+			return [32]byte{}, nil, err
+		}
+		info, statErr := next.Stat()
+		if statErr != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || linked(item.full, info) {
+			next.Close()
+			if statErr != nil {
+				return [32]byte{}, nil, statErr
+			}
+			return [32]byte{}, nil, fmt.Errorf("扫描期间文件类型发生变化：%s", item.name)
+		}
+		item.file = next
+		item.info = info
+		item.identity = identityFile(next)
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("扫描期间文件发生变化：%s", item.name)
+	}
+	return [32]byte{}, nil, lastErr
+}
 
 func Scan(ctx context.Context, root string, rules []string, metadata bool, workers int, cache *Cache, report Reporter) (Manifest, []string, error) {
 	if ctx == nil {
@@ -138,21 +229,14 @@ func scanAt(ctx context.Context, rootFS *os.Root, prefix, rootPath string, rules
 			go func() {
 				defer workersWG.Done()
 				for item := range work {
-					// The file was opened through the pinned root during the
-					// walk. Hash that handle instead of reopening the path and
-					// revalidating every parent component. The post-hash Lstat
-					// still detects replacement; os.Root keeps the open pinned
-					// to the original directory tree.
-					sha, hashErr := hashReaderArray(scanCtx, item.file)
-					after, statErr := rootFS.Lstat(item.local)
-					if hashErr == nil && (statErr != nil || after.Size() != item.info.Size() || after.ModTime() != item.info.ModTime() || linked(item.full, after) || after.Mode()&os.ModeSymlink != 0) {
-						hashErr = fmt.Errorf("扫描期间文件发生变化：%s", item.name)
-					}
-					if hashErr == nil && item.identity != "" && (!os.SameFile(after, item.info) || identityFile(item.file) != item.identity) {
-						hashErr = fmt.Errorf("扫描期间文件发生变化：%s", item.name)
-					}
-					if closeErr := item.file.Close(); hashErr == nil && closeErr != nil {
-						hashErr = closeErr
+					// Revalidate after hashing. A file such as .git/index may be
+					// rewritten by Git while the scan is running; retry the open
+					// and hash instead of aborting the whole project.
+					sha, stableInfo, hashErr := hashStableScanItem(scanCtx, rootFS, &item)
+					if item.file != nil {
+						if closeErr := item.file.Close(); hashErr == nil && closeErr != nil {
+							hashErr = closeErr
+						}
 					}
 					manifestMu.Lock()
 					if hashErr != nil {
@@ -162,6 +246,8 @@ func scanAt(ctx context.Context, rootFS *os.Root, prefix, rootPath string, rules
 						}
 					} else {
 						v := manifest[item.name]
+						v.Size = stableInfo.Size()
+						v.MTime = stableInfo.ModTime().UnixNano()
 						v.SHA = &sha
 						manifest[item.name] = v
 						completed++
@@ -224,7 +310,7 @@ func scanAt(ctx context.Context, rootFS *os.Root, prefix, rootPath string, rules
 			if dir != "" {
 				name = dir + "/" + name
 			}
-			if excludes.Excluded(name) || ownedStageName(name) {
+			if excludes.Excluded(name) || syncSkipPath(name) {
 				return nil
 			}
 			if _, err := Relative(name); err != nil {
@@ -241,8 +327,12 @@ func scanAt(ctx context.Context, rootFS *os.Root, prefix, rootPath string, rules
 				return nil
 			}
 			local := filepath.FromSlash(name)
-			fi, err := entry.Info()
-			if err != nil {
+			var fi os.FileInfo
+			if err := retryScanIO(scanCtx, func() error {
+				var statErr error
+				fi, statErr = entry.Info()
+				return statErr
+			}); err != nil {
 				return err
 			}
 			full := filepath.Join(rootFS.Name(), local)
@@ -284,13 +374,24 @@ func scanAt(ctx context.Context, rootFS *os.Root, prefix, rootPath string, rules
 			if !fi.Mode().IsRegular() {
 				return fmt.Errorf("不支持的文件类型：%s", outputName)
 			}
-			f, err := rootFS.Open(local)
-			if err != nil {
+			var f *os.File
+			if err := retryScanIO(scanCtx, func() error {
+				var openErr error
+				f, openErr = rootFS.Open(local)
+				return openErr
+			}); err != nil {
 				return err
 			}
-			openInfo, statErr := f.Stat()
-			if statErr != nil || !openInfo.Mode().IsRegular() || !os.SameFile(fi, openInfo) {
+			var openInfo os.FileInfo
+			var statErr error
+			if err := retryScanIO(scanCtx, func() error {
+				openInfo, statErr = f.Stat()
+				return statErr
+			}); err != nil || !openInfo.Mode().IsRegular() || !os.SameFile(fi, openInfo) {
 				f.Close()
+				if err != nil {
+					return err
+				}
 				if statErr != nil {
 					return statErr
 				}

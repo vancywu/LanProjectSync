@@ -336,7 +336,7 @@ func (a *App) State() map[string]any {
 	var preview any
 	if a.preview != nil {
 		p := a.preview
-		preview = PreviewView{p.ID, p.Kind, p.Name, p.Metrics, len(p.Rows)}
+		preview = PreviewView{ID: p.ID, Kind: p.Kind, Name: p.Name, Summary: p.Metrics, Count: len(p.Rows)}
 	}
 	mappings := map[string]string{}
 	if a.peer != nil {

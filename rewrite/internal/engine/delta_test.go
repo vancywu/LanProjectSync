@@ -279,6 +279,51 @@ func TestDeltaTransferEndToEnd(t *testing.T) {
 	}
 }
 
+func TestPullDeltaTransferEndToEnd(t *testing.T) {
+	local, remote, _, service, client := fixture(t)
+	base := bytes.Repeat([]byte("0123456789abcdef0123456789abcdef\n"), 300_000)
+	if err := os.WriteFile(filepath.Join(local, "huge.txt"), base, 0600); err != nil {
+		t.Fatal(err)
+	}
+	updated := append([]byte(nil), base[:4_000_000]...)
+	updated = append(updated, []byte("pull-side inserted line that shifts the tail\n")...)
+	updated = append(updated, base[4_000_000:]...)
+	if err := os.WriteFile(filepath.Join(remote, "huge.txt"), updated, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := plan(t, remote, local, []string{"huge.txt"}, false)
+	if len(p.Actions) != 1 || p.Actions[0].Before == nil || p.Actions[0].After == nil {
+		t.Fatalf("expected one changed pull file, got %+v", p.Actions)
+	}
+	var response struct {
+		ID string `json:"id"`
+	}
+	if err := client.Call(context.Background(), http.MethodPost, "/jobs", Request{Project: "project", Direction: "pull", Plan: p, Requester: "Receiver", RequestID: ID()}, &response, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Approve(response.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	status, err := service.Status(response.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := status["grant"].(string)
+	if _, err := Transfer(context.Background(), client, response.ID, local, t.TempDir(), p, "pull", grant, nil, 16, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(local, "huge.txt"))
+	if err != nil || !bytes.Equal(got, updated) {
+		t.Fatalf("pull delta produced %d bytes, want %d: %v", len(got), len(updated), err)
+	}
+	service.Mu.Lock()
+	usedDelta := service.Jobs[response.ID] != nil && service.Jobs[response.ID].Delta
+	service.Mu.Unlock()
+	if !usedDelta {
+		t.Fatal("large changed pull file did not use the CDC delta path")
+	}
+}
+
 func BenchmarkDeltaPatchBuild(b *testing.B) {
 	dir := b.TempDir()
 	base := bytes.Repeat([]byte("0123456789abcdef0123456789abcdef\n"), 1_000_000)

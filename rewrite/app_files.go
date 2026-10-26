@@ -2,9 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"net/url"
 	"os"
 	"path"
@@ -167,12 +166,18 @@ func (a *App) LocalFiles(path string) (*FileListing, error) {
 	if err != nil {
 		return nil, err
 	}
+	if internalLocalPath(abs) {
+		return nil, fmt.Errorf("内部目录不可访问")
+	}
 	entries, err := os.ReadDir(abs)
 	if err != nil {
 		return nil, err
 	}
 	listing := &FileListing{Path: abs, Parent: localParent(abs), Entries: make([]FileEntry, 0, len(entries))}
 	for _, entry := range entries {
+		if engine.InternalPath(entry.Name()) {
+			continue
+		}
 		info, infoErr := entry.Info()
 		if infoErr != nil {
 			continue
@@ -340,6 +345,9 @@ func (a *App) UploadPath(project, remoteBase, localPath string, overwrite bool) 
 	if err != nil {
 		return 0, err
 	}
+	if internalLocalPath(clean) {
+		return 0, fmt.Errorf("内部文件不可上传")
+	}
 	info, err := os.Lstat(clean)
 	if err != nil {
 		return 0, err
@@ -359,64 +367,12 @@ func (a *App) UploadPath(project, remoteBase, localPath string, overwrite bool) 
 		a.setFileTransfer("上传", filepath.Base(clean), 1, 1, info.Size())
 		return 1, nil
 	}
-	total := 0
-	_ = filepath.WalkDir(clean, func(itemPath string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil || itemPath == clean || entry.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		if !entry.IsDir() {
-			total++
-		}
-		return nil
-	})
 	targetRoot := joinRemote(remoteBase, filepath.Base(clean))
-	if err := a.ensureRemoteDir(client, project, targetRoot); err != nil {
-		return 0, err
-	}
-	count := 0
-	var bytes int64
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a.setFileTransfer("上传", filepath.Base(clean), 0, total, 0, cancel)
+	a.setFileTransfer("上传", filepath.Base(clean), 0, 0, 0, cancel)
 	defer a.clearFileTransfer()
-	err = filepath.WalkDir(clean, func(itemPath string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if itemPath == clean {
-			return nil
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		rel, err := filepath.Rel(clean, itemPath)
-		if err != nil {
-			return err
-		}
-		remoteRel := joinRemote(targetRoot, filepath.ToSlash(rel))
-		if entry.IsDir() {
-			return a.ensureRemoteDir(client, project, remoteRel)
-		}
-		if count >= 50000 {
-			return fmt.Errorf("单次目录上传超过 50000 个文件")
-		}
-		ctxFile, cancelFile := context.WithTimeout(ctx, time.Hour)
-		_, err = client.UploadFS(ctxFile, project, remoteRel, itemPath, overwrite, a.setFileTransferBytes)
-		cancelFile()
-		if err != nil {
-			return err
-		}
-		count++
-		if info, statErr := entry.Info(); statErr == nil {
-			bytes += info.Size()
-		}
-		a.setFileTransfer("上传", filepath.ToSlash(rel), count, total, bytes)
-		return nil
-	})
-	return count, err
+	return a.uploadDirectory(client, project, targetRoot, clean, overwrite, ctx)
 }
 
 func (a *App) DownloadPath(project, remotePath, localBase string, isDir, overwrite bool) (int, error) {
@@ -446,53 +402,7 @@ func (a *App) DownloadPath(project, remotePath, localBase string, isDir, overwri
 	if err := os.MkdirAll(targetRoot, 0700); err != nil {
 		return 0, err
 	}
-	count := 0
-	var bytes int64
-	var walk func(rel, localDir string) error
-	walk = func(rel, localDir string) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		listCtx, cancelList := context.WithTimeout(ctx, 20*time.Second)
-		route := "/fs/list?project=" + url.QueryEscape(project) + "&path=" + url.QueryEscape(rel)
-		var listing FileListing
-		err := client.Call(listCtx, "GET", route, nil, &listing, "")
-		cancelList()
-		if err != nil {
-			return err
-		}
-		for _, entry := range listing.Entries {
-			if entry.Link {
-				continue
-			}
-			if entry.Dir {
-				if err := os.MkdirAll(filepath.Join(localDir, entry.Name), 0700); err != nil {
-					return err
-				}
-				if err := walk(entry.Path, filepath.Join(localDir, entry.Name)); err != nil {
-					return err
-				}
-				continue
-			}
-			if count >= 50000 {
-				return fmt.Errorf("单次目录下载超过 50000 个文件")
-			}
-			ctxFile, cancelFile := context.WithTimeout(ctx, time.Hour)
-			n, err := client.DownloadFS(ctxFile, project, entry.Path, filepath.Join(localDir, entry.Name), overwrite, a.setFileTransferBytes)
-			cancelFile()
-			if err != nil {
-				return err
-			}
-			count++
-			bytes += n
-			a.setFileTransfer("下载", entry.Path, count, 0, bytes)
-		}
-		return nil
-	}
-	if err := walk(remotePath, targetRoot); err != nil {
-		return count, err
-	}
-	return count, nil
+	return a.downloadDirectory(client, project, remotePath, targetRoot, overwrite, ctx)
 }
 
 func localParent(path string) string {
@@ -502,6 +412,15 @@ func localParent(path string) string {
 		return ""
 	}
 	return parent
+}
+
+func internalLocalPath(name string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(name), "/") {
+		if engine.InternalPath(part) {
+			return true
+		}
+	}
+	return false
 }
 
 func sortFileEntries(entries []FileEntry) {
@@ -516,6 +435,9 @@ func sortFileEntries(entries []FileEntry) {
 func (a *App) ReadLocalText(path string) (engine.TextFile, error) {
 	if protectedLocalPath(path) {
 		return engine.TextFile{}, fmt.Errorf("系统目录禁止编辑")
+	}
+	if internalLocalPath(path) {
+		return engine.TextFile{}, fmt.Errorf("内部文件不可读取")
 	}
 	info, err := os.Lstat(path)
 	if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
@@ -535,41 +457,25 @@ func (a *App) WriteLocalText(path, content, expectedHash string) error {
 	if protectedLocalPath(path) {
 		return fmt.Errorf("系统目录禁止编辑")
 	}
+	if internalLocalPath(path) {
+		return fmt.Errorf("内部文件不可写入")
+	}
 	if len(content) > 2<<20 {
 		return fmt.Errorf("文本文件超过 2 MiB")
 	}
-	current, err := os.ReadFile(path)
-	if err != nil {
-		return err
+	info, err := os.Lstat(path)
+	if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("文件不可读")
 	}
-	if expectedHash != "" && engine.Digest(current) != expectedHash {
+	_, err = engine.WriteFileAtomic(context.Background(), filepath.Dir(path), filepath.Base(path), strings.NewReader(content), engine.AtomicOptions{
+		Overwrite:   true,
+		PreserveACL: true,
+		ReplaceHash: expectedHash,
+	})
+	if errors.Is(err, engine.ErrFileChanged) {
 		return fmt.Errorf("文件已被修改，请重新打开后再保存")
 	}
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".lps-edit-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.WriteString(content); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	backup := path + ".lps-old"
-	_ = os.Remove(backup)
-	if err := os.Rename(path, backup); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Rename(backup, path)
-		return err
-	}
-	_ = os.Remove(backup)
-	return nil
+	return err
 }
 
 func copyLocalTree(src, dst string) error {
@@ -589,6 +495,9 @@ func copyLocalTree(src, dst string) error {
 			return err
 		}
 		for _, entry := range entries {
+			if engine.InternalPath(entry.Name()) {
+				continue
+			}
 			if err := copyLocalTree(filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name())); err != nil {
 				return err
 			}
@@ -600,20 +509,18 @@ func copyLocalTree(src, dst string) error {
 		return err
 	}
 	defer source.Close()
-	target, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(target, source); err != nil {
-		target.Close()
-		return err
-	}
-	return target.Close()
+	_, err = engine.WriteFileAtomic(context.Background(), filepath.Dir(dst), filepath.Base(dst), source, engine.AtomicOptions{
+		PreserveACL: true,
+	})
+	return err
 }
 
 func (a *App) LocalCopy(src, dst string) error {
 	if protectedLocalPath(dst) {
 		return fmt.Errorf("系统目录禁止写入")
+	}
+	if internalLocalPath(src) || internalLocalPath(dst) {
+		return fmt.Errorf("内部文件不可复制")
 	}
 	if strings.EqualFold(filepath.Clean(src), filepath.Clean(dst)) || strings.HasPrefix(strings.ToLower(filepath.Clean(dst)), strings.ToLower(filepath.Clean(src))+string(filepath.Separator)) {
 		return fmt.Errorf("目标不能是源目录自身或子目录")

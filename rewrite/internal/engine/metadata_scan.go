@@ -50,7 +50,7 @@ func scanMetadata(ctx context.Context, root *os.Root, prefix string, rules []str
 					if dir != "" {
 						name = dir + "/" + name
 					}
-					if excludes.Excluded(name) || ownedStageName(name) {
+					if excludes.Excluded(name) || syncSkipPath(name) {
 						return nil
 					}
 					if _, err := Relative(name); err != nil {
@@ -64,8 +64,12 @@ func scanMetadata(ctx context.Context, root *os.Root, prefix string, rules []str
 						return nil
 					}
 					local := filepath.FromSlash(name)
-					info, err := child.Info()
-					if err != nil {
+					var info os.FileInfo
+					if err := retryScanIO(ctx, func() error {
+						var infoErr error
+						info, infoErr = child.Info()
+						return infoErr
+					}); err != nil {
 						return err
 					}
 					if info.Mode()&os.ModeSymlink != 0 || enumeratedLink(filepath.Join(root.Name(), local), info) {
