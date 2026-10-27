@@ -19,7 +19,12 @@ onMounted(() => {
         <div class="settings-form-grid">
           <label class="setting-field"><span>设备名称</span><input v-model="settings.name" @input="settingsDirty = true" /></label>
           <label class="setting-field"><span>配对码</span><span class="inline-control"><input v-model="settings.code" :type="showCode ? 'text' : 'password'" @input="settingsDirty = true" /><button @click="copyCode">复制</button><button @click="showCode = !showCode">{{ showCode ? "隐藏" : "显示" }}</button></span></label>
+          <div class="setting-field setting-fingerprint">
+            <span>本机证书指纹</span>
+            <small class="fingerprint-value" :title="s.fingerprint || ''">{{ s.fingerprint || "尚未生成" }}</small>
+          </div>
         </div>
+        <p class="settings-hint">首次连接会记住对端指纹（TOFU），之后指纹变化会被拒绝。两端指纹应当不同；如果对端显示的本机指纹与此处不一致，说明中间有人在转发流量。</p>
       </section>
 
       <section class="settings-block transfer-block">

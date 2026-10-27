@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -81,7 +80,7 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 
 	var wire io.Reader = res.Body
 	packHash := sha256.New()
-	switch res.Header.Get("Content-Encoding") {
+	switch res.Header.Get(headerEncoding) {
 	case "":
 		wire = io.TeeReader(res.Body, packHash)
 	case "gzip":
@@ -178,15 +177,9 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 	if _, err := io.Copy(io.Discard, res.Body); err != nil {
 		return fmt.Errorf("批次读取失败")
 	}
-	proof := MAC(c.Key, nonce+"|200|"+hex.EncodeToString(packHash.Sum(nil))+"|"+fp)
-	remoteProof := res.Header.Get("X-Proof")
-	if remoteProof == "" {
-		// Compatibility with an older peer that streamed the packet with a
-		// trailer, and with a current peer whose bounded response-buffer pool
-		// was exhausted and therefore chose the streaming fallback.
-		remoteProof = res.Trailer.Get("X-Proof")
-	}
-	if !hmac.Equal([]byte(proof), []byte(remoteProof)) {
+	// v3 对端把证明放头部，v2 对端与缓冲池耗尽后的流式回退只能放尾部字段。
+	proof := responseProof(c.Key, nonce, http.StatusOK, hex.EncodeToString(packHash.Sum(nil)), fp)
+	if !sameProof(proof, proofFromResponse(res)) {
 		return fmt.Errorf("批次响应校验失败，请重新连接")
 	}
 	c.mu.Lock()

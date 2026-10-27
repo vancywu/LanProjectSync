@@ -14,13 +14,65 @@ import (
 	"strconv"
 )
 
+// batchNames 校验清单里的名字都在获批范围内，并累加总大小。
+func (s *Service) batchNames(j *Job, names []string, profile batchProfile) (int64, error) {
+	seen := map[string]bool{}
+	total := int64(0)
+	for _, name := range names {
+		s.Mu.Lock()
+		expected := j.Copy[name]
+		if expected != nil {
+			copyOfExpected := *expected
+			expected = &copyOfExpected
+		}
+		s.Mu.Unlock()
+		if seen[name] || expected == nil || expected.Size < 0 || expected.Size > profile.MaxFileBytes {
+			return 0, fmt.Errorf("文件不在获批范围")
+		}
+		seen[name] = true
+		total += expected.Size
+		if total > profile.PayloadBytes {
+			return 0, fmt.Errorf("批次总大小无效")
+		}
+	}
+	return total, nil
+}
+
+// batchFilesPresent 在提交 200 之前确认每个文件仍存在且大小未变；
+// 之后的读错误仍会截断流，由客户端侧的摘要校验拒绝。
+func (s *Service) batchFilesPresent(j *Job, projectRoot *os.Root, names []string) error {
+	// Catch missing/replaced files before committing the 200 status. A later
+	// read error still truncates the stream and is rejected by the client.
+	for _, name := range names {
+		s.Mu.Lock()
+		expected := j.Copy[name]
+		if expected != nil {
+			copyOfExpected := *expected
+			expected = &copyOfExpected
+		}
+		s.Mu.Unlock()
+		if expected == nil {
+			return fmt.Errorf("文件不在获批范围")
+		}
+		local, pathErr := RootSafe(projectRoot, name)
+		if pathErr != nil {
+			return pathErr
+		}
+		info, statErr := projectRoot.Lstat(local)
+		if statErr != nil || !info.Mode().IsRegular() || info.Size() != expected.Size {
+			return fmt.Errorf("发送文件已变化：%s", name)
+		}
+	}
+	return nil
+}
+
 // sendBatch sends approved small files as one bounded packet. With
 // batch_length negotiation the v3 path builds the packet before committing the
 // status line so it can return Content-Length and an X-Proof header; v2 and
 // pre-length v3 peers keep the historical streaming/trailer response. Neither
 // path writes an archive to disk.
 func (s *Service) sendBatch(w http.ResponseWriter, r *http.Request, id, sha string) error {
-	j, err := s.authorized(id, r.Header.Get("X-Grant"), "pull")
+	j, err := s.authorized(id, r.Header.Get(headerGrant), "pull")
 	if err != nil {
 		return err
 	}
@@ -50,24 +102,9 @@ func (s *Service) sendBatch(w http.ResponseWriter, r *http.Request, id, sha stri
 	if len(request.Names) > profile.MaxFiles {
 		return fmt.Errorf("批次文件数量无效")
 	}
-	seen := map[string]bool{}
-	total := int64(0)
-	for _, name := range request.Names {
-		s.Mu.Lock()
-		expected := j.Copy[name]
-		if expected != nil {
-			copyOfExpected := *expected
-			expected = &copyOfExpected
-		}
-		s.Mu.Unlock()
-		if seen[name] || expected == nil || expected.Size < 0 || expected.Size > profile.MaxFileBytes {
-			return fmt.Errorf("文件不在获批范围")
-		}
-		seen[name] = true
-		total += expected.Size
-		if total > profile.PayloadBytes {
-			return fmt.Errorf("批次总大小无效")
-		}
+	total, err := s.batchNames(j, request.Names, profile)
+	if err != nil {
+		return err
 	}
 	header, err := json.Marshal(request.Names)
 	if err != nil || len(header) > profile.HeaderBytes {
@@ -78,27 +115,8 @@ func (s *Service) sendBatch(w http.ResponseWriter, r *http.Request, id, sha stri
 		return err
 	}
 	defer projectRoot.Close()
-	// Catch missing/replaced files before committing the 200 status. A later
-	// read error still truncates the stream and is rejected by the client.
-	for _, name := range request.Names {
-		s.Mu.Lock()
-		expected := j.Copy[name]
-		if expected != nil {
-			copyOfExpected := *expected
-			expected = &copyOfExpected
-		}
-		s.Mu.Unlock()
-		if expected == nil {
-			return fmt.Errorf("文件不在获批范围")
-		}
-		local, pathErr := RootSafe(projectRoot, name)
-		if pathErr != nil {
-			return pathErr
-		}
-		info, statErr := projectRoot.Lstat(local)
-		if statErr != nil || !info.Mode().IsRegular() || info.Size() != expected.Size {
-			return fmt.Errorf("发送文件已变化：%s", name)
-		}
+	if err = s.batchFilesPresent(j, projectRoot, request.Names); err != nil {
+		return err
 	}
 	if err = s.reserve(j, request.Names); err != nil {
 		return err
@@ -216,9 +234,9 @@ func (s *Service) sendBatch(w http.ResponseWriter, r *http.Request, id, sha stri
 	w.Header().Set("X-LPS-Batch", "1")
 	w.Header().Set("Content-Length", strconv.Itoa(packet.Len()))
 	if compress {
-		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set(headerEncoding, "gzip")
 	}
-	w.Header().Set("X-Proof", MAC(s.Key, r.Header.Get("X-Nonce")+"|200|"+hex.EncodeToString(packHash.Sum(nil))+"|"+s.Fingerprint))
+	w.Header().Set(headerProof, responseProof(s.Key, r.Header.Get(headerNonce), 200, hex.EncodeToString(packHash.Sum(nil)), s.Fingerprint))
 	w.WriteHeader(http.StatusOK)
 	_, err = w.Write(packet.Bytes())
 	return err
@@ -230,9 +248,9 @@ func (s *Service) sendBatch(w http.ResponseWriter, r *http.Request, id, sha stri
 func (s *Service) sendBatchLegacy(w http.ResponseWriter, r *http.Request, j *Job, projectRoot *os.Root, names []string, header []byte, compress bool) error {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-LPS-Batch", "1")
-	w.Header().Set("Trailer", "X-Proof")
+	declareProofTrailer(w)
 	if compress {
-		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set(headerEncoding, "gzip")
 	}
 	w.WriteHeader(http.StatusOK)
 	packHash := sha256.New()
@@ -308,6 +326,6 @@ func (s *Service) sendBatchLegacy(w http.ResponseWriter, r *http.Request, j *Job
 		// and the client's per-file size/hash check rejects it.
 		return err
 	}
-	w.Header().Set("X-Proof", MAC(s.Key, r.Header.Get("X-Nonce")+"|200|"+hex.EncodeToString(packHash.Sum(nil))+"|"+s.Fingerprint))
+	w.Header().Set(headerProof, responseProof(s.Key, r.Header.Get(headerNonce), 200, hex.EncodeToString(packHash.Sum(nil)), s.Fingerprint))
 	return nil
 }

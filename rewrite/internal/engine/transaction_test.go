@@ -160,4 +160,7 @@ func TestOwnedStageCleanupAndTerminalHistory(t *testing.T) {
 	if json.Unmarshal(bytes, &records) != nil || len(records) != 1 || records[0].State != "rejected" {
 		t.Fatal("terminal history not persisted")
 	}
+	if records[0].Progress.Phase != "done" {
+		t.Fatalf("terminal record kept in-flight progress: %+v", records[0].Progress)
+	}
 }

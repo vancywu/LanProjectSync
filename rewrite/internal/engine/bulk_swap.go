@@ -380,6 +380,36 @@ func bulkSwapTreeMatches(ctx context.Context, rootFS *os.Root, candidate string,
 	return true, nil
 }
 
+// moveProjectTreeToDiscard renames a project tree before deleting it. Windows
+// cannot atomically delete a non-empty directory, so deleting in place leaves a
+// half-removed project when one child is locked. The rename gives recovery a
+// single, still-reversible step; the caller may remove the discard afterwards.
+func moveProjectTreeToDiscard(rootFS *os.Root, target, id string) (string, error) {
+	base := ".lps-discard-" + id
+	for i := 0; i < 32; i++ {
+		name := base
+		if i > 0 {
+			name = fmt.Sprintf("%s-%d", base, i)
+		}
+		discard, err := RootName(name)
+		if err != nil {
+			return "", err
+		}
+		_, statErr := rootFS.Lstat(discard)
+		if statErr == nil {
+			continue
+		}
+		if !os.IsNotExist(statErr) {
+			return "", statErr
+		}
+		if err := rootFS.Rename(target, discard); err != nil {
+			return "", err
+		}
+		return discard, nil
+	}
+	return "", fmt.Errorf("无法为待删除目录分配临时名称")
+}
+
 func restoreBulkSwap(ctx context.Context, record string, rootFS *os.Root, j *Journal, p Plan, store func() error) (string, error) {
 	if err := ContextError(ctx); err != nil {
 		return record, err
@@ -399,6 +429,7 @@ func restoreBulkSwap(ctx context.Context, record string, rootFS *os.Root, j *Jou
 	}
 	targetExists := targetErr == nil
 	rollbackExists := rollbackErr == nil
+	discard := ""
 	if targetExists {
 		if !info.IsDir() {
 			return record, fmt.Errorf("接收目录类型已变化，无法安全恢复")
@@ -434,7 +465,7 @@ func restoreBulkSwap(ctx context.Context, record string, rootFS *os.Root, j *Jou
 			// because the directory file ID still matches the journal.
 			return record, fmt.Errorf("接收目录内容已变化，无法安全恢复")
 		}
-		if err := rootFS.RemoveAll(target); err != nil {
+		if discard, err = moveProjectTreeToDiscard(rootFS, target, j.ID); err != nil {
 			return record, err
 		}
 	}
@@ -454,10 +485,16 @@ func restoreBulkSwap(ctx context.Context, record string, rootFS *os.Root, j *Jou
 			}
 		}
 		if err := rootFS.Rename(rollback, target); err != nil {
+			if discard != "" {
+				_ = rootFS.Rename(discard, target)
+			}
 			return record, err
 		}
 	} else if !targetExists {
 		return record, fmt.Errorf("旧目录备份缺失，无法安全恢复")
+	}
+	if discard != "" {
+		_ = rootFS.RemoveAll(discard)
 	}
 	_ = rootFS.RemoveAll(".lps-rollback-" + j.ID)
 	j.State = "restored"

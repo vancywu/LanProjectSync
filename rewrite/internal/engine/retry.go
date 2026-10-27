@@ -208,6 +208,17 @@ func RetryApply(ctx context.Context, data, id string, cache *Cache, report Repor
 	if info, statErr := os.Stat(stage); statErr != nil || !info.IsDir() {
 		return "", nil, fmt.Errorf("失败文件暂存区已不存在，请重新同步")
 	}
+	// Keep the previous attempt's journal for diagnosis, but never append a new
+	// plan's action indexes to it. ApplyWithBackupPartial opens a fresh journal.
+	journal := filepath.Join(data, "backups", id, "operations.jsonl")
+	if _, statErr := os.Stat(journal); statErr == nil {
+		_ = os.Remove(journal + ".previous")
+		if renameErr := os.Rename(journal, journal+".previous"); renameErr != nil {
+			return "", nil, fmt.Errorf("无法准备重试恢复记录：%w", renameErr)
+		}
+	} else if !os.IsNotExist(statErr) {
+		return "", nil, statErr
+	}
 	result, failures, err := ApplyWithBackupPartial(ctx, record.Root, data, id, record.Plan, nil, record.Standalone, nil, cache, report, record.Backup)
 	if err != nil {
 		return result, nil, err

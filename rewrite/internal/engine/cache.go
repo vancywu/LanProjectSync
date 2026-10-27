@@ -2,6 +2,7 @@ package engine
 
 import (
 	"crypto/sha256"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -19,11 +20,22 @@ type cacheRecord struct {
 }
 
 func OpenCache(data string) (*Cache, error) {
-	db, e := bolt.Open(filepath.Join(data, "scan-cache.bolt"), 0600, &bolt.Options{Timeout: time.Second})
-	if e != nil {
-		return nil, e
+	path := filepath.Join(data, "scan-cache.bolt")
+	db, e := bolt.Open(path, 0600, &bolt.Options{Timeout: time.Second})
+	if e == nil {
+		return &Cache{db}, nil
 	}
-	return &Cache{db}, nil
+	// A truncated bolt file must not stop the whole application. Keep it for
+	// diagnosis and start a fresh hash cache; hashes are rebuilt on the next scan.
+	if _, statErr := os.Stat(path); statErr == nil {
+		_ = os.Remove(path + ".corrupt")
+		if os.Rename(path, path+".corrupt") == nil {
+			if db, e = bolt.Open(path, 0600, &bolt.Options{Timeout: time.Second}); e == nil {
+				return &Cache{db}, nil
+			}
+		}
+	}
+	return nil, e
 }
 
 func (c *Cache) Close() {

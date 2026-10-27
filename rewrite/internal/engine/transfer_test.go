@@ -39,8 +39,14 @@ func TestPushMirrorRestore(t *testing.T) {
 		t.Fatal(e)
 	}
 	status, _ := s.Status(response.ID)
+	// report 由多个 worker goroutine 并发调用，测试侧必须自己加锁收集。
+	var reportMu sync.Mutex
 	events := []Progress{}
-	result, e := Transfer(context.Background(), c, response.ID, a, filepath.Join(t.TempDir(), "sender"), p, "push", status["grant"].(string), nil, 16, nil, func(p Progress) { events = append(events, p) })
+	result, e := Transfer(context.Background(), c, response.ID, a, filepath.Join(t.TempDir(), "sender"), p, "push", status["grant"].(string), nil, 16, nil, func(p Progress) {
+		reportMu.Lock()
+		events = append(events, p)
+		reportMu.Unlock()
+	})
 	if e != nil || result.State != "complete" {
 		t.Fatalf("transfer: %v %v", result, e)
 	}
@@ -284,6 +290,9 @@ func TestPullSelected(t *testing.T) {
 }
 
 func TestFastFolderBatchAndBulkRestore(t *testing.T) {
+	if testing.Short() {
+		t.Skip("端到端文件夹批量与整树替换：完整档运行")
+	}
 	a, b, data, s, c := fixture(t)
 	folder := filepath.Join(a, "Bundle")
 	os.MkdirAll(folder, 0700)
@@ -703,6 +712,9 @@ func TestMultipathCandidatesAllowSameRemoteInterface(t *testing.T) {
 }
 
 func TestBulkSwapsFullyReplacedExistingSubtree(t *testing.T) {
+	if testing.Short() {
+		t.Skip("端到端整树替换已有子树：完整档运行")
+	}
 	source, target, data, service, client := fixture(t)
 	put(t, target, "keep.txt", "outside tree")
 	put(t, target, "dir/unchanged.txt", "same content")
@@ -765,6 +777,9 @@ func TestBulkSwapsFullyReplacedExistingSubtree(t *testing.T) {
 }
 
 func TestBulkSwapHonorsMirrorDeletes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("端到端整树替换与镜像删除：完整档运行")
+	}
 	source, target, data, service, client := fixture(t)
 	put(t, target, "dir/one.txt", "old")
 	put(t, target, "dir/remove.txt", "remove me")
@@ -810,6 +825,9 @@ func TestBulkSwapHonorsMirrorDeletes(t *testing.T) {
 }
 
 func TestBulkSwapFallsBackWhenTargetContainsLink(t *testing.T) {
+	if testing.Short() {
+		t.Skip("端到端整树替换的回退路径：完整档运行")
+	}
 	source, target, data, service, client := fixture(t)
 	put(t, target, "dir/keep.txt", "old")
 	put(t, source, "dir/keep.txt", "new")

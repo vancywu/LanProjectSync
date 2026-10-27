@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -72,8 +71,7 @@ func (c *Client) DownloadFS(ctx context.Context, project, remotePath, localPath 
 		PreserveACL: true,
 		MaxBytes:    maxFileUpload,
 		Verify: func(sum string) error {
-			proof := MAC(c.Key, nonce+"|200|"+sum+"|"+fp)
-			if !hmac.Equal([]byte(proof), []byte(res.Header.Get("X-Proof"))) {
+			if !sameProof(responseProof(c.Key, nonce, http.StatusOK, sum, fp), proofFromResponse(res)) {
 				return fmt.Errorf("下载内容校验失败")
 			}
 			return nil

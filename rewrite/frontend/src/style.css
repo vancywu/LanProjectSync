@@ -1578,6 +1578,9 @@ select {
 .settings-checks label { display: inline-flex; min-height: 28px; align-items: center; gap: 8px; color: var(--foreground); font-size: 14px; }
 .settings-checks input { width: 16px; height: 16px; margin: 0; }
 .settings-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.setting-fingerprint { grid-column: 1 / -1; }
+.fingerprint-value { overflow: hidden; color: var(--foreground); font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.settings-hint { margin: 8px 0 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.5; }
 .settings-options-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .setting-field { display: flex; min-width: 0; flex-direction: column; gap: 6px; color: var(--muted-foreground); font-size: 14px; }
 .setting-field > span:first-child { line-height: 1.4; }

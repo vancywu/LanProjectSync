@@ -46,6 +46,155 @@ func TestOriginAndProfileRestrictions(t *testing.T) {
 		t.Fatal("oversized SSID accepted")
 	}
 }
+func TestProfileConnectionMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, ssid string
+		wired, valid     bool
+	}{
+		{"legacy wifi", "", "HNPI-STU", false, true},
+		{"legacy wired by empty ssid", "", "", true, true},
+		{"explicit wifi", "wifi", "HNPI-STU", false, true},
+		{"explicit wired", "wired", "", true, true},
+		{"explicit wired keeps wifi irrelevant", "wired", "ignored", true, true},
+		{"wifi needs a name", "wifi", "", false, false},
+		{"unknown mode", "bridge", "HNPI-STU", false, false},
+	} {
+		p := defaults().Profile
+		p.Mode, p.SSID, p.URL = tc.mode, tc.ssid, "http://192.168.0.123"
+		if got := p.wired(); got != tc.wired {
+			t.Errorf("%s: wired = %v", tc.name, got)
+		}
+		if err := p.validate(); (err == nil) != tc.valid {
+			t.Errorf("%s: validate = %v", tc.name, err)
+		}
+	}
+}
+
+func TestWiredProbeIsSafe(t *testing.T) {
+	// The result depends on the machine; this only checks the native probe does
+	// not crash or report an unnamed adapter.
+	name, ok := wiredLink()
+	t.Logf("wired link: %q (%v)", name, ok)
+	if ok && name == "" {
+		t.Fatal("wired link reported without a name")
+	}
+}
+
+func TestDefaultsUseWireless(t *testing.T) {
+	p := defaults().Profile
+	if p.Mode != "wifi" || p.wired() {
+		t.Fatalf("defaults = mode %q, wired %v", p.Mode, p.wired())
+	}
+}
+
+func TestForceWifiReconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode string
+		p    stored
+		want bool
+	}{
+		{"daily wifi", "scheduled", stored{Profile: Profile{Mode: "wifi"}}, true},
+		{"daily legacy wifi", "scheduled", stored{Profile: Profile{SSID: "HNPI-STU"}}, true},
+		{"daily wired", "scheduled", stored{Profile: Profile{Mode: "wired"}}, false},
+		{"manual check", "check", stored{Profile: Profile{Mode: "wifi"}}, false},
+		{"manual open", "open", stored{Profile: Profile{Mode: "wifi"}}, false},
+	} {
+		if got := forceWifiReconnect(tc.mode, tc.p); got != tc.want {
+			t.Errorf("%s: forceWifiReconnect = %v", tc.name, got)
+		}
+	}
+}
+
+func TestScheduledRunSkipsWhenDisabled(t *testing.T) {
+	data := t.TempDir()
+	if err := Run(data, "scheduled"); err != nil {
+		t.Fatalf("disabled scheduled run = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(data, "network-result.json")); !os.IsNotExist(err) {
+		t.Fatalf("disabled run wrote a result: %v", err)
+	}
+}
+
+func TestLicenseIsBundled(t *testing.T) {
+	text := License()
+	if !strings.Contains(text, "MIT License") || !strings.Contains(text, "Non-Commercial") {
+		t.Fatalf("unexpected vendored license: %.120q", text)
+	}
+}
+
+func TestPortalStatusMessages(t *testing.T) {
+	cases := map[string]string{
+		"manual-required":              "请在认证页填写验证码或补充信息",
+		"authentication-rejected":      "认证未通过，请检查账号密码和网页提示",
+		"authentication-rejected:1024": "认证未通过，请检查账号密码和网页提示",
+		"submission-unconfirmed":       "提交结果未确认，请在认证页确认是否已登录",
+		"missing-service":              "认证页找不到配置的服务，请检查网络设置",
+		"invalid-selector":             "高级选择器无效，请修改配置",
+		"filled":                       "请在认证页完成登录",
+	}
+	for message, want := range cases {
+		got, ok := portalStatus(message)
+		if !ok || got != want {
+			t.Errorf("portalStatus(%q) = %q, %v; want %q", message, got, ok, want)
+		}
+	}
+	for _, ignored := range []string{"", "submitted", "waiting-submit", "not-submitted", "authenticated", "wrong-origin"} {
+		if got, ok := portalStatus(ignored); ok {
+			t.Errorf("portalStatus(%q) unexpectedly handled as %q", ignored, got)
+		}
+	}
+}
+
+func TestPortalScriptsReplacePlaceholders(t *testing.T) {
+	p := defaults()
+	p.URL = "https://portal.example/login"
+	p.Username = "campus-user"
+	p.Password = "campus-secret"
+	js := script(p, false)
+	if strings.Contains(js, "/*CAMPUS_CONFIG*/") {
+		t.Fatal("portal template config placeholder was not replaced")
+	}
+	for _, want := range []string{
+		`"origin":"https://portal.example"`,
+		`"username":"campus-user"`,
+		`"password":"campus-secret"`,
+		`"statusOnly":false`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("portal script missing %s", want)
+		}
+	}
+	if status := script(p, true); !strings.Contains(status, `"statusOnly":true`) {
+		t.Fatal("status-only script did not set statusOnly")
+	}
+	boot := bootstrap(p.Profile)
+	if strings.Contains(boot, "/*CAMPUS_ORIGIN*/") {
+		t.Fatal("bootstrap origin placeholder was not replaced")
+	}
+	if !strings.Contains(boot, `"https://portal.example"`) {
+		t.Error("bootstrap missing serialized origin")
+	}
+	if !strings.Contains(boot, "__campusPortalBootstrapInstalled") {
+		t.Error("bootstrap is not the upstream 2.x script")
+	}
+}
+
+func TestHTTPPasswordRequiresExplicitOptIn(t *testing.T) {
+	m := New(t.TempDir())
+	m.configure = func(string, string, bool) error { return nil }
+	p := defaults().Profile
+	p.Username = "campus-user"
+	p.Enabled = true
+	if e := m.Action(Command{Op: "save", Profile: p, Password: "secret"}); e == nil {
+		t.Fatal("plain HTTP password accepted without opt-in")
+	}
+	p.AllowInsecure = true
+	if e := m.Action(Command{Op: "save", Profile: p, Password: "secret"}); e != nil {
+		t.Fatal(e)
+	}
+}
+
 func TestDPAPIStorageAndPublicViewNeverExposePassword(t *testing.T) {
 	data := t.TempDir()
 	m := New(data)
@@ -54,6 +203,7 @@ func TestDPAPIStorageAndPublicViewNeverExposePassword(t *testing.T) {
 	p := defaults().Profile
 	p.Username = "campus-user"
 	p.Enabled = true
+	p.AllowInsecure = true // the fixture deliberately uses the legacy HTTP portal
 	const secret = "SENSITIVE_TEST_PASSWORD_123"
 	if e := m.Action(Command{Op: "save", Profile: p, Password: secret}); e != nil {
 		t.Fatal(e)
@@ -261,7 +411,7 @@ func TestRealWebViewPortalUsesUpstreamScriptAndVerifiesInternet(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	data := t.TempDir()
-	if e := portalWithProbe(ctx, data, p, false, func(context.Context) bool { return accepted.Load() }, func(string) bool { return true }); e != nil {
+	if e := portalWithProbe(ctx, data, p, false, func(context.Context) bool { return accepted.Load() }, func(stored) bool { return true }); e != nil {
 		t.Fatal(e)
 	}
 	if !accepted.Load() {

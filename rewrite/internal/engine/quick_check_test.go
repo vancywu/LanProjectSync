@@ -80,6 +80,9 @@ func TestMetadataScanWideTreeAndCancellation(t *testing.T) {
 }
 
 func TestQuickProjectPushPullMirrorAndRestore(t *testing.T) {
+	if testing.Short() {
+		t.Skip("端到端项目镜像与还原：完整档运行")
+	}
 	for _, direction := range []string{"push", "pull"} {
 		t.Run(direction, func(t *testing.T) {
 			local, remote, remoteData, service, client := fixture(t)
@@ -217,6 +220,9 @@ func TestQuickPullRejectsSameTimestampChangeAfterFirstRead(t *testing.T) {
 }
 
 func TestQuickLargeTransfersParallelAndSerialResume(t *testing.T) {
+	if testing.Short() {
+		t.Skip("端到端大文件并行与续传：完整档运行")
+	}
 	for _, direction := range []string{"push", "pull"} {
 		for _, parallel := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/%t", direction, parallel), func(t *testing.T) {
@@ -276,6 +282,9 @@ func TestQuickPlanStreamingRoundTrip(t *testing.T) {
 }
 
 func TestQuickWholeFileTransfersIncludingEmpty(t *testing.T) {
+	if testing.Short() {
+		t.Skip("端到端全文件传输：完整档运行")
+	}
 	for _, direction := range []string{"push", "pull"} {
 		for _, contents := range []string{"", "small contents"} {
 			t.Run(fmt.Sprintf("%s/%d", direction, len(contents)), func(t *testing.T) {

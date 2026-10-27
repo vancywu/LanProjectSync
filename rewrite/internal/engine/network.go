@@ -21,6 +21,26 @@ import (
 	"lanprojectsync/internal/terminal"
 )
 
+// testBinary 报告当前进程是不是 go test 生成的测试二进制。
+func testBinary() bool {
+	name := filepath.Base(os.Args[0])
+	return strings.HasSuffix(name, ".test.exe") || strings.HasSuffix(name, ".test")
+}
+
+// listenHost 决定服务绑定的地址。测试二进制默认只绑回环：Windows 防火墙会为
+// 每个监听公网网卡的新程序弹一次放行框，而 go test 每次都会重新生成
+// *.test.exe，导致跑一次测试要手工点几十次"允许访问"。
+// 需要在测试里联调局域网时用 LPS_BIND_HOST 覆盖。
+func listenHost() string {
+	if host := strings.TrimSpace(os.Getenv("LPS_BIND_HOST")); host != "" {
+		return host
+	}
+	if testBinary() {
+		return "127.0.0.1"
+	}
+	return ""
+}
+
 type connectionLimitListener struct {
 	net.Listener
 	slots chan struct{}
@@ -61,12 +81,12 @@ func NewService(data string, cfg *Config, cache *Cache, port int, discovery bool
 	if e != nil {
 		return nil, e
 	}
-	listener, e := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	listener, e := net.Listen("tcp", net.JoinHostPort(listenHost(), strconv.Itoa(port)))
 	if e != nil {
 		return nil, fmt.Errorf("监听启动失败，请先关闭旧版：%w", e)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{Data: data, Config: cfg, Cache: cache, Jobs: map[string]*Job{}, Locks: map[string]bool{}, Peers: map[string]Peer{}, Closed: map[string]map[string]bool{}, Nonces: map[string]time.Time{}, Key: Key(cfg.Code), Fingerprint: fp, Notify: notify, ctx: ctx, cancel: cancel, JobSlots: make(chan struct{}, 1), BatchSlots: make(chan struct{}, 32), DataSlots: make(chan struct{}, 32), Snapshots: map[string]*VSSSnapshot{}}
+	s := &Service{Data: data, Config: cfg, Cache: cache, Jobs: map[string]*Job{}, Locks: map[string]bool{}, Peers: map[string]Peer{}, Closed: map[string]map[string]bool{}, Nonces: map[string]time.Time{}, Key: Key(cfg.Code), Fingerprint: fp, Notify: notify, ctx: ctx, cancel: cancel, JobSlots: make(chan struct{}, 1), BatchSlots: make(chan struct{}, 32), DataSlots: make(chan struct{}, 32), MetricsSlots: make(chan struct{}, 1), Snapshots: map[string]*VSSSnapshot{}}
 	if raw, err := os.ReadFile(filepath.Join(data, "incoming.json")); err == nil {
 		if json.Unmarshal(raw, &s.Completed) != nil {
 			s.Completed = nil
@@ -84,7 +104,7 @@ func NewService(data string, cfg *Config, cache *Cache, port int, discovery bool
 	s.Server = &http.Server{Handler: http.HandlerFunc(s.handle), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 * 1024}
 	go s.Server.Serve(s.Listener)
 	go s.maintain()
-	if discovery {
+	if discovery && !testBinary() {
 		go s.discovery()
 	}
 	return s, nil
@@ -128,7 +148,7 @@ func (s *Service) info() Info {
 	defer s.Mu.Unlock()
 	ps := []RemoteProject{}
 	for id, p := range s.Config.Projects {
-		ps = append(ps, RemoteProject{ID: id, Name: p.Name, Excludes: p.Excludes, FileWrite: true})
+		ps = append(ps, RemoteProject{ID: id, Name: p.Name, Excludes: p.Excludes, FileWrite: p.FileWrite})
 	}
 	sort.Slice(ps, func(i, j int) bool {
 		if ps[i].Name == ps[j].Name {
@@ -211,12 +231,12 @@ func (s *Service) reply(w http.ResponseWriter, r *http.Request, status int, v an
 		gz.Close()
 		if b.Len() < len(body) {
 			body = b.Bytes()
-			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set(headerEncoding, "gzip")
 		}
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	w.Header().Set("X-Proof", MAC(s.Key, r.Header.Get("X-Nonce")+"|"+strconv.Itoa(status)+"|"+Digest(body)+"|"+s.Fingerprint))
+	w.Header().Set(headerProof, responseProof(s.Key, r.Header.Get(headerNonce), status, Digest(body), s.Fingerprint))
 	w.WriteHeader(status)
 	w.Write(body)
 }
@@ -262,10 +282,10 @@ func (s *Service) replyManifest(w http.ResponseWriter, r *http.Request, manifest
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if gzipSelected {
-		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set(headerEncoding, "gzip")
 	}
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
-	w.Header().Set("X-Proof", MAC(s.Key, r.Header.Get("X-Nonce")+"|200|"+digest+"|"+s.Fingerprint))
+	w.Header().Set(headerProof, responseProof(s.Key, r.Header.Get(headerNonce), 200, digest, s.Fingerprint))
 	w.WriteHeader(http.StatusOK)
 	_, _ = copyWithBuffer(w, &contextReader{ctx: r.Context(), r: body})
 }
@@ -273,7 +293,7 @@ func (s *Service) replyManifest(w http.ResponseWriter, r *http.Request, manifest
 func (s *Service) replyBytes(w http.ResponseWriter, r *http.Request, status int, body []byte) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	w.Header().Set("X-Proof", MAC(s.Key, r.Header.Get("X-Nonce")+"|"+strconv.Itoa(status)+"|"+Digest(body)+"|"+s.Fingerprint))
+	w.Header().Set(headerProof, responseProof(s.Key, r.Header.Get(headerNonce), status, Digest(body), s.Fingerprint))
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
 }

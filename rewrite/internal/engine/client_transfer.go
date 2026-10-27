@@ -129,7 +129,42 @@ type TransferOptions struct {
 	ApplyPlan *Plan
 }
 
+// transferRequest 是一次受控传输的完整输入。
+//
+// 原来有 13 个位置参数，其中 root/data、direction/grant 两两相邻且都是字符串，
+// 调用点写错顺序编译器也不会报错。改成具名字段后，含义写在调用点上。
+type transferRequest struct {
+	ctx       context.Context
+	client    *Client
+	id        string
+	root      string
+	data      string
+	plan      Plan
+	direction string
+	grant     string
+	rules     []string
+	workers   int
+	cache     *Cache
+	control   *TransferControl
+	report    Reporter
+	options   []TransferOptions
+}
+
+// TransferControlled 保留原来的入口形状，内部转成 transferRequest。
+// 存量调用点（app 层与测试）不必一起改，新增调用点建议直接用 transferRequest。
 func TransferControlled(ctx context.Context, c *Client, id, root, data string, p Plan, direction, grant string, rules []string, workers int, cache *Cache, control *TransferControl, report Reporter, options ...TransferOptions) (Status, error) {
+	return transferControlled(transferRequest{
+		ctx: ctx, client: c, id: id, root: root, data: data, plan: p,
+		direction: direction, grant: grant, rules: rules, workers: workers,
+		cache: cache, control: control, report: report, options: options,
+	})
+}
+
+func transferControlled(req transferRequest) (Status, error) {
+	ctx, c, id, root, data := req.ctx, req.client, req.id, req.root, req.data
+	p, direction, grant := req.plan, req.direction, req.grant
+	rules, workers, cache := req.rules, req.workers, req.cache
+	control, report, options := req.control, req.report, req.options
 	backup := true
 	keepStage := false
 	var applyPlan *Plan
@@ -197,55 +232,7 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 	}
 	var remoteMu sync.Mutex
 	var remoteFailure error
-	statusDone := make(chan struct{})
-	go func() {
-		defer close(statusDone)
-		poll := func() bool {
-			q, cn := context.WithTimeout(transferCtx, 3*time.Second)
-			var state Status
-			err := c.Call(q, "GET", "/jobs/"+id, nil, &state, "")
-			cn()
-			if err != nil {
-				return false
-			}
-			control.Observe(state.PausedBy)
-			if report != nil && state.Progress.Phase != "" {
-				report(state.Progress)
-			}
-			if state.State == "failed" || state.State == "cancelled" || state.State == "rejected" || state.State == "expired" {
-				if state.State == "cancelled" {
-					remoteMu.Lock()
-					remoteFailure = ErrCancelled
-					remoteMu.Unlock()
-					cancel()
-					return true
-				}
-				message := state.Message
-				if message == "" {
-					message = "对端已结束传输"
-				}
-				remoteMu.Lock()
-				remoteFailure = fmt.Errorf("%s", message)
-				remoteMu.Unlock()
-				cancel()
-				return true
-			}
-			return false
-		}
-		_ = poll()
-		ticker := time.NewTicker(500 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-transferCtx.Done():
-				return
-			case <-ticker.C:
-				if poll() {
-					return
-				}
-			}
-		}
-	}()
+	statusDone := pollRemoteStatus(transferCtx, c, id, control, report, cancel, &remoteMu, &remoteFailure)
 	remoteErr := func() error { remoteMu.Lock(); defer remoteMu.Unlock(); return remoteFailure }
 	stopStatus := func() { cancel(); <-statusDone }
 	defer stopStatus()
@@ -256,9 +243,8 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 		if e := prepareBackup(transferCtx, root, p, filepath.Join(data, "backups", id), report, backup); e != nil {
 			return fail(e)
 		}
-		if e := VerifyTarget(transferCtx, root, p, rules, false, cache, report); e != nil {
-			return fail(e)
-		}
+		// Apply re-reads and verifies every target immediately before writing it.
+		// A separate full-tree VerifyTarget pass here duplicated that walk.
 		if e := createStage(data, root, id, p); e != nil {
 			return fail(e)
 		}
@@ -278,11 +264,7 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 			report(value)
 		}
 	}
-	type unit struct {
-		actions []Action
-		release func()
-	}
-	units := make(chan unit)
+	units := make(chan transferUnit)
 	ctx = transferCtx
 	if workers < 1 {
 		workers = DefaultParallelFiles
@@ -297,82 +279,16 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 	// loop forever when one source/target entry is locked. File-level retries
 	// bound the damage to the failing entry while the rest of the packet
 	// completes.
+	record := func(path string, after Entry, stamp string) {
+		mu.Lock()
+		p.Source[path] = after
+		if stamp != "" {
+			verified[path] = stamp
+		}
+		mu.Unlock()
+	}
 	transferOne := func(action Action) error {
-		if action.After == nil {
-			return fmt.Errorf("批次文件无效：%s", action.Path)
-		}
-		attemptLimit := 3
-		var last error
-		for attempt := 0; attempt < attemptLimit; {
-			if err := control.Wait(ctx); err != nil {
-				return err
-			}
-			attemptCtx, releaseAttempt := control.attemptContext(ctx)
-			var attemptMu sync.Mutex
-			attemptBytes := int64(0)
-			progress := func(n int64) {
-				attemptMu.Lock()
-				attemptBytes += n
-				attemptMu.Unlock()
-				tick(n, action.Path)
-			}
-			var err error
-			if direction == "push" {
-				err = c.Upload(attemptCtx, id, action.Path, root, *action.After, grant, action.After.SHA == nil, progress, paths)
-			} else {
-				stage, stageErr := StageDir(root, id)
-				if stageErr != nil {
-					err = stageErr
-				} else {
-					err = c.DownloadEntry(attemptCtx, id, action.Path, stage, action.After, grant, progress, paths)
-					if err == nil {
-						stageRoot, openErr := OpenSafeRoot(stage)
-						if openErr != nil {
-							err = openErr
-						} else {
-							stamp, stampErr := rootEntryIdentity(stageRoot, action.Path)
-							stageRoot.Close()
-							mu.Lock()
-							p.Source[action.Path] = *action.After
-							if stampErr == nil {
-								verified[action.Path] = stamp
-							}
-							mu.Unlock()
-						}
-					}
-				}
-			}
-			releaseAttempt()
-			attemptMu.Lock()
-			attempted := attemptBytes
-			attemptMu.Unlock()
-			if err == nil {
-				return nil
-			}
-			if attempted > 0 {
-				tick(-attempted, action.Path)
-			}
-			last = err
-			if ctx.Err() != nil {
-				return ContextError(ctx)
-			}
-			if control.PausedBy() != "" {
-				continue
-			}
-			if !retryableTransferError(err) {
-				return err
-			}
-			delay := time.Duration(attempt+1) * 250 * time.Millisecond
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ContextError(ctx)
-			case <-timer.C:
-			}
-			attempt++
-		}
-		return last
+		return transferSingle(ctx, c, id, root, direction, grant, action, control, paths, tick, record)
 	}
 	// A failed packet can contain thousands of files. Retrying that fallback
 	// serially makes one bad entry hold up every other file in the packet, so
@@ -395,163 +311,348 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 
 	wg := sync.WaitGroup{}
 	var failure error
+	worker := &transferWorker{ctx: ctx, c: c, id: id, root: root, data: data, direction: direction, grant: grant, paths: paths, control: control, p: p, verified: verified, tick: tick, fallback: transferIndividually, mu: &mu, failure: &failure, cancel: cancel}
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for unit := range units {
-				if ctx.Err() != nil {
-					if unit.release != nil {
-						unit.release()
-					}
-					continue
-				}
-				var e error
-				largeTransfer := len(unit.actions) == 1 && unit.actions[0].Op == "copy" && unit.actions[0].After != nil && unit.actions[0].After.Size >= resumeLargeThreshold && c.Info.Capabilities["resume_large"]
-				attemptLimit := 3
-				if len(unit.actions) > 1 {
-					// Do not replay a whole packet just because one entry in it
-					// failed. The file-level fallback below isolates the failed
-					// entry after the first packet error.
-					attemptLimit = 1
-				}
-				if largeTransfer {
-					attemptLimit = 20
-				}
-				deltaTried := false
-			retry:
-				for attempt := 0; attempt < attemptLimit; {
-					if e = control.Wait(ctx); e != nil {
-						break retry
-					}
-					attemptCtx, releaseAttempt := control.attemptContext(ctx)
-					var attemptMu sync.Mutex
-					attemptBytes := int64(0)
-					progress := func(n int64) {
-						attemptMu.Lock()
-						attemptBytes += n
-						attemptMu.Unlock()
-						tick(n, unit.actions[len(unit.actions)-1].Path)
-					}
-					if len(unit.actions) > 1 {
-						if direction == "pull" {
-							e = c.BatchDownload(attemptCtx, id, root, unit.actions, grant, progress, paths)
-							if e == nil {
-								e = recordStagedActions(root, id, unit.actions, p, verified, &mu)
-							}
-						} else {
-							e = c.Batch(attemptCtx, id, root, unit.actions, grant, c.Info.Capabilities["fast_send"] && unit.actions[0].After.SHA == nil, progress, paths)
-						}
-					} else {
-						a := unit.actions[0]
-						if direction == "push" {
-							if !deltaTried && deltaEligible(c, a) {
-								deltaTried = true
-								signature, signatureErr := c.deltaSignature(attemptCtx, id, a.Path, grant)
-								if signatureErr == nil {
-									if deltaErr := c.uploadDelta(attemptCtx, data, id, a.Path, root, *a.After, *a.Before, signature, grant, progress, paths); deltaErr == nil {
-										e = nil
-									} else {
-										e = c.Upload(attemptCtx, id, a.Path, root, *a.After, grant, a.After.SHA == nil, progress, paths)
-									}
-								} else {
-									e = c.Upload(attemptCtx, id, a.Path, root, *a.After, grant, a.After.SHA == nil, progress, paths)
-								}
-							} else {
-								e = c.Upload(attemptCtx, id, a.Path, root, *a.After, grant, a.After.SHA == nil, progress, paths)
-							}
-						} else {
-							stage, _ := StageDir(root, id)
-							if !deltaTried && deltaPullEligible(c, a) {
-								deltaTried = true
-								if deltaErr := c.downloadDelta(attemptCtx, id, a.Path, root, stage, a.After, *a.Before, grant, progress); deltaErr == nil {
-									e = nil
-								} else {
-									e = c.DownloadEntry(attemptCtx, id, a.Path, stage, a.After, grant, progress, paths)
-								}
-							} else {
-								e = c.DownloadEntry(attemptCtx, id, a.Path, stage, a.After, grant, progress, paths)
-							}
-							if e == nil {
-								stageRoot, openErr := OpenSafeRoot(stage)
-								if openErr != nil {
-									e = openErr
-								} else {
-									stamp, stampErr := rootEntryIdentity(stageRoot, a.Path)
-									stageRoot.Close()
-									mu.Lock()
-									p.Source[a.Path] = *a.After
-									if stampErr == nil {
-										verified[a.Path] = stamp
-									}
-									mu.Unlock()
-								}
-							}
-						}
-					}
-					releaseAttempt()
-					attemptMu.Lock()
-					attemptedBytes := attemptBytes
-					attemptMu.Unlock()
-					if e == nil {
-						break
-					}
-					if attemptedBytes > 0 {
-						tick(-attemptedBytes, unit.actions[0].Path)
-					}
-					if ctx.Err() != nil {
-						break
-					}
-					if control.PausedBy() != "" {
-						if waitErr := control.Wait(ctx); waitErr != nil {
-							e = waitErr
-							break retry
-						}
-						continue
-					}
-					if errors.Is(e, ErrPaused) || strings.Contains(e.Error(), ErrPaused.Error()) {
-						select {
-						case <-ctx.Done():
-							e = ContextError(ctx)
-							break retry
-						case <-time.After(250 * time.Millisecond):
-						}
-						continue
-					}
-					if !retryableTransferError(e) {
-						break
-					}
-					delay := time.Duration(attempt+1) * 250 * time.Millisecond
-					if largeTransfer {
-						shift := min(attempt, 5)
-						delay = min(30*time.Second, time.Second<<shift)
-					}
-					timer := time.NewTimer(delay)
-					select {
-					case <-ctx.Done():
-						timer.Stop()
-						break retry
-					case <-timer.C:
-					}
-					attempt++
-				}
-				if e != nil && len(unit.actions) > 1 && ctx.Err() == nil && control.PausedBy() == "" {
-					e = transferIndividually(unit.actions)
-				}
-				if e != nil {
-					mu.Lock()
-					if failure == nil {
-						failure = e
-						cancel()
-					}
-					mu.Unlock()
-				}
-				if unit.release != nil {
-					unit.release()
-				}
-			}
+			worker.run(units)
 		}()
 	}
+	produceUnits(ctx, c, p, direction, workers, units)
+	wg.Wait()
+	if e := remoteErr(); e != nil {
+		return Status{}, e
+	}
+	if failure != nil {
+		return fail(failure)
+	}
+	if e := ContextError(ctx); e != nil {
+		return fail(e)
+	}
+	tick(0, "")
+	finish := &transferFinish{ctx: ctx, c: c, id: id, root: root, data: data, grant: grant, control: control, plan: p, applyPlan: applyPlan, rules: rules, cache: cache, report: report, backup: backup, verified: verified, fail: fail, remoteErr: remoteErr}
+	if direction == "pull" {
+		return finish.pull()
+	}
+	return finish.push()
+}
+
+// pollRemoteStatus 在后台每 500ms 拉一次对端作业状态；对端失败或取消时
+// 记下原因并取消本地传输。返回的 channel 在轮询 goroutine 退出后关闭。
+func pollRemoteStatus(ctx context.Context, c *Client, id string, control *TransferControl, report Reporter, cancel context.CancelFunc, mu *sync.Mutex, failure *error) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		poll := func() bool {
+			q, cn := context.WithTimeout(ctx, 3*time.Second)
+			var state Status
+			err := c.Call(q, "GET", "/jobs/"+id, nil, &state, "")
+			cn()
+			if err != nil {
+				return false
+			}
+			control.Observe(state.PausedBy)
+			if report != nil && state.Progress.Phase != "" {
+				report(state.Progress)
+			}
+			if state.State == "failed" || state.State == "cancelled" || state.State == "rejected" || state.State == "expired" {
+				if state.State == "cancelled" {
+					mu.Lock()
+					*failure = ErrCancelled
+					mu.Unlock()
+					cancel()
+					return true
+				}
+				message := state.Message
+				if message == "" {
+					message = "对端已结束传输"
+				}
+				mu.Lock()
+				*failure = fmt.Errorf("%s", message)
+				mu.Unlock()
+				cancel()
+				return true
+			}
+			return false
+		}
+		_ = poll()
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if poll() {
+					return
+				}
+			}
+		}
+	}()
+	return done
+}
+
+// transferSingle 单独传输一个文件，供批次失败后的文件级回退使用。
+func transferSingle(ctx context.Context, c *Client, id, root, direction, grant string, action Action, control *TransferControl, paths *TransferPaths, tick func(int64, string), record func(string, Entry, string)) error {
+	if action.After == nil {
+		return fmt.Errorf("批次文件无效：%s", action.Path)
+	}
+	attemptLimit := 3
+	var last error
+	for attempt := 0; attempt < attemptLimit; {
+		if err := control.Wait(ctx); err != nil {
+			return err
+		}
+		attemptCtx, releaseAttempt := control.attemptContext(ctx)
+		var attemptMu sync.Mutex
+		attemptBytes := int64(0)
+		progress := func(n int64) {
+			attemptMu.Lock()
+			attemptBytes += n
+			attemptMu.Unlock()
+			tick(n, action.Path)
+		}
+		var err error
+		if direction == "push" {
+			err = c.Upload(attemptCtx, id, action.Path, root, *action.After, grant, action.After.SHA == nil, progress, paths)
+		} else {
+			stage, stageErr := StageDir(root, id)
+			if stageErr != nil {
+				err = stageErr
+			} else {
+				err = c.DownloadEntry(attemptCtx, id, action.Path, stage, action.After, grant, progress, paths)
+				if err == nil {
+					stageRoot, openErr := OpenSafeRoot(stage)
+					if openErr != nil {
+						err = openErr
+					} else {
+						stamp, stampErr := rootEntryIdentity(stageRoot, action.Path)
+						stageRoot.Close()
+						if stampErr != nil {
+							stamp = ""
+						}
+						record(action.Path, *action.After, stamp)
+					}
+				}
+			}
+		}
+		releaseAttempt()
+		attemptMu.Lock()
+		attempted := attemptBytes
+		attemptMu.Unlock()
+		if err == nil {
+			return nil
+		}
+		if attempted > 0 {
+			tick(-attempted, action.Path)
+		}
+		last = err
+		if ctx.Err() != nil {
+			return ContextError(ctx)
+		}
+		if control.PausedBy() != "" {
+			continue
+		}
+		if !retryableTransferError(err) {
+			return err
+		}
+		delay := time.Duration(attempt+1) * 250 * time.Millisecond
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ContextError(ctx)
+		case <-timer.C:
+		}
+		attempt++
+	}
+	return last
+}
+
+// transferUnit 是工作协程从生产者那里领取的一个传输单元。
+type transferUnit struct {
+	actions []Action
+	release func()
+}
+
+// transferWorker 把原来内嵌在 transferControlled 里的工作协程搬了出来；
+// 共享状态通过指针字段回指，语义与原闭包一致。
+type transferWorker struct {
+	ctx       context.Context
+	c         *Client
+	id        string
+	root      string
+	data      string
+	direction string
+	grant     string
+	paths     *TransferPaths
+	control   *TransferControl
+	p         Plan
+	verified  map[string]string
+	tick      func(int64, string)
+	fallback  func([]Action) error
+	mu        *sync.Mutex
+	failure   *error
+	cancel    context.CancelFunc
+}
+
+func (w *transferWorker) run(units <-chan transferUnit) {
+	for unit := range units {
+		if w.ctx.Err() != nil {
+			if unit.release != nil {
+				unit.release()
+			}
+			continue
+		}
+		var e error
+		largeTransfer := len(unit.actions) == 1 && unit.actions[0].Op == "copy" && unit.actions[0].After != nil && unit.actions[0].After.Size >= resumeLargeThreshold && w.c.Info.Capabilities["resume_large"]
+		attemptLimit := 3
+		if len(unit.actions) > 1 {
+			// Do not replay a whole packet just because one entry in it
+			// failed. The file-level fallback below isolates the failed
+			// entry after the first packet error.
+			attemptLimit = 1
+		}
+		if largeTransfer {
+			attemptLimit = 20
+		}
+		deltaTried := false
+	retry:
+		for attempt := 0; attempt < attemptLimit; {
+			if e = w.control.Wait(w.ctx); e != nil {
+				break retry
+			}
+			attemptCtx, releaseAttempt := w.control.attemptContext(w.ctx)
+			var attemptMu sync.Mutex
+			attemptBytes := int64(0)
+			progress := func(n int64) {
+				attemptMu.Lock()
+				attemptBytes += n
+				attemptMu.Unlock()
+				w.tick(n, unit.actions[len(unit.actions)-1].Path)
+			}
+			if len(unit.actions) > 1 {
+				if w.direction == "pull" {
+					e = w.c.BatchDownload(attemptCtx, w.id, w.root, unit.actions, w.grant, progress, w.paths)
+					if e == nil {
+						e = recordStagedActions(w.root, w.id, unit.actions, w.p, w.verified, w.mu)
+					}
+				} else {
+					e = w.c.Batch(attemptCtx, w.id, w.root, unit.actions, w.grant, w.c.Info.Capabilities["fast_send"] && unit.actions[0].After.SHA == nil, progress, w.paths)
+				}
+			} else {
+				a := unit.actions[0]
+				if w.direction == "push" {
+					if !deltaTried && deltaEligible(w.c, a) {
+						deltaTried = true
+						signature, signatureErr := w.c.deltaSignature(attemptCtx, w.id, a.Path, w.grant)
+						if signatureErr == nil {
+							if deltaErr := w.c.uploadDelta(attemptCtx, w.data, w.id, a.Path, w.root, *a.After, *a.Before, signature, w.grant, progress, w.paths); deltaErr == nil {
+								e = nil
+							} else {
+								e = w.c.Upload(attemptCtx, w.id, a.Path, w.root, *a.After, w.grant, a.After.SHA == nil, progress, w.paths)
+							}
+						} else {
+							e = w.c.Upload(attemptCtx, w.id, a.Path, w.root, *a.After, w.grant, a.After.SHA == nil, progress, w.paths)
+						}
+					} else {
+						e = w.c.Upload(attemptCtx, w.id, a.Path, w.root, *a.After, w.grant, a.After.SHA == nil, progress, w.paths)
+					}
+				} else {
+					stage, _ := StageDir(w.root, w.id)
+					if !deltaTried && deltaPullEligible(w.c, a) {
+						deltaTried = true
+						if deltaErr := w.c.downloadDelta(attemptCtx, w.id, a.Path, w.root, stage, a.After, *a.Before, w.grant, progress); deltaErr == nil {
+							e = nil
+						} else {
+							e = w.c.DownloadEntry(attemptCtx, w.id, a.Path, stage, a.After, w.grant, progress, w.paths)
+						}
+					} else {
+						e = w.c.DownloadEntry(attemptCtx, w.id, a.Path, stage, a.After, w.grant, progress, w.paths)
+					}
+					if e == nil {
+						stageRoot, openErr := OpenSafeRoot(stage)
+						if openErr != nil {
+							e = openErr
+						} else {
+							stamp, stampErr := rootEntryIdentity(stageRoot, a.Path)
+							stageRoot.Close()
+							w.mu.Lock()
+							w.p.Source[a.Path] = *a.After
+							if stampErr == nil {
+								w.verified[a.Path] = stamp
+							}
+							w.mu.Unlock()
+						}
+					}
+				}
+			}
+			releaseAttempt()
+			attemptMu.Lock()
+			attemptedBytes := attemptBytes
+			attemptMu.Unlock()
+			if e == nil {
+				break
+			}
+			if attemptedBytes > 0 {
+				w.tick(-attemptedBytes, unit.actions[0].Path)
+			}
+			if w.ctx.Err() != nil {
+				break
+			}
+			if w.control.PausedBy() != "" {
+				if waitErr := w.control.Wait(w.ctx); waitErr != nil {
+					e = waitErr
+					break retry
+				}
+				continue
+			}
+			if errors.Is(e, ErrPaused) || strings.Contains(e.Error(), ErrPaused.Error()) {
+				select {
+				case <-w.ctx.Done():
+					e = ContextError(w.ctx)
+					break retry
+				case <-time.After(250 * time.Millisecond):
+				}
+				continue
+			}
+			if !retryableTransferError(e) {
+				break
+			}
+			delay := time.Duration(attempt+1) * 250 * time.Millisecond
+			if largeTransfer {
+				shift := min(attempt, 5)
+				delay = min(30*time.Second, time.Second<<shift)
+			}
+			timer := time.NewTimer(delay)
+			select {
+			case <-w.ctx.Done():
+				timer.Stop()
+				break retry
+			case <-timer.C:
+			}
+			attempt++
+		}
+		if e != nil && len(unit.actions) > 1 && w.ctx.Err() == nil && w.control.PausedBy() == "" {
+			e = w.fallback(unit.actions)
+		}
+		if e != nil {
+			w.mu.Lock()
+			if *w.failure == nil {
+				*w.failure = e
+				w.cancel()
+			}
+			w.mu.Unlock()
+		}
+		if unit.release != nil {
+			unit.release()
+		}
+	}
+}
+
+// produceUnits 把计划拆成批次包与单文件，交给工作协程消费；返回时 units 已关闭。
+func produceUnits(ctx context.Context, c *Client, p Plan, direction string, workers int, units chan transferUnit) {
 	batchVersion := batchVersionFor(c.Info.Capabilities)
 	maxBatchFiles, maxBatchFileBytes := batchProfileFor(batchVersion).MaxFiles, batchProfileFor(batchVersion).MaxFileBytes
 	canPack := direction == "push" && c.Info.Capabilities["batch_files"] ||
@@ -594,7 +695,7 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 	}
 	packCap := min(maxConcurrentBatchPacks, max(1, workers-reserve))
 	packSlots := make(chan struct{}, packCap)
-	enqueue := func(u unit) bool {
+	enqueue := func(u transferUnit) bool {
 		select {
 		case units <- u:
 			return true
@@ -611,7 +712,7 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 		case <-ctx.Done():
 			return false
 		}
-		return enqueue(unit{actions: pack, release: func() { <-packSlots }})
+		return enqueue(transferUnit{actions: pack, release: func() { <-packSlots }})
 	}
 	singleSlots := make(chan struct{}, workers)
 	if len(packs) > 0 {
@@ -633,7 +734,7 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 				}
 				action := singles[singleIndex]
 				singleIndex++
-				if !enqueue(unit{actions: []Action{action}, release: func() { <-singleSlots }}) {
+				if !enqueue(transferUnit{actions: []Action{action}, release: func() { <-singleSlots }}) {
 					return
 				}
 			}
@@ -656,90 +757,103 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 	}
 	<-singleDone
 	close(units)
-	wg.Wait()
-	if e := remoteErr(); e != nil {
+}
+
+// transferFinish 负责提交/收尾阶段：拉取侧落盘并回执，推送侧提交作业。
+type transferFinish struct {
+	ctx       context.Context
+	c         *Client
+	id        string
+	root      string
+	data      string
+	grant     string
+	control   *TransferControl
+	plan      Plan
+	applyPlan *Plan
+	rules     []string
+	cache     *Cache
+	report    Reporter
+	backup    bool
+	verified  map[string]string
+	fail      func(error) (Status, error)
+	remoteErr func() error
+}
+
+func (f *transferFinish) pull() (Status, error) {
+	if e := f.control.Wait(f.ctx); e != nil {
+		return f.fail(e)
+	}
+	apply := f.plan
+	if f.applyPlan != nil {
+		apply = *f.applyPlan
+	}
+	_, failures, e := ApplyWithBackupPartial(f.ctx, f.root, f.data, f.id, apply, f.rules, false, f.verified, f.cache, f.report, f.backup)
+	if e != nil {
+		return f.fail(e)
+	}
+	if e := f.remoteErr(); e != nil {
 		return Status{}, e
 	}
-	if failure != nil {
-		return fail(failure)
-	}
-	if e := ContextError(ctx); e != nil {
-		return fail(e)
-	}
-	tick(0, "")
-	if direction == "pull" {
-		if e := control.Wait(ctx); e != nil {
-			return fail(e)
-		}
-		apply := p
-		if applyPlan != nil {
-			apply = *applyPlan
-		}
-		_, failures, e := ApplyWithBackupPartial(ctx, root, data, id, apply, rules, false, verified, cache, report, backup)
-		if e != nil {
-			return fail(e)
-		}
-		if e := remoteErr(); e != nil {
-			return Status{}, e
-		}
-		for {
-			if e = control.Wait(ctx); e != nil {
-				return fail(e)
-			}
-			var result Status
-			e = c.Call(ctx, "POST", "/jobs/"+id+"/finish", nil, &result, grant)
-			if e == nil {
-				break
-			}
-			q, cn := context.WithTimeout(ctx, 5*time.Second)
-			var state Status
-			statusErr := c.Call(q, "GET", "/jobs/"+id, nil, &state, "")
-			cn()
-			if statusErr == nil && state.State == "paused" {
-				control.Observe(state.PausedBy)
-				continue
-			}
-			if statusErr == nil && state.State == "complete" {
-				break
-			}
-			if statusErr == nil && (state.State == "failed" || state.State == "cancelled" || state.State == "rejected" || state.State == "expired") {
-				if state.State == "cancelled" {
-					return Status{}, ErrCancelled
-				}
-				if state.Message != "" {
-					return Status{}, fmt.Errorf("%s", state.Message)
-				}
-				return Status{}, ErrCancelled
-			}
-			return Status{State: "complete", Message: "本机已完成，对端回执未送达"}, nil
-		}
-		message := "同步完成"
-		if backup {
-			message += "，旧版本已保留"
-		}
-		if n := failureCount(failures); n > 0 {
-			message += fmt.Sprintf("，%d 个文件未应用（可能被占用或无权限），可在历史页重试", n)
-		}
-		if n := len(p.Skipped); n > 0 {
-			message += fmt.Sprintf("，跳过 %d 项链接/无效名称（未完全一致）", n)
-		}
-		return Status{State: "complete", Message: message}, nil
-	}
 	for {
-		if e := control.Wait(ctx); e != nil {
-			return fail(e)
+		if e = f.control.Wait(f.ctx); e != nil {
+			return f.fail(e)
 		}
 		var result Status
-		e := c.Call(ctx, "POST", "/jobs/"+id+"/commit", nil, &result, grant)
+		e = f.c.Call(f.ctx, "POST", "/jobs/"+f.id+"/finish", nil, &result, f.grant)
+		if e == nil {
+			break
+		}
+		q, cn := context.WithTimeout(f.ctx, 5*time.Second)
+		var state Status
+		statusErr := f.c.Call(q, "GET", "/jobs/"+f.id, nil, &state, "")
+		cn()
+		if statusErr == nil && state.State == "paused" {
+			f.control.Observe(state.PausedBy)
+			continue
+		}
+		if statusErr == nil && state.State == "complete" {
+			break
+		}
+		if statusErr == nil && (state.State == "failed" || state.State == "cancelled" || state.State == "rejected" || state.State == "expired") {
+			if state.State == "cancelled" {
+				return Status{}, ErrCancelled
+			}
+			if state.Message != "" {
+				return Status{}, fmt.Errorf("%s", state.Message)
+			}
+			return Status{}, ErrCancelled
+		}
+		return Status{State: "complete", Message: "本机已完成，对端回执未送达"}, nil
+	}
+	message := "同步完成"
+	if f.backup {
+		message += "，旧版本已保留"
+	}
+	if n := failureCount(failures); n > 0 {
+		message += fmt.Sprintf("，%d 个文件未应用（可能被占用或无权限），可在历史页重试", n)
+	}
+	if n := len(f.plan.Skipped); n > 0 {
+		message += fmt.Sprintf("，跳过 %d 项链接/无效名称（未完全一致）", n)
+	}
+	return Status{State: "complete", Message: message}, nil
+}
+
+func (f *transferFinish) push() (Status, error) {
+	for {
+		if e := f.control.Wait(f.ctx); e != nil {
+			return f.fail(e)
+		}
+		var result Status
+		e := f.c.Call(f.ctx, "POST", "/jobs/"+f.id+"/commit", nil, &result, f.grant)
 		if e == nil {
 			return result, nil
 		}
-		q, cn := context.WithTimeout(ctx, 5*time.Second)
+		q, cn := context.WithTimeout(f.ctx, 5*time.Second)
 		var state Status
-		statusErr := c.Call(q, "GET", "/jobs/"+id, nil, &state, "")
+		statusErr := f.c.Call(q, "GET", "/jobs/"+f.id, nil, &state, "")
 		cn()
 		if statusErr == nil {
-			control.Observe(state.PausedBy)
+			f.control.Observe(state.PausedBy)
 			switch state.State {
 			case "complete":
 				return state, nil
@@ -755,9 +869,9 @@ func TransferControlled(ctx context.Context, c *Client, id, root, data string, p
 				return Status{}, ErrCancelled
 			}
 		}
-		if re := remoteErr(); re != nil {
+		if re := f.remoteErr(); re != nil {
 			return Status{}, re
 		}
-		return fail(e)
+		return f.fail(e)
 	}
 }

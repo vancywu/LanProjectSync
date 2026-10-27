@@ -21,7 +21,7 @@
 | 校园网认证 | `--network-check`、`--network-check-now`、`--network-portal` | 由计划任务或用户触发 |
 | 更新替换助手 | `--apply-update-helper <args>` | 由更新流程调用，替换正在运行的 EXE |
 
-桌面与浏览器模式共用 [app.go](../rewrite/app.go) 的状态和命令分发；浏览器模式通过 [control.go](../rewrite/control.go) 暴露只读状态、动作、文件列表和终端接口。
+桌面与浏览器模式共用 [internal/app/app.go](../rewrite/internal/app/app.go) 的状态和命令分发；浏览器模式通过 [internal/app/control.go](../rewrite/internal/app/control.go) 暴露只读状态、动作、文件列表和终端接口。`main` 包只留进程入口、版本注入和一层嵌入了 `*app.App` 的绑定外壳 [bind.go](../rewrite/bind.go)。
 
 前端以 [App.vue](../rewrite/frontend/src/App.vue) 为外壳（导航、设备列表、进度与模态框），`composables/useApp.ts` 保存 UI 状态/逻辑，`pages/` 下的五个页面通过 `provide/inject` 共享同一份上下文；页面切换仍使用原来的 `v-show` 行为。
 
@@ -31,7 +31,7 @@
 Vue 3 (App.vue / TerminalPanel / NetworkPanel)
         │ Wails bindings                 │ 浏览器: fetch + SSE
         ▼                                ▼
-App 编排层 (app.go, app_state.go, app_peers.go, app_sync.go, app_actions.go, control.go, terminal.go)
+App 编排层 internal/app (app.go, app_state.go, app_peers.go, app_sync.go, app_actions.go, control.go, terminal.go)
         │
         ├── engine.Service   入站 TLS/HTTP 服务：发现、审批、作业、落盘
         ├── engine.Client    出站 TLS 客户端：清单、上传、下载、续传、多路径
@@ -44,9 +44,11 @@ App 编排层 (app.go, app_state.go, app_peers.go, app_sync.go, app_actions.go, 
 
 | 包 | 职责 | 关键文件 |
 |---|---|---|
-| `main` | 进程入口、Wails 生命周期、CLI 模式、自检 | [main.go](../rewrite/main.go)、[app.go](../rewrite/app.go)、[app_actions.go](../rewrite/app_actions.go)、[app_state.go](../rewrite/app_state.go)、[app_peers.go](../rewrite/app_peers.go)、[app_sync.go](../rewrite/app_sync.go)、[selftest.go](../rewrite/selftest.go) |
+| `main` | 进程入口、Wails 生命周期、CLI 模式与绑定外壳 | [main.go](../rewrite/main.go)、[bind.go](../rewrite/bind.go)、[app_version.go](../rewrite/app_version.go) |
+| `internal/app` | 应用编排：状态、命令分发、连接与同步、控制服务、自检 | [app.go](../rewrite/internal/app/app.go)、[app_state.go](../rewrite/internal/app/app_state.go)、[app_peers.go](../rewrite/internal/app/app_peers.go)、[app_sync.go](../rewrite/internal/app/app_sync.go)、[app_actions.go](../rewrite/internal/app/app_actions.go)、[control.go](../rewrite/internal/app/control.go)、[selftest.go](../rewrite/internal/app/selftest.go) |
+| `internal/assistant` | 内置智能助手：工作区、网页版/API 双通道、模型接入、工具注册表、审批策略、上下文压缩、会话持久化 | [manager.go](../rewrite/internal/assistant/manager.go)、[workspace.go](../rewrite/internal/assistant/workspace.go)、[workspace_store.go](../rewrite/internal/assistant/workspace_store.go)、[web_bridge.go](../rewrite/internal/assistant/web_bridge.go)、[web_cdp.go](../rewrite/internal/assistant/web_cdp.go)、[web_provider.go](../rewrite/internal/assistant/web_provider.go)、[tools.go](../rewrite/internal/assistant/tools.go)、[policy.go](../rewrite/internal/assistant/policy.go)、[context.go](../rewrite/internal/assistant/context.go)、[store.go](../rewrite/internal/assistant/store.go) |
 | `internal/engine` | 协议、扫描、计划、传输、事务、恢复 | [network.go](../rewrite/internal/engine/network.go)、[network_routes.go](../rewrite/internal/engine/network_routes.go)、[client.go](../rewrite/internal/engine/client.go)、[scan.go](../rewrite/internal/engine/scan.go)、[plan.go](../rewrite/internal/engine/plan.go)、[apply.go](../rewrite/internal/engine/apply.go)、[restore.go](../rewrite/internal/engine/restore.go) |
-| `internal/campus` | 校园网门户脚本、WLAN、DPAPI、计划任务 | [campus.go](../rewrite/internal/campus/campus.go) |
+| `internal/campus` | 校园网门户脚本（vendored CampusConnect 2.1.9）、WLAN 断连重连、有线链路检测、DPAPI、计划任务 | [campus.go](../rewrite/internal/campus/campus.go) |
 | `internal/terminal` | PTY 会话、屏幕仿真、授权与凭据 | [manager.go](../rewrite/internal/terminal/manager.go) |
 | `internal/updater` | 清单验签、分块下载、EXE 替换 | [manager.go](../rewrite/internal/updater/manager.go)、[manifest.go](../rewrite/internal/updater/manifest.go) |
 | `cmd/release` | 生成 Ed25519 签名更新清单 | [main.go](../rewrite/cmd/release/main.go) |

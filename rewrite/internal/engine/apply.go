@@ -19,7 +19,10 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 
 // Disabled backups use same-volume renames for temporary rollback.
 func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules []string, standalone bool, verified map[string]string, cache *Cache, report Reporter, backup bool) (string, error) {
-	return applyWithBackup(ctx, root, data, id, p, rules, standalone, verified, cache, report, backup, nil)
+	return applyWithBackup(applyOptions{
+		ctx: ctx, root: root, data: data, id: id, plan: p,
+		standalone: standalone, verified: verified, report: report, backup: backup,
+	})
 }
 
 // ApplyWithBackupPartial applies every action it can and returns the files
@@ -28,11 +31,561 @@ func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 // its staged file is kept for a later RetryApply.
 func ApplyWithBackupPartial(ctx context.Context, root, data, id string, p Plan, rules []string, standalone bool, verified map[string]string, cache *Cache, report Reporter, backup bool) (string, []ApplyFailure, error) {
 	failures := []ApplyFailure{}
-	record, err := applyWithBackup(ctx, root, data, id, p, rules, standalone, verified, cache, report, backup, &failures)
+	record, err := applyWithBackup(applyOptions{
+		ctx: ctx, root: root, data: data, id: id, plan: p,
+		standalone: standalone, verified: verified, report: report, backup: backup,
+		failures: &failures,
+	})
 	return record, failures, err
 }
 
-func applyWithBackup(ctx context.Context, root, data, id string, p Plan, rules []string, standalone bool, verified map[string]string, cache *Cache, report Reporter, backup bool, failuresOut *[]ApplyFailure) (string, error) {
+// applyOptions 描述一次落盘。原来这里是 11 个位置参数，其中
+// standalone / backup 两个 bool 紧挨着调用点极难读，改为具名字段。
+type applyOptions struct {
+	ctx        context.Context
+	root       string
+	data       string
+	id         string
+	plan       Plan
+	standalone bool
+	verified   map[string]string
+	report     Reporter
+	backup     bool
+	failures   *[]ApplyFailure
+}
+
+// applyRun 是一次“已批准计划”的执行上下文。
+//
+// 这些字段原先都是 applyWithBackup 的局部变量，被一个 350 行的闭包捕获；
+// 抽成结构体之后，applyWithBackup 只管准备与收尾，事务主体可以单独阅读，
+// 也不会再长出第二个巨型闭包。
+type applyRun struct {
+	ctx       context.Context
+	plan      *Plan
+	journal   *Journal
+	record    string
+	folder    string
+	stream    *os.File
+	projectFS *os.Root
+	stageFS   *os.Root
+	oldFS     *os.Root
+	stageRoot string
+	stageDir  string
+	rollback  string
+	verified  map[string]string
+	throttle  *throttle
+	report    Reporter
+	retries   *retryBudget
+	partial   bool
+	backup    bool
+	failures  []ApplyFailure
+	applied   int
+}
+
+// execute 落地计划：先把这一组的意图写进日志，再逐个执行；返回第一个不可
+// 继续的错误，由调用方决定回滚。r.applied 与 r.failures 是输出。
+// executeBulk 处理“整目录换入”的快速路径：暂存区已经是完整目录，校验后
+// 一次性重命名到位。handled=false 表示这不是 bulk 计划。
+func (r *applyRun) executeBulk() (bool, error) {
+	if r.journal.Bulk == "" {
+		return false, nil
+	}
+	var e error
+	for i, a := range r.plan.Actions {
+		if e := ContextError(r.ctx); e != nil {
+			return true, e
+		}
+		if a.Op == "delete" {
+			continue
+		}
+		if a.Op == "mkdir" {
+			local, err := RootName(a.Path)
+			if err != nil {
+				return true, err
+			}
+			if e = r.stageFS.MkdirAll(local, 0700); e != nil {
+				return true, e
+			}
+		} else {
+			if r.verified[a.Path] == "" {
+				stamp, stampErr := rootEntryIdentity(r.stageFS, a.Path)
+				if stampErr != nil {
+					return true, stampErr
+				}
+				if r.verified[a.Path] != stamp {
+					sha, hashErr := RootHash(r.ctx, r.stageFS, a.Path)
+					if hashErr != nil || sha != a.After.Hash() {
+						return true, fmt.Errorf("暂存文件已变化")
+					}
+				}
+			}
+			stampTime := time.Unix(0, a.After.MTime)
+			local, err := RootName(a.Path)
+			if err != nil {
+				return true, err
+			}
+			if e = r.stageFS.Chtimes(local, stampTime, stampTime); e != nil {
+				return true, e
+			}
+		}
+		if r.throttle.allow(i+1 == len(r.plan.Actions)) {
+			Report(r.report, "apply", int64(i+1), int64(len(r.plan.Actions)), a.Path)
+		}
+	}
+	bulkExpected := r.plan.Source
+	if r.journal.BulkSwap {
+		desired, ok := bulkSwapDesired(*r.plan, r.journal.Bulk)
+		if !ok {
+			return true, fmt.Errorf("接收目录与批准内容不一致")
+		}
+		if e = prepareBulkSwapStage(r.ctx, r.projectFS, r.stageFS, r.stageRoot, *r.plan, desired); e != nil {
+			return true, e
+		}
+		bulkExpected = desired
+	}
+	bulkRoot, e := r.stageFS.OpenRoot(filepath.FromSlash(r.journal.Bulk))
+	if e != nil {
+		return true, e
+	}
+	children, _, e := scanAt(r.ctx, bulkRoot, r.journal.Bulk, filepath.Join(r.stageDir, filepath.FromSlash(r.journal.Bulk)), nil, true, 16, nil, nil)
+	bulkRoot.Close()
+	if e != nil {
+		return true, e
+	}
+	actual := Manifest{r.journal.Bulk: Entry{Kind: "dir"}}
+	for name, entry := range children {
+		actual[name] = entry
+	}
+	if len(actual) != len(bulkExpected) {
+		return true, fmt.Errorf("暂存目录含未获批内容")
+	}
+	for name, v := range actual {
+		expected, ok := bulkExpected[name]
+		if !ok || v.Kind != expected.Kind || v.Kind == "file" && v.Size != expected.Size {
+			return true, fmt.Errorf("暂存目录与批准内容不一致")
+		}
+	}
+	from, e := RootName(filepath.ToSlash(filepath.Join(r.stageRoot, filepath.FromSlash(r.journal.Bulk))))
+	if e != nil {
+		return true, e
+	}
+	to, e := RootName(r.journal.Bulk)
+	if e != nil {
+		return true, e
+	}
+	if !r.journal.BulkSwap {
+		if _, e = r.projectFS.Lstat(to); !os.IsNotExist(e) {
+			return true, fmt.Errorf("接收目录已出现，请重新申请")
+		}
+	}
+	stageInfo, e := r.projectFS.Stat(from)
+	if e != nil {
+		return true, e
+	}
+	stageFile, e := r.projectFS.Open(from)
+	if e != nil {
+		return true, e
+	}
+	r.journal.BulkIdentity = objectIdentityFromFile(stageFile, stageInfo)
+	stageFile.Close()
+	if r.journal.BulkSwap {
+		if e = commitBulkSwap(r.ctx, r.projectFS, r.stageFS, r.stageRoot, r.journal.Bulk, *r.plan, r.journal, r.record, filepath.Join(r.folder, "operations.jsonl")); e != nil {
+			return true, e
+		}
+		r.applied = len(r.plan.Actions)
+		return true, nil
+	}
+	if e = AtomicJSON(r.record, *r.journal); e != nil {
+		return true, e
+	}
+	if _, e = r.stream.WriteString(`{"action":-1,"parents":[]}` + "\n"); e != nil {
+		return true, e
+	}
+	if e = r.stream.Sync(); e != nil {
+		return true, e
+	}
+	if e = r.projectFS.Rename(from, to); e != nil {
+		return true, e
+	}
+	r.applied = len(r.plan.Actions)
+	return true, nil
+}
+
+// persistIntents 把一组的意图先落盘，再返回目标路径。进程若在本组中途
+// 退出，恢复逻辑可以凭这些意图安全回滚尚未执行的动作。
+func (r *applyRun) persistIntents(start, size int, journalWriter *bufio.Writer, safeParent func(string) error) ([]string, int, error) {
+	var e error
+	end := min(start+size, len(r.plan.Actions))
+	intents := make([]Intent, 0, end-start)
+	toNames := make([]string, 0, end-start)
+	parentMissing := map[string]bool{}
+	// Persist all intents before mutating this group. If the process exits
+	// mid-group, recovery can safely restore actions that were not reached.
+	for i := start; i < end; i++ {
+		if e := ContextError(r.ctx); e != nil {
+			return nil, 0, e
+		}
+		a := r.plan.Actions[i]
+		var current *Entry
+		var currentErr error
+		if currentErr = safeParent(a.Path); currentErr == nil {
+			if r.plan.Quick {
+				current, currentErr = CurrentMetadataFastAt(r.projectFS, a.Path)
+			} else {
+				current, currentErr = CurrentFastAt(r.ctx, r.projectFS, a.Path)
+			}
+		}
+		if currentErr != nil {
+			return nil, 0, currentErr
+		}
+		if !sameForPlan(current, a.Before, r.plan.Quick) {
+			return nil, 0, fmt.Errorf("应用前文件已变化：%s", a.Path)
+		}
+		to, nameErr := RootName(a.Path)
+		if nameErr != nil {
+			return nil, 0, nameErr
+		}
+		parents := []string{}
+		if a.Op == "copy" || a.Op == "mkdir" {
+			for parent := path.Dir(a.Path); parent != "."; parent = path.Dir(parent) {
+				if missing, known := parentMissing[parent]; known {
+					if missing {
+						parents = append(parents, parent)
+					}
+					continue
+				}
+				local, pathErr := RootName(parent)
+				if pathErr != nil {
+					return nil, 0, pathErr
+				}
+				_, statErr := r.projectFS.Stat(local)
+				if os.IsNotExist(statErr) {
+					parentMissing[parent] = true
+					parents = append(parents, parent)
+				} else if statErr != nil {
+					return nil, 0, statErr
+				} else {
+					parentMissing[parent] = false
+				}
+			}
+		}
+		intents = append(intents, Intent{i, parents})
+		toNames = append(toNames, to)
+	}
+	for _, intent := range intents {
+		line, marshalErr := json.Marshal(intent)
+		if marshalErr != nil {
+			return nil, 0, marshalErr
+		}
+		if _, e = journalWriter.Write(append(line, '\n')); e != nil {
+			return nil, 0, e
+		}
+	}
+	return toNames, end, nil
+}
+
+func (r *applyRun) execute() error {
+	var e error
+	Report(r.report, "apply", 0, int64(len(r.plan.Actions)), "")
+	if handled, err := r.executeBulk(); handled {
+		return err
+	}
+	const journalGroupSize = 128
+	journalWriter := bufio.NewWriterSize(r.stream, 64*1024)
+	ensuredDirs := map[string]bool{}
+	oldDirs := map[string]bool{}
+	safeParents := map[string]bool{}
+	safeParent := func(name string) error {
+		parent := path.Dir(name)
+		if parent == "." || safeParents[parent] {
+			return nil
+		}
+		if _, err := RootSafe(r.projectFS, parent); err != nil {
+			return err
+		}
+		safeParents[parent] = true
+		return nil
+	}
+	for start := 0; start < len(r.plan.Actions); start += journalGroupSize {
+		toNames, end, intentErr := r.persistIntents(start, journalGroupSize, journalWriter, safeParent)
+		if intentErr != nil {
+			return intentErr
+		}
+		if e = journalWriter.Flush(); e != nil {
+			return e
+		}
+		if e = r.stream.Sync(); e != nil {
+			return e
+		}
+		for i := start; i < end; i++ {
+			if e := ContextError(r.ctx); e != nil {
+				return e
+			}
+			a := r.plan.Actions[i]
+			to := toNames[i-start]
+			attempts := 0
+			var opErr error
+			movedOld := false
+			// A delete has no staged replacement, so move the old file into
+			// the rollback tree here. Copies use the same shared swap helper
+			// as FileStore, which performs this move itself.
+			if !r.backup && a.Op == "delete" && a.Before != nil && a.Before.Kind == "file" {
+				if dir := filepath.Dir(to); dir != "." && !oldDirs[dir] {
+					n, err := retryFileAction(r.ctx, r.retries, func() error { return r.oldFS.MkdirAll(dir, 0700) })
+					attempts += n
+					opErr = err
+					if err == nil {
+						oldDirs[dir] = true
+					}
+				}
+				if opErr == nil {
+					n, err := retryFileAction(r.ctx, r.retries, func() error {
+						return r.projectFS.Rename(to, filepath.Join(r.rollback, to))
+					})
+					attempts += n
+					opErr = err
+					if err == nil {
+						movedOld = true
+					}
+				}
+			}
+			if opErr == nil {
+				switch a.Op {
+				case "mkdir":
+					if !ensuredDirs[to] {
+						n, err := retryFileAction(r.ctx, r.retries, func() error { return r.projectFS.MkdirAll(to, 0700) })
+						attempts += n
+						opErr = err
+						if err == nil {
+							ensuredDirs[to] = true
+						}
+					}
+				case "copy":
+					oldName := ""
+					if !r.backup && a.Before != nil && a.Before.Kind == "file" {
+						oldName = to
+					}
+					n, err := commitStaged(r.ctx, r.retries, stagedCommit{
+						Root:        r.projectFS,
+						Target:      to,
+						StageRoot:   r.stageFS,
+						Stage:       a.Path,
+						OldRoot:     r.oldFS,
+						Old:         oldName,
+						KeepOld:     true,
+						PreserveACL: true,
+					})
+					attempts += n
+					opErr = err
+					if opErr == nil {
+						mt := time.Unix(0, a.After.MTime)
+						// mtime is best-effort: the file content is already
+						// in place and must not be reported as unapplied.
+						_, _ = retryFileAction(r.ctx, r.retries, func() error { return r.projectFS.Chtimes(to, mt, mt) })
+					}
+				case "delete":
+					if a.Before.Kind == "dir" {
+						empty := false
+						n, err := retryFileAction(r.ctx, r.retries, func() error {
+							dir, openErr := r.projectFS.OpenRoot(to)
+							if openErr != nil {
+								return openErr
+							}
+							f, openErr := dir.Open(".")
+							if openErr != nil {
+								dir.Close()
+								return openErr
+							}
+							children, readErr := f.ReadDir(1)
+							f.Close()
+							dir.Close()
+							if readErr != nil && readErr != io.EOF {
+								return readErr
+							}
+							empty = len(children) == 0
+							return nil
+						})
+						attempts += n
+						opErr = err
+						if opErr == nil && empty {
+							n, err = retryFileAction(r.ctx, r.retries, func() error { return r.projectFS.Remove(to) })
+							attempts += n
+							opErr = err
+						}
+					} else if !movedOld {
+						n, err := retryFileAction(r.ctx, r.retries, func() error { return r.projectFS.Remove(to) })
+						attempts += n
+						opErr = err
+					}
+				}
+			}
+			if opErr != nil {
+				// If the old file was renamed away before the copy failed,
+				// put it back immediately. Leaving the target missing would
+				// be worse than leaving the old version in place.
+				if movedOld {
+					_, restoreErr := retryFileAction(context.Background(), newRetryBudget(), func() error {
+						return r.projectFS.Rename(filepath.Join(r.rollback, to), to)
+					})
+					if restoreErr != nil {
+						return fmt.Errorf("文件被占用且旧版本恢复失败：%s：%v", a.Path, restoreErr)
+					}
+				}
+				if !r.partial || !retryableFileError(opErr) {
+					return opErr
+				}
+				message := opErr.Error()
+				if len(message) > 512 {
+					message = message[:512]
+				}
+				r.failures = append(r.failures, ApplyFailure{Path: a.Path, Op: a.Op, Error: message, Attempts: attempts, Retryable: true})
+				if r.throttle.allow(true) {
+					Report(r.report, "apply", int64(r.applied), int64(len(r.plan.Actions)), a.Path)
+				}
+				continue
+			}
+			r.applied = i + 1
+			if r.throttle.allow(r.applied == 1 || r.applied == len(r.plan.Actions)) {
+				Report(r.report, "apply", int64(r.applied), int64(len(r.plan.Actions)), a.Path)
+			}
+		}
+	}
+	return nil
+}
+
+// verifyStage 校验暂存区里的每个 copy 动作。接收端写入时已经记过身份戳的
+// 文件跳过重新哈希，避免 apply 再次按全部字节线性耗时。
+func verifyStage(ctx context.Context, p Plan, stageFS *os.Root, verified map[string]string, report Reporter) error {
+	var e error
+	total := int64(Summary(p).Copy)
+	done := int64(0)
+	t := throttle{}
+	Report(report, "verify", 0, total, "")
+	for _, a := range p.Actions {
+		if e = ContextError(ctx); e != nil {
+			return e
+		}
+		if a.Op != "copy" {
+			continue
+		}
+		// The receive path records an identity stamp only after it has written
+		// and verified this exact staging file. Reopening and re-hashing every
+		// file here made apply proportional to all transferred bytes again.
+		if verified[a.Path] == "" {
+			if _, e := RootSafe(stageFS, a.Path); e != nil {
+				return e
+			}
+			stamp, stampErr := rootEntryIdentity(stageFS, a.Path)
+			if stampErr != nil {
+				return stampErr
+			}
+			if verified[a.Path] != stamp {
+				sha, hashErr := RootHash(ctx, stageFS, a.Path)
+				if hashErr != nil || sha != a.After.Hash() {
+					return fmt.Errorf("暂存文件校验失败：%s", a.Path)
+				}
+			}
+		}
+		done++
+		if t.allow(done == total) {
+			Report(report, "verify", done, total, a.Path)
+		}
+	}
+	// A reporter may cancel after the final verify progress event. Do not start
+	return nil
+}
+
+// bulkCandidate 判断这批动作能否整体换入：只有一个顶层目录、动作全在它
+// 下面、目标端可以安全重命名时返回目录名。
+func bulkCandidate(ctx context.Context, p Plan, projectFS *os.Root) (string, bool, error) {
+	bulk := ""
+	swap := false
+	candidate := ""
+	for name, entry := range p.Source {
+		if p.NoBulk {
+			break
+		}
+		if entry.Kind != "dir" {
+			continue
+		}
+		if _, hasParent := p.Source[path.Dir(name)]; hasParent {
+			continue
+		}
+		if candidate != "" {
+			candidate = ""
+			break
+		}
+		candidate = name
+	}
+	if candidate != "" {
+		bulk = candidate
+		for child := range p.Source {
+			if child != candidate && !strings.HasPrefix(child, candidate+"/") {
+				bulk = ""
+				break
+			}
+		}
+		if bulk != "" {
+			for _, action := range p.Actions {
+				if action.Path != candidate && !strings.HasPrefix(action.Path, candidate+"/") {
+					bulk = ""
+					break
+				}
+			}
+		}
+		if bulk != "" {
+			local, err := RootName(candidate)
+			if err != nil {
+				return "", false, err
+			}
+			info, statErr := projectFS.Lstat(local)
+			switch {
+			case os.IsNotExist(statErr):
+				// A new subtree can be promoted with one rename.
+			case statErr != nil:
+				bulk = ""
+			case !info.IsDir():
+				bulk = ""
+			default:
+				eligible, swapErr := bulkSwapEligible(ctx, projectFS, candidate, p)
+				if swapErr != nil {
+					return "", false, swapErr
+				}
+				if !eligible {
+					bulk = ""
+				} else {
+					swap = true
+				}
+			}
+		}
+		if bulk != "" && !swap {
+			for targetName := range p.Target {
+				if targetName == candidate || strings.HasPrefix(targetName, candidate+"/") {
+					bulk = ""
+					break
+				}
+			}
+		}
+		// Missing implicit parents require ordinary logged creation so restore
+		// can remove only those parents this operation actually introduced.
+		if bulk != "" {
+			if parent := path.Dir(candidate); parent != "." {
+				if _, safeErr := RootSafe(projectFS, parent); safeErr != nil {
+					bulk = ""
+				} else if info, err := projectFS.Stat(filepath.FromSlash(parent)); err != nil || !info.IsDir() {
+					bulk = ""
+				}
+			}
+		}
+	}
+	return bulk, swap, nil
+}
+
+func applyWithBackup(opts applyOptions) (string, error) {
+	ctx, root, data, id := opts.ctx, opts.root, opts.data, opts.id
+	p, standalone := opts.plan, opts.standalone
+	verified, report, backup := opts.verified, opts.report, opts.backup
+	failuresOut := opts.failures
 	partial := failuresOut != nil
 	retryBudget := newRetryBudget()
 	failures := []ApplyFailure{}
@@ -101,41 +654,9 @@ func applyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 			}
 		}()
 	}
-	total := int64(Summary(p).Copy)
-	done := int64(0)
-	t := throttle{}
-	Report(report, "verify", 0, total, "")
-	for _, a := range p.Actions {
-		if e = ContextError(ctx); e != nil {
-			return "", e
-		}
-		if a.Op != "copy" {
-			continue
-		}
-		// The receive path records an identity stamp only after it has written
-		// and verified this exact staging file. Reopening and re-hashing every
-		// file here made apply proportional to all transferred bytes again.
-		if verified[a.Path] == "" {
-			if _, e := RootSafe(stageFS, a.Path); e != nil {
-				return "", e
-			}
-			stamp, stampErr := rootEntryIdentity(stageFS, a.Path)
-			if stampErr != nil {
-				return "", stampErr
-			}
-			if verified[a.Path] != stamp {
-				sha, hashErr := RootHash(ctx, stageFS, a.Path)
-				if hashErr != nil || sha != a.After.Hash() {
-					return "", fmt.Errorf("暂存文件校验失败：%s", a.Path)
-				}
-			}
-		}
-		done++
-		if t.allow(done == total) {
-			Report(report, "verify", done, total, a.Path)
-		}
+	if e = verifyStage(ctx, p, stageFS, verified, report); e != nil {
+		return "", e
 	}
-	// A reporter may cancel after the final verify progress event. Do not start
 	// applying (or report success) when that cancellation arrived at the end of
 	// the loop, since there is no next iteration to observe it.
 	if e = ContextError(ctx); e != nil {
@@ -147,83 +668,9 @@ func applyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 	// Each action is revalidated immediately before its journal intent below.
 	// VerifyTarget's separate full/quick pass is therefore redundant here and
 	// used to make large trees pay for two target walks.
-	candidate := ""
-	for name, entry := range p.Source {
-		if p.NoBulk {
-			break
-		}
-		if entry.Kind != "dir" {
-			continue
-		}
-		if _, hasParent := p.Source[path.Dir(name)]; hasParent {
-			continue
-		}
-		if candidate != "" {
-			candidate = ""
-			break
-		}
-		candidate = name
-	}
-	if candidate != "" {
-		j.Bulk = candidate
-		for child := range p.Source {
-			if child != candidate && !strings.HasPrefix(child, candidate+"/") {
-				j.Bulk = ""
-				break
-			}
-		}
-		if j.Bulk != "" {
-			for _, action := range p.Actions {
-				if action.Path != candidate && !strings.HasPrefix(action.Path, candidate+"/") {
-					j.Bulk = ""
-					break
-				}
-			}
-		}
-		if j.Bulk != "" {
-			local, err := RootName(candidate)
-			if err != nil {
-				return "", err
-			}
-			info, statErr := projectFS.Lstat(local)
-			switch {
-			case os.IsNotExist(statErr):
-				// A new subtree can be promoted with one rename.
-			case statErr != nil:
-				j.Bulk = ""
-			case !info.IsDir():
-				j.Bulk = ""
-			default:
-				eligible, swapErr := bulkSwapEligible(ctx, projectFS, candidate, p)
-				if swapErr != nil {
-					return "", swapErr
-				}
-				if !eligible {
-					j.Bulk = ""
-				} else {
-					j.BulkSwap = true
-				}
-			}
-		}
-		if j.Bulk != "" && !j.BulkSwap {
-			for targetName := range p.Target {
-				if targetName == candidate || strings.HasPrefix(targetName, candidate+"/") {
-					j.Bulk = ""
-					break
-				}
-			}
-		}
-		// Missing implicit parents require ordinary logged creation so restore
-		// can remove only those parents this operation actually introduced.
-		if j.Bulk != "" {
-			if parent := path.Dir(candidate); parent != "." {
-				if _, safeErr := RootSafe(projectFS, parent); safeErr != nil {
-					j.Bulk = ""
-				} else if info, err := projectFS.Stat(filepath.FromSlash(parent)); err != nil || !info.IsDir() {
-					j.Bulk = ""
-				}
-			}
-		}
+	j.Bulk, j.BulkSwap, e = bulkCandidate(ctx, p, projectFS)
+	if e != nil {
+		return "", e
 	}
 	j.Digest, e = AtomicPlan(ctx, filepath.Join(folder, "plan.json"), p)
 	if e != nil {
@@ -233,358 +680,38 @@ func applyWithBackup(ctx context.Context, root, data, id string, p Plan, rules [
 	if e = AtomicJSON(record, j); e != nil {
 		return "", e
 	}
-	stream, e := os.OpenFile(filepath.Join(folder, "operations.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	// Each apply attempt owns a complete, ordered journal. Truncating here is
+	// important: RetryApply reuses this folder for a new (filtered) plan, and
+	// appending would leave old action indexes that no longer match it.
+	stream, e := os.OpenFile(filepath.Join(folder, "operations.jsonl"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 	if e != nil {
 		return "", e
 	}
 	defer stream.Close()
-	applied := 0
-	applyErr := func() error {
-		Report(report, "apply", 0, int64(len(p.Actions)), "")
-		if j.Bulk != "" {
-			for i, a := range p.Actions {
-				if e := ContextError(ctx); e != nil {
-					return e
-				}
-				if a.Op == "delete" {
-					continue
-				}
-				if a.Op == "mkdir" {
-					local, err := RootName(a.Path)
-					if err != nil {
-						return err
-					}
-					if e = stageFS.MkdirAll(local, 0700); e != nil {
-						return e
-					}
-				} else {
-					if verified[a.Path] == "" {
-						stamp, stampErr := rootEntryIdentity(stageFS, a.Path)
-						if stampErr != nil {
-							return stampErr
-						}
-						if verified[a.Path] != stamp {
-							sha, hashErr := RootHash(ctx, stageFS, a.Path)
-							if hashErr != nil || sha != a.After.Hash() {
-								return fmt.Errorf("暂存文件已变化")
-							}
-						}
-					}
-					stampTime := time.Unix(0, a.After.MTime)
-					local, err := RootName(a.Path)
-					if err != nil {
-						return err
-					}
-					if e = stageFS.Chtimes(local, stampTime, stampTime); e != nil {
-						return e
-					}
-				}
-				if t.allow(i+1 == len(p.Actions)) {
-					Report(report, "apply", int64(i+1), int64(len(p.Actions)), a.Path)
-				}
-			}
-			bulkExpected := p.Source
-			if j.BulkSwap {
-				desired, ok := bulkSwapDesired(p, j.Bulk)
-				if !ok {
-					return fmt.Errorf("接收目录与批准内容不一致")
-				}
-				if e = prepareBulkSwapStage(ctx, projectFS, stageFS, stageRootName, p, desired); e != nil {
-					return e
-				}
-				bulkExpected = desired
-			}
-			bulkRoot, e := stageFS.OpenRoot(filepath.FromSlash(j.Bulk))
-			if e != nil {
-				return e
-			}
-			children, _, e := scanAt(ctx, bulkRoot, j.Bulk, filepath.Join(stage, filepath.FromSlash(j.Bulk)), nil, true, 16, nil, nil)
-			bulkRoot.Close()
-			if e != nil {
-				return e
-			}
-			actual := Manifest{j.Bulk: Entry{Kind: "dir"}}
-			for name, entry := range children {
-				actual[name] = entry
-			}
-			if len(actual) != len(bulkExpected) {
-				return fmt.Errorf("暂存目录含未获批内容")
-			}
-			for name, v := range actual {
-				expected, ok := bulkExpected[name]
-				if !ok || v.Kind != expected.Kind || v.Kind == "file" && v.Size != expected.Size {
-					return fmt.Errorf("暂存目录与批准内容不一致")
-				}
-			}
-			from, e := RootName(filepath.ToSlash(filepath.Join(stageRootName, filepath.FromSlash(j.Bulk))))
-			if e != nil {
-				return e
-			}
-			to, e := RootName(j.Bulk)
-			if e != nil {
-				return e
-			}
-			if !j.BulkSwap {
-				if _, e = projectFS.Lstat(to); !os.IsNotExist(e) {
-					return fmt.Errorf("接收目录已出现，请重新申请")
-				}
-			}
-			stageInfo, e := projectFS.Stat(from)
-			if e != nil {
-				return e
-			}
-			stageFile, e := projectFS.Open(from)
-			if e != nil {
-				return e
-			}
-			j.BulkIdentity = objectIdentityFromFile(stageFile, stageInfo)
-			stageFile.Close()
-			if j.BulkSwap {
-				if e = commitBulkSwap(ctx, projectFS, stageFS, stageRootName, j.Bulk, p, &j, record, filepath.Join(folder, "operations.jsonl")); e != nil {
-					return e
-				}
-				applied = len(p.Actions)
-				return nil
-			}
-			if e = AtomicJSON(record, j); e != nil {
-				return e
-			}
-			if _, e = stream.WriteString(`{"action":-1,"parents":[]}` + "\n"); e != nil {
-				return e
-			}
-			if e = stream.Sync(); e != nil {
-				return e
-			}
-			if e = projectFS.Rename(from, to); e != nil {
-				return e
-			}
-			applied = len(p.Actions)
-			return nil
-		}
-		const journalGroupSize = 128
-		journalWriter := bufio.NewWriterSize(stream, 64*1024)
-		ensuredDirs := map[string]bool{}
-		oldDirs := map[string]bool{}
-		safeParents := map[string]bool{}
-		safeParent := func(name string) error {
-			parent := path.Dir(name)
-			if parent == "." || safeParents[parent] {
-				return nil
-			}
-			if _, err := RootSafe(projectFS, parent); err != nil {
-				return err
-			}
-			safeParents[parent] = true
-			return nil
-		}
-		for start := 0; start < len(p.Actions); start += journalGroupSize {
-			end := min(start+journalGroupSize, len(p.Actions))
-			intents := make([]Intent, 0, end-start)
-			toNames := make([]string, 0, end-start)
-			parentMissing := map[string]bool{}
-			// Persist all intents before mutating this group. If the process exits
-			// mid-group, recovery can safely restore actions that were not reached.
-			for i := start; i < end; i++ {
-				if e := ContextError(ctx); e != nil {
-					return e
-				}
-				a := p.Actions[i]
-				var current *Entry
-				var currentErr error
-				if currentErr = safeParent(a.Path); currentErr == nil {
-					if p.Quick {
-						current, currentErr = CurrentMetadataFastAt(projectFS, a.Path)
-					} else {
-						current, currentErr = CurrentFastAt(ctx, projectFS, a.Path)
-					}
-				}
-				if currentErr != nil {
-					return currentErr
-				}
-				if !sameForPlan(current, a.Before, p.Quick) {
-					return fmt.Errorf("应用前文件已变化：%s", a.Path)
-				}
-				to, nameErr := RootName(a.Path)
-				if nameErr != nil {
-					return nameErr
-				}
-				parents := []string{}
-				if a.Op == "copy" || a.Op == "mkdir" {
-					for parent := path.Dir(a.Path); parent != "."; parent = path.Dir(parent) {
-						if missing, known := parentMissing[parent]; known {
-							if missing {
-								parents = append(parents, parent)
-							}
-							continue
-						}
-						local, pathErr := RootName(parent)
-						if pathErr != nil {
-							return pathErr
-						}
-						_, statErr := projectFS.Stat(local)
-						if os.IsNotExist(statErr) {
-							parentMissing[parent] = true
-							parents = append(parents, parent)
-						} else if statErr != nil {
-							return statErr
-						} else {
-							parentMissing[parent] = false
-						}
-					}
-				}
-				intents = append(intents, Intent{i, parents})
-				toNames = append(toNames, to)
-			}
-			for _, intent := range intents {
-				line, marshalErr := json.Marshal(intent)
-				if marshalErr != nil {
-					return marshalErr
-				}
-				if _, e = journalWriter.Write(append(line, '\n')); e != nil {
-					return e
-				}
-			}
-			if e = journalWriter.Flush(); e != nil {
-				return e
-			}
-			if e = stream.Sync(); e != nil {
-				return e
-			}
-			for i := start; i < end; i++ {
-				if e := ContextError(ctx); e != nil {
-					return e
-				}
-				a := p.Actions[i]
-				to := toNames[i-start]
-				attempts := 0
-				var opErr error
-				movedOld := false
-				// A delete has no staged replacement, so move the old file into
-				// the rollback tree here. Copies use the same shared swap helper
-				// as FileStore, which performs this move itself.
-				if !backup && a.Op == "delete" && a.Before != nil && a.Before.Kind == "file" {
-					if dir := filepath.Dir(to); dir != "." && !oldDirs[dir] {
-						n, err := retryFileAction(ctx, retryBudget, func() error { return oldFS.MkdirAll(dir, 0700) })
-						attempts += n
-						opErr = err
-						if err == nil {
-							oldDirs[dir] = true
-						}
-					}
-					if opErr == nil {
-						n, err := retryFileAction(ctx, retryBudget, func() error {
-							return projectFS.Rename(to, filepath.Join(rollbackName, to))
-						})
-						attempts += n
-						opErr = err
-						if err == nil {
-							movedOld = true
-						}
-					}
-				}
-				if opErr == nil {
-					switch a.Op {
-					case "mkdir":
-						if !ensuredDirs[to] {
-							n, err := retryFileAction(ctx, retryBudget, func() error { return projectFS.MkdirAll(to, 0700) })
-							attempts += n
-							opErr = err
-							if err == nil {
-								ensuredDirs[to] = true
-							}
-						}
-					case "copy":
-						oldName := ""
-						if !backup && a.Before != nil && a.Before.Kind == "file" {
-							oldName = to
-						}
-						n, err := commitStaged(ctx, retryBudget, stagedCommit{
-							Root:        projectFS,
-							Target:      to,
-							StageRoot:   stageFS,
-							Stage:       a.Path,
-							OldRoot:     oldFS,
-							Old:         oldName,
-							KeepOld:     true,
-							PreserveACL: true,
-						})
-						attempts += n
-						opErr = err
-						if opErr == nil {
-							mt := time.Unix(0, a.After.MTime)
-							// mtime is best-effort: the file content is already
-							// in place and must not be reported as unapplied.
-							_, _ = retryFileAction(ctx, retryBudget, func() error { return projectFS.Chtimes(to, mt, mt) })
-						}
-					case "delete":
-						if a.Before.Kind == "dir" {
-							empty := false
-							n, err := retryFileAction(ctx, retryBudget, func() error {
-								dir, openErr := projectFS.OpenRoot(to)
-								if openErr != nil {
-									return openErr
-								}
-								f, openErr := dir.Open(".")
-								if openErr != nil {
-									dir.Close()
-									return openErr
-								}
-								children, readErr := f.ReadDir(1)
-								f.Close()
-								dir.Close()
-								if readErr != nil && readErr != io.EOF {
-									return readErr
-								}
-								empty = len(children) == 0
-								return nil
-							})
-							attempts += n
-							opErr = err
-							if opErr == nil && empty {
-								n, err = retryFileAction(ctx, retryBudget, func() error { return projectFS.Remove(to) })
-								attempts += n
-								opErr = err
-							}
-						} else if !movedOld {
-							n, err := retryFileAction(ctx, retryBudget, func() error { return projectFS.Remove(to) })
-							attempts += n
-							opErr = err
-						}
-					}
-				}
-				if opErr != nil {
-					// If the old file was renamed away before the copy failed,
-					// put it back immediately. Leaving the target missing would
-					// be worse than leaving the old version in place.
-					if movedOld {
-						_, restoreErr := retryFileAction(context.Background(), newRetryBudget(), func() error {
-							return projectFS.Rename(filepath.Join(rollbackName, to), to)
-						})
-						if restoreErr != nil {
-							return fmt.Errorf("文件被占用且旧版本恢复失败：%s：%v", a.Path, restoreErr)
-						}
-					}
-					if !partial || !retryableFileError(opErr) {
-						return opErr
-					}
-					message := opErr.Error()
-					if len(message) > 512 {
-						message = message[:512]
-					}
-					failures = append(failures, ApplyFailure{Path: a.Path, Op: a.Op, Error: message, Attempts: attempts, Retryable: true})
-					if t.allow(true) {
-						Report(report, "apply", int64(applied), int64(len(p.Actions)), a.Path)
-					}
-					continue
-				}
-				applied = i + 1
-				if t.allow(applied == 1 || applied == len(p.Actions)) {
-					Report(report, "apply", int64(applied), int64(len(p.Actions)), a.Path)
-				}
-			}
-		}
-		return nil
-	}()
+	t := throttle{}
+	run := &applyRun{
+		ctx:       ctx,
+		plan:      &p,
+		journal:   &j,
+		record:    record,
+		folder:    folder,
+		stream:    stream,
+		projectFS: projectFS,
+		stageFS:   stageFS,
+		oldFS:     oldFS,
+		stageRoot: stageRootName,
+		stageDir:  stage,
+		rollback:  rollbackName,
+		verified:  verified,
+		throttle:  &t,
+		report:    report,
+		retries:   retryBudget,
+		partial:   partial,
+		backup:    backup,
+	}
+	applyErr := run.execute()
+	applied := run.applied
+	failures = run.failures
 	j.Applied = applied
 	if applyErr != nil {
 		stream.Close()

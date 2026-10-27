@@ -1,9 +1,10 @@
-param(
+﻿param(
     [string]$Destination = (Join-Path $PSScriptRoot '..'),
     [switch]$SkipChecks,
     [switch]$SkipTests,
-    [string]$Version = '0.10.6',
-    [UInt64]$ReleaseSequence = 24,
+    # 这四个参数留空时从 rewrite\VERSION 读取；显式传参仍然优先，用于手工构建旧版本。
+    [string]$Version = '',
+    [UInt64]$ReleaseSequence = 0,
     [string]$FrontendVersion = '',
     [UInt64]$FrontendSequence = 0,
     [string]$UpdatePublicKeyPath = '',
@@ -11,11 +12,19 @@ param(
     [string]$TimestampUrl = 'http://timestamp.digicert.com'
 )
 $ErrorActionPreference = 'Stop'
-if (-not $FrontendVersion) { $FrontendVersion = $Version }
-if ($FrontendSequence -eq 0) { $FrontendSequence = $ReleaseSequence }
 $rewriteRoot = Join-Path $PSScriptRoot 'rewrite'
-$privateGo = Join-Path $env:USERPROFILE 'Documents\Codex\.tools\lan-project-sync\go\bin\go.exe'
-if (Test-Path -LiteralPath $privateGo) { . (Join-Path $rewriteRoot 'toolchain.ps1') }
+
+# 工具链无条件加载：以前只在私有 go.exe 存在时才 source，换机器或换目录后行为不一致。
+. (Join-Path $rewriteRoot 'toolchain.ps1')
+
+# 版本单一来源：rewrite\VERSION。脚本默认值与 EXE 内的默认值来自同一份文件。
+. (Join-Path $PSScriptRoot 'scripts\version.ps1')
+$versionDefaults = Read-VersionFile -RepoRoot $PSScriptRoot
+if (-not $Version) { $Version = $versionDefaults.Version }
+if ($ReleaseSequence -eq 0) { $ReleaseSequence = $versionDefaults.Sequence }
+if (-not $FrontendVersion) { $FrontendVersion = $versionDefaults.FrontendVersion }
+if ($FrontendSequence -eq 0) { $FrontendSequence = $versionDefaults.FrontendSequence }
+Write-Host ("版本 {0} (序号 {1}) · 前端 {2} (序号 {3}) · 来源 rewrite\VERSION" -f $Version, $ReleaseSequence, $FrontendVersion, $FrontendSequence)
 foreach ($command in @('go','npm.cmd')) {
     if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "missing tool $command" }
 }

@@ -16,7 +16,7 @@ import (
 )
 
 func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, batch bool, sha string) error {
-	j, e := s.authorized(id, r.Header.Get("X-Grant"), "push")
+	j, e := s.authorized(id, r.Header.Get(headerGrant), "push")
 	if e != nil {
 		return e
 	}
@@ -54,7 +54,7 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 	}
 	name := r.URL.Query().Get("path")
 	expected := j.Copy[name]
-	encoding := strings.TrimSpace(strings.ToLower(r.Header.Get("Content-Encoding")))
+	encoding := strings.TrimSpace(strings.ToLower(r.Header.Get(headerEncoding)))
 	if encoding != "" && encoding != "gzip" {
 		return fmt.Errorf("不支持的文件压缩格式")
 	}
@@ -163,7 +163,7 @@ func (s *Service) received(j *Job, name, hash string, root *os.Root) {
 }
 
 func (s *Service) receiveBatch(w http.ResponseWriter, r *http.Request, j *Job, stageRoot *os.Root, sha string) error {
-	encoding := strings.TrimSpace(strings.ToLower(r.Header.Get("Content-Encoding")))
+	encoding := strings.TrimSpace(strings.ToLower(r.Header.Get(headerEncoding)))
 	if encoding != "" && encoding != "gzip" {
 		return fmt.Errorf("不支持的批次压缩格式")
 	}
@@ -285,7 +285,7 @@ func (s *Service) receiveBatch(w http.ResponseWriter, r *http.Request, j *Job, s
 }
 
 func (s *Service) send(w http.ResponseWriter, r *http.Request, id string) error {
-	j, e := s.authorized(id, r.Header.Get("X-Grant"), "pull")
+	j, e := s.authorized(id, r.Header.Get(headerGrant), "pull")
 	if e != nil {
 		return e
 	}
@@ -335,7 +335,7 @@ func (s *Service) send(w http.ResponseWriter, r *http.Request, id string) error 
 			return e
 		}
 		w.Header().Set("X-LPS-Size", strconv.FormatInt(expected.Size, 10))
-		w.Header().Set("Trailer", "X-Proof")
+		declareProofTrailer(w)
 		w.WriteHeader(http.StatusOK)
 		hash := sha256.New()
 		n, err := copyWithBuffer(w, io.TeeReader(&contextReader{ctx: r.Context(), r: io.LimitReader(f, expected.Size)}, hash))
@@ -349,11 +349,11 @@ func (s *Service) send(w http.ResponseWriter, r *http.Request, id string) error 
 			return err
 		}
 		actual := hex.EncodeToString(hash.Sum(nil))
-		w.Header().Set("X-Proof", MAC(s.Key, r.Header.Get("X-Nonce")+"|200|"+actual+"|"+s.Fingerprint))
+		w.Header().Set(headerProof, responseProof(s.Key, r.Header.Get(headerNonce), 200, actual, s.Fingerprint))
 		return nil
 	}
 	w.Header().Set("Content-Length", strconv.FormatInt(expected.Size, 10))
-	w.Header().Set("X-Proof", MAC(s.Key, r.Header.Get("X-Nonce")+"|200|"+expected.Hash()+"|"+s.Fingerprint))
+	w.Header().Set(headerProof, responseProof(s.Key, r.Header.Get(headerNonce), 200, expected.Hash(), s.Fingerprint))
 	w.WriteHeader(200)
 	buffer := copyBuffers.Get().(*[]byte)
 	defer copyBuffers.Put(buffer)

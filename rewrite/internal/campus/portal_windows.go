@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -40,6 +41,27 @@ type windowMessage struct {
 	Private uint32
 }
 
+// portalStatus maps a status string from the injected page script to a message
+// for the manual window. Unknown statuses are ignored: the loop keeps probing
+// and the page stays interactive.
+func portalStatus(message string) (string, bool) {
+	switch {
+	case strings.HasPrefix(message, "authentication-rejected"):
+		return "认证未通过，请检查账号密码和网页提示", true
+	case message == "submission-unconfirmed":
+		return "提交结果未确认，请在认证页确认是否已登录", true
+	case message == "missing-service":
+		return "认证页找不到配置的服务，请检查网络设置", true
+	case message == "manual-required":
+		return "请在认证页填写验证码或补充信息", true
+	case message == "invalid-selector":
+		return "高级选择器无效，请修改配置", true
+	case message == "filled":
+		return "请在认证页完成登录", true
+	}
+	return "", false
+}
+
 func windowCall(name string, args ...uintptr) uintptr {
 	r, _, _ := user32.NewProc(name).Call(args...)
 	return r
@@ -47,8 +69,8 @@ func windowCall(name string, args ...uintptr) uintptr {
 
 // Portal pages live in a separate WebView process with no Wails/App bindings.
 // Its message channel accepts status strings only, never native commands.
-func portal(ctx context.Context, data string, p stored, manual bool) error {
-	return portalWithProbe(ctx, data, p, manual, online, matchingSSID)
+func portal(ctx context.Context, data string, p stored, manual bool, probe func(context.Context) bool) error {
+	return portalWithProbe(ctx, data, p, manual, probe, networkAvailable)
 }
 func initializeSTA() error {
 	err := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED)
@@ -67,7 +89,7 @@ func initializeSTA() error {
 	}
 	return fmt.Errorf("无法初始化认证浏览器：%w", err)
 }
-func portalWithProbe(ctx context.Context, data string, p stored, manual bool, probe func(context.Context) bool, networkMatches func(string) bool) error {
+func portalWithProbe(ctx context.Context, data string, p stored, manual bool, probe func(context.Context) bool, networkMatches func(stored) bool) error {
 	configPath := filepath.Join(data, "network-auth.dat")
 	revision, revisionError := os.ReadFile(configPath)
 	if e := initializeSTA(); e != nil {
@@ -191,19 +213,9 @@ func portalWithProbe(ctx context.Context, data string, p stored, manual bool, pr
 		if Origin(url) != origin || len(message) > 100 {
 			return
 		}
-		switch message {
-		case "manual-required":
+		if text, ok := portalStatus(message); ok {
 			stopFilling = true
-			show("请在认证页填写验证码或补充信息")
-		case "authentication-rejected":
-			stopFilling = true
-			show("认证未通过，请检查账号密码和网页提示")
-		case "invalid-selector":
-			stopFilling = true
-			show("高级选择器无效，请修改配置")
-		case "filled":
-			stopFilling = true
-			show("请在认证页完成登录")
+			show(text)
 		}
 	}
 	browser.Navigate(p.URL)
@@ -212,66 +224,15 @@ func portalWithProbe(ctx context.Context, data string, p stored, manual bool, pr
 	defer close(stop)
 	// Network and SSID checks remain off the UI thread. Credentials are injected
 	// only after BOTH the current SSID and top-level page origin have been checked.
-	go func() {
-		ticker := time.NewTicker(1500 * time.Millisecond)
-		defer ticker.Stop()
-		attempts := 0
-		for {
-			select {
-			case <-stop:
-				return
-			case <-ctx.Done():
-				post(func() {
-					terminalErr = errors.New("网络认证超时，请重试")
-					windowCall("PostMessageW", hwnd, 0x10, 0, 0)
-				})
-				return
-			case <-ticker.C:
-				if revisionError == nil {
-					raw, e := os.ReadFile(configPath)
-					if e != nil || !bytes.Equal(raw, revision) {
-						post(func() {
-							terminalErr = errors.New("配置已变化，已停止本次认证")
-							windowCall("PostMessageW", hwnd, 0x10, 0, 0)
-						})
-						return
-					}
-				}
-				if probe(ctx) {
-					post(finish)
-					return
-				}
-				if !networkMatches(p.SSID) {
-					post(func() {
-						terminalErr = errors.New("校园 Wi-Fi 已断开，已停止自动填写")
-						windowCall("PostMessageW", hwnd, 0x10, 0, 0)
-					})
-					return
-				}
-				attempts++
-				attempt := attempts
-				post(func() {
-					if source == nil {
-						return
-					}
-					url, _ := source.GetSource()
-					if Origin(url) != origin {
-						return
-					}
-					if p.Username == "" || p.Password == "" {
-						show("请在认证页登录，或在网络设置中保存账号密码")
-						return
-					}
-					js := `(()=>{if(window!==window.top||location.origin!==` + string(encodedOrigin) + `)return;let result=` + script(p, stopFilling) + `;if(typeof result==='string')window.chrome.webview.postMessage(result)})()`
-					browser.Eval(js)
-					if attempt == 12 {
-						stopFilling = true
-						show("自动认证尚未完成，请查看网页提示")
-					}
-				})
-			}
-		}
-	}()
+	halt := func(err error) {
+		post(func() {
+			terminalErr = err
+			windowCall("PostMessageW", hwnd, 0x10, 0, 0)
+		})
+	}
+
+	loop := &portalLoop{ctx: ctx, stop: stop, post: post, halt: halt, finish: finish, show: show, probe: probe, networkMatches: networkMatches, p: p, origin: origin, encodedOrigin: encodedOrigin, source: func() *edge.ICoreWebView2 { return source }, browser: browser, stopFilling: &stopFilling, revision: revision, revisionError: revisionError, configPath: configPath}
+	go loop.run()
 	var msg windowMessage
 	for {
 		r := windowCall("GetMessageW", uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
@@ -291,4 +252,82 @@ func portalWithProbe(ctx context.Context, data string, p stored, manual bool, pr
 		writeResult(data, "idle", "认证窗口已关闭")
 	}
 	return nil
+}
+
+// portalLoop 把认证窗口的后台探测循环从窗口过程里拆出来。它只通过构造时
+// 注入的闭包访问窗口句柄与浏览器实例，状态仍由 portalWithProbe 持有。
+type portalLoop struct {
+	ctx            context.Context
+	stop           <-chan struct{}
+	post           func(func())
+	halt           func(error)
+	finish         func()
+	show           func(string)
+	probe          func(context.Context) bool
+	networkMatches func(stored) bool
+	p              stored
+	origin         string
+	encodedOrigin  []byte
+	source         func() *edge.ICoreWebView2
+	browser        *edge.Chromium
+	stopFilling    *bool
+	revision       []byte
+	revisionError  error
+	configPath     string
+}
+
+func (l *portalLoop) run() {
+	ticker := time.NewTicker(1500 * time.Millisecond)
+	defer ticker.Stop()
+	attempts := 0
+	for {
+		select {
+		case <-l.stop:
+			return
+		case <-l.ctx.Done():
+			l.halt(errors.New("网络认证超时，请重试"))
+			return
+		case <-ticker.C:
+			if l.revisionError == nil {
+				raw, e := os.ReadFile(l.configPath)
+				if e != nil || !bytes.Equal(raw, l.revision) {
+					l.halt(errors.New("配置已变化，已停止本次认证"))
+					return
+				}
+			}
+			if l.probe(l.ctx) {
+				l.post(l.finish)
+				return
+			}
+			if !l.networkMatches(l.p) {
+				message := "校园 Wi-Fi 已断开，已停止自动填写"
+				if l.p.wired() {
+					message = "网线已断开，已停止自动填写"
+				}
+				l.halt(errors.New(message))
+				return
+			}
+			attempts++
+			attempt := attempts
+			l.post(func() {
+				if l.source() == nil {
+					return
+				}
+				url, _ := l.source().GetSource()
+				if Origin(url) != l.origin {
+					return
+				}
+				if l.p.Username == "" || l.p.Password == "" {
+					l.show("请在认证页登录，或在网络设置中保存账号密码")
+					return
+				}
+				js := `(()=>{if(window!==window.top||location.origin!==` + string(l.encodedOrigin) + `)return;let result=` + script(l.p, *l.stopFilling) + `;if(typeof result==='string')window.chrome.webview.postMessage(result)})()`
+				l.browser.Eval(js)
+				if attempt == 12 {
+					*l.stopFilling = true
+					l.show("自动认证尚未完成，请查看网页提示")
+				}
+			})
+		}
+	}
 }

@@ -118,6 +118,7 @@ type Service struct {
 	JobSlots       chan struct{}
 	BatchSlots     chan struct{}
 	DataSlots      chan struct{}
+	MetricsSlots   chan struct{}
 	Snapshots      map[string]*VSSSnapshot
 	RemoteTerminal *terminal.Manager
 	HostMetrics    MetricsProvider

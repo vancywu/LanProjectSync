@@ -12,6 +12,7 @@ const items = [
   { kind: "files", icon: "folder-open", label: "文件管理" },
   { kind: "receive", icon: "inbox", label: "接收申请" },
   { kind: "terminal", icon: "terminal", label: "远程终端" },
+  { kind: "assistant", icon: "sparkles", label: "智能助手" },
   { kind: "history", icon: "clock", label: "传输历史" },
 ] as const;
 
@@ -22,7 +23,7 @@ function open(kind: string) {
     emit("terminal");
     return;
   }
-  props.workspace.openUtility(kind as "center" | "files" | "sync" | "history" | "receive");
+  props.workspace.openUtility(kind as "center" | "files" | "sync" | "history" | "receive" | "assistant");
 }
 </script>
 

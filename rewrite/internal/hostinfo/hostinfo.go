@@ -154,6 +154,14 @@ func Snapshot() (Report, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	cur := &sample{at: now, cpu: map[string]cpu.TimesStat{}, net: map[string]psnet.IOCountersStat{}, disk: map[string]disk.IOCountersStat{}, procs: map[int32]float64{}}
+	if prev != nil {
+		// The process list is cached for eight seconds, but prev is replaced on
+		// every snapshot. Carry the last CPU totals forward or the next refresh
+		// would diff against an empty map and report 0% for every process.
+		for pid, total := range prev.procs {
+			cur.procs[pid] = total
+		}
+	}
 	if items, err := cpu.Times(true); err == nil {
 		for _, item := range items {
 			cur.cpu[item.CPU] = item

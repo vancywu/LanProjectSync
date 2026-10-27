@@ -3,7 +3,6 @@ package engine
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -97,11 +96,12 @@ func (c *Client) downloadWhole(ctx context.Context, id, name, stage string, expe
 	}
 	sha := hex.EncodeToString(h.Sum(nil))
 	fp := Digest(res.TLS.PeerCertificates[0].Raw)
-	proof := res.Header.Get("X-Proof")
+	// quick 是流式响应，证明只能落在尾部字段；普通下载走响应头。
+	proof := proofHeader(res)
 	if quick {
-		proof = res.Trailer.Get("X-Proof")
+		proof = proofTrailer(res)
 	}
-	if !quick && sha != expected.Hash() || !hmac.Equal([]byte(MAC(c.Key, nonce+"|200|"+sha+"|"+fp)), []byte(proof)) {
+	if !quick && sha != expected.Hash() || !sameProof(responseProof(c.Key, nonce, http.StatusOK, sha, fp), proof) {
 		return fmt.Errorf("下载内容校验失败")
 	}
 	if err := root.Rename(tmp, local); err != nil {
@@ -215,7 +215,7 @@ func (c *Client) responseBytesInto(res *http.Response, nonce string, expected in
 		return nil, c.response(res, nonce, nil)
 	}
 	defer res.Body.Close()
-	if res.ContentLength != expected || res.Header.Get("Content-Encoding") != "" {
+	if res.ContentLength != expected || res.Header.Get(headerEncoding) != "" {
 		return nil, fmt.Errorf("对端分块长度无效")
 	}
 	if expected < 0 || expected > 32*Chunk {
@@ -240,8 +240,7 @@ func (c *Client) responseBytesInto(res *http.Response, nonce string, expected in
 		return nil, fmt.Errorf("对端分块含多余数据")
 	}
 	fp := Digest(res.TLS.PeerCertificates[0].Raw)
-	proof := MAC(c.Key, nonce+"|200|"+Digest(body)+"|"+fp)
-	if !hmac.Equal([]byte(proof), []byte(res.Header.Get("X-Proof"))) {
+	if !sameProof(responseProof(c.Key, nonce, http.StatusOK, Digest(body), fp), proofFromResponse(res)) {
 		return nil, fmt.Errorf("下载分块校验失败")
 	}
 	c.mu.Lock()

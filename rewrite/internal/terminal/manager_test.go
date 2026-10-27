@@ -15,6 +15,22 @@ import (
 	"github.com/charmbracelet/x/vt"
 )
 
+// newShadowScreen 建一个测试用的影子终端并后台排空它的应答，凭 t.Cleanup 收拾。
+// 清理只能关输入管道，不能调 Emulator.Close()：drain goroutine 正阻塞在 Read 上，
+// 而 Close 会无锁地写 closed 标志（vt 库不做同步），-race 必然报竞争。
+// 生产侧 session.close 出于同样原因也只关 InputPipe。
+func newShadowScreen(t *testing.T, cols, rows int) *vt.Emulator {
+	t.Helper()
+	screen := vt.NewEmulator(cols, rows)
+	go io.Copy(io.Discard, screen)
+	t.Cleanup(func() {
+		if closer, ok := screen.InputPipe().(io.Closer); ok {
+			_ = closer.Close()
+		}
+	})
+	return screen
+}
+
 type fakeConsole struct {
 	reader *io.PipeReader
 	writer *io.PipeWriter
@@ -38,6 +54,37 @@ func (f *fakeConsole) Close() error {
 	f.once.Do(func() { close(f.done); f.writer.Close(); f.reader.Close() })
 	return nil
 }
+func TestGrantExpiryAndPeerBinding(t *testing.T) {
+	m, e := New(t.TempDir(), nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(m.Close)
+	secret := Secret()
+	r, e := m.Request(Command{Secret: secret, Name: "Client", Device: "client", Peer: "192.0.2.1"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = m.Decide(r.ID, true); e != nil {
+		t.Fatal(e)
+	}
+	ctx := context.Background()
+	if _, e = m.Remote(ctx, Command{Op: "permission", Secret: secret, Peer: "192.0.2.2"}, ""); e == nil {
+		t.Fatal("grant accepted from another peer")
+	}
+	if _, e = m.Remote(ctx, Command{Op: "permission", Secret: secret, Peer: "192.0.2.1"}, ""); e != nil {
+		t.Fatal(e)
+	}
+	m.mu.Lock()
+	g := m.grants[hash(secret)]
+	g.Expires = time.Now().Add(-time.Second).Unix()
+	m.grants[hash(secret)] = g
+	m.mu.Unlock()
+	if reply, err := m.Remote(ctx, Command{Op: "permission", Secret: secret, Peer: "192.0.2.1"}, ""); err == nil && reply.State == "approved" {
+		t.Fatal("expired grant accepted")
+	}
+}
+
 func managerFixture(t *testing.T) (*Manager, string, *fakeConsole) {
 	t.Helper()
 	if !Supported() {
@@ -193,9 +240,7 @@ func TestOutputCursorReplayAndBoundedSnapshot(t *testing.T) {
 	if e != nil || !r.Reset {
 		t.Fatal(e)
 	}
-	restored := vt.NewEmulator(80, 24)
-	defer restored.Close()
-	go io.Copy(io.Discard, restored)
+	restored := newShadowScreen(t, 80, 24)
 	restored.Write(r.Data)
 	if !restored.IsAltScreen() || !restored.CursorHidden() || !strings.Contains(restored.String(), "训练界面") {
 		t.Fatalf("TUI snapshot lost: %q", restored.String())
@@ -282,17 +327,13 @@ func TestPollCancellationAndSessionLifetime(t *testing.T) {
 	}
 }
 func TestSnapshotNoBottomLineScroll(t *testing.T) {
-	s := &session{screen: vt.NewEmulator(20, 5), modes: map[ansi.Mode]bool{}}
+	s := &session{screen: newShadowScreen(t, 20, 5), modes: map[ansi.Mode]bool{}}
 	s.trackScreen()
-	go io.Copy(io.Discard, s.screen)
-	defer s.screen.Close()
 	for i := 1; i <= 5; i++ {
 		s.screen.WriteString(fmt.Sprintf("\x1b[%d;1H%s", i, strings.Repeat(fmt.Sprint(i), 20)))
 	}
 	out := s.snapshotLocked()
-	target := vt.NewEmulator(20, 5)
-	go io.Copy(io.Discard, target)
-	defer target.Close()
+	target := newShadowScreen(t, 20, 5)
 	target.Write(out)
 	if target.String() != s.screen.String() {
 		t.Fatalf("snapshot scroll: %q vs %q", target.String(), s.screen.String())
@@ -300,14 +341,10 @@ func TestSnapshotNoBottomLineScroll(t *testing.T) {
 }
 
 func TestSnapshotRestoresTUIExitAndSubsequentScrolling(t *testing.T) {
-	s := &session{screen: vt.NewEmulator(30, 10), modes: map[ansi.Mode]bool{}}
+	s := &session{screen: newShadowScreen(t, 30, 10), modes: map[ansi.Mode]bool{}}
 	s.trackScreen()
-	go io.Copy(io.Discard, s.screen)
-	defer s.screen.Close()
 	s.screen.WriteString("shell before TUI\x1b[?1049h\x1b[2;8r\x1b[?6h\x1b[1;1H\x1b[31mTUI")
-	target := vt.NewEmulator(30, 10)
-	go io.Copy(io.Discard, target)
-	defer target.Close()
+	target := newShadowScreen(t, 30, 10)
 	target.Write(s.snapshotLocked())
 	for _, next := range []string{" CONTINUED\x1b[7;1Hbottom\nSCROLLED", "\x1b[?6l\x1b[r\x1b[?1049l"} {
 		s.screen.WriteString(next)

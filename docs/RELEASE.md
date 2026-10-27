@@ -4,16 +4,24 @@
 
 ## 版本与序号
 
-版本号有两个来源：
+版本号只有一个来源：[rewrite/VERSION](../rewrite/VERSION)。
 
-| 位置 | 字段 | 说明 |
-|---|---|---|
-| [rewrite/main.go](../rewrite/main.go) | `appVersion` | 编译进 EXE 的默认版本 |
-| [rewrite/main.go](../rewrite/main.go) | `releaseSequence` | 编译进 EXE 的默认发布序号 |
-| [build.ps1](../build.ps1) | `$Version` | 构建时通过 `-ldflags` 覆盖版本 |
-| [build.ps1](../build.ps1) | `$ReleaseSequence` | 构建时通过 `-ldflags` 覆盖序号 |
+```ini
+version = 0.10.6
+sequence = 24
+frontend_version = 0.10.6
+frontend_sequence = 24
+```
 
-发布前同时更新 `main.go` 与 `build.ps1` 的默认值，避免“直接运行 build.ps1”与手工传参产生不同版本。
+| 位置 | 作用 |
+|---|---|
+| `rewrite/VERSION` | 版本与序号的唯一来源；发布只改这里 |
+| `rewrite/app_version.go` | `//go:embed VERSION`，启动时解析并注入；解析失败直接拒绝启动 |
+| `build.ps1` | `-Version` / `-ReleaseSequence` 不传时从 VERSION 读默认值 |
+| `scripts/release.ps1` | 同上，并用 `Assert-VersionAtLeast` 拦住回退版本 |
+| `scripts/version.ps1` | 两个脚本共用的读取函数（`Read-VersionFile`） |
+
+`main.go` 里的 `appVersion` / `releaseSequence` 故意保留空字符串：只有被 `-ldflags` 注入或从 VERSION 读到值才算有效，二者都没有时 `requireVersion()` 会让进程在绑定窗口之前就退出——这样“忘了改版本”的构建不可能被误发出去。
 
 规则：
 
@@ -168,13 +176,25 @@ Get-Content .\self-test.json
 
 ## 6. 打包与分发
 
-发布目录建议只包含：
+`scripts/release.ps1` 会把发布目录填成下面这样（`SHA256SUMS.txt` 覆盖全部产物，
+LF 行尾，`sha256sum -c` 与 `certutil` 都能直接校验）：
 
 ```text
-release-0.2.7/
+release-<version>/
 ├── LanProjectSync.exe
-└── update-manifest.json
+├── update-manifest.json
+├── LanProjectSync-frontend.zip
+├── frontend-manifest.json
+├── RELEASE-NOTES.md
+├── install.ps1
+├── uninstall.ps1
+├── SHA256SUMS.txt
+└── LanProjectSync-<version>-win64.zip
 ```
+
+脚本最后一步会把 `CHANGELOG.md` 的"未发布"小节归档成本次的版本号，并重新留一个空的
+未发布节；如果 CHANGELOG 里已有同名小节，只警告不改动。重建历史版本时用
+`-SkipChangelog` 跳过这一步。
 
 可分发的渠道：
 
@@ -187,14 +207,16 @@ release-0.2.7/
 ## 7. 发布检查清单
 
 - [ ] `scripts/verify.ps1` 通过
-- [ ] `main.go` 与 `build.ps1` 的版本/序号一致
+- [ ] `rewrite/VERSION` 的 version 与 sequence 已按发布规则递增
+- [ ] `SHA256SUMS.txt` 覆盖发布目录里的全部产物
 - [ ] `go test ./...` 通过（集成测试按需）
 - [ ] 使用正式公钥构建
 - [ ] `cmd/release` 生成清单
 - [ ] `cmd/release-verifier` 校验通过
 - [ ] 在干净设备完成冒烟测试
-- [ ] `release-<version>/` 只包含 EXE 与清单
+- [ ] `release-<version>/` 只包含 EXE、两套清单、前端包、说明、安装脚本、校验和与发布 zip
 - [ ] 私钥未进入仓库或发布物
+- [ ] `CHANGELOG.md` 的未发布小节已归档（`release.ps1` 自动完成）
 - [ ] 提交版本变更并记录发布
 
 ## 8. 更新与回滚注意事项

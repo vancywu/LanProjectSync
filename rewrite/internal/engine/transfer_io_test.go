@@ -83,6 +83,9 @@ func TestParallelCheckpointNeverRecordsFailedDataSync(t *testing.T) {
 }
 
 func TestLargeBatchTransferAndLegacyFallback(t *testing.T) {
+	if testing.Short() {
+		t.Skip("含大文件的批量传输与旧版回退：完整档运行")
+	}
 	for _, large := range []bool{false, true} {
 		t.Run(fmt.Sprint(large), func(t *testing.T) {
 			source, target, data, service, client := fixture(t)
@@ -152,6 +155,9 @@ func TestRequestFencesTransportReadsBeforeBufferReuse(t *testing.T) {
 }
 
 func TestNewProjectSubtreePromotionAndRestore(t *testing.T) {
+	if testing.Short() {
+		t.Skip("端到端子树提升与还原：完整档运行")
+	}
 	for _, parentExists := range []bool{false, true} {
 		t.Run(fmt.Sprint(parentExists), func(t *testing.T) {
 			source, target, data, service, client := fixture(t)

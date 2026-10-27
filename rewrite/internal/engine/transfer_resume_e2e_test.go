@@ -12,6 +12,9 @@ import (
 )
 
 func TestFailedPushCanResumeAfterFileRestored(t *testing.T) {
+	if testing.Short() {
+		t.Skip("端到端失败后续传：完整档运行")
+	}
 	local, remote, _, service, client := fixture(t)
 	for i := 0; i < 24; i++ {
 		put(t, local, fmt.Sprintf("bulk/%03d.bin", i), string(make([]byte, 64*1024)))
@@ -109,6 +112,9 @@ func TestFailedPushCanResumeAfterFileRestored(t *testing.T) {
 // receiver stage, approve a resume, download only the missing files, and commit
 // the full plan on the receiver.
 func TestCanceledPushResumeCompletes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("端到端取消后续传：完整档运行")
+	}
 	local, remote, _, service, client := fixture(t)
 	for i := 0; i < 120; i++ {
 		put(t, local, fmt.Sprintf("bulk/%03d.bin", i), string(make([]byte, 256*1024)))

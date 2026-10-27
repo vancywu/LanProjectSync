@@ -28,6 +28,9 @@ func TestBackupDisabledDefaultsAndPersistence(t *testing.T) {
 	}
 }
 func TestNoBackupPushRetainsNoHistory(t *testing.T) {
+	if testing.Short() {
+		t.Skip("端到端备份策略（两种模式各跑一次）：完整档运行")
+	}
 	for _, quick := range []bool{false, true} {
 		t.Run(fmt.Sprint(quick), func(t *testing.T) {
 			src, dst, data, s, c := fixture(t)

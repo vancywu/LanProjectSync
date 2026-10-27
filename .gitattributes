@@ -27,3 +27,6 @@ go.sum text eol=lf
 *.webp binary
 *.zip binary
 *.7z binary
+*.js text eol=lf
+LICENSE text eol=lf
+.gitattributes text eol=lf

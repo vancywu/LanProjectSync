@@ -129,6 +129,9 @@ func TestDeltaPatchRejectsCorruptBase(t *testing.T) {
 }
 
 func TestSingleTextCompressionEndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("端到端单文件压缩：完整档运行")
+	}
 	source, target, data, service, client := fixture(t)
 	content := bytes.Repeat([]byte("single text compression line\n"), 400_000)
 	if err := os.WriteFile(filepath.Join(source, "large.txt"), content, 0600); err != nil {
@@ -171,6 +174,9 @@ func TestSingleTextCompressionEndToEnd(t *testing.T) {
 }
 
 func TestBatchTextPackedEndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("端到端批量打包增量：完整档运行")
+	}
 	source, target, data, service, client := fixture(t)
 	if !client.Info.Capabilities["text_gzip"] {
 		t.Fatal("text_gzip capability missing")
@@ -280,6 +286,9 @@ func TestDeltaTransferEndToEnd(t *testing.T) {
 }
 
 func TestPullDeltaTransferEndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("端到端拉取增量补丁：完整档运行")
+	}
 	local, remote, _, service, client := fixture(t)
 	base := bytes.Repeat([]byte("0123456789abcdef0123456789abcdef\n"), 300_000)
 	if err := os.WriteFile(filepath.Join(local, "huge.txt"), base, 0600); err != nil {

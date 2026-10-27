@@ -21,17 +21,28 @@ import (
 	"lanprojectsync/internal/engine"
 )
 
-// Copied verbatim from Ye9137/CampusConnect commit
-// 8d6493f258c98524748c1ff63a0fa15e4299cf21 under MIT. PortalTemplate.js is
-// Windows/source/PortalTemplate.js; PortalBootstrap.js is the shared script
-// embedded by Windows/source/CampusConnect.csproj. Windows host logic is adapted
-// from Core.cs, WifiService.cs, LocalStore.cs and PortalController.cs.
+// Vendored from Ye9137/CampusConnect commit
+// 7761c20eb63245da796cbbcf92b859dd74f1cf97 (2.1.9). PortalTemplate.js is
+// Windows/source/PortalTemplate.js; PortalBootstrap.js is
+// macOS/source/PortalBootstrap.js, which CampusConnect.csproj embeds as the
+// shared bootstrap. Windows host logic is adapted from Core.cs, WifiService.cs,
+// LocalStore.cs and PortalController.cs.
+//
+// Upstream relicensed on 2026-10-23: versions from 2.1.7 on are non-commercial,
+// while the historical MIT grant for the code vendored at 2026-10-15 is
+// preserved (LICENSE section five). This project is used non-commercially.
+//
+// Not ported: iframe-based portals (the host only submits in the top frame),
+// local CAPTCHA OCR (13 MiB ONNX model), PPPoE/802.1X/client system
+// authentication, login-agreement automation and per-school profiles. Wired
+// web-portal mode is supported (see network_windows.go).
 //
 //go:embed upstream/*
 var upstream embed.FS
 
 type Profile struct {
 	Enabled          bool   `json:"enabled"`
+	Mode             string `json:"mode,omitempty"`
 	SSID             string `json:"ssid"`
 	URL              string `json:"url"`
 	Username         string `json:"username"`
@@ -39,6 +50,7 @@ type Profile struct {
 	UserSelector     string `json:"user_selector"`
 	PasswordSelector string `json:"password_selector"`
 	SubmitSelector   string `json:"submit_selector"`
+	AllowInsecure    bool   `json:"allow_insecure,omitempty"`
 }
 type stored struct {
 	Profile
@@ -88,7 +100,7 @@ func (m *Manager) cache(p stored, e error) {
 	}
 }
 func defaults() stored {
-	return stored{Profile: Profile{SSID: "HNPI-STU", URL: "http://192.168.0.123"}}
+	return stored{Profile: Profile{Mode: "wifi", SSID: "HNPI-STU", URL: "http://192.168.0.123"}}
 }
 func Origin(address string) string {
 	u, e := url.Parse(address)
@@ -104,9 +116,23 @@ func Origin(address string) string {
 	}
 	return u.Scheme + "://" + host
 }
+
+// wired reports whether authentication runs over Ethernet. Profiles written
+// before the mode field existed keep their old meaning: an empty Wi-Fi name was
+// the documented way to select wired web authentication.
+func (p Profile) wired() bool { return p.Mode == "wired" || (p.Mode == "" && p.SSID == "") }
+
 func (p Profile) validate() error {
-	if len(p.SSID) > 32 || strings.ContainsAny(p.SSID, "\x00\r\n") {
-		return errors.New("Wi-Fi 名称最多 32 字节")
+	if p.Mode != "" && p.Mode != "wifi" && p.Mode != "wired" {
+		return errors.New("请选择 Wi-Fi 或有线网络")
+	}
+	if !p.wired() {
+		if strings.TrimSpace(p.SSID) == "" {
+			return errors.New("请填写校园 Wi-Fi 名称")
+		}
+		if len(p.SSID) > 32 || strings.ContainsAny(p.SSID, "\x00\r\n") {
+			return errors.New("Wi-Fi 名称最多 32 字节")
+		}
 	}
 	if Origin(p.URL) == "" || len(p.URL) > 8192 {
 		return errors.New("请输入有效的 HTTP 或 HTTPS 认证地址")
@@ -230,6 +256,9 @@ func (m *Manager) Action(c Command) error {
 		if len(p.Password) > 4096 {
 			return errors.New("密码过长")
 		}
+		if strings.HasPrefix(strings.ToLower(p.URL), "http://") && p.Password != "" && !p.AllowInsecure {
+			return errors.New("HTTP 认证地址会明文传输密码，请改用 HTTPS，或勾选“允许不安全 HTTP”")
+		}
 		if p.Enabled && (p.Username == "" || p.Password == "") {
 			return errors.New("请填写账号和密码")
 		}
@@ -334,6 +363,12 @@ func bootstrap(p Profile) string {
 }
 func License() string { b, _ := upstream.ReadFile("upstream/LICENSE"); return string(b) }
 
+// forceWifiReconnect reports whether this run should drop an existing
+// association first. Only the daily task does it; manual checks stay gentle.
+func forceWifiReconnect(mode string, p stored) bool {
+	return mode == "scheduled" && !p.wired()
+}
+
 func Run(data, mode string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -355,23 +390,39 @@ func Run(data, mode string) error {
 	if mode == "scheduled" && !p.Enabled {
 		return nil
 	}
+	// The 06:05 task deliberately reassociates Wi-Fi and then always runs the
+	// portal flow, even if the online probe already succeeds: the school network
+	// usually logs in by itself after reconnecting, but the explicit portal pass
+	// is what this project promises.
+	scheduledWiFi := forceWifiReconnect(mode, p)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	writeResult(data, "checking", "正在检查网络")
-	if !manual && online(ctx) {
+	if !manual && !scheduledWiFi && online(ctx) {
 		writeResult(data, "online", "网络已连通，无需认证")
 		return nil
 	}
-	if e = ensureNetwork(ctx, p.SSID); e != nil {
+	if e = ensureNetwork(ctx, p, scheduledWiFi); e != nil {
 		writeResult(data, "error", e.Error())
 		return e
 	}
-	if !manual && online(ctx) {
+	if !manual && !scheduledWiFi && online(ctx) {
 		writeResult(data, "online", "网络已连通，无需认证")
 		return nil
 	}
 	writeResult(data, "authenticating", "正在认证校园网络")
-	e = portal(ctx, data, p, manual)
+	probe := online
+	if scheduledWiFi {
+		// Give the fresh association time to reach the login page and let the
+		// portal fill run at least a few times before the online probe may end
+		// the session. Windows often authenticates by itself right after the
+		// reconnect; this keeps the promised explicit portal pass.
+		started := time.Now()
+		probe = func(ctx context.Context) bool {
+			return time.Since(started) > 12*time.Second && online(ctx)
+		}
+	}
+	e = portal(ctx, data, p, manual, probe)
 	if e != nil {
 		writeResult(data, "error", e.Error())
 		return e

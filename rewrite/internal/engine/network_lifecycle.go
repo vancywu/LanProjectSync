@@ -97,7 +97,14 @@ func (s *Service) Finish(j *Job, state, message string) {
 	if j.Req.Kind == "project" {
 		name = s.Config.Projects[j.Req.Project].Name
 	}
-	record := JobView{ID: j.ID, Name: name, State: state, Message: message, Kind: j.Req.Kind, Direction: j.Req.Direction, Requester: j.Req.Requester, Created: j.Created, Summary: j.Summary, Progress: j.Progress}
+	progress := j.Progress
+	if Terminal(state) {
+		// 终态记录会长期留在历史里；把进度标成 done，消费方就不会再把它
+		// 当成进行中的任务（否则会停在 100%/99% 的进度条上）。
+		progress.Phase = "done"
+		progress.Speed = 0
+	}
+	record := JobView{ID: j.ID, Name: name, State: state, Message: message, Kind: j.Req.Kind, Direction: j.Req.Direction, Requester: j.Req.Requester, Created: j.Created, Summary: j.Summary, Progress: progress}
 	found := false
 	for i, v := range s.Completed {
 		if v.ID == j.ID {

@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { usePage } from "../composables/usePage";
+import { useFileEditor } from "../composables/useFileEditor";
+import { useExplorerSelection } from "../composables/useExplorerSelection";
 import type { HostRef, Workspace } from "../composables/useWorkspace";
+import { GRID_GAP, GRID_PAD, TILE_HEIGHT as TILE_H, gridWindow } from "../lib/grid";
+import { fileIcon, isTextFile, parentLocalPath, parentRemotePath, sortEntries } from "../lib/explorer";
 import AppIcon from "../components/AppIcon.vue";
 import Button from "../components/ui/Button.vue";
 import Dialog from "../components/ui/Dialog.vue";
@@ -11,7 +15,7 @@ import EmptyState from "../components/ui/EmptyState.vue";
 import SearchField from "../components/ui/SearchField.vue";
 import ContextMenu from "../components/ContextMenu.vue";
 import type { MenuItem } from "../components/ContextMenu.vue";
-import { localQueue as queue, localQueuePaused as queuePaused, localQueueRunning as queueRunning, bindQueueControls, type QueueTask } from "../composables/useTransferQueue";
+import { localQueue as queue, localQueuePaused as queuePaused, localQueueRunning as queueRunning, useTransferQueueController, bindQueueControls, type QueueTask } from "../composables/useTransferQueue";
 import { fileRoots, localFiles, remoteFiles, localMkdir, localRename, localDelete, remoteFileOp, uploadFile, downloadFile, uploadPath, downloadPath, readLocalText, writeLocalText, readRemoteText, writeRemoteText, localCopy, localMove, remoteCopy, remoteMove, remoteTransfer, quickSyncPreview, quickSync, cancelFileTransfer, type FileEntry, type FileListing, type FileRoot } from "../api";
 
 const CodeEditor = defineAsyncComponent(() => import("../components/ui/CodeEditor.vue"));
@@ -40,20 +44,6 @@ function projectsForHost(hostId: string): { id: string; name: string }[] {
   if (connection?.projects?.length) return connection.projects;
   if (s.peer?.id === hostId) return (s.peer.projects || []).map((project) => ({ id: project.id, name: project.name }));
   return [];
-}
-
-function parentRemotePath(value: string): string {
-  const normalized = value.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-  const index = normalized.lastIndexOf("/");
-  return index < 0 ? "" : normalized.slice(0, index);
-}
-
-function parentLocalPath(value: string): string {
-  const normalized = value.replace(/[\\/]+$/, "");
-  const index = Math.max(normalized.lastIndexOf("\\"), normalized.lastIndexOf("/"));
-  if (index <= 0) return normalized;
-  if (index === 2 && /^[A-Za-z]:/.test(normalized)) return normalized.slice(0, 3);
-  return normalized.slice(0, index);
 }
 
 function terminalTarget(side: "local" | "remote", entry: FileEntry | null): TerminalTarget | null {
@@ -102,12 +92,10 @@ function openTerminalAt(side: "local" | "remote", entry: FileEntry | null) {
 const roots = ref<FileRoot[]>([]);
 const localPath = ref("");
 const localListing = ref<FileListing | null>(null);
-const localSelection = ref<string[]>([]);
 const remoteHost = ref("");
 const remoteProject = ref("");
 const remotePath = ref("");
 const remoteListing = ref<FileListing | null>(null);
-const remoteSelection = ref<string[]>([]);
 const loadingLocal = ref(false);
 const loadingRemote = ref(false);
 const remoteHostInfo = computed(() => s.connections.find((host) => host.id === remoteHost.value) || null);
@@ -149,17 +137,47 @@ function restoreRemoteSelection() {
     void loadRemote("", true);
   }
 }
-const transferring = ref(false);
-let queueSeq = 0;
-const editor = ref<{ side: "local" | "remote"; path: string; name: string; content: string; original: string; hash: string; saving: boolean } | null>(null);
+const {
+  editor,
+  dirty: editorDirty,
+  open: openEditorFile,
+  close: closeEditor,
+  save: saveEditor,
+} = useFileEditor({
+  read: (side, path) => (side === "local" ? readLocalText(path) : readRemoteText(remoteProject.value, path)),
+  write: (side, path, content, hash) =>
+    side === "local" ? writeLocalText(path, content, hash) : writeRemoteText(remoteProject.value, path, content, hash),
+  writable: (side) => side === "local" || remoteWritable(),
+  refresh: async (side) => {
+    if (side === "local") await loadLocal(localPath.value, false);
+    else await loadRemote(remotePath.value, false);
+  },
+  notify,
+  confirm: (message) => window.confirm(message),
+});
 const clipboard = ref<{ side: "local" | "remote"; project?: string; mode: "copy" | "cut"; entries: FileEntry[] } | null>(null);
 const drag = ref<{ side: "local" | "remote"; project?: string; entries: FileEntry[]; copy: boolean } | null>(null);
 const dragOver = ref("");
-const activeSide = ref<"local" | "remote">("local");
 const localListEl = ref<HTMLElement | null>(null);
 const remoteListEl = ref<HTMLElement | null>(null);
-const marqueeBox = ref<{ left: number; top: number; width: number; height: number } | null>(null);
-let marqueeState: { side: "local" | "remote"; startX: number; startY: number; base: string[] } | null = null;
+const selection = useExplorerSelection({
+  entries: (side) => (side === "local" ? localEntries.value : remoteEntries.value),
+  listEl: (side) => (side === "local" ? localListEl.value : remoteListEl.value),
+});
+const {
+  activeSide,
+  localSelection,
+  remoteSelection,
+  marqueeBox,
+  activePaths,
+  reset: resetSelection,
+  selectEntry,
+  selectRange,
+  selectAll,
+  startMarquee,
+  moveMarquee,
+  endMarquee,
+} = selection;
 const searchLocal = ref("");
 const searchRemote = ref("");
 const historyLocal = ref<string[]>([]);
@@ -173,20 +191,15 @@ const syncDirection = ref("push");
 const syncMirror = ref(false);
 const syncSnapshot = ref(false);
 const menu = ref<{ x: number; y: number; side: "local" | "remote"; entry: FileEntry | null } | null>(null);
-const textExtensions = new Set(["txt", "md", "py", "js", "ts", "json", "yaml", "yml", "toml", "ini", "cfg", "sh", "ps1", "c", "h", "cpp", "java", "go", "rs", "sql", "csv", "log"]);
-let localLast = -1;
-let remoteLast = -1;
-let localAnchor = -1;
-let remoteAnchor = -1;
 
 async function loadLocal(path: string, record = true) {
   if (!path || loadingLocal.value) return;
   loadingLocal.value = true;
   try {
     localListing.value = await localFiles(path);
+    if (localListing.value.truncated) notify("目录项目过多，仅显示前 2000 项");
     localPath.value = localListing.value.path;
-    localSelection.value = [];
-    localLast = -1;
+    selection.reset("local");
     if (record && historyLocal.value[historyLocalIndex.value] !== localListing.value.path) {
       historyLocal.value = [...historyLocal.value.slice(0, historyLocalIndex.value + 1), localListing.value.path].slice(-60);
       historyLocalIndex.value = historyLocal.value.length - 1;
@@ -203,9 +216,9 @@ async function loadRemote(path: string, record = true) {
   loadingRemote.value = true;
   try {
     remoteListing.value = await remoteFiles(remoteProject.value, path);
+    if (remoteListing.value.truncated) notify("对端目录项目过多，仅显示前 2000 项");
     remotePath.value = remoteListing.value.path;
-    remoteSelection.value = [];
-    remoteLast = -1;
+    selection.reset("remote");
     if (record && historyRemote.value[historyRemoteIndex.value] !== remoteListing.value.path) {
       historyRemote.value = [...historyRemote.value.slice(0, historyRemoteIndex.value + 1), remoteListing.value.path].slice(-60);
       historyRemoteIndex.value = historyRemote.value.length - 1;
@@ -217,54 +230,14 @@ async function loadRemote(path: string, record = true) {
   }
 }
 
-function fileIcon(entry: FileEntry): string {
-  if (entry.dir) return "folder";
-  const ext = entry.name.toLowerCase().split(".").pop() || "";
-  if (["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"].includes(ext)) return "image";
-  if (["zip", "rar", "7z", "tar", "gz"].includes(ext)) return "archive";
-  if (["js", "ts", "json", "py", "go", "rs", "c", "cpp", "h", "java", "html", "css", "sh", "ps1", "yml", "yaml", "toml"].includes(ext)) return "code";
-  if (["txt", "md", "log", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx"].includes(ext)) return "file-text";
-  return "file";
-}
-
-function sortEntries(listing: FileListing | null, search: string) {
-  const keyword = search.trim().toLowerCase();
-  const entries = (listing?.entries || []).filter((entry) => !keyword || entry.name.toLowerCase().includes(keyword));
-  return [...entries].sort((a, b) => {
-    if (a.dir !== b.dir) return a.dir ? -1 : 1;
-    return a.name.localeCompare(b.name, "zh-CN", { numeric: true });
-  });
-}
-
 const localEntries = computed(() => sortEntries(localListing.value, searchLocal.value));
 const remoteEntries = computed(() => sortEntries(remoteListing.value, searchRemote.value));
 
-const GRID_MIN = 96;
-const GRID_GAP = 2;
-const TILE_H = 94;
-const GRID_PAD = 8;
 const localScroll = ref(0);
 const remoteScroll = ref(0);
 const localViewport = ref({ width: 0, height: 0 });
 const remoteViewport = ref({ width: 0, height: 0 });
 
-function gridWindow(total: number, scroll: number, viewport: { width: number; height: number }) {
-  const width = viewport.width || 600;
-  const columns = Math.max(1, Math.floor((width - GRID_PAD * 2 + GRID_GAP) / (GRID_MIN + GRID_GAP)));
-  const rowHeight = TILE_H + GRID_GAP;
-  const rows = Math.ceil(total / columns);
-  const offset = Math.max(0, scroll - GRID_PAD);
-  const first = Math.max(0, Math.floor(offset / rowHeight) - 2);
-  const visible = Math.ceil((viewport.height || 600) / rowHeight) + 4;
-  const last = Math.min(rows, first + visible);
-  return {
-    columns,
-    start: Math.min(total, first * columns),
-    end: Math.min(total, last * columns),
-    top: first * rowHeight,
-    bottom: Math.max(0, (rows - last) * rowHeight),
-  };
-}
 
 const localWindow = computed(() => gridWindow(localEntries.value.length, localScroll.value, localViewport.value));
 const remoteWindow = computed(() => gridWindow(remoteEntries.value.length, remoteScroll.value, remoteViewport.value));
@@ -390,84 +363,6 @@ function upRemote() {
   }
 }
 
-function marqueeSelection(side: "local" | "remote") {
-  return side === "local" ? localSelection : remoteSelection;
-}
-
-function startMarquee(event: MouseEvent, side: "local" | "remote") {
-  if (event.button !== 0) return;
-  const target = event.target as HTMLElement | null;
-  if (!target || target.closest(".exp-tile, button, input, select, label, .pane-empty-state")) return;
-  const list = side === "local" ? localListEl.value : remoteListEl.value;
-  if (!list) return;
-  const rect = list.getBoundingClientRect();
-  if (event.clientX > rect.right - 16 || event.clientY > rect.bottom - 16) return;
-  activeSide.value = side;
-  const additive = event.ctrlKey || event.metaKey;
-  const current = marqueeSelection(side);
-  marqueeState = {
-    side,
-    startX: event.clientX,
-    startY: event.clientY,
-    base: additive ? [...current.value] : [],
-  };
-  if (!additive) current.value = [];
-  marqueeBox.value = { left: event.clientX, top: event.clientY, width: 0, height: 0 };
-  window.addEventListener("mousemove", moveMarquee);
-  window.addEventListener("mouseup", endMarquee, { once: true });
-  event.preventDefault();
-}
-
-function moveMarquee(event: MouseEvent) {
-  if (!marqueeState) return;
-  const { side, startX, startY, base } = marqueeState;
-  const left = Math.min(startX, event.clientX);
-  const top = Math.min(startY, event.clientY);
-  const width = Math.abs(event.clientX - startX);
-  const height = Math.abs(event.clientY - startY);
-  marqueeBox.value = { left, top, width, height };
-  const list = side === "local" ? localListEl.value : remoteListEl.value;
-  if (!list) return;
-  const hits: string[] = [];
-  list.querySelectorAll<HTMLElement>(".exp-tile[data-path]").forEach((tile) => {
-    const rect = tile.getBoundingClientRect();
-    if (rect.right < left || rect.left > left + width || rect.bottom < top || rect.top > top + height) return;
-    const path = tile.dataset.path;
-    if (path) hits.push(path);
-  });
-  marqueeSelection(side).value = Array.from(new Set([...base, ...hits]));
-}
-
-function endMarquee() {
-  marqueeState = null;
-  marqueeBox.value = null;
-  window.removeEventListener("mousemove", moveMarquee);
-}
-
-function selectEntry(entries: FileEntry[], index: number, event: MouseEvent, side: "local" | "remote") {  activeSide.value = side;
-  const selected = side === "local" ? localSelection : remoteSelection;
-  const last = side === "local" ? localLast : remoteLast;
-  const all = entries.map((entry) => entry.path);
-  if (event.shiftKey && last >= 0) {
-    const start = Math.min(last, index);
-    const end = Math.max(last, index);
-    selected.value = all.slice(start, end + 1);
-  } else if (event.ctrlKey || event.metaKey) {
-    selected.value = selected.value.includes(all[index])
-      ? selected.value.filter((path) => path !== all[index])
-      : [...selected.value, all[index]];
-  } else {
-    selected.value = [all[index]];
-  }
-  if (side === "local") {
-    localLast = index;
-    if (!event.shiftKey) localAnchor = index;
-  } else {
-    remoteLast = index;
-    if (!event.shiftKey) remoteAnchor = index;
-  }
-}
-
 function openEntry(entry: FileEntry, side: "local" | "remote") {
   activeSide.value = side;
   if (entry.dir) {
@@ -476,11 +371,6 @@ function openEntry(entry: FileEntry, side: "local" | "remote") {
     return;
   }
   void openFile(entry, side);
-}
-
-function isTextFile(entry: FileEntry) {
-  const ext = entry.name.toLowerCase().split(".").pop() || "";
-  return textExtensions.has(ext);
 }
 
 async function openFile(entry: FileEntry, side: "local" | "remote") {
@@ -492,59 +382,13 @@ async function openFile(entry: FileEntry, side: "local" | "remote") {
     notify("文本文件超过 2 MiB，请下载后编辑");
     return;
   }
-  try {
-    const file = side === "local" ? await readLocalText(entry.path) : await readRemoteText(remoteProject.value, entry.path);
-    editor.value = {
-      side,
-      path: entry.path,
-      name: entry.name,
-      content: file.content,
-      original: file.content,
-      hash: file.hash,
-      saving: false,
-    };
-  } catch (e) {
-    notify(String(e));
-  }
-}
-
-function editorDirty() {
-  return !!editor.value && editor.value.content !== editor.value.original;
-}
-
-function closeEditor() {
-  if (!editor.value) return;
-  if (editorDirty() && !window.confirm("放弃未保存的修改？")) return;
-  editor.value = null;
-}
-
-async function saveEditor() {
-  const current = editor.value;
-  if (!current || current.saving) return;
-  if (current.side === "remote" && !remoteWritable()) {
-    notify("该共享目录不可写，不能保存");
-    return;
-  }
-  if (current.content === current.original) return;
-  current.saving = true;
-  try {
-    if (current.side === "local") await writeLocalText(current.path, current.content, current.hash);
-    else await writeRemoteText(remoteProject.value, current.path, current.content, current.hash);
-    const file = current.side === "local" ? await readLocalText(current.path) : await readRemoteText(remoteProject.value, current.path);
-    current.content = file.content;
-    current.original = file.content;
-    current.hash = file.hash;
-    current.saving = false;
-    if (current.side === "local") await loadLocal(localPath.value, false);
-    else await loadRemote(remotePath.value, false);
-  } catch (e) {
-    current.saving = false;
-    notify(String(e));
-  }
+  await openEditorFile(side, entry);
 }
 
 function remoteWritable() {
-  return !!remoteProject.value && !!s.peer;
+  if (!remoteProject.value || !s.peer) return false;
+  const project = (s.peer?.projects || remoteProjects.value).find((item) => item.id === remoteProject.value);
+  return !!project?.file_write;
 }
 
 function openMenu(side: "local" | "remote", entry: FileEntry | null, event: MouseEvent) {
@@ -575,58 +419,22 @@ function localTarget(name: string) {
   return `${localPath.value.replace(/[\\/]+$/, "")}\\${name}`;
 }
 
-function enqueueTransfer(label: string, run: () => Promise<void>) {
-  queue.value.push({ id: ++queueSeq, label, status: "pending", run });
-  void drainQueue();
-}
-
-async function drainQueue() {
-  if (queueRunning.value || queuePaused.value) return;
-  queueRunning.value = true;
-  transferring.value = true;
-  try {
-    while (!queuePaused.value) {
-      const task = queue.value.find((item) => item.status === "pending");
-      if (!task) break;
-      task.status = "running";
-      try {
-        await task.run();
-        task.status = "done";
-      } catch (e) {
-        task.status = "failed";
-        task.error = String(e);
-      }
-    }
-  } finally {
-    queueRunning.value = false;
-    transferring.value = false;
+const {
+  transferring,
+  enqueue: enqueueTransfer,
+  pause: pauseQueue,
+  resume: resumeQueue,
+  cancelCurrent: cancelQueueCurrent,
+  cancelAll: cancelQueueAll,
+  clear: clearQueue,
+  retry: retryQueueTask,
+} = useTransferQueueController({
+  // 传完之后重读两侧目录，让新文件/消失的文件立刻反映出来。
+  refresh: async () => {
     await loadLocal(localPath.value, false);
     if (remoteProject.value) await loadRemote(remotePath.value, false);
-  }
-}
-
-function pauseQueue() {
-  queuePaused.value = true;
-}
-
-function resumeQueue() {
-  queuePaused.value = false;
-  void drainQueue();
-}
-
-async function cancelQueueCurrent() {
-  queuePaused.value = true;
-  await cancelFileTransfer();
-}
-async function cancelQueueAll() {
-  queuePaused.value = true;
-  await cancelFileTransfer().catch(() => undefined);
-  queue.value = queue.value.filter((task) => task.status === "running");
-}
-
-function clearQueue() {
-  queue.value = queue.value.filter((task) => task.status === "pending" || task.status === "running");
-}
+  },
+});
 
 async function uploadEntries(entries: FileEntry[]) {
   if (!remoteProject.value) {
@@ -655,6 +463,11 @@ async function downloadEntries(entries: FileEntry[]) {
     return;
   }
   if (!entries.length) return;
+  const invalid = entries.find((entry) => !safeEntryName(entry.name));
+  if (invalid) {
+    notify(`对端文件名无法安全保存，已取消：${invalid.name}`);
+    return;
+  }
   if (!window.confirm(`下载 ${entries.length} 项到 ${localPath.value}？同名文件会覆盖。`)) return;
   const project = remoteProject.value;
   const localBase = localPath.value;
@@ -720,7 +533,12 @@ async function pasteClipboard(side: "local" | "remote") {
   if (clip.mode === "cut") clipboard.value = null;
 }
 
+function safeEntryName(name: string): boolean {
+  return !!name && name !== "." && name !== ".." && !/[\\/:\0]/.test(name) && !/[ .]$/.test(name);
+}
+
 function targetJoin(side: "local" | "remote", dir: string, name: string) {
+  if (!safeEntryName(name)) throw new Error(`对端文件名无法安全保存：${name}`);
   return side === "remote" ? (dir ? `${dir}/${name}` : name) : `${dir.replace(/[\\/]+$/, "")}\\${name}`;
 }
 
@@ -813,16 +631,8 @@ function focusRenameInput() {
     input?.select();
   });
 }
-const activePaths = computed(() => (activeSide.value === "local" ? localSelection.value : remoteSelection.value));
 const activeEntryList = computed(() => selectedEntries(activeSide.value));
 const canPaste = computed(() => !!clipboard.value?.entries.length);
-function retryQueueTask(task: QueueTask) {
-  task.status = "pending";
-  task.error = undefined;
-  queuePaused.value = false;
-  void drainQueue();
-}
-
 function beginRename(side: "local" | "remote", entry: FileEntry) {
   if (!canWrite(side)) {
     notify("该共享目录不可写，不能写入");
@@ -864,12 +674,6 @@ function cancelRename() {
 function openSelected(side: "local" | "remote") {
   const entry = selectedEntries(side)[0];
   if (entry) openEntry(entry, side);
-}
-
-function selectAll(side: "local" | "remote") {
-  const entries = side === "local" ? localEntries.value : remoteEntries.value;
-  if (side === "local") localSelection.value = entries.map((entry) => entry.path);
-  else remoteSelection.value = entries.map((entry) => entry.path);
 }
 
 async function createFolder(side: "local" | "remote") {
@@ -999,23 +803,8 @@ const menuItems = computed<MenuItem[]>(() => {
 });
 
 function selectIndex(side: "local" | "remote", index: number, extend = false) {
-  const entries = side === "local" ? localEntries.value : remoteEntries.value;
-  if (!entries.length) return;
-  const target = Math.max(0, Math.min(entries.length - 1, index));
-  const selection = side === "local" ? localSelection : remoteSelection;
-  const anchor = side === "local" ? localAnchor : remoteAnchor;
-  if (extend && anchor >= 0) {
-    const start = Math.min(anchor, target);
-    const end = Math.max(anchor, target);
-    selection.value = entries.slice(start, end + 1).map((entry) => entry.path);
-  } else {
-    selection.value = [entries[target].path];
-    if (side === "local") localAnchor = target;
-    else remoteAnchor = target;
-  }
-  if (side === "local") localLast = target;
-  else remoteLast = target;
-  activeSide.value = side;
+  const target = selectRange(side, index, extend);
+  if (target === null) return;
   const list = side === "local" ? localListEl.value : remoteListEl.value;
   const windowInfo = side === "local" ? localWindow.value : remoteWindow.value;
   if (list) {
@@ -1028,6 +817,7 @@ function selectIndex(side: "local" | "remote", index: number, extend = false) {
       else remoteScroll.value = list.scrollTop;
     }
   }
+  const entries = side === "local" ? localEntries.value : remoteEntries.value;
   void nextTick(() => {
     const tile = Array.from(list?.querySelectorAll<HTMLElement>(".exp-tile") || []).find(
       (node) => node.dataset.path === entries[target].path,
@@ -1239,7 +1029,7 @@ watch(
               :data-path="entry.path"
               :class="{ selected: localSelection.includes(entry.path), 'drop-target': dragOver === entry.path }"
               draggable="true"
-              @click="selectEntry(localEntries, localWindow.start + index, $event, 'local')"
+              @click="selectEntry('local', localWindow.start + index, $event)"
               @dblclick="openEntry(entry, 'local')"
               @contextmenu.prevent.stop="openMenu('local', entry, $event)"
               @dragstart="startDrag('local', entry, $event)"
@@ -1311,7 +1101,7 @@ watch(
                 :data-path="entry.path"
                 :class="{ selected: remoteSelection.includes(entry.path), 'drop-target': dragOver === entry.path }"
                 draggable="true"
-                @click="selectEntry(remoteEntries, remoteWindow.start + index, $event, 'remote')"
+                @click="selectEntry('remote', remoteWindow.start + index, $event)"
                 @dblclick="openEntry(entry, 'remote')"
                 @contextmenu.prevent.stop="openMenu('remote', entry, $event)"
                 @dragstart="startDrag('remote', entry, $event)"
@@ -1372,11 +1162,11 @@ watch(
       <template v-if="editor">
         <CodeEditor v-model="editor.content" :readonly="editor.saving" @save="saveEditor" />
         <footer class="flex items-center gap-2">
-          <small v-if="editorDirty()" class="editor-dirty">未保存</small>
+          <small v-if="editorDirty" class="editor-dirty">未保存</small>
           <small v-else class="text-muted-foreground">保存后写回文件</small>
           <span class="flex-1"></span>
           <Button variant="outline" @click="closeEditor">关闭</Button>
-          <Button :disabled="editor.saving || !editorDirty() || (editor.side === 'remote' && !remoteWritable())" @click="saveEditor">
+          <Button :disabled="editor.saving || !editorDirty || (editor.side === 'remote' && !remoteWritable())" @click="saveEditor">
             {{ editor.saving ? "保存中…" : "保存" }}
           </Button>
         </footer>

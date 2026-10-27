@@ -19,6 +19,8 @@ import (
 )
 
 const maxSessions = 8
+const maxSessionsPerOwner = 4
+const grantTTL = 7 * 24 * time.Hour
 const outputLimit = 1 << 20
 
 type Command struct {
@@ -35,6 +37,9 @@ type Command struct {
 	Cols     int    `json:"cols,omitempty"`
 	Rows     int    `json:"rows,omitempty"`
 	Snapshot bool   `json:"snapshot,omitempty"`
+	// Peer is filled by the authenticated handler with the caller address.
+	// It is never accepted from the request body.
+	Peer string `json:"-"`
 }
 type View struct {
 	ID      string `json:"id"`
@@ -54,13 +59,18 @@ type Permission struct {
 	Name    string `json:"name"`
 	State   string `json:"state"`
 	Created int64  `json:"created"`
+	Expires int64  `json:"expires,omitempty"`
+	Peer    string `json:"peer,omitempty"`
 	hash    string
 }
 type Grant struct {
-	ID     string `json:"id"`
-	Device string `json:"device"`
-	Name   string `json:"name"`
-	Hash   string `json:"hash"`
+	ID      string `json:"id"`
+	Device  string `json:"device"`
+	Name    string `json:"name"`
+	Hash    string `json:"hash"`
+	Peer    string `json:"peer,omitempty"`
+	Created int64  `json:"created,omitempty"`
+	Expires int64  `json:"expires,omitempty"`
 }
 type LocalView struct {
 	Supported bool         `json:"supported"`
@@ -97,10 +107,17 @@ type Manager struct {
 	start    func(string, string, int, int) (console, error)
 }
 
+// randRead 默认是 crypto/rand.Read；测试里替换成会失败的实现。
+var randRead = rand.Read
+
+// Secret 生成终端授权用的 256 位密钥。
+//
+// 随机源不可用时返回空串：调用方的 validSecret 会拒绝空值，表现成"授权无效"，
+// 而不是整个进程 panic 退出。
 func Secret() string {
 	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic(err)
+	if _, err := randRead(b[:]); err != nil {
+		return ""
 	}
 	return hex.EncodeToString(b[:])
 }
@@ -110,8 +127,26 @@ func New(data string, notify func()) (*Manager, error) {
 	m := &Manager{path: filepath.Join(data, "terminal-permissions.json"), grants: map[string]Grant{}, requests: map[string]*Permission{}, sessions: map[string]*session{}, notify: notify, start: startConsole}
 	raw, err := os.ReadFile(m.path)
 	if err == nil {
-		if err = json.Unmarshal(raw, &m.grants); err != nil {
-			return nil, fmt.Errorf("终端授权数据损坏：%w", err)
+		plain, protectErr := unprotect(raw)
+		protected := protectErr == nil
+		if !protected {
+			// Older builds wrote this file as plain JSON. Keep reading it once
+			// and re-save in the protected format below.
+			plain = raw
+		}
+		if err = json.Unmarshal(plain, &m.grants); err != nil {
+			// Grants are re-approvable; refuse to start the whole application just
+			// because this small cache was truncated. Preserve it for diagnosis.
+			_ = os.Rename(m.path, fmt.Sprintf("%s.corrupt-%d", m.path, time.Now().Unix()))
+			m.grants = map[string]Grant{}
+			_ = m.saveLocked()
+			return m, nil
+		}
+		if m.grants == nil {
+			m.grants = map[string]Grant{}
+		}
+		if !protected && len(m.grants) > 0 {
+			_ = m.saveLocked()
 		}
 	} else if !os.IsNotExist(err) {
 		return nil, err
@@ -130,6 +165,9 @@ func (m *Manager) saveLocked() error {
 	raw, err := json.Marshal(m.grants)
 	if err != nil {
 		return err
+	}
+	if raw, err = protect(raw); err != nil {
+		return fmt.Errorf("无法保护终端授权数据：%w", err)
 	}
 	f, err := os.CreateTemp(filepath.Dir(m.path), ".terminal-permissions-*")
 	if err != nil {
@@ -152,10 +190,27 @@ func (m *Manager) saveLocked() error {
 	}
 	return err
 }
+func grantExpired(g Grant, now time.Time) bool {
+	return g.Expires > 0 && now.Unix() >= g.Expires
+}
+
+func grantPeerMatches(g Grant, peer string) bool {
+	// Empty peer means a legacy grant or a test invocation. Production always
+	// fills Command.Peer from the authenticated request address, so a bound
+	// grant cannot be replayed from another paired device with the same secret.
+	return g.Peer == "" || peer == "" || g.Peer == peer
+}
+
 func (m *Manager) pruneLocked() {
+	now := time.Now()
 	for id, p := range m.requests {
-		if time.Now().Unix()-p.Created > 300 {
+		if now.Unix()-p.Created > 300 {
 			delete(m.requests, id)
+		}
+	}
+	for hash, g := range m.grants {
+		if grantExpired(g, now) {
+			delete(m.grants, hash)
 		}
 	}
 }
@@ -172,8 +227,14 @@ func (m *Manager) Request(c Command) (Reply, error) {
 		return Reply{}, errors.New("终端服务已关闭")
 	}
 	h := hash(c.Secret)
-	if _, ok := m.grants[h]; ok {
-		return Reply{State: "approved"}, nil
+	if g, ok := m.grants[h]; ok {
+		if grantExpired(g, time.Now()) {
+			delete(m.grants, h)
+		} else if !grantPeerMatches(g, c.Peer) {
+			return Reply{}, errors.New("该终端授权已绑定其他设备，请先在本机撤销")
+		} else {
+			return Reply{State: "approved"}, nil
+		}
 	}
 	m.pruneLocked()
 	for _, p := range m.requests {
@@ -189,7 +250,7 @@ func (m *Manager) Request(c Command) (Reply, error) {
 		return Reply{}, errors.New("终端申请过多，请稍后重试")
 	}
 	id := Secret()
-	m.requests[id] = &Permission{ID: id, Device: c.Device, Name: c.Name, State: "waiting", Created: time.Now().Unix(), hash: h}
+	m.requests[id] = &Permission{ID: id, Device: c.Device, Name: c.Name, State: "waiting", Created: time.Now().Unix(), Peer: c.Peer, hash: h}
 	m.changed()
 	return Reply{ID: id, State: "waiting"}, nil
 }
@@ -205,7 +266,8 @@ func (m *Manager) Decide(id string, approve bool) error {
 		return errors.New("申请已失效")
 	}
 	if approve {
-		g := Grant{ID: p.ID, Device: p.Device, Name: p.Name, Hash: p.hash}
+		now := time.Now()
+		g := Grant{ID: p.ID, Device: p.Device, Name: p.Name, Hash: p.hash, Peer: p.Peer, Created: now.Unix(), Expires: now.Add(grantTTL).Unix()}
 		m.grants[p.hash] = g
 		if err := m.saveLocked(); err != nil {
 			delete(m.grants, p.hash)
@@ -229,7 +291,7 @@ func (m *Manager) Local() LocalView {
 		}
 	}
 	for _, g := range m.grants {
-		v.Grants = append(v.Grants, Permission{ID: g.ID, Name: g.Name, Device: g.Device, State: "approved"})
+		v.Grants = append(v.Grants, Permission{ID: g.ID, Name: g.Name, Device: g.Device, State: "approved", Created: g.Created, Expires: g.Expires, Peer: g.Peer})
 	}
 	for _, s := range m.sessions {
 		s.mu.Lock()

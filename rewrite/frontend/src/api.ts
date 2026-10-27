@@ -160,6 +160,7 @@ export type State = {
   backup_enabled: boolean;
   full_check: boolean;
   code: string;
+  fingerprint: string;
   port: number;
   logs: string[];
   version: string;
@@ -168,7 +169,7 @@ export type State = {
   frontend_reload_required: boolean;
   frontend_update: UpdateState;
 };
-export type NetworkProfile={enabled:boolean;ssid:string;url:string;username:string;service:string;user_selector:string;password_selector:string;submit_selector:string};
+export type NetworkProfile={enabled:boolean;mode?:'wifi'|'wired';ssid:string;url:string;username:string;service:string;user_selector:string;password_selector:string;submit_selector:string;allow_insecure?:boolean};
 export type NetworkAuth=NetworkProfile&{has_password:boolean;result:{state:string;message:string;checked:number};schedule:string};
 export type FileRow = {
   path: string;
@@ -193,6 +194,104 @@ export type FileEntry = { name: string; path: string; dir: boolean; link: boolea
 export type FileListing = { path: string; parent: string; entries: FileEntry[]; truncated: boolean; read_only: boolean };
 export type TextFile = { content: string; hash: string; size: number; modified: number };
 export type QuickSyncPlan = { copy_files: number; copy_bytes: number; deletes: string[] };
+
+export type AssistantMode = "web" | "api";
+export type AssistantConfig = {
+  mode: AssistantMode;
+  endpoint: string;
+  model: string;
+  root: string;
+  max_steps: number;
+  context_tokens: number;
+  temperature: number;
+  approval_mode: "ask" | "readonly" | "auto";
+  allow_network: boolean;
+  allow_dangerous: boolean;
+  command_timeout: number;
+  max_output: number;
+  max_tokens: number;
+  system_prompt: string;
+};
+export type AssistantPublicConfig = AssistantConfig & { has_key: boolean; key_hint: string };
+export type AssistantToolCall = { id: string; name: string; arguments: string };
+export type AssistantMessage = {
+  id: string;
+  role: "user" | "assistant" | "tool" | "notice";
+  content?: string;
+  reasoning?: string;
+  tool_calls?: AssistantToolCall[];
+  tool_call_id?: string;
+  name?: string;
+  error?: boolean;
+  created: number;
+};
+export type AssistantConversation = {
+  id: string;
+  workspace_id: string;
+  title: string;
+  created: number;
+  updated: number;
+  messages: AssistantMessage[];
+  summary?: string;
+  compacted?: number;
+  last_context_used?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+};
+export type AssistantSummary = { id: string; workspace_id: string; title: string; created: number; updated: number; message_count: number };
+export type AssistantWorkspace = { id: string; name: string; path: string; created: number; updated: number };
+export type AssistantApproval = {
+  id: string;
+  tool: string;
+  risk: string;
+  summary: string;
+  arguments: string;
+  reason: string;
+  created: number;
+};
+export type AssistantRun = {
+  running: boolean;
+  phase: string;
+  step: number;
+  max_steps: number;
+  error?: string;
+  approval?: AssistantApproval;
+};
+export type AssistantUsage = {
+  input_tokens: number;
+  output_tokens: number;
+  context_used: number;
+  context_budget: number;
+  message_count: number;
+  compacted: number;
+};
+export type AssistantRoot = { name: string; path: string };
+export type AssistantSkill = { name: string; description: string };
+export type AssistantToolInfo = { name: string; description: string; risk: string };
+export type AssistantWebStatus = {
+  running: boolean;
+  ready: boolean;
+  login_required: boolean;
+  browser?: string;
+  url?: string;
+  message: string;
+};
+export type AssistantState = {
+  revision: number;
+  configured: boolean;
+  config: AssistantPublicConfig;
+  conversations: AssistantSummary[];
+  active_id: string;
+  workspaces: AssistantWorkspace[];
+  active_workspace: string;
+  run: AssistantRun;
+  usage: AssistantUsage;
+  roots: AssistantRoot[];
+  skills: AssistantSkill[];
+  tools: AssistantToolInfo[];
+  web: AssistantWebStatus;
+};
+export type AssistantTestResult = { ok: boolean; model: string; latency_ms: number; reply?: string; web?: AssistantWebStatus };
 
 export type Command = { action: string; [key: string]: unknown };
 declare global {
@@ -242,6 +341,21 @@ declare global {
           QuickSyncPreview(project: string, localPath: string, remotePath: string, direction: string, mirror: boolean): Promise<QuickSyncPlan>;
           QuickSync(project: string, localPath: string, remotePath: string, direction: string, mirror: boolean): Promise<void>;
           CancelFileTransfer(): Promise<void>;
+          Pick(kind: string): Promise<string>;
+          AssistantState(): Promise<AssistantState>;
+          AssistantConversation(id: string): Promise<AssistantConversation>;
+          AssistantSend(text: string): Promise<AssistantState>;
+          AssistantStop(): Promise<void>;
+          AssistantApprove(id: string, allow: boolean, remember: boolean): Promise<void>;
+          AssistantNew(): Promise<AssistantState>;
+          AssistantWorkspaceCreate(name: string, path: string): Promise<AssistantState>;
+          AssistantWorkspaceSelect(id: string): Promise<AssistantState>;
+          AssistantSelect(id: string): Promise<AssistantState>;
+          AssistantDelete(id: string): Promise<AssistantState>;
+          AssistantSaveConfig(config: AssistantConfig, apiKey: string, clearKey: boolean): Promise<AssistantState>;
+          AssistantTest(config: AssistantConfig, apiKey: string): Promise<AssistantTestResult>;
+          AssistantWebOpen(): Promise<AssistantWebStatus>;
+          AssistantWebStatus(): Promise<AssistantWebStatus>;
         };
       };
     };
@@ -274,14 +388,106 @@ if (token) {
   history.replaceState(null, "", location.pathname);
 }
 async function request<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(path, {
-    method: body ? "POST" : "GET",
-    headers: { "X-LPS-Token": token, "Content-Type": "application/json" },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await response.json();
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 60_000);
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: body ? "POST" : "GET",
+      headers: { "X-LPS-Token": token, "Content-Type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (controller.signal.aborted) throw Error("操作超时，请检查对端连接");
+    throw err;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+  if (response.status === 204) return undefined as T;
+  const text = await response.text();
+  let data: { error?: string } = {};
+  if (text) {
+    try { data = JSON.parse(text); }
+    catch { throw Error(response.ok ? "服务端返回了无效响应" : text.slice(0, 200) || "操作失败"); }
+  }
   if (!response.ok) throw Error(data.error || "操作失败");
-  return data;
+  return data as T;
+}
+
+export async function assistantState(): Promise<AssistantState> {
+  if (window.go) return window.go.main.App.AssistantState();
+  return request<AssistantState>("/api/assistant");
+}
+
+export async function assistantConversation(id: string): Promise<AssistantConversation> {
+  if (window.go) return window.go.main.App.AssistantConversation(id);
+  return request<AssistantConversation>("/api/assistant/conversation?id=" + encodeURIComponent(id));
+}
+
+export async function assistantSend(text: string): Promise<AssistantState> {
+  if (window.go) return window.go.main.App.AssistantSend(text);
+  return request<AssistantState>("/api/assistant/action", { action: "send", text });
+}
+
+export async function assistantStop(): Promise<void> {
+  if (window.go) return window.go.main.App.AssistantStop();
+  await request<{ ok: boolean }>("/api/assistant/action", { action: "stop" });
+}
+
+export async function assistantApprove(id: string, allow: boolean, remember: boolean): Promise<void> {
+  if (window.go) return window.go.main.App.AssistantApprove(id, allow, remember);
+  await request<{ ok: boolean }>("/api/assistant/action", { action: "approve", id, allow, remember });
+}
+
+export async function assistantNew(): Promise<AssistantState> {
+  if (window.go) return window.go.main.App.AssistantNew();
+  return request<AssistantState>("/api/assistant/action", { action: "new" });
+}
+
+export async function assistantWorkspaceCreate(name: string, path: string): Promise<AssistantState> {
+  if (window.go) return window.go.main.App.AssistantWorkspaceCreate(name, path);
+  return request<AssistantState>("/api/assistant/action", { action: "workspace-create", name, path });
+}
+
+export async function assistantWorkspaceSelect(id: string): Promise<AssistantState> {
+  if (window.go) return window.go.main.App.AssistantWorkspaceSelect(id);
+  return request<AssistantState>("/api/assistant/action", { action: "workspace-select", id });
+}
+
+export async function assistantSelect(id: string): Promise<AssistantState> {
+  if (window.go) return window.go.main.App.AssistantSelect(id);
+  return request<AssistantState>("/api/assistant/action", { action: "select", id });
+}
+
+export async function assistantDelete(id: string): Promise<AssistantState> {
+  if (window.go) return window.go.main.App.AssistantDelete(id);
+  return request<AssistantState>("/api/assistant/action", { action: "delete", id });
+}
+
+export async function assistantSaveConfig(config: AssistantConfig, apiKey: string, clearKey: boolean): Promise<AssistantState> {
+  if (window.go) return window.go.main.App.AssistantSaveConfig(config, apiKey, clearKey);
+  return request<AssistantState>("/api/assistant/action", { action: "save-config", config, api_key: apiKey, clear_key: clearKey });
+}
+
+export async function assistantTest(config: AssistantConfig, apiKey: string): Promise<AssistantTestResult> {
+  if (window.go) return window.go.main.App.AssistantTest(config, apiKey);
+  return request<AssistantTestResult>("/api/assistant/action", { action: "test", config, api_key: apiKey });
+}
+
+export async function assistantWebOpen(): Promise<AssistantWebStatus> {
+  if (window.go) return window.go.main.App.AssistantWebOpen();
+  return request<AssistantWebStatus>("/api/assistant/action", { action: "web-open" });
+}
+
+export async function assistantWebStatus(): Promise<AssistantWebStatus> {
+  if (window.go) return window.go.main.App.AssistantWebStatus();
+  return request<AssistantWebStatus>("/api/assistant/action", { action: "web-status" });
+}
+
+export async function session(): Promise<void> {
+  if (window.go) return;
+  await request<void>("/api/session");
 }
 export async function state(): Promise<State> {
   return window.go ? window.go.main.App.State() : request<State>("/api/state");
@@ -418,11 +624,19 @@ export async function previewFiles(
 }
 export function subscribe(callback: (s: State) => void): () => void {
   if (window.runtime) return window.runtime.EventsOn("state", callback);
-  const events = new EventSource(
-    "/api/events?token=" + encodeURIComponent(token),
-  );
-  events.onmessage = (e) => callback(JSON.parse(e.data));
-  return () => events.close();
+  // 先用 X-LPS-Token 换取 HttpOnly cookie，再开 EventSource。
+  // 静态页面不再无条件种 cookie，未认证的本机请求拿不到 SSE 凭证。
+  let closed = false;
+  let events: EventSource | undefined;
+  request("/api/session").then(() => {
+    if (closed) return;
+    events = new EventSource("/api/events", { withCredentials: true });
+    events.onmessage = (e) => callback(JSON.parse(e.data));
+  }).catch(() => { /* 页面会通过普通请求显示连接错误 */ });
+  return () => {
+    closed = true;
+    events?.close();
+  };
 }
 
 export type TerminalSession = {

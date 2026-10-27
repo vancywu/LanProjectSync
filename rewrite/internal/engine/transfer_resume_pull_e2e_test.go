@@ -10,6 +10,9 @@ import (
 )
 
 func TestCanceledPullResumeCompletes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("端到端拉取取消后续传：完整档运行")
+	}
 	local, remote, _, service, client := fixture(t)
 	for i := 0; i < 120; i++ {
 		put(t, remote, fmt.Sprintf("bulk/%03d.bin", i), string(make([]byte, 256*1024)))

@@ -242,6 +242,89 @@ func (m *Manager) Start(ctx context.Context) {
 	}()
 }
 
+type updateResult struct {
+	verified VerifiedManifest
+	assetURL string
+	peer     *PeerSource
+	source   string
+	err      error
+}
+
+// discoverCandidates 并发询问 Gitee 与所有 LAN 对端，收集通过验签的候选。
+// 单个来源失败只记入 failures，不影响其他来源；整体取消才返回错误。
+func (m *Manager) discoverCandidates(ctx context.Context) ([]*candidate, *candidate, []string, error) {
+	peers := []PeerSource{}
+	if m.peers != nil {
+		peers = m.peers()
+	}
+	results := make(chan updateResult, len(peers)+1)
+	go func() {
+		giteeCtx, giteeCancel := context.WithTimeout(ctx, 8*time.Second)
+		envelope, assetURL, err := discoverRelease(giteeCtx, &http.Client{Timeout: 8 * time.Second}, m.manifest, m.asset)
+		giteeCancel()
+		if err != nil {
+			results <- updateResult{err: err}
+			return
+		}
+		v, err := Verify(envelope, m.key, time.Now())
+		if err == nil && v.Manifest.Product != m.product {
+			err = errors.New("更新产品不匹配")
+		}
+		results <- updateResult{verified: v, assetURL: assetURL, source: UpdateSourceGitee, err: err}
+	}()
+	for _, p := range peers {
+		peer := p
+		go func() {
+			address := peer.Address
+			if _, _, err := net.SplitHostPort(address); err != nil {
+				address = net.JoinHostPort(address, strconv.Itoa(engine.Port))
+			}
+			client := engine.NewClient(address, peer.Code)
+			defer client.Close()
+			peerCtx, peerCancel := context.WithTimeout(ctx, 8*time.Second)
+			envelope, err := client.UpdateManifest(peerCtx, m.product)
+			peerCancel()
+			if err != nil {
+				results <- updateResult{err: err}
+				return
+			}
+			v, err := Verify(envelope, m.key, time.Now())
+			if err == nil && v.Manifest.Product != m.product {
+				err = errors.New("更新产品不匹配")
+			}
+			results <- updateResult{verified: v, peer: &peer, source: UpdateSourceLAN, err: err}
+		}()
+	}
+	var lanCandidates []*candidate
+	var giteeCandidate *candidate
+	var failures []string
+	resultCount := len(peers) + 1
+	for i := 0; i < resultCount; i++ {
+		select {
+		case <-ctx.Done():
+			m.setError("检查更新已取消", ctx.Err())
+			return nil, nil, nil, ctx.Err()
+		case r := <-results:
+			if r.err != nil {
+				failures = append(failures, r.err.Error())
+				continue
+			}
+			c := &candidate{verified: r.verified, assetURL: r.assetURL, source: r.source}
+			if r.peer != nil {
+				c.peers = append(c.peers, *r.peer)
+				c.sourceName = r.peer.Name
+				if c.sourceName == "" {
+					c.sourceName = r.peer.Address
+				}
+				lanCandidates = append(lanCandidates, c)
+			} else {
+				giteeCandidate = c
+			}
+		}
+	}
+	return lanCandidates, giteeCandidate, failures, nil
+}
+
 func (m *Manager) Check(parent context.Context) error {
 	m.mu.Lock()
 	if !m.view.HasKey {
@@ -273,81 +356,9 @@ func (m *Manager) Check(parent context.Context) error {
 		m.mu.Unlock()
 	}()
 
-	peers := []PeerSource{}
-	if m.peers != nil {
-		peers = m.peers()
-	}
-	type result struct {
-		verified VerifiedManifest
-		assetURL string
-		peer     *PeerSource
-		source   string
-		err      error
-	}
-	results := make(chan result, len(peers)+1)
-	go func() {
-		giteeCtx, giteeCancel := context.WithTimeout(ctx, 8*time.Second)
-		envelope, assetURL, err := discoverRelease(giteeCtx, &http.Client{Timeout: 8 * time.Second}, m.manifest, m.asset)
-		giteeCancel()
-		if err != nil {
-			results <- result{err: err}
-			return
-		}
-		v, err := Verify(envelope, m.key, time.Now())
-		if err == nil && v.Manifest.Product != m.product {
-			err = errors.New("更新产品不匹配")
-		}
-		results <- result{verified: v, assetURL: assetURL, source: UpdateSourceGitee, err: err}
-	}()
-	for _, p := range peers {
-		peer := p
-		go func() {
-			address := peer.Address
-			if _, _, err := net.SplitHostPort(address); err != nil {
-				address = net.JoinHostPort(address, strconv.Itoa(engine.Port))
-			}
-			client := engine.NewClient(address, peer.Code)
-			defer client.Close()
-			peerCtx, peerCancel := context.WithTimeout(ctx, 8*time.Second)
-			envelope, err := client.UpdateManifest(peerCtx, m.product)
-			peerCancel()
-			if err != nil {
-				results <- result{err: err}
-				return
-			}
-			v, err := Verify(envelope, m.key, time.Now())
-			if err == nil && v.Manifest.Product != m.product {
-				err = errors.New("更新产品不匹配")
-			}
-			results <- result{verified: v, peer: &peer, source: UpdateSourceLAN, err: err}
-		}()
-	}
-	var lanCandidates []*candidate
-	var giteeCandidate *candidate
-	var failures []string
-	resultCount := len(peers) + 1
-	for i := 0; i < resultCount; i++ {
-		select {
-		case <-ctx.Done():
-			m.setError("检查更新已取消", ctx.Err())
-			return ctx.Err()
-		case r := <-results:
-			if r.err != nil {
-				failures = append(failures, r.err.Error())
-				continue
-			}
-			c := &candidate{verified: r.verified, assetURL: r.assetURL, source: r.source}
-			if r.peer != nil {
-				c.peers = append(c.peers, *r.peer)
-				c.sourceName = r.peer.Name
-				if c.sourceName == "" {
-					c.sourceName = r.peer.Address
-				}
-				lanCandidates = append(lanCandidates, c)
-			} else {
-				giteeCandidate = c
-			}
-		}
+	lanCandidates, giteeCandidate, failures, discoverErr := m.discoverCandidates(ctx)
+	if discoverErr != nil {
+		return discoverErr
 	}
 	best := chooseCandidate(lanCandidates, giteeCandidate, m.sequence)
 	if giteeCandidate != nil {

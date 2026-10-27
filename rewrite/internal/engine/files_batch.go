@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -214,7 +213,7 @@ func decodeFileBatchBody(r *http.Request, expectedDigest string) ([]byte, error)
 	if Digest(compressed) != expectedDigest {
 		return nil, fmt.Errorf("批次校验失败")
 	}
-	encoding := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding")))
+	encoding := strings.ToLower(strings.TrimSpace(r.Header.Get(headerEncoding)))
 	switch encoding {
 	case "":
 		return compressed, nil
@@ -236,11 +235,12 @@ func decodeFileBatchBody(r *http.Request, expectedDigest string) ([]byte, error)
 
 func (s *Service) handleFileBatchUpload(w http.ResponseWriter, r *http.Request, expectedDigest string) error {
 	projectID := r.URL.Query().Get("project")
-	s.Mu.Lock()
-	project, ok := s.Config.Projects[projectID]
-	s.Mu.Unlock()
-	if !ok {
+	project, exists := s.project(projectID)
+	if !exists {
 		return fmt.Errorf("项目不存在")
+	}
+	if !project.FileWrite {
+		return errWriteDenied
 	}
 	body, err := decodeFileBatchBody(r, expectedDigest)
 	if err != nil {
@@ -397,9 +397,9 @@ func (s *Service) handleFileBatchDownload(w http.ResponseWriter, r *http.Request
 	compress := r.URL.Query().Get("compress") == "gzip" && batchAllText(names) && total >= 256*1024
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-LPS-Files-Batch", "1")
-	w.Header().Set("Trailer", "X-Proof")
+	declareProofTrailer(w)
 	if compress {
-		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set(headerEncoding, "gzip")
 	}
 	w.WriteHeader(http.StatusOK)
 	packHash := sha256.New()
@@ -454,7 +454,7 @@ func (s *Service) handleFileBatchDownload(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		return true, err
 	}
-	w.Header().Set("X-Proof", MAC(s.Key, r.Header.Get("X-Nonce")+"|200|"+hex.EncodeToString(packHash.Sum(nil))+"|"+s.Fingerprint))
+	w.Header().Set(headerProof, responseProof(s.Key, r.Header.Get(headerNonce), 200, hex.EncodeToString(packHash.Sum(nil)), s.Fingerprint))
 	return true, nil
 }
 
@@ -595,7 +595,7 @@ func (c *Client) BatchDownloadFS(ctx context.Context, project, localRoot string,
 	fp := Digest(res.TLS.PeerCertificates[0].Raw)
 	var wire io.Reader = res.Body
 	packHash := sha256.New()
-	switch res.Header.Get("Content-Encoding") {
+	switch res.Header.Get(headerEncoding) {
 	case "":
 		wire = io.TeeReader(res.Body, packHash)
 	case "gzip":
@@ -617,8 +617,8 @@ func (c *Client) BatchDownloadFS(ctx context.Context, project, localRoot string,
 	if _, err := io.Copy(io.Discard, res.Body); err != nil {
 		return FileBatchResult{}, fmt.Errorf("批次读取失败")
 	}
-	proof := MAC(c.Key, nonce+"|200|"+hex.EncodeToString(packHash.Sum(nil))+"|"+fp)
-	if !hmac.Equal([]byte(proof), []byte(res.Trailer.Get("X-Proof"))) {
+	proof := responseProof(c.Key, nonce, http.StatusOK, hex.EncodeToString(packHash.Sum(nil)), fp)
+	if !sameProof(proof, proofFromResponse(res)) {
 		return FileBatchResult{}, fmt.Errorf("批次校验失败")
 	}
 	entries, contents, err := decodeFileBatchPack(pack)

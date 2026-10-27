@@ -1,6 +1,8 @@
 import { computed, onMounted, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
 import * as api from "../api";
 import { formatBytes, formatDateTime } from "../lib/format";
+import { stabilizeSnapshot } from "../lib/state";
+import { jobFinished } from "../lib/jobs";
 import type { State, Command, FileRow, FileStatusCounts, Preview, Job } from "../api";
 
 export function useApp() {
@@ -38,6 +40,7 @@ const s = shallowReactive<State>({
   parallel: 32,
   backup_enabled: false, full_check: false,
   code: "",
+  fingerprint: "",
   port: 47831,
   logs: [],
   version: "",
@@ -119,21 +122,9 @@ const activeIncoming = computed(() =>
   ) || null,
 );
 const jobs = computed(() =>
-  s.jobs.filter(
-    (j) =>
-      !j.outgoing &&
-      !["complete", "failed", "cancelled", "rejected", "expired"].includes(
-        j.state,
-      ),
-  ),
+  s.jobs.filter((j) => !j.outgoing && !jobFinished(j)),
 );
-const terminal = computed(() =>
-  s.jobs.filter((j) =>
-    ["complete", "failed", "cancelled", "rejected", "expired"].includes(
-      j.state,
-    ),
-  ),
-);
+const terminal = computed(() => s.jobs.filter(jobFinished));
 const local = ref(""),
   remote = ref(""),
   direction = ref("push"),
@@ -289,6 +280,7 @@ const settingsDirty = ref(false),
 const updatePreferences = reactive({ autoCheck: true, autoDownload: false });
 const projectEditor = ref(""),
   projectName = ref(""),
+  remoteWrite = ref(false),
   rulesText = ref("");
 const excludePresets = [
   { label: "临时文件", rules: ["*.tmp", "*.temp", "~$*"] },
@@ -483,43 +475,6 @@ watch(page, () => {
 // Snapshots are complete, but most arrays/objects are unchanged between two
 // ticks. Keeping the previous reference when the JSON payload is identical
 // prevents idle cards, headers and terminal watchers from re-rendering 4x/s.
-const STABLE_STATE_KEYS = [
-  "terminal",
-  "devices",
-  "connections",
-  "projects",
-  "sync_authorizations",
-  "auto_sync",
-  "snapshot",
-  "snapshot_storage",
-  "resumes",
-  "file_transfer",
-  "progress",
-  "update",
-  "frontend_update",
-  "network_auth",
-  "pairing",
-  "peer",
-  "active_job",
-  "preview",
-  "mappings",
-] as const;
-
-function stabilizeSnapshot(previous: State, next: State) {
-  for (const key of STABLE_STATE_KEYS) {
-    const before = previous[key];
-    const after = next[key];
-    if (before === after) continue;
-    try {
-      if (JSON.stringify(before) === JSON.stringify(after)) {
-        (next as unknown as Record<string, unknown>)[key] = before;
-      }
-    } catch {
-      // Keep the new value if an unexpected shape cannot be compared.
-    }
-  }
-}
-
 function applyState(value: State) {
   for (const key of [
     "projects",
@@ -804,6 +759,7 @@ function editor(id: string) {
   if (!p) return;
   projectEditor.value = id;
   projectName.value = p.name;
+  remoteWrite.value = !!p.file_write;
   rulesText.value = p.excludes?.join("\n") || "";
   modal.value = "project";
 }
@@ -813,6 +769,7 @@ function editSave() {
     action: "project-settings",
     id: projectEditor.value,
     name: projectName.value,
+    file_write: remoteWrite.value,
     rules: rulesText.value
       .split(/\r?\n/)
       .map((v) => v.trim())
@@ -829,9 +786,16 @@ function copyCode() {
     () => command({ action: "copy-code" }),
   );
 }
-function saveSettings() {
-  settingsDirty.value = false;
-  command({ action: "settings", ...settings });
+async function saveSettings() {
+  // Keep the form dirty until the backend has accepted the new code/port.
+  // Clearing the flag first let a failed restart silently discard edits.
+  try {
+    await api.action({ action: "settings", ...settings });
+    settingsDirty.value = false;
+  } catch (e) {
+    settingsDirty.value = true;
+    notify(String(e).replace(/^Error: /, ""));
+  }
 }
 async function clearLogs() {
   try {
@@ -936,7 +900,8 @@ const states: Record<string, string> = {
     updatePreferences,
     projectEditor,
     projectName,
-      rulesText,
+    remoteWrite,
+    rulesText,
     excludePresets,
     customRule,
     ruleList,

@@ -24,6 +24,24 @@ func TestFileListIsRootConfined(t *testing.T) {
 	}
 }
 
+func TestFileWriteRequiresExplicitOptIn(t *testing.T) {
+	_, remote, _, service, client := fixture(t)
+	service.Mu.Lock()
+	project := service.Config.Projects["project"]
+	project.FileWrite = false
+	service.Config.Projects["project"] = project
+	service.Mu.Unlock()
+	err := client.Call(context.Background(), "POST", "/fs/op", map[string]string{
+		"project": "project", "op": "mkdir", "path": "forbidden",
+	}, nil, "")
+	if err == nil || !strings.Contains(err.Error(), "未允许") {
+		t.Fatalf("write without opt-in was accepted: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(remote, "forbidden")); !os.IsNotExist(statErr) {
+		t.Fatalf("write denial still created the directory: %v", statErr)
+	}
+}
+
 func TestFileWritesAllowedForTrustedProjects(t *testing.T) {
 	_, remote, _, _, client := fixture(t)
 	var reply map[string]any

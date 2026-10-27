@@ -12,6 +12,9 @@ import (
 )
 
 func TestConcurrentSendersShareReceiverAndIsolateFailure(t *testing.T) {
+	if testing.Short() {
+		t.Skip("端到端多发送端并发：完整档运行")
+	}
 	_, dst, _, service, primary := fixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()

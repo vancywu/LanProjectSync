@@ -1,289 +1,48 @@
 import { computed, onScopeDispose, reactive, ref, watch } from "vue";
 import * as api from "../api";
 import { MAX_TAB_PANES, MAX_TERMINAL_TABS, uniqueTerminalName } from "../lib/terminal";
+import { useTerminalPreferences } from "./useTerminalPreferences";
+import type {
+  HostRef,
+  Pane,
+  WorkspaceTab,
+  TerminalSettings,
+  QuickCommand,
+  SuspendedPane,
+  SuspendedTerminal,
+  PersistedTerminal,
+} from "./workspaceStore";
+import {
+  load,
+  loadSuspended,
+  loadPersistedTabs,
+  uid,
+  cleanText,
+  errorText,
+  asHost,
+  monoFontOptions,
+  SETTINGS_KEY,
+  QUICK_KEY,
+  SUSPENDED_KEY,
+  TERMINAL_TABS_KEY,
+  TITLE_LIMIT,
+  NAME_LIMIT,
+} from "./workspaceStore";
+export type {
+  HostRef,
+  Pane,
+  WorkspaceTab,
+  TerminalSettings,
+  QuickCommand,
+  SuspendedPane,
+  SuspendedTerminal,
+  PersistedTerminal,
+} from "./workspaceStore";
+export { monoFontOptions } from "./workspaceStore";
 
-export type HostRef = {
-  key: string;
-  name: string;
-  address: string;
-  online: boolean;
-  os?: string;
-  note?: string;
-  projects?: { id: string; name: string }[];
-};
-
-export type Pane = {
-  id: string;
-  sessionId: string;
-  shell: string;
-  /** Name reported by the remote terminal host, made unique for display. */
-  name: string;
-  /** Remote project id used as the shell working directory, when known. */
-  project: string;
-  /** Project-relative directory used as the shell working directory. */
-  dir: string;
-  title: string;
-  state: string;
-  exit: number;
-};
-
-export type WorkspaceTab = {
-  id: string;
-  kind: "center" | "terminal" | "files" | "send" | "sync" | "history" | "settings" | "receive";
-  title: string;
-  /** True when the user typed the terminal name; automatic names still follow the remote. */
-  customTitle?: boolean;
-  host?: HostRef;
-  /** Remote project selected when the terminal was opened. */
-  project?: string;
-  projectName?: string;
-  dir?: string;
-  panes: Pane[];
-  activePane: string;
-  layout: "row" | "column";
-  ratio: number;
-  status: "idle" | "requesting" | "waiting" | "rejected" | "ready" | "error" | "suspended";
-  message: string;
-  maximized: boolean;
-  createdAt: number;
-};
-
-export type TerminalSettings = {
-  fontFamily: string;
-  fontSize: number;
-  lineHeight: number;
-  shell: "powershell" | "cmd";
-  theme: string;
-  cursorBlink: boolean;
-};
-
-const SETTINGS_KEY = "lps.terminal.settings.v1";
-const QUICK_KEY = "lps.quick.commands.v1";
-const SUSPENDED_KEY = "lps.terminal.suspended.v1";
-const TERMINAL_TABS_KEY = "lps.terminal.tabs.v1";
-const TITLE_LIMIT = 80;
-const NAME_LIMIT = 256;
-
-export const monoFontOptions = [
-  { value: "Cascadia Mono, Consolas, monospace", label: "Cascadia Mono" },
-  { value: "Consolas, monospace", label: "Consolas" },
-  { value: "JetBrains Mono, Consolas, monospace", label: "JetBrains Mono" },
-  { value: "Sarasa Mono SC, Consolas, monospace", label: "Sarasa Mono SC" },
-];
-
-export type QuickCommand = { id: string; name: string; command: string; group: string };
-
-export type SuspendedPane = {
-  sessionId: string;
-  shell: string;
-  name?: string;
-  project?: string;
-  dir?: string;
-};
-
-export type SuspendedTerminal = {
-  id: string;
-  host: HostRef;
-  title: string;
-  panes: SuspendedPane[];
-  createdAt: number;
-  project?: string;
-  projectName?: string;
-  dir?: string;
-};
-
-type PersistedTerminal = {
-  title: string;
-  customTitle?: boolean;
-  host: HostRef;
-  project?: string;
-  projectName?: string;
-  dir?: string;
-  panes: SuspendedPane[];
-  activePane?: string;
-  layout?: "row" | "column";
-  ratio?: number;
-  status?: "running" | "suspended";
-  createdAt?: number;
-};
-
-let uidCounter = 0;
-function uid(prefix: string): string {
-  uidCounter += 1;
-  return `${prefix}-${Date.now().toString(36)}-${uidCounter.toString(36)}${Math.random().toString(36).slice(2, 5)}`;
-}
-
-function cleanText(value: unknown, limit: number): string {
-  if (typeof value !== "string" && typeof value !== "number") return "";
-  return String(value).replace(/\s+/g, " ").trim().slice(0, limit);
-}
-
-function errorText(error: unknown): string {
-  return String(error).replace(/^Error:\s*/, "") || "终端操作失败";
-}
-
-function asHost(value: unknown): HostRef | null {
-  if (!value || typeof value !== "object") return null;
-  const source = value as Record<string, unknown>;
-  const address = cleanText(source.address, NAME_LIMIT);
-  const key = cleanText(source.key, NAME_LIMIT) || address;
-  if (!key) return null;
-  return {
-    key,
-    name: cleanText(source.name, NAME_LIMIT) || address || key,
-    address,
-    online: !!source.online,
-    os: cleanText(source.os, 64) || undefined,
-    note: cleanText(source.note, NAME_LIMIT) || undefined,
-  };
-}
-
-function loadSuspended(): SuspendedTerminal[] {
-  try {
-    const raw = localStorage.getItem(SUSPENDED_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const result: SuspendedTerminal[] = [];
-    const usedIds = new Set<string>();
-    const usedSessions = new Set<string>();
-    for (const item of parsed) {
-      if (!item || typeof item !== "object") continue;
-      const source = item as Record<string, unknown>;
-      const host = asHost(source.host);
-      if (!host) continue;
-      const rawPanes = Array.isArray(source.panes) ? source.panes : [];
-      const panes: SuspendedPane[] = [];
-      for (const pane of rawPanes) {
-        if (!pane || typeof pane !== "object") continue;
-        const paneSource = pane as Record<string, unknown>;
-        const sessionId = cleanText(paneSource.sessionId, NAME_LIMIT);
-        if (!sessionId || usedSessions.has(sessionId)) continue;
-        usedSessions.add(sessionId);
-        panes.push({
-          sessionId,
-          shell: paneSource.shell === "cmd" ? "cmd" : "powershell",
-          name: cleanText(paneSource.name, NAME_LIMIT) || undefined,
-          project: cleanText(paneSource.project, NAME_LIMIT) || undefined,
-          dir: cleanText(paneSource.dir, NAME_LIMIT) || undefined,
-        });
-      }
-      if (!panes.length) continue;
-      let id = cleanText(source.id, 128) || uid("susp");
-      if (usedIds.has(id)) id = uid("susp");
-      usedIds.add(id);
-      result.push({
-        id,
-        host,
-        title: cleanText(source.title, TITLE_LIMIT) || host.name,
-        panes,
-        createdAt: Number(source.createdAt) || Date.now(),
-        project: cleanText(source.project, NAME_LIMIT) || undefined,
-        projectName: cleanText(source.projectName, TITLE_LIMIT) || undefined,
-        dir: cleanText(source.dir, NAME_LIMIT) || undefined,
-      });
-      if (result.length >= 40) break;
-    }
-    return result;
-  } catch {
-    return [];
-  }
-}
-
-function loadPersistedTabs(): PersistedTerminal[] {
-  try {
-    const raw = localStorage.getItem(TERMINAL_TABS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const result: PersistedTerminal[] = [];
-    const usedSessions = new Set<string>();
-    for (const item of parsed) {
-      if (!item || typeof item !== "object") continue;
-      const source = item as Record<string, unknown>;
-      const host = asHost(source.host);
-      if (!host) continue;
-      const rawPanes = Array.isArray(source.panes) ? source.panes : [];
-      const panes: SuspendedPane[] = [];
-      for (const pane of rawPanes) {
-        if (!pane || typeof pane !== "object") continue;
-        const paneSource = pane as Record<string, unknown>;
-        const sessionId = cleanText(paneSource.sessionId, NAME_LIMIT);
-        if (!sessionId || usedSessions.has(sessionId)) continue;
-        usedSessions.add(sessionId);
-        panes.push({
-          sessionId,
-          shell: paneSource.shell === "cmd" ? "cmd" : "powershell",
-          name: cleanText(paneSource.name, NAME_LIMIT) || undefined,
-          project: cleanText(paneSource.project, NAME_LIMIT) || undefined,
-          dir: cleanText(paneSource.dir, NAME_LIMIT) || undefined,
-        });
-      }
-      if (!panes.length) continue;
-      const ratio = Number(source.ratio);
-      result.push({
-        title: cleanText(source.title, TITLE_LIMIT) || host.name,
-        customTitle: !!source.customTitle,
-        host,
-        project: cleanText(source.project, NAME_LIMIT) || undefined,
-        projectName: cleanText(source.projectName, TITLE_LIMIT) || undefined,
-        dir: cleanText(source.dir, NAME_LIMIT) || undefined,
-        panes,
-        activePane: cleanText(source.activePane, NAME_LIMIT) || undefined,
-        layout: source.layout === "column" ? "column" : "row",
-        ratio: Number.isFinite(ratio) ? Math.min(0.85, Math.max(0.15, ratio)) : 0.5,
-        status: source.status === "suspended" ? "suspended" : "running",
-        createdAt: Number(source.createdAt) || Date.now(),
-      });
-      if (result.length >= 40) break;
-    }
-    return result;
-  } catch {
-    return [];
-  }
-}
-
-function load<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
-  } catch {
-    return fallback;
-  }
-}
 
 export function useWorkspace(notify: (text: string) => void, setPage: (page: string) => void) {
-  const loadedSettings = load(SETTINGS_KEY, {
-    fontFamily: monoFontOptions[0].value,
-    fontSize: 16,
-    lineHeight: 1.25,
-    shell: "powershell" as const,
-    theme: "github-light",
-    cursorBlink: true,
-  });
-  if (!monoFontOptions.some((font) => font.value === loadedSettings.fontFamily)) {
-    loadedSettings.fontFamily = monoFontOptions[0].value;
-  }
-  const settings = reactive<TerminalSettings>(loadedSettings);
-  const quickCommands = ref<QuickCommand[]>(
-    (() => {
-      try {
-        const raw = localStorage.getItem(QUICK_KEY);
-        if (raw) return JSON.parse(raw) as QuickCommand[];
-      } catch {}
-      return [
-        { id: "qc-1", name: "查看磁盘", command: "df -h", group: "日常" },
-        { id: "qc-2", name: "当前目录", command: "pwd", group: "日常" },
-        { id: "qc-3", name: "查看进程", command: "ps aux | head -20", group: "日常" },
-      ];
-    })(),
-  );
-  function saveSettings() {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-  }
-  function saveQuick() {
-    localStorage.setItem(QUICK_KEY, JSON.stringify(quickCommands.value));
-  }
+  const { settings, quickCommands, saveSettings, saveQuick } = useTerminalPreferences();
 
   const tabs = ref<WorkspaceTab[]>([
     {
@@ -482,7 +241,7 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
     }
   }
 
-  function openUtility(kind: "center" | "files" | "send" | "sync" | "history" | "settings" | "receive", title?: string): WorkspaceTab {
+  function openUtility(kind: "center" | "files" | "send" | "sync" | "history" | "settings" | "receive" | "assistant", title?: string): WorkspaceTab {
     const existing = tabs.value.find((t) => t.kind === kind);
     if (existing) {
       activate(existing.id);
@@ -491,7 +250,7 @@ export function useWorkspace(notify: (text: string) => void, setPage: (page: str
     const tab: WorkspaceTab = {
       id: kind + "-" + Date.now(),
       kind,
-      title: title || ({ files: "文件管理", send: "发送文件", sync: "项目同步", history: "传输历史", settings: "设置", center: "连接中心", receive: "接收申请" } as const)[kind],
+      title: title || ({ files: "文件管理", send: "发送文件", sync: "项目同步", history: "传输历史", settings: "设置", center: "连接中心", receive: "接收申请", assistant: "智能助手" } as const)[kind],
       panes: [],
       activePane: "",
       layout: "row",

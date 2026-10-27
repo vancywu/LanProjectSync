@@ -58,6 +58,9 @@ func TestScopeAndPlanAvoidFullManifestCopies(t *testing.T) {
 }
 
 func TestPlanSupportsMillionEntries(t *testing.T) {
+	if testing.Short() {
+		t.Skip("百万条目计划构建：完整档运行")
+	}
 	const count = 1_000_001
 	source := make(Manifest, count)
 	for i := 0; i < count; i++ {
@@ -203,6 +206,9 @@ func TestCacheChangedFileAndPlanTamper(t *testing.T) {
 }
 
 func TestScanWithCacheFlushesLargeDirectory(t *testing.T) {
+	if testing.Short() {
+		t.Skip("十万条目缓存刷新：完整档运行")
+	}
 	base := t.TempDir()
 	project := filepath.Join(base, "project")
 	if err := os.MkdirAll(project, 0700); err != nil {

@@ -76,13 +76,25 @@ func (s *Service) handleFileList(w http.ResponseWriter, r *http.Request) {
 		s.reply(w, r, 400, map[string]string{"error": "目录不可读"})
 		return
 	}
-	entries, err := dir.ReadDir(-1)
-	dir.Close()
-	if err != nil {
-		s.reply(w, r, 400, map[string]string{"error": "目录不可读"})
-		return
+	// Bound memory before sorting. A flat folder can contain hundreds of
+	// thousands of entries; materializing all of them twice (DirEntry plus
+	// FileEntry) used to exhaust memory on the receiver.
+	const maxListingRead = 4000
+	entries := make([]os.DirEntry, 0, 256)
+	for len(entries) < maxListingRead {
+		batch, readErr := dir.ReadDir(256)
+		entries = append(entries, batch...)
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				dir.Close()
+				s.reply(w, r, 400, map[string]string{"error": "目录不可读"})
+				return
+			}
+			break
+		}
 	}
-	listing := FileListing{Path: rel, Parent: "", ReadOnly: false, Entries: make([]FileEntry, 0, len(entries))}
+	dir.Close()
+	listing := FileListing{Path: rel, Parent: "", ReadOnly: false, Entries: make([]FileEntry, 0, len(entries)), Truncated: len(entries) >= maxListingRead}
 	if rel != "" {
 		parent := path.Dir(rel)
 		if parent == "." {
@@ -129,6 +141,40 @@ type fileOpRequest struct {
 	Name    string `json:"name"`
 }
 
+var errWriteDenied = errors.New("项目未允许对端写入")
+
+// project resolves a project under the service lock.
+func (s *Service) project(id string) (Project, bool) {
+	s.Mu.Lock()
+	project, ok := s.Config.Projects[id]
+	s.Mu.Unlock()
+	return project, ok
+}
+
+// writableProject resolves a project and enforces the owner's write opt-in.
+// Pairing alone only grants read/list access to the Files panel.
+func (s *Service) writableProject(id string) (Project, bool) {
+	project, ok := s.project(id)
+	return project, ok && project.FileWrite
+}
+
+func (s *Service) replyWriteDenied(w http.ResponseWriter, r *http.Request) {
+	s.reply(w, r, 403, map[string]string{"error": "项目未允许对端写入"})
+}
+
+func (s *Service) requireWritableProject(w http.ResponseWriter, r *http.Request, id string) (Project, bool) {
+	project, exists := s.project(id)
+	if !exists {
+		s.reply(w, r, 404, map[string]string{"error": "项目不存在"})
+		return Project{}, false
+	}
+	if !project.FileWrite {
+		s.replyWriteDenied(w, r)
+		return Project{}, false
+	}
+	return project, true
+}
+
 // handleFileOp handles the small set of single-root file operations used by the
 // Files panel. It requires the owner to opt a project into Files-panel writes;
 // paired-device presence alone never grants delete/rename rights.
@@ -138,11 +184,8 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 		s.reply(w, r, 400, map[string]string{"error": "请求格式无效"})
 		return
 	}
-	s.Mu.Lock()
-	project, ok := s.Config.Projects[req.Project]
-	s.Mu.Unlock()
+	project, ok := s.requireWritableProject(w, r, req.Project)
 	if !ok {
-		s.reply(w, r, 404, map[string]string{"error": "项目不存在"})
 		return
 	}
 	root, err := OpenSafeRoot(project.Path)
@@ -186,11 +229,18 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 			s.reply(w, r, 400, map[string]string{"error": "不能重命名共享根"})
 			return
 		}
-		if strings.ContainsAny(req.Name, `/\`) || req.Name == "" || req.Name == "." || req.Name == ".." {
+		if strings.ContainsAny(req.Name, `/\:`) || req.Name == "" || req.Name == "." || req.Name == ".." || strings.HasSuffix(req.Name, " ") || strings.HasSuffix(req.Name, ".") {
 			s.reply(w, r, 400, map[string]string{"error": "新名称无效"})
 			return
 		}
 		target := path.Join(path.Dir(rel), req.Name)
+		if _, statErr := root.Lstat(target); statErr == nil {
+			s.reply(w, r, 409, map[string]string{"error": "目标名称已存在，请换一个名称"})
+			return
+		} else if !os.IsNotExist(statErr) {
+			s.reply(w, r, 400, map[string]string{"error": statErr.Error()})
+			return
+		}
 		if err := root.Rename(rel, target); err != nil {
 			s.reply(w, r, 400, map[string]string{"error": err.Error()})
 			return
@@ -312,12 +362,18 @@ func (s *Service) handleFileTransfer(w http.ResponseWriter, r *http.Request, bod
 		s.reply(w, r, 400, map[string]string{"error": "请求格式无效"})
 		return
 	}
-	s.Mu.Lock()
-	sourceProject, sourceOK := s.Config.Projects[req.SourceProject]
-	targetProject, targetOK := s.Config.Projects[req.TargetProject]
-	s.Mu.Unlock()
+	sourceProject, sourceOK := s.project(req.SourceProject)
+	targetProject, targetOK := s.project(req.TargetProject)
 	if !sourceOK || !targetOK {
 		s.reply(w, r, 404, map[string]string{"error": "项目不存在"})
+		return
+	}
+	if !targetProject.FileWrite {
+		s.replyWriteDenied(w, r)
+		return
+	}
+	if req.Move && !sourceProject.FileWrite {
+		s.replyWriteDenied(w, r)
 		return
 	}
 	src, err := Relative(strings.TrimSpace(req.SourcePath))
@@ -420,7 +476,7 @@ func (s *Service) handleFileDownload(w http.ResponseWriter, r *http.Request) err
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
-	w.Header().Set("X-Proof", MAC(s.Key, r.Header.Get("X-Nonce")+"|200|"+hex.EncodeToString(hash.Sum(nil))+"|"+s.Fingerprint))
+	w.Header().Set(headerProof, responseProof(s.Key, r.Header.Get(headerNonce), 200, hex.EncodeToString(hash.Sum(nil)), s.Fingerprint))
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, file)
 	return nil
@@ -428,11 +484,8 @@ func (s *Service) handleFileDownload(w http.ResponseWriter, r *http.Request) err
 
 func (s *Service) handleFileUpload(w http.ResponseWriter, r *http.Request, expectedDigest string) error {
 	projectID := r.URL.Query().Get("project")
-	s.Mu.Lock()
-	project, ok := s.Config.Projects[projectID]
-	s.Mu.Unlock()
+	project, ok := s.requireWritableProject(w, r, projectID)
 	if !ok {
-		s.reply(w, r, 404, map[string]string{"error": "项目不存在"})
 		return nil
 	}
 	rel, err := Relative(strings.TrimSpace(r.URL.Query().Get("path")))
@@ -544,11 +597,8 @@ func (s *Service) handleFileWriteText(w http.ResponseWriter, r *http.Request, bo
 		s.reply(w, r, 400, map[string]string{"error": "请求格式无效"})
 		return
 	}
-	s.Mu.Lock()
-	project, ok := s.Config.Projects[req.Project]
-	s.Mu.Unlock()
+	project, ok := s.requireWritableProject(w, r, req.Project)
 	if !ok {
-		s.reply(w, r, 404, map[string]string{"error": "项目不存在"})
 		return
 	}
 	if len(req.Content) > maxTextFile {

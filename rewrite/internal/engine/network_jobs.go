@@ -442,9 +442,8 @@ func (s *Service) approve(id, destination string, automatic bool) error {
 			if e := prepareBackup(j.Ctx, j.Root, j.Req.Plan, filepath.Join(s.Data, "backups", id), report, j.BackupEnabled); e != nil {
 				return e
 			}
-			if e := VerifyTarget(j.Ctx, j.Root, j.Req.Plan, j.Req.Excludes, standalone, s.Cache, report); e != nil {
-				return e
-			}
+			// Apply revalidates every target immediately before its journal write;
+			// a second full-tree VerifyTarget walk here only doubled I/O.
 			if e := createStage(s.Data, j.Root, id, j.Req.Plan); e != nil {
 				return e
 			}

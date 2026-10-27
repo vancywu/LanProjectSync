@@ -10,6 +10,129 @@ import (
 	"time"
 )
 
+// restoreBulk 处理“整目录换入”计划的回滚：整批动作只有一个顶层目录。
+func restoreBulk(ctx context.Context, record string, rootFS *os.Root, j *Journal, p Plan, ops *operationIndex, store func() error, force bool) (string, error) {
+	if j.Bulk != "" {
+		if j.BulkSwap {
+			return restoreBulkSwap(ctx, record, rootFS, j, p, store)
+		}
+		intended := j.Format <= 2 && ops.Len() > 0 || ops.bulkIntent
+		if !intended {
+			j.State = "restored"
+			return record, store()
+		}
+		target, e := RootName(j.Bulk)
+		if e != nil {
+			return record, e
+		}
+		if fi, statErr := rootFS.Lstat(target); statErr == nil {
+			if fi.Mode()&os.ModeSymlink != 0 || linked(filepath.Join(rootFS.Name(), target), fi) {
+				return record, fmt.Errorf("接收目录包含链接，无法安全恢复")
+			}
+			opened, openErr := rootFS.Open(target)
+			if openErr != nil {
+				return record, openErr
+			}
+			if j.BulkIdentity != "" && objectIdentityFromFile(opened, fi) != j.BulkIdentity {
+				opened.Close()
+				return record, fmt.Errorf("接收目录已被替换，无法安全恢复")
+			}
+			opened.Close()
+			dirFS, openErr := rootFS.OpenRoot(target)
+			if openErr != nil {
+				return record, openErr
+			}
+			m, warnings, e := scanAt(ctx, dirFS, j.Bulk, filepath.Join(rootFS.Name(), target), nil, false, 16, nil, nil)
+			dirFS.Close()
+			if e != nil {
+				return record, e
+			}
+			if len(warnings) > 0 {
+				return record, fmt.Errorf("目录含新增保留名称，无法安全恢复")
+			}
+			actual := Manifest{j.Bulk: Entry{Kind: "dir"}}
+			for name, entry := range m {
+				actual[name] = entry
+			}
+			if !Equivalent(actual, p.Source) && !force {
+				return record, fmt.Errorf("目录在传输后已变化，无法安全恢复")
+			}
+			discard, moveErr := moveProjectTreeToDiscard(rootFS, target, j.ID)
+			if moveErr != nil {
+				return record, moveErr
+			}
+			_ = rootFS.RemoveAll(discard)
+		} else if !os.IsNotExist(statErr) {
+			return record, statErr
+		}
+		j.State = "restored"
+		return record, store()
+	}
+	return record, nil
+}
+
+// restoreActions 逆序回滚每个动作：新建的删掉、原有的从备份树搬回。
+func restoreActions(ctx context.Context, rootFS, oldFS *os.Root, j *Journal, p Plan, ops *operationIndex, oldErr error, report Reporter) error {
+	var e error
+	for i := ops.Len() - 1; i >= 0; i-- {
+		if e = ContextError(ctx); e != nil {
+			return e
+		}
+		in, readErr := ops.At(i)
+		if readErr != nil {
+			return readErr
+		}
+		a := p.Actions[in.Action]
+		to, e := RootName(a.Path)
+		if e != nil {
+			return e
+		}
+		if a.Before == nil {
+			if _, e := rootFS.Lstat(to); e == nil {
+				e = rootFS.Remove(to)
+				if e != nil {
+					return e
+				}
+			} else if !os.IsNotExist(e) {
+				return e
+			}
+		} else if a.Before.Kind == "dir" {
+			if e = rootFS.MkdirAll(to, 0700); e != nil {
+				return e
+			}
+		} else {
+			if oldErr != nil {
+				return oldErr
+			}
+			if j.TemporaryOld {
+				old, e := CurrentMetadataAt(oldFS, a.Path)
+				if e != nil {
+					return e
+				}
+				if old != nil {
+					if e = rootFS.Rename(filepath.Join(".lps-rollback-"+j.ID, to), to); e != nil {
+						return e
+					}
+				}
+			} else if e = RootCopy(ctx, oldFS, a.Path, rootFS, a.Path); e != nil {
+				return e
+			}
+			mt := time.Unix(0, a.Before.MTime)
+			if e = rootFS.Chtimes(to, mt, mt); e != nil {
+				return e
+			}
+		}
+		for _, par := range in.Parents {
+			file, e := RootName(par)
+			if e == nil {
+				_ = rootFS.Remove(file)
+			}
+		}
+		Report(report, "apply", int64(ops.Len()-i), int64(ops.Len()), a.Path)
+	}
+	return nil
+}
+
 func Restore(ctx context.Context, record string, force bool, report Reporter) (string, error) {
 	folder := filepath.Dir(record)
 	raw, e := os.ReadFile(record)
@@ -113,58 +236,7 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 	}
 	defer ops.Close()
 	if j.Bulk != "" {
-		if j.BulkSwap {
-			return restoreBulkSwap(ctx, record, rootFS, &j, p, store)
-		}
-		intended := j.Format <= 2 && ops.Len() > 0 || ops.bulkIntent
-		if !intended {
-			j.State = "restored"
-			return record, store()
-		}
-		target, e := RootName(j.Bulk)
-		if e != nil {
-			return record, e
-		}
-		if fi, statErr := rootFS.Lstat(target); statErr == nil {
-			if fi.Mode()&os.ModeSymlink != 0 || linked(filepath.Join(rootFS.Name(), target), fi) {
-				return record, fmt.Errorf("接收目录包含链接，无法安全恢复")
-			}
-			opened, openErr := rootFS.Open(target)
-			if openErr != nil {
-				return record, openErr
-			}
-			if j.BulkIdentity != "" && objectIdentityFromFile(opened, fi) != j.BulkIdentity {
-				opened.Close()
-				return record, fmt.Errorf("接收目录已被替换，无法安全恢复")
-			}
-			opened.Close()
-			dirFS, openErr := rootFS.OpenRoot(target)
-			if openErr != nil {
-				return record, openErr
-			}
-			m, warnings, e := scanAt(ctx, dirFS, j.Bulk, filepath.Join(rootFS.Name(), target), nil, false, 16, nil, nil)
-			dirFS.Close()
-			if e != nil {
-				return record, e
-			}
-			if len(warnings) > 0 {
-				return record, fmt.Errorf("目录含新增保留名称，无法安全恢复")
-			}
-			actual := Manifest{j.Bulk: Entry{Kind: "dir"}}
-			for name, entry := range m {
-				actual[name] = entry
-			}
-			if !Equivalent(actual, p.Source) && !force {
-				return record, fmt.Errorf("目录在传输后已变化，无法安全恢复")
-			}
-			if e = rootFS.RemoveAll(target); e != nil {
-				return record, e
-			}
-		} else if !os.IsNotExist(statErr) {
-			return record, statErr
-		}
-		j.State = "restored"
-		return record, store()
+		return restoreBulk(ctx, record, rootFS, &j, p, ops, store, force)
 	}
 	for i := 0; i < ops.Len(); i++ {
 		in, readErr := ops.At(i)
@@ -206,62 +278,8 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 	if e = store(); e != nil {
 		return record, e
 	}
-	Report(report, "apply", 0, int64(ops.Len()), "")
-	for i := ops.Len() - 1; i >= 0; i-- {
-		if e = ContextError(ctx); e != nil {
-			return record, e
-		}
-		in, readErr := ops.At(i)
-		if readErr != nil {
-			return record, readErr
-		}
-		a := p.Actions[in.Action]
-		to, e := RootName(a.Path)
-		if e != nil {
-			return record, e
-		}
-		if a.Before == nil {
-			if _, e := rootFS.Lstat(to); e == nil {
-				e = rootFS.Remove(to)
-				if e != nil {
-					return record, e
-				}
-			} else if !os.IsNotExist(e) {
-				return record, e
-			}
-		} else if a.Before.Kind == "dir" {
-			if e = rootFS.MkdirAll(to, 0700); e != nil {
-				return record, e
-			}
-		} else {
-			if oldErr != nil {
-				return record, oldErr
-			}
-			if j.TemporaryOld {
-				old, e := CurrentMetadataAt(oldFS, a.Path)
-				if e != nil {
-					return record, e
-				}
-				if old != nil {
-					if e = rootFS.Rename(filepath.Join(".lps-rollback-"+j.ID, to), to); e != nil {
-						return record, e
-					}
-				}
-			} else if e = RootCopy(ctx, oldFS, a.Path, rootFS, a.Path); e != nil {
-				return record, e
-			}
-			mt := time.Unix(0, a.Before.MTime)
-			if e = rootFS.Chtimes(to, mt, mt); e != nil {
-				return record, e
-			}
-		}
-		for _, par := range in.Parents {
-			file, e := RootName(par)
-			if e == nil {
-				_ = rootFS.Remove(file)
-			}
-		}
-		Report(report, "apply", int64(ops.Len()-i), int64(ops.Len()), a.Path)
+	if e = restoreActions(ctx, rootFS, oldFS, &j, p, ops, oldErr, report); e != nil {
+		return record, e
 	}
 	j.State = "restored"
 	return record, store()

@@ -6,6 +6,9 @@
 # same command on a Windows host group:
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
+#
+# verify.ps1 的 Full 档已经包含前端构建、vitest 单元测试、Playwright E2E、
+# 完整 Go 套件和 git diff --check，所以这里不再单独重复 E2E 步骤。
 name: Windows CI
 
 on:
@@ -25,7 +28,7 @@ jobs:
   verify:
     name: Verify (Windows)
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -47,13 +50,16 @@ jobs:
         working-directory: rewrite/frontend
         run: npm ci
 
+      # verify.ps1 -Full：npm run build（含 vue-tsc）+ vitest + Playwright
+      # + gofmt / go mod verify / go vet / go test ./... / git diff --check
       - name: Verify
         shell: pwsh
         run: ./scripts/verify.ps1
 
-      - name: Frontend E2E
-        working-directory: rewrite/frontend
-        run: npm run test:e2e
+      # -race 需要 cgo，windows-latest 自带 MinGW（gcc 在 PATH 里）。
+      - name: Race detector
+        shell: pwsh
+        run: ./scripts/verify.ps1 -Race
 
       - name: Vulnerability scan
         working-directory: rewrite

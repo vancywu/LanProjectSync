@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -34,17 +33,18 @@ func (c *Client) request(ctx context.Context, method, route string, body io.Read
 		req.Body = &safeRequestBody{reader: req.Body}
 	}
 	defer req.Body.Close()
-	req.Header.Set("X-Time", ts)
-	req.Header.Set("X-Nonce", nonce)
-	req.Header.Set("X-Digest", digest)
-	req.Header.Set("X-Auth", requestMAC(c.Key, method, route, ts, nonce, digest, grant, encoding))
+	in := signedRequest{method: method, uri: route, timestamp: ts, nonce: nonce, digest: digest, grant: grant, encoding: encoding}
+	req.Header.Set(headerTime, in.timestamp)
+	req.Header.Set(headerNonce, in.nonce)
+	req.Header.Set(headerDigest, in.digest)
+	req.Header.Set(headerAuth, in.proof(c.Key))
 	req.Header.Set("X-Large-Manifests", "1")
 	req.Header.Set("Accept-Encoding", "gzip")
 	if grant != "" {
-		req.Header.Set("X-Grant", grant)
+		req.Header.Set(headerGrant, grant)
 	}
 	if encoding != "" {
-		req.Header.Set("Content-Encoding", encoding)
+		req.Header.Set(headerEncoding, encoding)
 	}
 	res, e := c.HTTP.Do(req)
 	if e != nil {
@@ -66,7 +66,7 @@ func (c *Client) request(ctx context.Context, method, route string, body io.Read
 }
 
 func (c *Client) response(res *http.Response, nonce string, out any) error {
-	if res.Header.Get("Content-Encoding") == "gzip" || res.ContentLength > 32*1024*1024 {
+	if res.Header.Get(headerEncoding) == "gzip" || res.ContentLength > 32*1024*1024 {
 		return c.responseStream(res, nonce, out)
 	}
 	defer res.Body.Close()
@@ -78,20 +78,18 @@ func (c *Client) response(res *http.Response, nonce string, out any) error {
 		return fmt.Errorf("响应清单过大")
 	}
 	fp := Digest(res.TLS.PeerCertificates[0].Raw)
-	proof := MAC(c.Key, nonce+"|"+strconv.Itoa(res.StatusCode)+"|"+Digest(raw)+"|"+fp)
-	if !hmac.Equal([]byte(proof), []byte(res.Header.Get("X-Proof"))) {
-		// An unsigned rejection is only a pairing hint, never an authenticated response.
-		if header := res.Header.Get("X-Proof"); res.StatusCode == http.StatusForbidden && len(header) == 64 {
-			if _, err := hex.DecodeString(header); err == nil {
-				return ErrPairingRequired
-			}
+	proof := responseProof(c.Key, nonce, res.StatusCode, Digest(raw), fp)
+	if !sameProof(proof, proofFromResponse(res)) {
+		// 未签名的 403 只是“需要重新配对”的提示，不能当成已认证的响应。
+		if pairingHint(res) {
+			return ErrPairingRequired
 		}
 		return fmt.Errorf("对端响应校验失败，请重新连接")
 	}
 	c.mu.Lock()
 	c.Fingerprint = fp
 	c.mu.Unlock()
-	if res.Header.Get("Content-Encoding") == "gzip" {
+	if res.Header.Get(headerEncoding) == "gzip" {
 		gz, e := gzip.NewReader(bytes.NewReader(raw))
 		if e != nil {
 			return e
@@ -141,9 +139,9 @@ func (c *Client) responseStream(res *http.Response, nonce string, out any) error
 		return fmt.Errorf("响应清单过大")
 	}
 	fp := Digest(res.TLS.PeerCertificates[0].Raw)
-	proof := MAC(c.Key, nonce+"|"+strconv.Itoa(res.StatusCode)+"|"+hex.EncodeToString(hash.Sum(nil))+"|"+fp)
-	if !hmac.Equal([]byte(proof), []byte(res.Header.Get("X-Proof"))) {
-		if header := res.Header.Get("X-Proof"); res.StatusCode == http.StatusForbidden && len(header) == 64 {
+	proof := responseProof(c.Key, nonce, res.StatusCode, hex.EncodeToString(hash.Sum(nil)), fp)
+	if !sameProof(proof, proofFromResponse(res)) {
+		if header := proofHeader(res); res.StatusCode == http.StatusForbidden && len(header) == 64 {
 			if _, decodeErr := hex.DecodeString(header); decodeErr == nil {
 				return ErrPairingRequired
 			}
@@ -157,7 +155,7 @@ func (c *Client) responseStream(res *http.Response, nonce string, out any) error
 		return err
 	}
 	var reader io.Reader = wire
-	if encoding := res.Header.Get("Content-Encoding"); encoding == "gzip" {
+	if encoding := res.Header.Get(headerEncoding); encoding == "gzip" {
 		gz, gzipErr := gzip.NewReader(wire)
 		if gzipErr != nil {
 			return gzipErr

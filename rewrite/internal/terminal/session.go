@@ -57,9 +57,19 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 		m.mu.Unlock()
 		return Reply{}, errors.New("终端服务已关闭")
 	}
+	m.pruneLocked()
 	if c.Op == "permission" {
 		m.pruneLocked()
-		if _, ok := m.grants[owner]; ok {
+		if g, ok := m.grants[owner]; ok {
+			if grantExpired(g, time.Now()) {
+				delete(m.grants, owner)
+				m.mu.Unlock()
+				return Reply{State: "expired"}, nil
+			}
+			if !grantPeerMatches(g, c.Peer) {
+				m.mu.Unlock()
+				return Reply{}, errors.New("该终端授权已绑定其他设备，请先在本机撤销")
+			}
 			m.mu.Unlock()
 			return Reply{State: "approved"}, nil
 		}
@@ -69,12 +79,18 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 			return Reply{State: "expired"}, nil
 		}
 		state := p.State
+		if state == "approved" {
+			// The grant may have expired or been revoked; an old approval record
+			// must not keep authorizing the caller.
+			state = "expired"
+		}
 		m.mu.Unlock()
 		return Reply{State: state, ID: c.ID}, nil
 	}
-	if _, ok := m.grants[owner]; !ok {
+	grant, ok := m.grants[owner]
+	if !ok || grantExpired(grant, time.Now()) || !grantPeerMatches(grant, c.Peer) {
 		m.mu.Unlock()
-		return Reply{}, errors.New("终端权限未批准或已撤销")
+		return Reply{}, errors.New("终端权限未批准、已过期或设备不匹配")
 	}
 	if c.Op == "list" {
 		views := []View{}
@@ -98,6 +114,16 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 		if len(m.sessions) >= maxSessions {
 			m.mu.Unlock()
 			return Reply{}, errors.New("终端会话已达上限，请结束不用的会话")
+		}
+		owned := 0
+		for _, existing := range m.sessions {
+			if existing.owner == owner {
+				owned++
+			}
+		}
+		if owned >= maxSessionsPerOwner {
+			m.mu.Unlock()
+			return Reply{}, errors.New("本设备的终端会话已达上限")
 		}
 		if !dimensions(c.Cols, c.Rows) || (c.Shell != "powershell" && c.Shell != "cmd") {
 			m.mu.Unlock()

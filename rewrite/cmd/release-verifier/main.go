@@ -82,12 +82,18 @@ func verify(exe, manifestPath, publicKeyPath, expectedVersion string, expectedSe
 				break
 			}
 		}
+		embedded := map[string]bool{}
+		for _, field := range strings.Fields(flags) {
+			embedded[field] = true
+		}
 		for _, value := range []string{
 			"main.appVersion=" + manifest.Version,
 			"main.releaseSequence=" + strconv.FormatUint(manifest.Sequence, 10),
 			"main.updatePublicKey=" + base64.StdEncoding.EncodeToString(rawKey),
 		} {
-			if !strings.Contains(flags, value) {
+			// Compare whole -X assignments: strings.Contains would accept
+			// appVersion=1.2.30 for an expected 1.2.3.
+			if !embedded[value] {
 				return fmt.Errorf("可执行文件未嵌入预期的构建参数：%s", value)
 			}
 		}

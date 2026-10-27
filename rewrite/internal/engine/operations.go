@@ -14,6 +14,7 @@ const maxOperationLine = 32 * 1024 * 1024
 type operationIndex struct {
 	file       *os.File
 	offsets    []int64
+	ends       []int64
 	legacy     []Intent
 	bulkIntent bool
 	fileSize   int64
@@ -43,12 +44,7 @@ func (index *operationIndex) At(i int) (Intent, error) {
 		return index.legacy[i], nil
 	}
 	start := index.offsets[i]
-	end := index.fileSize
-	if i+1 < len(index.offsets) {
-		end = index.offsets[i+1] - 1
-	} else {
-		end-- // Every complete journal record is newline terminated.
-	}
+	end := index.ends[i]
 	if end < start || end-start > maxOperationLine {
 		return Intent{}, fmt.Errorf("恢复记录过大")
 	}
@@ -94,25 +90,69 @@ func openOperationIndex(path string, plan Plan, journal []byte, format int, bulk
 	if err != nil {
 		return nil, err
 	}
-	index := &operationIndex{file: file, offsets: make([]int64, 0)}
+	index := &operationIndex{file: file, offsets: make([]int64, 0), ends: make([]int64, 0)}
 	info, err := file.Stat()
 	if err != nil {
 		file.Close()
 		return nil, err
 	}
 	index.fileSize = info.Size()
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), maxOperationLine)
+	reader := bufio.NewReader(file)
 	offset := int64(0)
-	for scanner.Scan() {
-		line := scanner.Bytes()
+	lastGood := int64(0)
+	for {
 		lineStart := offset
-		offset += int64(len(line) + 1)
+		line, readErr := reader.ReadBytes('\n')
+		if readErr != nil && readErr != io.EOF {
+			file.Close()
+			return nil, readErr
+		}
+		if len(line) == 0 && readErr == io.EOF {
+			break
+		}
+		if len(line) > maxOperationLine+2 {
+			file.Close()
+			return nil, fmt.Errorf("恢复记录过大")
+		}
+		offset += int64(len(line))
+		terminated := len(line) > 0 && line[len(line)-1] == '\n'
+		if terminated {
+			line = line[:len(line)-1]
+		}
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
 		if len(line) == 0 {
+			if terminated {
+				lastGood = offset
+			}
+			if readErr == io.EOF {
+				break
+			}
 			continue
 		}
 		var intent Intent
 		if err := json.Unmarshal(line, &intent); err != nil {
+			if !terminated && readErr == io.EOF {
+				// A power loss can leave the last intent without its newline. The
+				// writer flushes and syncs a whole group before applying it, so a
+				// torn tail is an unexecuted intent. Drop only that tail; never
+				// discard a complete record in the middle of the journal.
+				if truncErr := file.Close(); truncErr != nil {
+					return nil, truncErr
+				}
+				if truncErr := os.Truncate(path, lastGood); truncErr != nil {
+					return nil, fmt.Errorf("恢复记录尾部不完整且无法修复：%w", truncErr)
+				}
+				file, err = os.Open(path)
+				if err != nil {
+					return nil, err
+				}
+				index.file = file
+				index.fileSize = lastGood
+				offset = lastGood
+				break
+			}
 			file.Close()
 			return nil, fmt.Errorf("恢复记录无效")
 		}
@@ -141,12 +181,15 @@ func openOperationIndex(path string, plan Plan, journal []byte, format int, bulk
 			}
 		}
 		index.offsets = append(index.offsets, lineStart)
-	}
-	if err := scanner.Err(); err != nil {
-		file.Close()
-		return nil, err
+		index.ends = append(index.ends, lineStart+int64(len(line)))
+		lastGood = offset
+		if readErr == io.EOF {
+			break
+		}
 	}
 	if offset != index.fileSize {
+		// Only possible when a complete trailing record was followed by junk
+		// that was not consumed above; treat it as corruption.
 		file.Close()
 		return nil, fmt.Errorf("恢复记录格式不完整")
 	}

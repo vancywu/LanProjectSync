@@ -89,8 +89,60 @@ func CleanBackups(data, root string) error {
 	return nil
 }
 
+// retainedStageIDs lists jobs that still own a project staging tree. A pull
+// resume and an interrupted job both keep verified files there; sweeping them
+// before those records are loaded would silently turn a resume into a full
+// restart (or lose the only copy of already-transferred data).
+func retainedStageIDs(data string) map[string]bool {
+	ids := map[string]bool{}
+	readArrayIDs := func(path string) {
+		f, err := os.Open(path)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		dec := json.NewDecoder(f)
+		tok, err := dec.Token()
+		if err != nil || tok != json.Delim('[') {
+			return
+		}
+		for dec.More() {
+			var record struct {
+				ID string `json:"id"`
+			}
+			if err := dec.Decode(&record); err != nil {
+				return
+			}
+			if record.ID != "" {
+				ids[record.ID] = true
+			}
+		}
+	}
+	readArrayIDs(filepath.Join(data, "transfer-resumes.json"))
+	readArrayIDs(filepath.Join(data, "interrupted-jobs.json"))
+	if entries, err := os.ReadDir(filepath.Join(data, "interrupted")); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(data, "interrupted", entry.Name()))
+			if err != nil {
+				continue
+			}
+			var record struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(raw, &record) == nil && record.ID != "" {
+				ids[record.ID] = true
+			}
+		}
+	}
+	return ids
+}
+
 // Registry ownership prevents startup cleanup from touching arbitrary project folders.
 func CleanupStaleStages(data string) {
+	retained := retainedStageIDs(data)
 	entries, _ := os.ReadDir(filepath.Join(data, "staging"))
 	for _, entry := range entries {
 		if !entry.IsDir() || len(entry.Name()) != 32 || strings.Trim(entry.Name(), "0123456789abcdef") != "" {
@@ -108,9 +160,10 @@ func CleanupStaleStages(data string) {
 		if err != nil || root != pointer.Root || rootValid(root) != nil {
 			continue
 		}
-		// A partial apply owns its stage through retry.json. Do not sweep it
-		// even if the process exited before detaching the staging registry.
-		if RetryExists(data, pointer.ID) {
+		// A partial apply owns its stage through retry.json; a resumable pull
+		// owns it through transfer-resumes.json / interrupted records. Do not
+		// sweep either even if the process exited before detaching the registry.
+		if retained[pointer.ID] || RetryExists(data, pointer.ID) {
 			continue
 		}
 		cleanupStage(data, root, pointer.ID)

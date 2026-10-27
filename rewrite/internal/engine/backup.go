@@ -104,27 +104,6 @@ func Backup(ctx context.Context, root string, p Plan, folder string, report Repo
 	return nil
 }
 
-func VerifyTarget(ctx context.Context, root string, p Plan, rules []string, standalone bool, cache *Cache, report Reporter) error {
-	if p.Quick {
-		return verifyPlanPaths(ctx, root, p, report)
-	}
-	var current Manifest
-	var e error
-	if standalone {
-		current, e = ScanSelected(ctx, root, p.Selections[0], rules, cache, report)
-	} else {
-		current, _, e = Scan(ctx, root, rules, false, 16, cache, report)
-		current = Scope(current, p.Selections)
-	}
-	if e != nil {
-		return e
-	}
-	if !Equivalent(current, p.Target) {
-		return fmt.Errorf("目标文件已变化，请重新检查并申请")
-	}
-	return nil
-}
-
 func Current(ctx context.Context, root, name string) (*Entry, error) {
 	rootFS, e := OpenSafeRoot(root)
 	if e != nil {

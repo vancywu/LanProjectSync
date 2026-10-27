@@ -18,6 +18,30 @@ func (c *Client) downloadParallelChunks(ctx context.Context, paths *TransferPath
 	return c.downloadParallelEntry(ctx, paths, id, name, stage, &expected, grant, tick)
 }
 
+// reuseStagedEntry 复用上一轮已经完整下载的暂存文件；done=true 表示无需再传。
+func (c *Client) reuseStagedEntry(ctx context.Context, root *os.Root, local, name string, expected Entry, quick bool, output *Entry, tick func(int64)) (bool, error) {
+	if existing, statErr := root.Stat(local); statErr == nil {
+		if existing.Size() != expected.Size {
+			return false, fmt.Errorf("暂存文件已存在且大小不一致：%s", name)
+		}
+		actual, hashErr := RootHash(ctx, root, name)
+		if hashErr != nil || !quick && actual != expected.Hash() {
+			if hashErr != nil {
+				return false, hashErr
+			}
+			return false, fmt.Errorf("暂存文件校验失败：%s", name)
+		}
+		output.SHA = HashPtr(actual)
+		if tick != nil {
+			tick(expected.Size)
+		}
+		return true, nil
+	} else if !os.IsNotExist(statErr) {
+		return false, statErr
+	}
+	return false, nil
+}
+
 func (c *Client) downloadParallelEntry(ctx context.Context, paths *TransferPaths, id, name, stage string, output *Entry, grant string, tick func(int64)) error {
 	expected := *output
 	quick := expected.SHA == nil
@@ -33,24 +57,10 @@ func (c *Client) downloadParallelEntry(ctx context.Context, paths *TransferPaths
 	if err != nil {
 		return err
 	}
-	if existing, statErr := root.Stat(local); statErr == nil {
-		if existing.Size() != expected.Size {
-			return fmt.Errorf("暂存文件已存在且大小不一致：%s", name)
-		}
-		actual, hashErr := RootHash(ctx, root, name)
-		if hashErr != nil || !quick && actual != expected.Hash() {
-			if hashErr != nil {
-				return hashErr
-			}
-			return fmt.Errorf("暂存文件校验失败：%s", name)
-		}
-		output.SHA = HashPtr(actual)
-		if tick != nil {
-			tick(expected.Size)
-		}
+	if done, reuseErr := c.reuseStagedEntry(ctx, root, local, name, expected, quick, output, tick); reuseErr != nil {
+		return reuseErr
+	} else if done {
 		return nil
-	} else if !os.IsNotExist(statErr) {
-		return statErr
 	}
 	if dir := pathDirSlash(name); dir != "." {
 		localDir, safeErr := RootSafe(root, dir)

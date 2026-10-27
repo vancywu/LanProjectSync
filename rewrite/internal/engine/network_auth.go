@@ -12,7 +12,12 @@ func (s *Service) rememberNonce(nonce string, now time.Time) error {
 		return errors.New("拒绝重复请求")
 	}
 	if len(s.Nonces) >= maxRememberedNonces {
-		return errors.New("请求过于频繁，请稍后重试")
+		// Reclaim expired nonces before rejecting: the periodic maintain pass
+		// runs every 30 seconds, so a burst could otherwise wedge every peer.
+		s.pruneNoncesLocked(now)
+		if len(s.Nonces) >= maxRememberedNonces {
+			return errors.New("请求过于频繁，请稍后重试")
+		}
 	}
 	s.Nonces[nonce] = now
 	return nil

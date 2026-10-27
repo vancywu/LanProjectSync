@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -140,7 +139,7 @@ func (c *Client) downloadDelta(ctx context.Context, id, name, root, stage string
 	}}
 	var reader io.Reader = wire
 	var gz *gzip.Reader
-	if res.Header.Get("Content-Encoding") == "gzip" {
+	if res.Header.Get(headerEncoding) == "gzip" {
 		gz, err = gzip.NewReader(wire)
 		if err != nil {
 			out.Close()
@@ -148,7 +147,7 @@ func (c *Client) downloadDelta(ctx context.Context, id, name, root, stage string
 			return deltaPullFallback("增量补丁压缩格式无效")
 		}
 		reader = gz
-	} else if res.Header.Get("Content-Encoding") != "" {
+	} else if res.Header.Get(headerEncoding) != "" {
 		out.Close()
 		res.Body.Close()
 		return deltaPullFallback("增量补丁压缩格式不支持")
@@ -174,8 +173,8 @@ func (c *Client) downloadDelta(ctx context.Context, id, name, root, stage string
 		return deltaPullFallback("增量补丁长度不完整")
 	}
 	fp := Digest(res.TLS.PeerCertificates[0].Raw)
-	proof := MAC(c.Key, nonce+"|200|"+hex.EncodeToString(wireHash.Sum(nil))+"|"+fp)
-	if !hmac.Equal([]byte(proof), []byte(res.Header.Get("X-Proof"))) {
+	proof := responseProof(c.Key, nonce, http.StatusOK, hex.EncodeToString(wireHash.Sum(nil)), fp)
+	if !sameProof(proof, proofFromResponse(res)) {
 		return deltaPullFallback("增量补丁响应校验失败")
 	}
 	if expected.SHA != nil && actual != expected.Hash() {
@@ -198,7 +197,7 @@ func (c *Client) downloadDelta(ctx context.Context, id, name, root, stage string
 // signature. The response body is the patch (optionally gzip-encoded), not the
 // complete source file.
 func (s *Service) receiveDeltaPull(w http.ResponseWriter, r *http.Request, id string) error {
-	j, err := s.authorized(id, r.Header.Get("X-Grant"), "pull")
+	j, err := s.authorized(id, r.Header.Get(headerGrant), "pull")
 	if err != nil {
 		return err
 	}
@@ -212,7 +211,7 @@ func (s *Service) receiveDeltaPull(w http.ResponseWriter, r *http.Request, id st
 	}
 	name := r.URL.Query().Get("path")
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxDeltaSignatureBytes+1))
-	if err != nil || int64(len(raw)) > maxDeltaSignatureBytes || Digest(raw) != r.Header.Get("X-Digest") {
+	if err != nil || int64(len(raw)) > maxDeltaSignatureBytes || Digest(raw) != r.Header.Get(headerDigest) {
 		return fmt.Errorf("增量签名请求无效")
 	}
 	var signature deltaSignature
@@ -328,10 +327,10 @@ func (s *Service) receiveDeltaPull(w http.ResponseWriter, r *http.Request, id st
 	w.Header().Set("X-LPS-Delta", "1")
 	w.Header().Set("X-LPS-Source-SHA", sourceSHA)
 	if encoding != "" {
-		w.Header().Set("Content-Encoding", encoding)
+		w.Header().Set(headerEncoding, encoding)
 	}
 	w.Header().Set("Content-Length", strconv.FormatInt(patchSize, 10))
-	w.Header().Set("X-Proof", MAC(s.Key, r.Header.Get("X-Nonce")+"|200|"+digest+"|"+s.Fingerprint))
+	w.Header().Set(headerProof, responseProof(s.Key, r.Header.Get(headerNonce), 200, digest, s.Fingerprint))
 	w.WriteHeader(http.StatusOK)
 	_, _ = copyWithBuffer(w, &contextReader{ctx: r.Context(), r: file})
 	return nil

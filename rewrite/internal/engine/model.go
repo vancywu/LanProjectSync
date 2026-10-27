@@ -28,10 +28,18 @@ var ErrCancelled = errors.New("操作已取消")
 var ErrPaused = errors.New("传输已暂停")
 var ErrPairingRequired = errors.New("配对码不一致，请输入对方设备的配对码")
 
+// randRead 默认是 crypto/rand.Read；测试里替换成会失败的实现，用来验证降级路径。
+var randRead = rand.Read
+
+// ID 返回 128 位随机标识，用作任务号、随机数与一次性令牌。
+//
+// 随机源不可用时返回空串而不是 panic：这是 GUI 程序，panic 等于闪退，
+// 用户拿不到任何提示。空串在协议层会被长度校验和签名比对挡住，最终表现为
+// 一条正常的失败信息，而不是无声崩溃。
 func ID() string {
 	b := make([]byte, 16)
-	if _, e := rand.Read(b); e != nil {
-		panic(e)
+	if _, e := randRead(b); e != nil {
+		return ""
 	}
 	return hex.EncodeToString(b)
 }
@@ -259,6 +267,7 @@ type Config struct {
 	Favorites          []string                     `json:"favorites"`
 	DeviceIDs          map[string]string            `json:"device_ids"`
 	DeviceNames        map[string]string            `json:"device_names"`
+	PeerPins           map[string]string            `json:"peer_pins,omitempty"`
 	Mappings           map[string]map[string]string `json:"mappings"`
 	Custom             bool                         `json:"parallel_files_custom"`
 }
@@ -273,7 +282,19 @@ func LoadConfig(data, legacy string) (Config, error) {
 	}
 	if e == nil {
 		if e = json.Unmarshal(raw, &c); e != nil {
-			return c, e
+			// AtomicJSON keeps one previous settings.json. Recover from it and
+			// preserve the damaged file instead of refusing to start.
+			if backup, readErr := os.ReadFile(p + ".bak"); readErr == nil {
+				var recovered Config
+				if json.Unmarshal(backup, &recovered) == nil {
+					_ = os.Rename(p, fmt.Sprintf("%s.corrupt-%d", p, time.Now().Unix()))
+					c = recovered
+					e = nil
+				}
+			}
+			if e != nil {
+				return c, e
+			}
 		}
 	} else if !os.IsNotExist(e) {
 		return c, e
@@ -286,6 +307,9 @@ func LoadConfig(data, legacy string) (Config, error) {
 	}
 	if c.DeviceNames == nil {
 		c.DeviceNames = map[string]string{}
+	}
+	if c.PeerPins == nil {
+		c.PeerPins = map[string]string{}
 	}
 	if c.DeviceIDs == nil {
 		c.DeviceIDs = map[string]string{}
@@ -340,6 +364,12 @@ func AtomicJSON(path string, v any) error {
 	}
 	if ce != nil {
 		return ce
+	}
+	if filepath.Base(path) == "settings.json" {
+		// Keep the last good copy for the corruption recovery in LoadConfig.
+		if previous, readErr := os.ReadFile(path); readErr == nil {
+			_ = os.WriteFile(path+".bak", previous, 0600)
+		}
 	}
 	return replaceFile(name, path)
 }

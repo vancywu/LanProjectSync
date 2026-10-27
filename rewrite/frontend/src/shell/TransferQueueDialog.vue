@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import type { State, Job } from "../api";
 import { cancelFileTransfer } from "../api";
+import { jobInFlight } from "../lib/jobs";
 import { usePage } from "../composables/usePage";
 import { cancelLocalAll, cancelLocalCurrent, localQueue, localQueuePaused, pauseLocalQueue, resumeLocalQueue, retryLocalTask } from "../composables/useTransferQueue";
 import Button from "../components/ui/Button.vue";
@@ -13,11 +14,7 @@ const props = defineProps<{ open: boolean; state: State }>();
 const emit = defineEmits<{ close: [] }>();
 const { command } = usePage();
 
-const jobs = computed(() =>
-  (props.state.jobs || []).filter(
-    (job: Job) => job.progress && job.progress.total > 0 && job.progress.phase !== "idle" && job.progress.phase !== "done",
-  ),
-);
+const jobs = computed(() => (props.state.jobs || []).filter(jobInFlight));
 const transfer = computed(() => props.state.file_transfer);
 const active = computed(() => jobs.value.length > 0 || transfer.value.active || localQueue.value.length > 0);
 const paused = computed(() => localQueuePaused.value || jobs.value.some((job) => job.state === "paused"));

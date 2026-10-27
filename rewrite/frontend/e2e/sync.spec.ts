@@ -17,6 +17,9 @@ const state = {
       verified: true,
     },
   ],
+  connections: [
+    { id: "peer1", name: "LabPC", address: "192.168.1.20:47831", projects: [{ id: "r1", name: "DMSFusion" }] },
+  ],
   peer: {
     id: "peer1",
     name: "LabPC",
@@ -110,49 +113,58 @@ test.beforeEach(async ({ page }) => {
   await page.goto("/");
 });
 
-test("sync option labels are not squeezed into vertical columns", async ({ page }) => {
-  await expect(page.getByText("一致性快照", { exact: false })).toBeVisible();
-  const labels = page.locator(".sync-options > .check");
-  await expect(labels).toHaveCount(2);
-  const boxes = await labels.evaluateAll((nodes) =>
-    nodes.map((node) => {
-      const rect = node.getBoundingClientRect();
-      return { width: rect.width, height: rect.height };
-    }),
-  );
-  for (const box of boxes) {
-    expect(box.width).toBeGreaterThan(120);
-    expect(box.height).toBeLessThan(70);
-  }
-  const hint = page.locator(".sync-options > small").first();
-  const hintBox = await hint.boundingBox();
-  const lastCheck = await labels.last().boundingBox();
-  expect(hintBox).not.toBeNull();
-  expect(lastCheck).not.toBeNull();
-  expect(hintBox!.y).toBeGreaterThanOrEqual(lastCheck!.y + lastCheck!.height - 8);
+test("默认进入主机总览并显示已连接设备", async ({ page }) => {
+  await expect(page.getByRole("heading", { name: "设备总览" })).toBeVisible();
+  await expect(page.getByText("LabPC").first()).toBeVisible();
 });
 
-test("stale snapshot cleanup asks for confirmation", async ({ page }) => {
-  await page.getByRole("button", { name: "清理7天前" }).click();
-  await expect(page.getByText("只删除超过 7 天且不属于续传会话的快照")).toBeVisible();
+test("项目同步页展示高级选项与待处理快照", async ({ page }) => {
+  await page.getByRole("button", { name: "项目同步", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "同步项目" })).toBeVisible();
+
+  await page.getByText("高级选项").click();
+  const options = page.locator(".advanced-options .option-row");
+  await expect(options).toHaveCount(2);
+  await expect(page.getByText("镜像同步", { exact: true })).toBeVisible();
+  await expect(page.getByText("一致性快照", { exact: true })).toBeVisible();
+
+  await expect(page.getByText("待处理快照 1")).toBeVisible();
+  await page.getByRole("button", { name: "清理过期" }).click();
+  await expect(page.getByText("只删除超过 7 天且不属于续传会话的快照", { exact: false })).toBeVisible();
 });
 
-test("first run guide offers project and device steps", async ({ page }) => {
+test("没有项目时引导先添加本机项目", async ({ page }) => {
   await page.addInitScript(() => {
-    const empty = {
-      projects: [],
-      devices: [],
-      peer: null,
-      snapshot: [],
-      snapshot_available: false,
-    };
+    const empty = { projects: [], devices: [], peer: null, snapshot: [], snapshot_available: false };
     const original = (window as any).go.main.App.State;
     (window as any).go.main.App.State = async () => ({ ...(await original()), ...empty });
   });
   await page.reload();
-  await expect(page.getByText("三步开始同步")).toBeVisible();
-  await expect(page.locator(".welcome-card").getByRole("button", { name: "添加项目" })).toBeVisible();
-  await expect(page.locator(".welcome-card").getByRole("button", { name: "连接设备" })).toBeVisible();
+  await page.getByRole("button", { name: "项目同步", exact: true }).click();
+  await expect(page.getByText("先添加本机项目")).toBeVisible();
+  await expect(page.locator(".sync-welcome").getByRole("button", { name: "添加项目" })).toBeVisible();
+});
+
+test("文件管理页并排浏览本机与对端", async ({ page }) => {
+  await page.getByRole("button", { name: "文件管理", exact: true }).click();
+  await expect(page.locator(".exp-pane")).toHaveCount(2);
+  await expect(page.locator(".root-select").first()).toHaveValue("C:\\Demo");
+  await expect(page.getByText("demo.txt")).toBeVisible();
+
+  // 对端面板要先选主机才会去拉 RemoteFiles，选完才该出现对端的文件。
+  await page.getByRole("combobox", { name: "选择对端主机" }).selectOption({ label: "LabPC" });
+  await page.getByRole("combobox", { name: "选择对端项目" }).selectOption({ label: "DMSFusion" });
+  await expect(page.getByText("remote.txt")).toBeVisible();
+});
+
+test("双击文件打开内置编辑器", async ({ page }) => {
+  await page.getByRole("button", { name: "文件管理", exact: true }).click();
+  await page.locator('.exp-tile:has-text("demo.txt")').first().dblclick();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("demo.txt").first()).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "保存" })).toBeVisible();
+  await expect(dialog.locator("footer").getByRole("button", { name: "关闭" })).toBeVisible();
 });
 
 test("navigation icons load", async ({ page }) => {
@@ -160,21 +172,6 @@ test("navigation icons load", async ({ page }) => {
     images.filter((image) => !(image as HTMLImageElement).complete || (image as HTMLImageElement).naturalWidth === 0).map((image) => image.getAttribute("src")),
   );
   expect(broken).toEqual([]);
-});
-
-test("files page browses local and remote roots", async ({ page }) => {
-  await page.getByRole("button", { name: "文件" }).click();
-  await expect(page.getByText("本机", { exact: true })).toBeVisible();
-  await expect(page.getByText("对端共享", { exact: false }).first()).toBeVisible();
-  await expect(page.getByText("demo.txt")).toBeVisible();
-  await expect(page.getByText("remote.txt")).toBeVisible();
-});
-
-test("text file opens in the built-in editor", async ({ page }) => {
-  await page.getByRole("button", { name: "文件" }).click();
-  await page.getByText("demo.txt").dblclick();
-  await expect(page.locator(".file-editor")).toBeVisible();
-  await expect(page.locator(".file-editor textarea")).toHaveValue("hello from local");
 });
 
 test("sync preview supports status filters, directory jump and selection undo", async ({ page }) => {

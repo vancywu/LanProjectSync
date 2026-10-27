@@ -3,7 +3,6 @@ package engine
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -197,8 +196,7 @@ func (c *Client) UpdateChunk(ctx context.Context, product, manifest string, inde
 		return nil, fmt.Errorf("对端更新分块过大")
 	}
 	fp := Digest(res.TLS.PeerCertificates[0].Raw)
-	proof := MAC(c.Key, nonce+"|"+strconv.Itoa(res.StatusCode)+"|"+Digest(data)+"|"+fp)
-	if !hmac.Equal([]byte(proof), []byte(res.Header.Get("X-Proof"))) {
+	if !sameProof(responseProof(c.Key, nonce, res.StatusCode, Digest(data), fp), proofFromResponse(res)) {
 		return nil, fmt.Errorf("对端更新分块校验失败")
 	}
 	c.mu.Lock()

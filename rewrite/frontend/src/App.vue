@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, onMounted, provide, ref, watch } from "
 import { useApp } from "./composables/useApp";
 import { useWorkspace } from "./composables/useWorkspace";
 import { localQueue } from "./composables/useTransferQueue";
+import { jobInFlight } from "./lib/jobs";
 import type { Job } from "./api";
 import type { HostRef } from "./composables/useWorkspace";
 import AppHeader from "./shell/AppHeader.vue";
@@ -19,6 +20,7 @@ const SyncPage = defineAsyncComponent(() => import("./pages/SyncPage.vue"));
 const FilesPage = defineAsyncComponent(() => import("./pages/FilesPage.vue"));
 const HistoryPage = defineAsyncComponent(() => import("./pages/HistoryPage.vue"));
 const ReceivePage = defineAsyncComponent(() => import("./pages/ReceivePage.vue"));
+const AssistantPage = defineAsyncComponent(() => import("./pages/AssistantPage.vue"));
 
 const app = useApp();
 provide("app", app);
@@ -42,6 +44,7 @@ const {
   confirmTitle,
   confirm,
   projectName,
+  remoteWrite,
   excludePresets,
   hasPreset,
   togglePreset,
@@ -139,7 +142,7 @@ const queueCount = computed(
   () =>
     (s.file_transfer.active ? 1 : 0) +
     localQueue.value.filter((task) => task.status === "pending" || task.status === "running").length +
-    s.jobs.filter((job) => job.progress && job.progress.total > 0 && job.progress.phase !== "idle" && job.progress.phase !== "done").length,
+    s.jobs.filter(jobInFlight).length,
 );
 
 function openNewHost() {
@@ -150,6 +153,10 @@ function openNewHost() {
 }
 function disconnect(address: string) {
   command({ action: "disconnect", address });
+}
+function forgetPeer(address: string) {
+  if (!window.confirm("移除该设备并清除已保存的证书信任？下次连接需要重新配对。")) return;
+  command({ action: "forget-peer", address });
 }
 function openSync(host: { key: string; address: string }) {
   if (!s.peer || s.peer.id !== host.key) connect(host.address);
@@ -277,6 +284,7 @@ onMounted(() => {
         />
       </aside>
       <main class="work-area">
+        <AssistantPage v-if="activeKind === 'assistant'" />
         <ConnectionCenter
           v-show="activeKind === 'center'"
           ref="centerRef"
@@ -287,6 +295,7 @@ onMounted(() => {
           @notify="notify"
           @connect="connect"
           @disconnect="disconnect"
+          @forget="forgetPeer"
           @sync="openSync"
           @send="sendToHost"
           @files="openFiles"
@@ -439,7 +448,8 @@ onMounted(() => {
         <template v-else-if="modal === 'project'">
           <h2>项目设置</h2>
           <label>项目名称</label><input v-model="projectName" />
-          <small>已配对设备对本项目拥有完整文件控制权，覆盖/删除同步仍按项目审批设置执行。</small>
+          <label class="check"><input v-model="remoteWrite" type="checkbox" />允许已配对设备在文件面板中写入、重命名和删除</label>
+          <small>默认关闭。关闭后对端仍可浏览和下载；开启后对端可修改本项目文件，请只对可信设备启用。</small>
           <label>常见排除项</label>
           <div class="preset-grid">
             <label v-for="preset in excludePresets" :key="preset.label" class="check">

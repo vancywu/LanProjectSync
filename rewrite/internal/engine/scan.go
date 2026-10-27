@@ -195,291 +195,312 @@ func scanAt(ctx context.Context, rootFS *os.Root, prefix, rootPath string, rules
 	if metadata {
 		return scanMetadata(ctx, rootFS, prefix, rules, workers, report)
 	}
-	manifest := Manifest{}
-	skipped := []string{}
-	folded := map[string]struct{}{}
-	excludes := newExcludeMatcher(rules)
-	walked := int64(0)
-	t := throttle{}
 	if workers < 1 {
 		workers = 16
 	}
 	workers = min(workers, 16)
 	scanCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var manifestMu sync.Mutex
-	var fileCount, completed int64
-	var failure error
-	work := make(chan scanItem, workers*4)
-	var workersWG sync.WaitGroup
-	cacheRecords := make(chan cacheRecord, workers*4)
-	var cacheWG sync.WaitGroup
-	var cacheRead *cacheReader
-	if !metadata {
-		cacheRead = cache.reader()
-	}
+	r := newScanRun(scanCtx, cancel, rootFS, prefix, rootPath, rules, metadata, workers, cache, report)
 	// The cache read transaction keeps lookups cheap on million-entry scans.
 	// It is released before the batched writer starts committing results.
-	if cacheRead != nil {
-		defer cacheRead.close()
+	if r.cacheRead != nil {
+		defer r.cacheRead.close()
 	}
-	if !metadata {
-		for i := 0; i < workers; i++ {
-			workersWG.Add(1)
-			go func() {
-				defer workersWG.Done()
-				for item := range work {
-					// Revalidate after hashing. A file such as .git/index may be
-					// rewritten by Git while the scan is running; retry the open
-					// and hash instead of aborting the whole project.
-					sha, stableInfo, hashErr := hashStableScanItem(scanCtx, rootFS, &item)
-					if item.file != nil {
-						if closeErr := item.file.Close(); hashErr == nil && closeErr != nil {
-							hashErr = closeErr
-						}
-					}
-					manifestMu.Lock()
-					if hashErr != nil {
-						if failure == nil {
-							failure = hashErr
-							cancel()
-						}
-					} else {
-						v := manifest[item.name]
-						v.Size = stableInfo.Size()
-						v.MTime = stableInfo.ModTime().UnixNano()
-						v.SHA = &sha
-						manifest[item.name] = v
-						completed++
-						if t.allow(false) {
-							Report(report, "files", completed, fileCount, item.name)
-						}
-					}
-					manifestMu.Unlock()
-					if hashErr == nil && item.identity != "" && cache != nil {
-						select {
-						case cacheRecords <- cacheRecord{pathKey: cachePathKey(item.cachePath), stamp: item.stamp, hash: hex.EncodeToString(sha[:])}:
-						case <-scanCtx.Done():
-						}
-					}
-				}
-			}()
-		}
-		if cache != nil {
-			cacheReadForWriter := cacheRead
-			cacheWG.Add(1)
-			go func() {
-				defer cacheWG.Done()
-				batch := make([]cacheRecord, 0, 2048)
-				flush := func(records []cacheRecord) {
-					if cacheReadForWriter != nil {
-						cacheReadForWriter.putBatch(records)
-					} else {
-						cache.putBatch(records)
-					}
-				}
-				for entry := range cacheRecords {
-					batch = append(batch, entry)
-					if len(batch) == cap(batch) {
-						flush(batch)
-						batch = make([]cacheRecord, 0, 2048)
-					}
-				}
-				flush(batch)
-			}()
-		}
-	}
-	finishWorkers := func() {
-		close(work)
-		workersWG.Wait()
-		if cache != nil && !metadata {
-			cacheRead.close()
-			cacheRead = nil
-			close(cacheRecords)
-			cacheWG.Wait()
-		}
-	}
+	r.start()
 	Report(report, "walk", 0, 0, "")
-	var walk func(string) error
-	walk = func(dir string) error {
-		return rootDirEntries(rootFS, dir, func(entry os.DirEntry) error {
-			if err := ContextError(scanCtx); err != nil {
-				return err
-			}
-			name := entry.Name()
-			if dir != "" {
-				name = dir + "/" + name
-			}
-			if excludes.Excluded(name) || syncSkipPath(name) {
-				return nil
-			}
-			if _, err := Relative(name); err != nil {
-				// Windows cannot represent this name (reserved device name,
-				// trailing dot/space, illegal character, or excessive length).
-				// Skipping the entry keeps the rest of a Linux/macOS-derived
-				// work tree usable; Plan.Skipped carries the warning to both
-				// peers and to the final completion message.
-				skippedName := name
-				if prefix != "" {
-					skippedName = prefix + "/" + name
-				}
-				skipped = append(skipped, skippedName)
-				return nil
-			}
-			local := filepath.FromSlash(name)
-			var fi os.FileInfo
-			if err := retryScanIO(scanCtx, func() error {
-				var statErr error
-				fi, statErr = entry.Info()
-				return statErr
-			}); err != nil {
-				return err
-			}
-			full := filepath.Join(rootFS.Name(), local)
-			outputName := name
-			if prefix != "" {
-				outputName = prefix + "/" + name
-			}
-			if enumeratedLink(full, fi) || fi.Mode()&os.ModeSymlink != 0 {
-				// Links can escape the project, form cycles, or require
-				// privileges on the peer. Skip the link subtree and keep the
-				// rest of the scan usable instead of failing the whole sync.
-				skipped = append(skipped, outputName)
-				return nil
-			}
-			fold := strings.ToLower(name)
-			if _, ok := folded[fold]; ok {
-				// Windows cannot hold both names. Keep the first deterministic
-				// entry and report the other instead of failing the whole sync.
-				skipped = append(skipped, outputName)
-				return nil
-			}
-			folded[fold] = struct{}{}
-			walked++
-			if walked > maxManifestEntries {
-				return fmt.Errorf("项目内容过多，最多检查 %d 个文件和文件夹", maxManifestEntries)
-			}
-			if fi.IsDir() {
-				manifestMu.Lock()
-				manifest[outputName] = Entry{Kind: "dir"}
-				manifestMu.Unlock()
-				if t.allow(false) {
-					Report(report, "walk", walked, 0, outputName)
-				}
-				if err := walk(name); err != nil {
-					return err
-				}
-				return nil
-			}
-			if !fi.Mode().IsRegular() {
-				return fmt.Errorf("不支持的文件类型：%s", outputName)
-			}
-			var f *os.File
-			if err := retryScanIO(scanCtx, func() error {
-				var openErr error
-				f, openErr = rootFS.Open(local)
-				return openErr
-			}); err != nil {
-				return err
-			}
-			var openInfo os.FileInfo
-			var statErr error
-			if err := retryScanIO(scanCtx, func() error {
-				openInfo, statErr = f.Stat()
-				return statErr
-			}); err != nil || !openInfo.Mode().IsRegular() || !os.SameFile(fi, openInfo) {
-				f.Close()
-				if err != nil {
-					return err
-				}
-				if statErr != nil {
-					return statErr
-				}
-				return fmt.Errorf("扫描期间文件发生变化：%s", outputName)
-			}
-			fileIdentity := identityFile(f)
-			entryValue := Entry{Kind: "file", Size: openInfo.Size(), MTime: openInfo.ModTime().UnixNano()}
-			var filePath, stamp string
-			if !metadata && cache != nil {
-				filePath = filepath.Join(rootPath, local)
-				stamp = fmt.Sprintf("%d|%d|%s", entryValue.Size, entryValue.MTime, fileIdentity)
-			}
-			var pending scanItem
-			hasPending := false
-			if !metadata {
-				cacheHit := false
-				if cache != nil {
-					if hash, ok := cacheRead.get(filePath, stamp); ok && fileIdentity != "" {
-						entryValue.SHA = HashPtr(hash)
-						cacheHit = true
-					}
-				}
-				if !cacheHit {
-					pending = scanItem{name: outputName, local: local, full: full, cachePath: filePath, stamp: stamp, info: openInfo, identity: fileIdentity, file: f}
-					hasPending = true
-				}
-			}
-			if !hasPending {
-				if err := f.Close(); err != nil {
-					return err
-				}
-			}
-			manifestMu.Lock()
-			manifest[outputName] = entryValue
-			if entryValue.Kind == "file" {
-				fileCount++
-				if entryValue.SHA != nil {
-					completed++
-				}
-			}
-			manifestMu.Unlock()
-			if hasPending {
-				select {
-				case work <- pending:
-				case <-scanCtx.Done():
-					_ = pending.file.Close()
-					return ContextError(scanCtx)
-				}
-			}
-			if t.allow(false) {
-				Report(report, "walk", walked, 0, outputName)
-			}
-			return nil
-		})
-	}
-	e := walk("")
-	if e != nil {
+	if err := r.walk(""); err != nil {
 		cancel()
-		finishWorkers()
-		manifestMu.Lock()
-		hashFailure := failure
-		manifestMu.Unlock()
+		r.finish()
+		r.mu.Lock()
+		hashFailure := r.failure
+		r.mu.Unlock()
 		if hashFailure != nil {
 			return nil, nil, hashFailure
 		}
-		return nil, nil, e
+		return nil, nil, err
 	}
-	close(work)
-	workersWG.Wait()
-	if cache != nil && !metadata {
-		cacheRead.close()
-		cacheRead = nil
-		close(cacheRecords)
-		cacheWG.Wait()
+	r.finish()
+	if r.failure != nil {
+		return nil, nil, r.failure
 	}
-	if failure != nil {
-		return nil, nil, failure
+	if err := ContextError(scanCtx); err != nil {
+		return nil, nil, err
 	}
-	if e = ContextError(scanCtx); e != nil {
-		return nil, nil, e
-	}
-	manifestMu.Lock()
-	total := fileCount
-	done := completed
-	manifestMu.Unlock()
+	r.mu.Lock()
+	total := r.fileCount
+	done := r.completed
+	r.mu.Unlock()
 	Report(report, "files", done, total, "")
 	Report(report, "complete", total, total, "")
-	return manifest, skipped, nil
+	return r.manifest, r.skipped, nil
+}
+
+// scanRun 保存一次目录扫描的全部共享状态。拆分前这些变量是 scanAt 里的局部
+// 变量，worker goroutine、递归 walk 和收尾逻辑都靠闭包共享；拆出来之后三者
+// 变成同一个结构上的方法，状态仍只有一份。
+type scanRun struct {
+	ctx      context.Context
+	cancel   context.CancelFunc
+	rootFS   *os.Root
+	prefix   string
+	rootPath string
+	metadata bool
+	workers  int
+	cache    *Cache
+	report   Reporter
+
+	cacheRead *cacheReader
+	records   chan cacheRecord
+	cacheWG   sync.WaitGroup
+
+	work      chan scanItem
+	workersWG sync.WaitGroup
+
+	manifest  Manifest
+	mu        sync.Mutex
+	fileCount int64
+	completed int64
+	failure   error
+
+	excludes excludeMatcher
+	folded   map[string]struct{}
+	skipped  []string
+	walked   int64
+	throttle throttle
+}
+
+func newScanRun(ctx context.Context, cancel context.CancelFunc, rootFS *os.Root, prefix, rootPath string, rules []string, metadata bool, workers int, cache *Cache, report Reporter) *scanRun {
+	r := &scanRun{ctx: ctx, cancel: cancel, rootFS: rootFS, prefix: prefix, rootPath: rootPath, metadata: metadata, workers: workers, cache: cache, report: report, excludes: newExcludeMatcher(rules), manifest: Manifest{}, folded: map[string]struct{}{}, skipped: []string{}}
+	r.work = make(chan scanItem, workers*4)
+	r.records = make(chan cacheRecord, workers*4)
+	r.cacheRead = cache.reader()
+	return r
+}
+
+func (r *scanRun) start() {
+	for i := 0; i < r.workers; i++ {
+		r.workersWG.Add(1)
+		go func() {
+			defer r.workersWG.Done()
+			for item := range r.work {
+				// Revalidate after hashing. A file such as .git/index may be
+				// rewritten by Git while the scan is running; retry the open
+				// and hash instead of aborting the whole project.
+				sha, stableInfo, hashErr := hashStableScanItem(r.ctx, r.rootFS, &item)
+				if item.file != nil {
+					if closeErr := item.file.Close(); hashErr == nil && closeErr != nil {
+						hashErr = closeErr
+					}
+				}
+				r.mu.Lock()
+				if hashErr != nil {
+					if r.failure == nil {
+						r.failure = hashErr
+						r.cancel()
+					}
+				} else {
+					v := r.manifest[item.name]
+					v.Size = stableInfo.Size()
+					v.MTime = stableInfo.ModTime().UnixNano()
+					v.SHA = &sha
+					r.manifest[item.name] = v
+					r.completed++
+					if r.throttle.allow(false) {
+						Report(r.report, "files", r.completed, r.fileCount, item.name)
+					}
+				}
+				r.mu.Unlock()
+				if hashErr == nil && item.identity != "" && r.cache != nil {
+					select {
+					case r.records <- cacheRecord{pathKey: cachePathKey(item.cachePath), stamp: item.stamp, hash: hex.EncodeToString(sha[:])}:
+					case <-r.ctx.Done():
+					}
+				}
+			}
+		}()
+	}
+	if r.cache != nil {
+		cacheReadForWriter := r.cacheRead
+		r.cacheWG.Add(1)
+		go func() {
+			defer r.cacheWG.Done()
+			batch := make([]cacheRecord, 0, 2048)
+			flush := func(records []cacheRecord) {
+				if cacheReadForWriter != nil {
+					cacheReadForWriter.putBatch(records)
+				} else {
+					r.cache.putBatch(records)
+				}
+			}
+			for entry := range r.records {
+				batch = append(batch, entry)
+				if len(batch) == cap(batch) {
+					flush(batch)
+					batch = make([]cacheRecord, 0, 2048)
+				}
+			}
+			flush(batch)
+		}()
+	}
+}
+
+func (r *scanRun) finish() {
+	close(r.work)
+	r.workersWG.Wait()
+	if r.cache != nil && !r.metadata {
+		r.cacheRead.close()
+		r.cacheRead = nil
+		close(r.records)
+		r.cacheWG.Wait()
+	}
+}
+
+func (r *scanRun) walk(dir string) error {
+	return rootDirEntries(r.rootFS, dir, func(entry os.DirEntry) error {
+		if err := ContextError(r.ctx); err != nil {
+			return err
+		}
+		name := entry.Name()
+		if dir != "" {
+			name = dir + "/" + name
+		}
+		if r.excludes.Excluded(name) || syncSkipPath(name) {
+			return nil
+		}
+		if _, err := Relative(name); err != nil {
+			// Windows cannot represent this name (reserved device name,
+			// trailing dot/space, illegal character, or excessive length).
+			// Skipping the entry keeps the rest of a Linux/macOS-derived
+			// work tree usable; Plan.Skipped carries the warning to both
+			// peers and to the final completion message.
+			skippedName := name
+			if r.prefix != "" {
+				skippedName = r.prefix + "/" + name
+			}
+			r.skipped = append(r.skipped, skippedName)
+			return nil
+		}
+		local := filepath.FromSlash(name)
+		var fi os.FileInfo
+		if err := retryScanIO(r.ctx, func() error {
+			var statErr error
+			fi, statErr = entry.Info()
+			return statErr
+		}); err != nil {
+			return err
+		}
+		full := filepath.Join(r.rootFS.Name(), local)
+		outputName := name
+		if r.prefix != "" {
+			outputName = r.prefix + "/" + name
+		}
+		if enumeratedLink(full, fi) || fi.Mode()&os.ModeSymlink != 0 {
+			// Links can escape the project, form cycles, or require
+			// privileges on the peer. Skip the link subtree and keep the
+			// rest of the scan usable instead of failing the whole sync.
+			r.skipped = append(r.skipped, outputName)
+			return nil
+		}
+		fold := strings.ToLower(name)
+		if _, ok := r.folded[fold]; ok {
+			// Windows cannot hold both names. Keep the first deterministic
+			// entry and report the other instead of failing the whole sync.
+			r.skipped = append(r.skipped, outputName)
+			return nil
+		}
+		r.folded[fold] = struct{}{}
+		r.walked++
+		if r.walked > maxManifestEntries {
+			return fmt.Errorf("项目内容过多，最多检查 %d 个文件和文件夹", maxManifestEntries)
+		}
+		if fi.IsDir() {
+			r.mu.Lock()
+			r.manifest[outputName] = Entry{Kind: "dir"}
+			r.mu.Unlock()
+			if r.throttle.allow(false) {
+				Report(r.report, "walk", r.walked, 0, outputName)
+			}
+			if err := r.walk(name); err != nil {
+				return err
+			}
+			return nil
+		}
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("不支持的文件类型：%s", outputName)
+		}
+		var f *os.File
+		if err := retryScanIO(r.ctx, func() error {
+			var openErr error
+			f, openErr = r.rootFS.Open(local)
+			return openErr
+		}); err != nil {
+			return err
+		}
+		var openInfo os.FileInfo
+		var statErr error
+		if err := retryScanIO(r.ctx, func() error {
+			openInfo, statErr = f.Stat()
+			return statErr
+		}); err != nil || !openInfo.Mode().IsRegular() || !os.SameFile(fi, openInfo) {
+			f.Close()
+			if err != nil {
+				return err
+			}
+			if statErr != nil {
+				return statErr
+			}
+			return fmt.Errorf("扫描期间文件发生变化：%s", outputName)
+		}
+		fileIdentity := identityFile(f)
+		entryValue := Entry{Kind: "file", Size: openInfo.Size(), MTime: openInfo.ModTime().UnixNano()}
+		var filePath, stamp string
+		if !r.metadata && r.cache != nil {
+			filePath = filepath.Join(r.rootPath, local)
+			stamp = fmt.Sprintf("%d|%d|%s", entryValue.Size, entryValue.MTime, fileIdentity)
+		}
+		var pending scanItem
+		hasPending := false
+		if !r.metadata {
+			cacheHit := false
+			if r.cache != nil {
+				if hash, ok := r.cacheRead.get(filePath, stamp); ok && fileIdentity != "" {
+					entryValue.SHA = HashPtr(hash)
+					cacheHit = true
+				}
+			}
+			if !cacheHit {
+				pending = scanItem{name: outputName, local: local, full: full, cachePath: filePath, stamp: stamp, info: openInfo, identity: fileIdentity, file: f}
+				hasPending = true
+			}
+		}
+		if !hasPending {
+			if err := f.Close(); err != nil {
+				return err
+			}
+		}
+		r.mu.Lock()
+		r.manifest[outputName] = entryValue
+		if entryValue.Kind == "file" {
+			r.fileCount++
+			if entryValue.SHA != nil {
+				r.completed++
+			}
+		}
+		r.mu.Unlock()
+		if hasPending {
+			select {
+			case r.work <- pending:
+			case <-r.ctx.Done():
+				_ = pending.file.Close()
+				return ContextError(r.ctx)
+			}
+		}
+		if r.throttle.allow(false) {
+			Report(r.report, "walk", r.walked, 0, outputName)
+		}
+		return nil
+	})
 }
 
 func ScanSelected(ctx context.Context, root, name string, rules []string, cache *Cache, report Reporter) (Manifest, error) {

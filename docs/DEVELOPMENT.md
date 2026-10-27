@@ -55,27 +55,59 @@ cd rewrite\frontend
 
 ## 统一验证入口
 
-提交前运行：
-
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 ```
 
-PowerShell 7 用户可以把命令中的 `powershell` 换成 `pwsh`。
+PowerShell 7 用户可以把命令中的 `powershell` 换成 `pwsh`。脚本按档位执行，日常只在需要的档位上花时间：
 
-脚本会先构建前端资源，再执行：
+| 档位 | 命令 | 大约耗时 | 什么时候用 |
+|---|---|---|---|
+| Quick | `verify.ps1 -Quick` | 30 秒内 | 改完 Go 代码立刻跑：gofmt、`go mod verify`、`go vet ./...`、`go test ./... -short` |
+| FrontendOnly | `verify.ps1 -FrontendOnly` | 15 秒 | 只改 Vue/TS：`npm run build`（含 vue-tsc 类型检查）+ vitest 单元测试 |
+| Full（默认） | `verify.ps1` | 3~5 分钟 | 收工/发版前：前端构建 + 单元 + E2E + 完整 Go 套件 + `git diff --check` |
+| Race | `verify.ps1 -Race` | 2 分钟 | 改动并发/传输/终端后：`go test -race -short` 跑 engine/updater/terminal/app |
 
-1. `npm run build`（包含 Vue/TypeScript 类型检查）
-2. `gofmt -l`（排除 `rewrite/output`、`rewrite/build`）
-3. `go mod verify`
-4. `go vet ./...`
-5. `go test ./... -count=1 -timeout 15m`
-6. `git diff --check`
+`scripts/lint.ps1` 不在这四档里：它有外部依赖（`golangci-lint`、`govulncheck` 要联网拉），
+所以只在想检查复杂度和依赖漏洞时手动跑。阈值与现存大函数白名单在 `.golangci.yml`。
 
-参数：
+重定向日志到文件时脚本会把控制台输出编码切成 UTF-8，中文不会变成乱码。
+
+`-Quick` 走 `testing.Short()`：端到端传输、续传、大文件与真实心跳这些按真实时钟跑的用例会被跳过，只留纯逻辑与协议用例，因此可以在改完代码后反复跑。
+
+`-Race` 需要 C 工具链（cgo）。仓库自带的 `rewrite/toolchain.ps1` 会把 `<toolchain>\mingw64\bin` 加进 `Path` 并设置 `CC`；缺失时该档位会直接给出安装提示，而不是抛一句 `-race requires cgo`。
+
+其他开关：
 
 - `-Integration`：设置 `LPS_INTEGRATION=1`，额外运行依赖真实 WebView2/联网的集成测试。
-- `-SkipFrontend`：跳过前端构建；仅当 `rewrite/frontend/dist` 已存在时可用。
+- `-SkipFrontend`：跳过前端阶段；仅当 `rewrite/frontend/dist` 已存在时可用。
+- `-SkipE2E`：在 Full 档里跳过 Playwright。
+
+每个阶段单独计时，超过预算会提示；任一阶段失败即整体失败并打印该阶段耗时。
+
+## 防火墙与测试弹窗
+
+Windows 会为每个新出现的、监听非回环地址的未签名可执行文件询问入站放行。`go test` 每次编译出的 `*.test.exe` 路径都不同，历史上这台机器因此堆了上千条按程序路径匹配的规则。
+
+现在测试二进制默认只绑回环：`internal/engine/network.go` 的 `listenHost()` 检测到当前进程是 `*.test.exe` 时返回 `127.0.0.1`，`NewService` 用它做监听地址；同一文件里的 `testBinary()` 还会让测试进程跳过 UDP 广播发现（广播本来也离不开非回环网卡）。回环流量不受 Windows 防火墙管辖，所以 `go test ./...` 与 `verify.ps1` 不再产生放行弹窗。需要局域网联调的测试可以用环境变量 `LPS_BIND_HOST=0.0.0.0` 覆盖。
+
+`scripts/firewall-clean.ps1` 负责清理历史规则。默认只审计和预览，加 `-Apply`（会自动请求管理员权限）才会：
+
+1. 删掉 `*.test.exe` 与试验版 EXE 的遗留规则；
+2. 删掉旧的 `lanprojectsync.exe` 程序规则；
+3. 建立 5 条端口规则：传输 TCP 47831、发现 UDP 47832（都只对局域网段），测试回环 TCP/UDP 49152-65535 与浏览器模式控制服务 TCP 49152-65535（都只对 127.0.0.1）。
+
+端口规则不绑定程序路径，所以换目录、换版本、重新构建都不再弹窗。局域网段默认从本机私有网段推断并跳过 WSL/Hyper-V/VPN 虚拟接口，实验室网段不在结果里时用 `-LanSubnets 192.168.3.0/24` 显式指定。
+
+`rewrite/toolchain.ps1` 仍把 `GOTMPDIR` 固定在工具链目录；`-PreauthorizeGoBuild` 保留给旧环境，正常跑测试已经不需要。
+
+## 清理构建产物
+
+```powershell
+.scriptsclean.ps1          # 预览：列出将删除的目录与占用空间
+.scriptsclean.ps1 -Apply   # 执行
+.scriptsclean.ps1 -Apply -Deep  # 连 Go 模块缓存与 npm 缓存一起清
+```
 
 ## 依赖安全扫描
 
@@ -88,12 +120,15 @@ go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
 | 层级 | 命令 | 说明 |
 |---|---|---|
+| 快速 Go 套件 | `go test ./... -short` | 跳过端到端传输/续传/真实心跳等按时钟跑的用例，30 秒内 |
 | 单元/组件测试 | `go test ./...` | 默认套件；不依赖真实 WebView2 或外网 |
+| 竞态检测 | `go test -race -short ./internal/engine ./internal/terminal ./internal/updater` | 需要 cgo；toolchain.ps1 已把 MinGW 加进 Path |
+| 前端单元测试 | `cd frontend; npm run test:unit` | vitest + happy-dom；覆盖 format/terminal/state/队列/api 契约 |
 | WebView2/门户集成 | `$env:LPS_INTEGRATION='1'; go test ./internal/campus` | 需要交互式桌面、WebView2 和网络 |
 | 真实 VSS 快照 | `$env:LPS_VSS_INTEGRATION='1'; go test ./internal/engine -run TestVSSSnapshotIntegration -v` | 必须在管理员 Windows 机器运行，执行创建/读取/删除 |
 | Python 旧协议互通 | `$env:LPS_TEST_PYTHON='python'; go test ./internal/engine -run TestPythonProtocolInteroperability` | 需要 `pip install -r requirements.txt` |
 | 前端类型 | `npm run build` | 检查 `.vue` / `.ts` 类型并生成嵌入资源 |
-| 前端 E2E | `cd frontend; npm run test:e2e` | Playwright + Edge；覆盖主要页面交互 |
+| 前端 E2E | `cd frontend; npm run test:e2e` | Playwright + Edge，起的是 `npm run preview` 的构建产物而非 dev server |
 | EXE 自检 | `LanProjectSync.exe --self-test report.json` | 在隔离目录启动双端内核，执行完整传输 |
 
 真实 WebView2 测试默认跳过，这是为了让无桌面 CI 也能通过 `go test ./...`。需要真实门户回归时显式设置 `LPS_INTEGRATION=1`。
@@ -111,18 +146,25 @@ LanProjectSync/
 ├── build.ps1                 # 构建、测试、自检、复制 EXE
 ├── requirements.txt          # Python 互通测试依赖
 ├── scripts/
-│   └── verify.ps1            # 本地/CI 统一检查入口
+│   ├── verify.ps1            # 本地/CI 统一检查入口（四档）
+│   ├── clean.ps1             # 清理构建产物（默认预览）
+│   ├── firewall-clean.ps1    # 审计/整理测试遗留防火墙规则（默认预览）
+│   ├── lint.ps1              # 复杂度闸门 + govulncheck
+│   └── version.ps1           # 读 rewrite/VERSION 的公共函数
 ├── docs/                     # 架构、协议、开发、发布文档
 └── rewrite/
-    ├── main.go               # 进程入口与 CLI 模式
-    ├── app.go                # 应用类型、启动与生命周期
-    ├── app_state.go          # 状态、事件、日志、历史、后台任务
-    ├── app_peers.go          # 连接、发现、心跳、配对、多路径中继
-    ├── app_sync.go           # 预览、文件列表、提交传输
-    ├── app_actions.go        # Action/manage/settings 分发
-    ├── control.go            # 浏览器模式控制服务
-    ├── selftest.go           # 双端自检
+    ├── main.go               # 进程入口、CLI 模式、Wails 选项
+    ├── bind.go               # 绑定外壳：main.App 嵌入 *app.App
+    ├── app_version.go        # 版本单一来源读取与校验（-ldflags 注入）
     ├── internal/
+    │   ├── app/              # 应用编排层（原 rewrite/app_*.go）
+    │   │   ├── app.go        # 应用类型、启动与生命周期
+    │   │   ├── app_state.go  # 状态、事件、日志、历史、后台任务
+    │   │   ├── app_peers.go  # 连接、发现、心跳、配对、多路径中继
+    │   │   ├── app_sync.go   # 预览、文件列表、提交传输
+    │   │   ├── app_actions.go# Action/manage/settings 分发
+    │   │   ├── control.go    # 浏览器模式控制服务
+    │   │   └── selftest.go   # 双端自检
     │   ├── engine/           # 协议、扫描、传输、事务
     │   │   ├── network*.go   # 入站服务、路由、作业、传输、生命周期
     │   │   ├── client*.go    # 出站客户端、请求、上传、下载、传输

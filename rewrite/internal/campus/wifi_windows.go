@@ -124,7 +124,26 @@ func matchingSSID(target string) bool {
 	}
 	return false
 }
-func ensureNetwork(ctx context.Context, target string) error {
+func waitWifiDisconnected(ctx context.Context, h uintptr, id *windows.GUID, target string) error {
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if currentSSID(h, id) != target {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return errors.New("断开当前 Wi-Fi 超时")
+		case <-ticker.C:
+		}
+	}
+}
+
+func ensureWiFi(ctx context.Context, target string, reconnect bool) error {
 	if target == "" {
 		return nil
 	}
@@ -137,9 +156,25 @@ func ensureNetwork(ctx context.Context, target string) error {
 	if e != nil {
 		return errors.New("无法读取 Wi-Fi 状态")
 	}
-	for _, item := range list {
-		if currentSSID(h, &item.ID) == target {
-			return nil
+	if reconnect {
+		for _, item := range list {
+			if currentSSID(h, &item.ID) != target {
+				continue
+			}
+			if e = wlanCall("WlanDisconnect", h, uintptr(unsafe.Pointer(&item.ID)), 0); e != nil {
+				return errors.New("无法断开当前 Wi-Fi")
+			}
+			// Windows can reconnect the saved profile before the poll observes the
+			// gap. The WlanConnect below is then skipped, but the portal still runs;
+			// aborting here would defeat the daily re-authentication.
+			_ = waitWifiDisconnected(ctx, h, &item.ID, target)
+			break
+		}
+	} else {
+		for _, item := range list {
+			if currentSSID(h, &item.ID) == target {
+				return nil
+			}
 		}
 	}
 	for _, item := range list {
@@ -180,6 +215,9 @@ func ensureNetwork(ctx context.Context, target string) error {
 				if e = wlanCall("WlanSetProfile", h, uintptr(unsafe.Pointer(&item.ID)), 2, uintptr(unsafe.Pointer(x)), 0, 1, 0, uintptr(unsafe.Pointer(&reason))); e != nil {
 					return errors.New("无法保存校园 Wi-Fi 配置")
 				}
+			}
+			if currentSSID(h, &item.ID) == target {
+				return nil
 			}
 			ptr, _ := windows.UTF16PtrFromString(profile)
 			params := connectionParams{Profile: ptr, Bss: 1}

@@ -26,6 +26,9 @@ function reloadFrontend() {
         <button v-if="s.update.status.includes('正在下载') || s.update.status.includes('正在检查')" @click="command({ action: 'cancel-update' })">取消</button>
       </div>
     </div>
+    <p v-if="s.update.available && s.update.downgrade" class="settings-error">
+      该正式版低于当前版本，安装会降级；仅在需要回滚时继续。
+    </p>
     <p v-if="s.update.error" class="settings-error">{{ s.update.error }}</p>
     <div v-if="s.update.available && s.update.total > 0" class="settings-update-progress">
       <progress :value="updatePercent" max="100"></progress>

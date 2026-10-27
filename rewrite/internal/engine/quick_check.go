@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 )
 
@@ -61,51 +60,6 @@ func CurrentMetadataFastAt(root *os.Root, name string) (*Entry, error) {
 		return nil, fmt.Errorf("不支持的文件类型：%s", name)
 	}
 	return &Entry{Kind: "file", Size: info.Size(), MTime: info.ModTime().UnixNano()}, nil
-}
-
-// Revalidate only approved operations. New unapproved children of a deleted
-// directory are preserved by Apply's empty-directory check, never removed.
-func verifyPlanPaths(ctx context.Context, folder string, plan Plan, report Reporter) error {
-	root, err := OpenSafeRoot(folder)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	total := int64(len(plan.Actions))
-	limit := throttle{}
-	missingDirs := map[string]bool{}
-	Report(report, "verify", 0, total, "")
-	for i, action := range plan.Actions {
-		if err := ContextError(ctx); err != nil {
-			return err
-		}
-		expected := action.Before
-		missingParent := false
-		for parent := path.Dir(action.Path); parent != "."; parent = path.Dir(parent) {
-			if missingDirs[parent] {
-				missingParent = true
-				break
-			}
-		}
-		var current *Entry
-		if !missingParent {
-			current, err = CurrentMetadataAt(root, action.Path)
-		}
-		if err != nil {
-			return err
-		}
-		if !sameForPlan(current, expected, true) {
-			return fmt.Errorf("文件已变化，请重新检查：%s", action.Path)
-		}
-		if current == nil && action.After != nil && action.After.Kind == "dir" {
-			missingDirs[action.Path] = true
-		}
-		if limit.allow(i+1 == len(plan.Actions)) {
-			Report(report, "verify", int64(i+1), total, action.Path)
-		}
-	}
-	Report(report, "verify", total, total, "")
-	return nil
 }
 
 // Hash the exact bytes being backed up instead of rereading a large backup.

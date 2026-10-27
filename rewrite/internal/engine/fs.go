@@ -368,10 +368,10 @@ func RootWrite(ctx context.Context, root *os.Root, name string, source io.Reader
 // rename path. Staging files are not user-visible and are only recorded as
 // verified after this call returns, so direct replacement is safe there.
 //
-// The staging tree is disposable: a crash or checksum failure can discard it
-// and the packet can be retried. Syncing every staged file here turned a large
-// packet into hundreds of FlushFileBuffers calls and dominated small-file
-// throughput. Durability is established by the final apply/commit path instead.
+// Staging is not disposable once the journal records it as checked: the apply
+// path renames it into place without another flush, so a staged file must be
+// durable before it is recorded as verified. The per-file Sync is the price of
+// making the journal's "applied" state true after a power loss.
 func RootWriteStage(ctx context.Context, root *os.Root, name string, source io.Reader, mode os.FileMode) error {
 	local, err := RootSafe(root, name)
 	if err != nil {
@@ -398,11 +398,18 @@ func RootWriteStage(ctx context.Context, root *os.Root, name string, source io.R
 	buffer := copyBuffers.Get().(*[]byte)
 	defer copyBuffers.Put(buffer)
 	_, copyErr := io.CopyBuffer(out, source, *buffer)
+	var syncErr error
+	if copyErr == nil {
+		syncErr = out.Sync()
+	}
 	closeErr := out.Close()
-	if copyErr != nil || closeErr != nil {
+	if copyErr != nil || syncErr != nil || closeErr != nil {
 		_ = root.Remove(local)
 		if copyErr != nil {
 			return copyErr
+		}
+		if syncErr != nil {
+			return syncErr
 		}
 		return closeErr
 	}
@@ -680,6 +687,9 @@ func ownedStageName(name string) bool {
 				}
 			}
 		}
+		if strings.HasPrefix(part, ".lps-discard-") && len(part) > len(".lps-discard-") {
+			return true
+		}
 		if part == ".lps-old" || strings.HasSuffix(part, ".lps-old") {
 			return true
 		}
@@ -711,6 +721,9 @@ func syncSkipPath(name string) bool {
 					return true
 				}
 			}
+		}
+		if strings.HasPrefix(part, ".lps-discard-") && len(part) > len(".lps-discard-") {
+			return true
 		}
 	}
 	return false

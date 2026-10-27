@@ -1,0 +1,41 @@
+# 复杂度闸门。
+#
+# 目的：拦住"再写一个 600 行函数"这类回退，而不是把现有代码改成教科书。
+# 下面 issues.exclude-rules 里列的是拆分前必须承认的历史包袱：
+# 它们被显式豁免，任何新增的同名函数都不会被静默放过（名字一旦出现两次，
+# golangci-lint 的 exclude 依然按规则生效，所以新增文件必须真的守住阈值）。
+run:
+  timeout: 5m
+  tests: false
+
+linters:
+  disable-all: true
+  enable:
+    - funlen
+    - gocyclo
+    - gocognit
+    - dupl
+
+linters-settings:
+  funlen:
+    lines: 200
+    statements: 120
+  gocyclo:
+    min-complexity: 25
+  gocognit:
+    min-complexity: 30
+  dupl:
+    threshold: 200
+
+issues:
+  exclude-use-default: false
+  exclude-rules:
+    - path: _test\.go
+      linters: [funlen, gocyclo, gocognit, dupl]
+    # 拆分后仍偏复杂的两个函数：只留复杂度豁免，行长豁免已随拆分撤销。
+    - path: internal/engine/client_transfer\.go
+      text: "transferControlled"
+      linters: [gocyclo, gocognit]
+    - path: internal/engine/apply\.go
+      text: "applyWithBackup"
+      linters: [gocyclo, gocognit]

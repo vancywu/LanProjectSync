@@ -55,7 +55,7 @@ func (s *Service) deltaSignature(ctx context.Context, id, grant, name string) (d
 }
 
 func (s *Service) receiveDelta(w http.ResponseWriter, r *http.Request, id string) error {
-	j, err := s.authorized(id, r.Header.Get("X-Grant"), "push")
+	j, err := s.authorized(id, r.Header.Get(headerGrant), "push")
 	if err != nil {
 		return err
 	}
@@ -79,7 +79,7 @@ func (s *Service) receiveDelta(w http.ResponseWriter, r *http.Request, id string
 	if expected == nil || expected.Kind != "file" || !hasBefore || before.Kind != "file" || expected.Size < deltaMinFile {
 		return fmt.Errorf("文件不在增量传输范围")
 	}
-	encoding := strings.TrimSpace(strings.ToLower(r.Header.Get("Content-Encoding")))
+	encoding := strings.TrimSpace(strings.ToLower(r.Header.Get(headerEncoding)))
 	if encoding != "" && encoding != "gzip" {
 		return fmt.Errorf("不支持的增量压缩格式")
 	}

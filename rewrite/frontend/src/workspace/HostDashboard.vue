@@ -24,6 +24,7 @@ const emit = defineEmits<{
   sync: [host: HostRef];
   files: [host: HostRef];
   disconnect: [address: string];
+  forget: [address: string];
   terminal: [host: HostRef];
   send: [host: HostRef, kind: "file" | "directory"];
 }>();
@@ -194,6 +195,7 @@ const menuItems = computed<MenuItem[]>(() => {
     { label: "发送文件夹", icon: "folder", action: () => emit("send", hostRef(host), "directory") },
     { separator: true },
     ...(host.connected ? [{ label: "断开连接", icon: "x", action: () => emit("disconnect", host.address) }] : []),
+    { label: "移除设备并清除信任", icon: "x", action: () => emit("forget", host.address) },
     { label: host.favorite ? "取消收藏" : "加入收藏", icon: "star", action: () => void favorite(host) },
     { label: "复制地址", icon: "copy", action: () => copyAddress(host) },
   ];
