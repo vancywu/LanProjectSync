@@ -7,10 +7,10 @@
 版本号只有一个来源：[rewrite/VERSION](../rewrite/VERSION)。
 
 ```ini
-version = 0.10.6
-sequence = 24
-frontend_version = 0.10.6
-frontend_sequence = 24
+version = 0.10.7
+sequence = 34
+frontend_version = 0.10.7
+frontend_sequence = 34
 ```
 
 | 位置 | 作用 |

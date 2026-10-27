@@ -1,4 +1,4 @@
-﻿param(
+param(
     # 留空时从 rewrite\VERSION 读取；显式传参仍然优先，用于重建历史版本。
     [string]$Version = '',
     [UInt64]$Sequence = 0,
@@ -97,7 +97,7 @@ $lines | ForEach-Object { Write-Host ("  {0}" -f $_) }
 Write-Host "校验：Set-Location '$destinationPath'; sha256sum -c SHA256SUMS.txt"
 
 # 把 CHANGELOG.md 的“未发布”小节归档成这次的版本号。之前发布完还要手工改一次
-# 变更记录，忘了就会出现“代码是 0.10.6、CHANGELOG 还写着未发布”的情况。
+# 变更记录，忘了就会出现“代码是 0.10.7、CHANGELOG 还写着未发布”的情况。
 if (-not $SkipChangelog) {
     $changelog = Join-Path $repo 'CHANGELOG.md'
     if (Update-Changelog -Path $changelog -Version $Version -Sequence $Sequence) {
