@@ -1,0 +1,160 @@
+/*
+ * Fluent 2 design tokens (Fluent UI React v9 neutral/brand ramps) mapped onto
+ * the token names this app already uses. Keeping the existing names means every
+ * page adopts Fluent colours, radii and typography without a component rewrite.
+ * Values are the published Fluent 2 light/dark ramp values, not hand-mixed.
+ */
+:root {
+  /* Fluent 2 semantic tokens */
+  --fluent-color-neutral-foreground-1: #242424;
+  --fluent-color-neutral-foreground-2: #424242;
+  --fluent-color-neutral-foreground-3: #616161;
+  --fluent-color-neutral-foreground-disabled: #bdbdbd;
+  --fluent-color-neutral-background-1: #ffffff;
+  --fluent-color-neutral-background-2: #fafafa;
+  --fluent-color-neutral-background-3: #f5f5f5;
+  --fluent-color-neutral-background-4: #f0f0f0;
+  --fluent-color-neutral-background-hover: #f5f5f5;
+  --fluent-color-neutral-background-pressed: #e0e0e0;
+  --fluent-color-neutral-stroke-1: #d1d1d1;
+  --fluent-color-neutral-stroke-2: #e0e0e0;
+  --fluent-color-neutral-stroke-accessible: #616161;
+  --fluent-color-brand-background: #0f6cbd;
+  --fluent-color-brand-background-hover: #115ea3;
+  --fluent-color-brand-background-pressed: #0c3b5e;
+  --fluent-color-brand-foreground-1: #0f6cbd;
+  --fluent-color-brand-foreground-2: #0f548c;
+  --fluent-color-brand-stroke-1: #0f6cbd;
+  --fluent-color-brand-tint: #ebf3fc;
+  --fluent-color-danger-background: #d13438;
+  --fluent-color-danger-foreground: #a4262c;
+  --fluent-color-warning-foreground: #8a5a00;
+
+  --fluent-radius-small: 2px;
+  --fluent-radius-medium: 4px;
+  --fluent-radius-large: 6px;
+  --fluent-radius-xlarge: 8px;
+  --fluent-radius-circular: 10000px;
+  --fluent-stroke-thin: 1px;
+  --fluent-stroke-thick: 2px;
+  --fluent-duration-fast: 100ms;
+  --fluent-duration-normal: 150ms;
+  --fluent-curve-easy-ease: cubic-bezier(0.33, 0, 0.67, 1);
+
+  /* Elevation */
+  --fluent-shadow-2: 0 1px 2px rgb(0 0 0 / 0.14), 0 0 2px rgb(0 0 0 / 0.12);
+  --fluent-shadow-4: 0 2px 4px rgb(0 0 0 / 0.14), 0 0 2px rgb(0 0 0 / 0.12);
+  --fluent-shadow-8: 0 4px 8px rgb(0 0 0 / 0.14), 0 0 2px rgb(0 0 0 / 0.12);
+  --fluent-shadow-16: 0 8px 16px rgb(0 0 0 / 0.14), 0 0 2px rgb(0 0 0 / 0.12);
+  --fluent-shadow-64: 0 32px 64px rgb(0 0 0 / 0.24), 0 0 8px rgb(0 0 0 / 0.2);
+
+  /* Radix-compatible greys, replaced by Fluent neutrals */
+  --slate-1: #ffffff;
+  --slate-2: #fafafa;
+  --slate-3: #f5f5f5;
+  --slate-4: #f0f0f0;
+  --slate-5: #ebebeb;
+  --slate-6: #e0e0e0;
+  --slate-7: #d1d1d1;
+  --slate-8: #bdbdbd;
+  --slate-9: #8a8a8a;
+  --slate-10: #757575;
+  --slate-11: #616161;
+  --slate-12: #242424;
+
+  /* Brand and status ramps */
+  --blue-1: #f5f9fd;
+  --blue-2: #f0f6fc;
+  --blue-3: #ebf3fc;
+  --blue-4: #e0edfb;
+  --blue-5: #cfe4fa;
+  --blue-6: #b4d6fa;
+  --blue-7: #8cc3f6;
+  --blue-8: #62abf5;
+  --blue-9: #0f6cbd;
+  --blue-10: #115ea3;
+  --blue-11: #0f548c;
+  --blue-12: #0c3b5e;
+  --red-3: #fdf3f4;
+  --red-6: #f1bbbc;
+  --red-9: #d13438;
+  --red-11: #a4262c;
+  --amber-3: #fff9f0;
+  --amber-9: #f7630c;
+  --amber-11: #8a5a00;
+  --green-3: #f1faf1;
+  --green-9: #107c10;
+  --green-11: #0e6b0e;
+
+  /* Fluent typography and control metrics */
+  --font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-ui: var(--font-family);
+  --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, "Courier New", monospace;
+  --radius: var(--fluent-radius-medium);
+  --shadow: var(--fluent-shadow-2);
+  --overlay: rgb(0 0 0 / 0.4);
+  --control-h: 32px;
+  --text-2xs: 12px;
+  --text-xs: 12px;
+  --text-sm: 14px;
+  --text-base: 14px;
+  --text-md: 16px;
+  --text-lg: 18px;
+  --text-xl: 20px;
+}
+
+.dark {
+  --fluent-color-neutral-foreground-1: #ffffff;
+  --fluent-color-neutral-foreground-2: #d6d6d6;
+  --fluent-color-neutral-foreground-3: #adadad;
+  --fluent-color-neutral-foreground-disabled: #5c5c5c;
+  --fluent-color-neutral-background-1: #1f1f1f;
+  --fluent-color-neutral-background-2: #292929;
+  --fluent-color-neutral-background-3: #333333;
+  --fluent-color-neutral-background-4: #3d3d3d;
+  --fluent-color-neutral-background-hover: #3d3d3d;
+  --fluent-color-neutral-background-pressed: #474747;
+  --fluent-color-neutral-stroke-1: #666666;
+  --fluent-color-neutral-stroke-2: #525252;
+  --fluent-color-neutral-stroke-accessible: #adadad;
+  --fluent-color-brand-background: #115ea3;
+  --fluent-color-brand-background-hover: #0f6cbd;
+  --fluent-color-brand-background-pressed: #0c3b5e;
+  --fluent-color-brand-foreground-1: #479ef5;
+  --fluent-color-brand-foreground-2: #62abf5;
+  --fluent-color-brand-stroke-1: #479ef5;
+  --fluent-color-brand-tint: #082338;
+  --fluent-color-danger-background: #d13438;
+  --fluent-color-danger-foreground: #f1bbbc;
+  --fluent-color-warning-foreground: #fce100;
+
+  --slate-1: #1f1f1f;
+  --slate-2: #292929;
+  --slate-3: #333333;
+  --slate-4: #3d3d3d;
+  --slate-5: #474747;
+  --slate-6: #525252;
+  --slate-7: #666666;
+  --slate-8: #7a7a7a;
+  --slate-9: #8f8f8f;
+  --slate-10: #adadad;
+  --slate-11: #d6d6d6;
+  --slate-12: #ffffff;
+
+  --blue-3: #082338;
+  --blue-6: #0f548c;
+  --blue-8: #479ef5;
+  --blue-9: #115ea3;
+  --blue-10: #0f6cbd;
+  --blue-11: #479ef5;
+  --blue-12: #cfe4fa;
+  --red-3: #3b1a1a;
+  --red-9: #d13438;
+  --red-11: #f1bbbc;
+  --amber-3: #3b2a12;
+  --amber-11: #fce100;
+  --green-3: #142c14;
+  --green-9: #54b054;
+  --green-11: #9fd89f;
+  --overlay: rgb(0 0 0 / 0.6);
+}

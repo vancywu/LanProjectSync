@@ -1,6 +1,8 @@
 import { createApp } from "vue";
 import App from "./App.vue";
 import "./style.css";
+import "./theme/fluent/tokens.css";
+import "./theme/fluent/components.css";
 
 const saved = localStorage.getItem("lps.theme");
 const dark = saved === "dark";

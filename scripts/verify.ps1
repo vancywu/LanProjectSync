@@ -121,6 +121,12 @@ if ($tier -in @('Full', 'FrontendOnly')) {
                 Write-Host '    package.json 里没有 test:unit 脚本，跳过单元测试阶段' -ForegroundColor Yellow
             }
         }
+        $node = Resolve-Tool 'node.exe' $null
+        if ($node) {
+            Invoke-Stage 'contrast（Fluent 令牌 WCAG 对比度）' { & $node (Join-Path $repo 'scripts\contrast.mjs') }
+        } else {
+            Write-Host '    未找到 node.exe，跳过对比度检查' -ForegroundColor Yellow
+        }
         if ($tier -eq 'Full' -and -not $SkipE2E) {
             $scripts2 = Get-Content -LiteralPath (Join-Path $frontend 'package.json') -Raw | ConvertFrom-Json
             if ($scripts2.scripts.'test:e2e') {

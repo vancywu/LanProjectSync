@@ -4,7 +4,7 @@ import { useApp } from "./composables/useApp";
 import { useWorkspace } from "./composables/useWorkspace";
 import { localQueue } from "./composables/useTransferQueue";
 import { jobInFlight } from "./lib/jobs";
-import type { Job } from "./api";
+import type { Job, SchedulingPath } from "./api";
 import type { HostRef } from "./composables/useWorkspace";
 import AppHeader from "./shell/AppHeader.vue";
 import AppIcon from "./components/AppIcon.vue";
@@ -103,6 +103,26 @@ const {
 const workspace = useWorkspace(notify, (target) => {
   page.value = target;
 });
+
+// Multipath telemetry is advisory: it is only rendered while a transfer runs
+// with two or more measured routes.
+const scheduling = computed(() => displayProgress.value.scheduling ?? null);
+const schedulingLabel = computed(() => {
+  const state = scheduling.value?.state;
+  if (state === "cooling") return "链路冷却中";
+  if (state === "exploring") return "正在探测新链路";
+  return "多链路聚合";
+});
+function sharePercent(share: number) {
+  return Math.round((share || 0) * 100);
+}
+function pathTitle(path: SchedulingPath) {
+  const parts = [`${path.local || "?"} → ${path.remote || "?"}`];
+  if (path.rtt_ms > 0) parts.push(`RTT ${Math.round(path.rtt_ms)} ms`);
+  if (path.age_ms > 0) parts.push(`采样于 ${(path.age_ms / 1000).toFixed(1)} 秒前`);
+  parts.push(`在途 ${human(path.in_flight_bytes)}`);
+  return parts.join(" · ");
+}
 provide("workspace", workspace);
 const settingsOpen = ref(false);
 const hostedOpen = ref(false);
@@ -362,6 +382,22 @@ onMounted(() => {
           <span v-if="remaining"> · 剩余 {{ remaining }}</span>
         </small>
         <small class="path">{{ displayProgress.path }}</small>
+        <div v-if="scheduling" class="path-strip" role="status" aria-label="多链路调度状态">
+          <span class="path-summary">{{ schedulingLabel }}</span>
+          <span
+            v-for="path in scheduling.paths"
+            :key="path.local + '>' + path.remote"
+            class="path-chip"
+            :class="'is-' + path.status"
+            :title="pathTitle(path)"
+          >
+            <i class="path-dot" aria-hidden="true"></i>
+            <b>{{ path.interface || path.local || path.remote }}</b>
+            <template v-if="path.rate_bps > 0"> · {{ human(path.rate_bps) }}/s</template>
+            <template v-else> · 未测量</template>
+            <template v-if="scheduling.paths.length > 1 && path.rate_bps > 0"> · {{ sharePercent(path.share) }}%</template>
+          </span>
+        </div>
       </div>
     </div>
 

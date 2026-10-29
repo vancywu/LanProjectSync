@@ -1,3 +1,22 @@
+export type SchedulingPath = {
+  local: string;
+  remote: string;
+  interface: string;
+  rate_bps: number;
+  rtt_ms: number;
+  in_flight_bytes: number;
+  samples: number;
+  age_ms: number;
+  share: number;
+  status: string;
+};
+export type SchedulingStatus = {
+  state: string;
+  decisions?: Record<string, number>;
+  paths: SchedulingPath[];
+  active: number;
+  total: number;
+};
 export type Progress = {
  task_id?: string;
   phase: string;
@@ -5,6 +24,7 @@ export type Progress = {
   total: number;
   path: string;
   speed: number;
+  scheduling?: SchedulingStatus;
 };
 export type Project = {
   id: string;

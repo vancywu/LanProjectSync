@@ -631,6 +631,54 @@ footer {
   font-size: 14px;
   overflow-wrap: anywhere;
 }
+.path-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--muted-2);
+}
+.path-strip .path-summary {
+  margin-right: 2px;
+}
+.path-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  font-variant-numeric: tabular-nums;
+}
+.path-chip b {
+  font-weight: 600;
+  color: var(--foreground);
+}
+.path-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted-foreground);
+}
+.path-chip.is-active .path-dot {
+  background: var(--accent);
+}
+.path-chip.is-exploring .path-dot {
+  background: var(--warn);
+}
+.path-chip.is-warm .path-dot {
+  background: var(--warn);
+  opacity: 0.6;
+}
+.path-chip.is-cooling {
+  opacity: 0.65;
+}
+.path-chip.is-cooling .path-dot {
+  background: var(--danger);
+}
 .pagination {
   display: flex;
   align-items: center;

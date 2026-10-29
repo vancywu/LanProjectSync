@@ -1,0 +1,238 @@
+/*
+ * Fluent 2 component visuals layered on the token overrides. This is route A
+ * from docs/UI-FLUENT.md: keep the Vue component structure and existing class
+ * names, replace the visual language. Motion stays disabled by the app-wide
+ * reduced-motion policy in style.css.
+ */
+
+:where(button, input, select, textarea, a, [tabindex]):focus-visible {
+  outline: 2px solid var(--fluent-color-brand-stroke-1);
+  outline-offset: 1px;
+}
+
+button {
+  height: var(--control-h);
+  min-height: var(--control-h);
+  padding: 0 12px;
+  gap: 6px;
+  border: var(--fluent-stroke-thin) solid var(--fluent-color-neutral-stroke-1);
+  border-radius: var(--fluent-radius-medium);
+  background: var(--fluent-color-neutral-background-1);
+  color: var(--fluent-color-neutral-foreground-1);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+}
+button:hover {
+  background: var(--fluent-color-neutral-background-hover);
+  border-color: var(--fluent-color-neutral-stroke-1);
+  color: var(--fluent-color-neutral-foreground-1);
+}
+button:active {
+  background: var(--fluent-color-neutral-background-pressed);
+}
+button:disabled {
+  opacity: 1;
+  background: var(--fluent-color-neutral-background-2);
+  border-color: var(--fluent-color-neutral-stroke-2);
+  color: var(--fluent-color-neutral-foreground-disabled);
+}
+button.icon-only {
+  width: var(--control-h);
+  padding: 0;
+}
+button.primary,
+.primary {
+  background: var(--fluent-color-brand-background);
+  border-color: transparent;
+  color: #ffffff;
+  font-weight: 600;
+}
+button.primary:hover,
+.primary:hover {
+  background: var(--fluent-color-brand-background-hover);
+  color: #ffffff;
+}
+button.primary:active,
+.primary:active {
+  background: var(--fluent-color-brand-background-pressed);
+  color: #ffffff;
+}
+button.danger,
+.danger {
+  background: var(--fluent-color-danger-background);
+  border-color: transparent;
+  color: #ffffff;
+}
+button.danger:hover,
+.danger:hover {
+  background: var(--red-11);
+  color: #ffffff;
+}
+button.subtle {
+  background: transparent;
+  border-color: transparent;
+}
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+select,
+textarea {
+  min-height: var(--control-h);
+  padding: 0 10px;
+  border: var(--fluent-stroke-thin) solid var(--fluent-color-neutral-stroke-1);
+  border-radius: var(--fluent-radius-medium);
+  background: var(--fluent-color-neutral-background-1);
+  color: var(--fluent-color-neutral-foreground-1);
+  font-size: 14px;
+}
+textarea {
+  padding: 8px 10px;
+  line-height: 20px;
+}
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):hover,
+select:hover,
+textarea:hover {
+  border-color: var(--fluent-color-neutral-stroke-accessible);
+}
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+select:focus,
+textarea:focus {
+  border-color: var(--fluent-color-brand-stroke-1);
+  box-shadow: inset 0 0 0 1px var(--fluent-color-brand-stroke-1);
+  outline: none;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--fluent-color-neutral-foreground-3);
+}
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--fluent-color-brand-background);
+}
+
+.card,
+.panel,
+.request-card,
+.set-card {
+  border: var(--fluent-stroke-thin) solid var(--fluent-color-neutral-stroke-2);
+  border-radius: var(--fluent-radius-xlarge);
+  box-shadow: var(--fluent-shadow-2);
+}
+.card-head h2,
+.card > h2:first-child {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--fluent-color-neutral-foreground-1);
+}
+.card label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fluent-color-neutral-foreground-2);
+}
+.card small {
+  color: var(--fluent-color-neutral-foreground-3);
+}
+
+.dialog {
+  padding: 24px;
+  border: var(--fluent-stroke-thin) solid var(--fluent-color-neutral-stroke-2);
+  border-radius: var(--fluent-radius-xlarge);
+  background: var(--fluent-color-neutral-background-1);
+  box-shadow: var(--fluent-shadow-64);
+}
+.dialog h2 {
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  color: var(--fluent-color-neutral-foreground-1);
+}
+.dialog p {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--fluent-color-neutral-foreground-2);
+}
+
+progress {
+  height: 4px;
+  border-radius: var(--fluent-radius-circular);
+  background: var(--fluent-color-neutral-background-4);
+}
+progress::-webkit-progress-bar {
+  border-radius: var(--fluent-radius-circular);
+  background: var(--fluent-color-neutral-background-4);
+}
+progress::-webkit-progress-value {
+  border-radius: var(--fluent-radius-circular);
+  background: var(--fluent-color-brand-background);
+}
+progress::-moz-progress-bar {
+  border-radius: var(--fluent-radius-circular);
+  background: var(--fluent-color-brand-background);
+}
+
+.table-scroll th {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--fluent-color-neutral-foreground-2);
+  background: var(--fluent-color-neutral-background-2);
+}
+.table-scroll td {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.toast {
+  border: var(--fluent-stroke-thin) solid var(--fluent-color-neutral-stroke-2);
+  border-radius: var(--fluent-radius-medium);
+  background: var(--fluent-color-neutral-background-1);
+  box-shadow: var(--fluent-shadow-16);
+}
+
+.task-dock .task {
+  border: var(--fluent-stroke-thin) solid var(--fluent-color-neutral-stroke-1);
+  border-radius: var(--fluent-radius-xlarge);
+  background: var(--fluent-color-neutral-background-1);
+  box-shadow: var(--fluent-shadow-8);
+}
+.task-dock .task-head strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.task-dock small {
+  color: var(--fluent-color-neutral-foreground-3);
+  font-size: 12px;
+}
+
+.path-strip {
+  color: var(--fluent-color-neutral-foreground-3);
+  font-size: 12px;
+}
+.path-chip {
+  padding: 1px 8px;
+  border: var(--fluent-stroke-thin) solid var(--fluent-color-neutral-stroke-2);
+  border-radius: var(--fluent-radius-circular);
+  background: var(--fluent-color-neutral-background-2);
+}
+.path-chip b {
+  font-weight: 600;
+  color: var(--fluent-color-neutral-foreground-2);
+}
+.path-chip.is-active .path-dot {
+  background: var(--green-9);
+}
+.path-chip.is-exploring .path-dot,
+.path-chip.is-warm .path-dot {
+  background: var(--amber-9);
+}
+.path-chip.is-cooling .path-dot {
+  background: var(--fluent-color-danger-background);
+}
+
+.status-bar {
+  border-top: var(--fluent-stroke-thin) solid var(--fluent-color-neutral-stroke-2);
+  background: var(--fluent-color-neutral-background-2);
+  color: var(--fluent-color-neutral-foreground-3);
+  font-size: 12px;
+}
