@@ -229,7 +229,8 @@ HypoMux 以 **AGPL-3.0** 发布，本项目是 **MIT**。因此只借鉴其**设
 
 ## 10. 实施状态（2026-10-29）
 
-- S1–S5 已完成，`go test ./...`（完整套件）、`go vet ./...`、前端 `npm run build`、134 个单元用例、Playwright E2E 7 项与对比度检查全部通过。
+- S1–S5 已完成，`go test ./...`（完整套件）、`go vet ./...`、`verify.ps1 -Race`、前端 `npm run build`、134 个单元用例、Playwright E2E 7 项与对比度检查全部通过。
 - 新增测试：`multipath_meter_test.go`、`multipath_schedule_test.go`、`multipath_quality_test.go`、`multipath_telemetry_test.go`、`multipath_mode_test.go`、`multipath_switches_test.go`、`multipath_sim_test.go`、`socket_test.go`。
 - 模拟器数字与边界见 [PERFORMANCE.md](PERFORMANCE.md) 第 7 节；用户手工验收通过后再决定是否发布。
+- `-Race` 可用：`rewrite/toolchain.ps1` 会把工具链自带的 MinGW gcc 加入 PATH，`verify.ps1 -Race` 实测 75.7 s 通过（engine 49.2 s）。
 - 未做：真机多网卡矩阵、真实链路中断注入、`Aggregated()` 的清理。

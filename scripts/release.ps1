@@ -1,4 +1,4 @@
-param(
+﻿param(
     # 留空时从 rewrite\VERSION 读取；显式传参仍然优先，用于重建历史版本。
     [string]$Version = '',
     [UInt64]$Sequence = 0,

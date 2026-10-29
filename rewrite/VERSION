@@ -1,6 +1,6 @@
 # 邻同步版本单一来源。build.ps1 / release.ps1 / verify.ps1 都从这里读取默认值。
 # 发布序号必须严格递增：客户端按序号判断是否有更新。
-version = 0.10.8
-sequence = 35
-frontend_version = 0.10.8
-frontend_sequence = 35
+version = 0.10.9
+sequence = 36
+frontend_version = 0.10.9
+frontend_sequence = 36
