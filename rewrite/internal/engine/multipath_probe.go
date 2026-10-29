@@ -17,11 +17,12 @@ func (p *TransferPaths) probeKnown(ctx context.Context) {
 	var wait sync.WaitGroup
 	for _, path := range paths {
 		p.mu.Lock()
-		due := !path.nextProbe.After(time.Now()) && (path.lastProbe.IsZero() || time.Since(path.lastProbe) >= 9*time.Second || !path.active)
+		now := time.Now()
+		due := !path.cooldownUntil.After(now) && !path.nextProbe.After(now) && (path.lastProbe.IsZero() || now.Sub(path.lastProbe) >= 9*time.Second || !path.active)
 		address, localAddress := path.client.Address, path.local.Address
 		observed := path.lastProbe
 		if due {
-			path.nextProbe = time.Now().Add(9 * time.Second)
+			path.nextProbe = now.Add(9 * time.Second)
 		}
 		p.mu.Unlock()
 		if !due {
@@ -160,6 +161,7 @@ func (p *TransferPaths) probeCandidates(ctx context.Context, localPaths, remoteP
 			defer func() { <-sem }()
 			address := net.JoinHostPort(candidate.remote.Address, strconv.Itoa(port))
 			probe := newClient(address, p.control.Key, net.ParseIP(candidate.local.Address))
+			probe.bindInterface(candidate.local.InterfaceIndex)
 			probe.Fingerprint = p.control.Pin()
 			probeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 			started := time.Now()
@@ -167,7 +169,9 @@ func (p *TransferPaths) probeCandidates(ctx context.Context, localPaths, remoteP
 			elapsed := time.Since(started)
 			cancel()
 			if err == nil && info.ID == p.remoteID && probe.Pin() == p.control.Pin() {
-				path := &transferPath{client: probe, local: candidate.local, remote: candidate.remote, eligible: true, active: true, lastProbe: time.Now(), latency: elapsed, capacity: pathCapacity(candidate.local, candidate.remote)}
+				meter := newPathMeter()
+				probe.meterTraffic(meter)
+				path := &transferPath{client: probe, local: candidate.local, remote: candidate.remote, eligible: true, active: true, lastProbe: time.Now(), latency: elapsed, capacity: pathCapacity(candidate.local, candidate.remote), meter: meter, qualityKey: pathQualityKey(p.remoteID, candidate.local, candidate.remote)}
 				key := pathKey(candidate.local, candidate.remote)
 				p.mu.Lock()
 				// Different local adapters may share one remote Wi-Fi adapter.
@@ -175,6 +179,7 @@ func (p *TransferPaths) probeCandidates(ctx context.Context, localPaths, remoteP
 				// links can still feed it and aggregate above the slower one.
 				// Only the exact authenticated quadruple is deduplicated.
 				if !p.closed && !p.known[key] {
+					p.seedQualityLocked(path, time.Now())
 					p.paths = append(p.paths, path)
 					p.known[key] = true
 					probe = nil
@@ -215,6 +220,7 @@ func (p *TransferPaths) refreshPathInventory(localPaths, remotePaths []NetworkPa
 				path.local, path.remote = local, remote
 				path.capacity = pathCapacity(local, remote)
 				path.eligible = true
+				p.refreshQualityKeyLocked(path, time.Now())
 			} else {
 				path.eligible = false
 				if wasEligible {
@@ -234,6 +240,7 @@ func (p *TransferPaths) refreshPathInventory(localPaths, remotePaths []NetworkPa
 		path.local, path.remote = local, remote
 		path.capacity = pathCapacity(local, remote)
 		path.eligible = true
+		p.refreshQualityKeyLocked(path, time.Now())
 		kept = append(kept, path)
 		known[pathKey(path.local, path.remote)] = true
 	}

@@ -16,21 +16,31 @@ const (
 )
 
 type transferPath struct {
-	client         *Client
-	local          NetworkPath
-	remote         NetworkPath
-	eligible       bool
-	active         bool
-	inFlight       int
-	inFlightBytes  int64
-	bytesPerSecond float64
-	capacity       float64
-	latency        time.Duration
-	sampleStarted  time.Time
-	sampleBytes    int64
-	failures       int
-	lastProbe      time.Time
-	nextProbe      time.Time
+	client        *Client
+	local         NetworkPath
+	remote        NetworkPath
+	eligible      bool
+	active        bool
+	inFlight      int
+	inFlightBytes int64
+	// bytesPerSecond is the measured deliver rate, smoothed by the sampler.
+	// A zero value means "not measured yet"; capacity is then the prior.
+	bytesPerSecond  float64
+	capacity        float64
+	latency         time.Duration
+	meter           *pathMeter
+	samples         int
+	lastSampleAt    time.Time
+	lastTTFB        time.Duration
+	skippedWindows  int
+	qualityKey      string
+	warm            bool
+	failures        int
+	suspects        int
+	cooldownUntil   time.Time
+	exploreInFlight int
+	lastProbe       time.Time
+	nextProbe       time.Time
 }
 
 // TransferPaths owns the authenticated data connections for one transfer.
@@ -51,6 +61,10 @@ type TransferPaths struct {
 	next                 int
 	closed               bool
 	lastSweep            time.Time
+	now                  func() time.Time
+	lastPath             *transferPath
+	decisions            map[string]int64
+	recentFailures       []failureEvidence
 }
 
 func DiscoverTransferPaths(ctx context.Context, control *Client) (*TransferPaths, error) {
@@ -66,9 +80,83 @@ func DiscoverTransferPaths(ctx context.Context, control *Client) (*TransferPaths
 	pool.paths = append(pool.paths, primary)
 	pool.known[pathKey(primaryLocal, primaryRemote)] = true
 
+	if primaryLocal.InterfaceIndex > 0 {
+		control.bindInterface(primaryLocal.InterfaceIndex)
+	}
+	primary.meter = newPathMeter()
+	primary.qualityKey = pathQualityKey(pool.remoteID, primaryLocal, primaryRemote)
+	control.meterTraffic(primary.meter)
+	pool.mu.Lock()
+	pool.seedQualityLocked(primary, time.Now())
+	pool.mu.Unlock()
 	pool.probeCandidates(ctx, localPaths, control.Info.NetworkPaths)
+	go pool.sample(ctx)
 	go pool.watch(ctx)
 	return pool, nil
+}
+
+// sample collapses per-path byte counters into a measured rate. It runs on its
+// own cadence so a stalled chunk cannot delay measurement of the others.
+func (p *TransferPaths) sample(ctx context.Context) {
+	ticker := time.NewTicker(pathSampleInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			p.samplePaths(now)
+		}
+	}
+}
+
+func (p *TransferPaths) samplePaths(now time.Time) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	paths := append([]*transferPath(nil), p.paths...)
+	p.mu.Unlock()
+	for _, path := range paths {
+		if path.meter == nil {
+			continue
+		}
+		window := path.meter.drain(now)
+		p.applySample(path, window, now)
+	}
+}
+
+// applySample publishes a rate only when the window is attributable to the
+// link. Rejected windows are counted for telemetry instead of lowering the
+// estimate: idle time and receiver-side stalls are not evidence of a slow link.
+func (p *TransferPaths) applySample(path *transferPath, window meterWindow, now time.Time) {
+	if !window.validForRate() {
+		p.mu.Lock()
+		if !p.closed {
+			path.skippedWindows++
+		}
+		p.mu.Unlock()
+		return
+	}
+	instant := float64(window.bytes()) / window.elapsed.Seconds()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return
+	}
+	if path.bytesPerSecond <= 0 {
+		path.bytesPerSecond = instant
+	} else {
+		path.bytesPerSecond = .8*path.bytesPerSecond + .2*instant
+	}
+	path.samples++
+	path.lastSampleAt = now
+	path.warm = false
+	if window.requests > 0 {
+		path.lastTTFB = window.ttfb / time.Duration(window.requests)
+	}
+	transferPathQuality.save(path.qualityKey, path.bytesPerSecond, path.latency, now)
 }
 
 func (c *Client) localAddress() net.IP {

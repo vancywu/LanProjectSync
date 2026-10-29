@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -27,6 +28,8 @@ type Client struct {
 	Fingerprint string
 	Info        Info
 	localIP     net.IP
+	ifIndex     int
+	bindErr     error
 	paths       *TransferPaths
 }
 
@@ -46,7 +49,26 @@ func newClient(address string, key []byte, localIP net.IP) *Client {
 		dialer.LocalAddr = &net.TCPAddr{IP: append(net.IP(nil), localIP...)}
 	}
 	tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		conn, err := dialer.DialContext(ctx, network, address)
+		// Pin the socket to the adapter that owns this route. Copying the dialer
+		// keeps concurrent dials from racing on Control when a path is rebound.
+		dial := *dialer
+		c.mu.Lock()
+		index := c.ifIndex
+		c.mu.Unlock()
+		if index > 0 && interfaceBindEnabled() {
+			dial.Control = func(_, addr string, raw syscall.RawConn) error {
+				// A refused socket option must not break the transfer: the
+				// dialer already binds the local address, which selects the
+				// adapter on every supported platform.
+				if bindErr := applyUnicastInterface(raw, index, network, addr); bindErr != nil {
+					c.mu.Lock()
+					c.bindErr = bindErr
+					c.mu.Unlock()
+				}
+				return nil
+			}
+		}
+		conn, err := dial.DialContext(ctx, network, address)
 		if err == nil {
 			if tcp, ok := conn.LocalAddr().(*net.TCPAddr); ok {
 				c.mu.Lock()
@@ -84,6 +106,18 @@ func (c *Client) ControlClient() *Client {
 	return control
 }
 func (c *Client) Close() { c.Transport.CloseIdleConnections() }
+
+// bindInterface pins new dials of this client to one adapter. It is best effort:
+// when the platform refuses the socket option the dial still uses the bound
+// local address, so routing keeps working.
+func (c *Client) bindInterface(index int) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.ifIndex = index
+	c.mu.Unlock()
+}
 func (c *Client) BindTransferPaths(paths *TransferPaths) {
 	c.mu.Lock()
 	c.paths = paths

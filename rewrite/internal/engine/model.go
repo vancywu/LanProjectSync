@@ -383,6 +383,9 @@ type Progress struct {
 	Speed   float64 `json:"speed"`
 	Updated float64 `json:"updated,omitempty"`
 	Age     float64 `json:"age,omitempty"`
+	// Scheduling is present only while a multi-path transfer runs. It is
+	// advisory telemetry: dropping it must never affect the transfer itself.
+	Scheduling *SchedulingStatus `json:"scheduling,omitempty"`
 }
 type Reporter func(Progress)
 

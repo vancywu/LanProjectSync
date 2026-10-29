@@ -261,6 +261,9 @@ func transferControlled(req transferRequest) (Status, error) {
 		value := Progress{Phase: "transfer", Done: done, Total: total, Path: name, Speed: float64(done) / max(.01, time.Since(started).Seconds())}
 		mu.Unlock()
 		if report != nil && limit.allow(value.Done == total) {
+			if paths != nil {
+				value.Scheduling = paths.Scheduling()
+			}
 			report(value)
 		}
 	}

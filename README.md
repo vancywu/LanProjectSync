@@ -64,7 +64,7 @@
 - 持久化扫描缓存、传输记录、设备收藏，以及一键恢复初始状态
 - 历史页可清空已结束的传输记录，不影响备份、日志和活动任务
 
-技术细节：[架构](docs/ARCHITECTURE.md) · [协议](docs/PROTOCOL.md) · [传输与增量策略](docs/TRANSFER.md) · [自动同步](docs/AUTOMATION.md) · [更新机制](docs/UPDATER.md) · [性能说明](docs/PERFORMANCE.md)
+技术细节：[架构](docs/ARCHITECTURE.md) · [协议](docs/PROTOCOL.md) · [传输与增量策略](docs/TRANSFER.md) · [多链路调度](docs/SCHEDULING.md) · [改进计划](docs/PLAN-SCHEDULING-FLUENT.md) · [自动同步](docs/AUTOMATION.md) · [更新机制](docs/UPDATER.md) · [性能说明](docs/PERFORMANCE.md) · [界面与 Fluent](docs/UI-FLUENT.md)
 
 ## 使用
 
@@ -98,47 +98,3 @@
 ```powershell
 .\build.ps1 -Version 0.10.1 -ReleaseSequence 19 -UpdatePublicKeyPath C:\keys\update-signing.public.pem -Destination ..\release-0.10.1
 ```
-
-完整流程见 [发布流程](docs/RELEASE.md)。
-
-开发运行：
-
-```powershell
-.\rewrite\toolchain.ps1
-Push-Location .\rewrite\frontend
-npm ci
-npm run build
-Pop-Location
-Push-Location .\rewrite
-wails dev
-Pop-Location
-```
-
-测试与统一检查：
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
-```
-
-如果使用 PowerShell 7，可以将 `powershell` 换成 `pwsh`。若提示脚本未签名，先执行 `Set-ExecutionPolicy -Scope Process Bypass`。
-
-从设置中打开网页版即可使用同一套发送与同步功能。两台设备需要使用相同配对码；覆盖、移除和终端访问仍需对端批准或授权
-
-EXE、生成文件和开发依赖均不会提交到 Git 仓库。Python 代码仅保留旧协议互通测试所需的内核，不参与新版运行
-
-## 文档
-
-- [安装与卸载](docs/INSTALL.md)
-- [支持手册与故障树](docs/SUPPORT.md)
-- [杀毒软件误报与开发约定](docs/ANTIVIRUS.md)
-- [管理员权限与 VSS 提权设计](docs/ELEVATION.md)
-- [架构说明](docs/ARCHITECTURE.md)
-- [协议说明](docs/PROTOCOL.md)
-- [开发与测试](docs/DEVELOPMENT.md)
-- [发布流程](docs/RELEASE.md)
-- [贡献指南](CONTRIBUTING.md)
-- [安全说明](SECURITY.md)
-
-## 许可证
-
-MIT，见 [LICENSE](LICENSE)。
