@@ -75,6 +75,16 @@ func localTree(root string, out map[string]engine.FileEntry) error {
 	})
 }
 
+func countTreeFiles(entries map[string]engine.FileEntry) int {
+	count := 0
+	for _, entry := range entries {
+		if !entry.Dir {
+			count++
+		}
+	}
+	return count
+}
+
 func topLevelNames(entries map[string]engine.FileEntry) map[string]bool {
 	names := map[string]bool{}
 	for rel := range entries {
@@ -171,12 +181,20 @@ func (a *App) QuickSync(project, localPath, remotePath, direction string, mirror
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a.setFileTransfer("快速同步", localPath, 0, len(local), 0, cancel)
+	// The transfer counter counts files that will actually be copied. The tree
+	// maps also contain directories, and on a pull the local tree contains
+	// files this run does not download; using len(local) as the denominator
+	// left a completed quick sync stuck just below 100% (typically 99%).
+	total := countTreeFiles(local)
+	if direction != "push" {
+		total = countTreeFiles(remote)
+	}
+	a.setFileTransfer("快速同步", localPath, 0, total, 0, cancel)
 	defer a.clearFileTransfer()
 	done := 0
 	var bytes int64
 	copyFile := func(rel string, size int64, upload bool) error {
-		a.setFileTransfer("快速同步", rel, done, len(local), bytes)
+		a.setFileTransfer("快速同步", rel, done, total, bytes)
 		var err error
 		if upload {
 			fileCtx, fileCancel := context.WithTimeout(ctx, time.Hour)
@@ -192,7 +210,7 @@ func (a *App) QuickSync(project, localPath, remotePath, direction string, mirror
 		}
 		done++
 		bytes += size
-		a.setFileTransfer("快速同步", rel, done, len(local), bytes)
+		a.setFileTransfer("快速同步", rel, done, total, bytes)
 		return nil
 	}
 	if direction == "push" {

@@ -303,6 +303,7 @@ func (s *Store) DeleteConversation(id string) error {
 	if !validID(id) {
 		return errors.New("无效的会话")
 	}
+	_ = os.RemoveAll(filepath.Join(s.dir, "outbox", id))
 	err := os.Remove(s.convPath(id))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

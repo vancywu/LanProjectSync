@@ -82,11 +82,11 @@ func TestParseWebReplyDropsCodeFenceLabel(t *testing.T) {
 	}
 }
 
-func TestParseWebReplyBareJSONAndUnknownTool(t *testing.T) {
+func TestParseWebReplyRejectsBareJSON(t *testing.T) {
 	tools := []ToolSpec{{Function: FunctionSpec{Name: "list_directory"}}}
 	content, calls := parseWebReply("结果如下：{\"tool\":\"list_directory\",\"args\":{\"path\":\".\"}}", tools)
-	if len(calls) != 1 || calls[0].Name != "list_directory" {
-		t.Fatalf("bare JSON tool call was not parsed: %+v", calls)
+	if len(calls) != 0 {
+		t.Fatalf("bare JSON must not be dispatched as a tool call: %+v", calls)
 	}
 	if !strings.Contains(content, "结果如下") {
 		t.Fatalf("surrounding answer was lost: %q", content)
@@ -94,6 +94,27 @@ func TestParseWebReplyBareJSONAndUnknownTool(t *testing.T) {
 	_, unknown := parseWebReply("{\"name\":\"delete_everything\",\"arguments\":{}}", tools)
 	if len(unknown) != 0 {
 		t.Fatalf("unknown tool must not be dispatched: %+v", unknown)
+	}
+}
+
+func TestParseWebReplyTaggedToolCall(t *testing.T) {
+	tools := []ToolSpec{{Function: FunctionSpec{Name: "list_directory"}}}
+	reply := "先读取。\n<lps_tool_call nonce=\"n1\">{\"name\":\"list_directory\",\"arguments\":{}}</lps_tool_call>"
+	content, calls := parseWebReply(reply, tools)
+	if content != "先读取。" {
+		t.Fatalf("unexpected content: %q", content)
+	}
+	if len(calls) != 1 || calls[0].Name != "list_directory" {
+		t.Fatalf("tagged tool call was not parsed: %+v", calls)
+	}
+}
+
+func TestParseWebReplyRejectsJSONFence(t *testing.T) {
+	fence := strings.Repeat(string(rune(96)), 3)
+	tools := []ToolSpec{{Function: FunctionSpec{Name: "list_directory"}}}
+	reply := fence + "json\n{\"name\":\"list_directory\",\"arguments\":{}}\n" + fence
+	if _, calls := parseWebReply(reply, tools); len(calls) != 0 {
+		t.Fatalf("json code fence must not be dispatched: %+v", calls)
 	}
 }
 
@@ -129,6 +150,23 @@ func TestManagerStateDoesNotBlockOnWebSend(t *testing.T) {
 		t.Fatal("Manager.State blocked while a web send held the bridge lock")
 	}
 	m.web.mu.Unlock()
+}
+
+func TestWebRefreshDoesNotBlockDuringSend(t *testing.T) {
+	bridge := newWebBridge(t.TempDir())
+	bridge.mu.Lock()
+	done := make(chan struct{})
+	go func() {
+		_, _ = bridge.Refresh(context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		bridge.mu.Unlock()
+		t.Fatal("Refresh queued behind the send lock; the status button would hang")
+	}
+	bridge.mu.Unlock()
 }
 
 func TestBuildWebPromptIncludesProtocolAndSkipsRenderedAssistant(t *testing.T) {

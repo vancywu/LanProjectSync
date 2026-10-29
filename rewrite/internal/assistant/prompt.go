@@ -4,14 +4,15 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
-	"time"
 )
 
 func buildSystemPrompt(cfg Config, root string, skills []Skill, summary string, dropped int) string {
 	var b strings.Builder
 	b.WriteString("你是 LanProjectSync（邻同步）内置的 Windows 智能助手。你的职责是帮助用户理解、检查和修改本机项目，并在得到授权后执行 PowerShell 命令。\n\n")
 	b.WriteString("<environment>\n")
-	fmt.Fprintf(&b, "时间：%s\n", time.Now().Format("2006-01-02 15:04:05 -07:00"))
+	// Keep the environment block stable for the whole conversation. A clock
+	// here changed the system prompt on every step and invalidated the web
+	// session prefix, which forced a new DeepSeek chat for each tool call.
 	fmt.Fprintf(&b, "系统：%s/%s\n", runtime.GOOS, runtime.GOARCH)
 	if root == "" {
 		b.WriteString("工作区目录：未选择（请用户先新建或选择一个工作区）\n")

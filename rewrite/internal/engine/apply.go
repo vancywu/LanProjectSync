@@ -95,10 +95,14 @@ func (r *applyRun) executeBulk() (bool, error) {
 		if e := ContextError(r.ctx); e != nil {
 			return true, e
 		}
-		if a.Op == "delete" {
-			continue
-		}
-		if a.Op == "mkdir" {
+		switch a.Op {
+		case "delete":
+			// A mirror delete has no staged replacement: the entry is simply
+			// omitted from the desired tree before the bulk swap. It still
+			// counts as one completed action below. Skipping it (as the old
+			// continue did) left the last apply event short of len(actions),
+			// so the UI froze just below 100% until the swap finished.
+		case "mkdir":
 			local, err := RootName(a.Path)
 			if err != nil {
 				return true, err
@@ -106,7 +110,7 @@ func (r *applyRun) executeBulk() (bool, error) {
 			if e = r.stageFS.MkdirAll(local, 0700); e != nil {
 				return true, e
 			}
-		} else {
+		default:
 			if r.verified[a.Path] == "" {
 				stamp, stampErr := rootEntryIdentity(r.stageFS, a.Path)
 				if stampErr != nil {

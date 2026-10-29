@@ -44,6 +44,13 @@ const config = ref<AssistantConfig>({
   max_output: 24000,
   max_tokens: 4096,
   system_prompt: "",
+  web_min_delay_seconds: 3,
+  web_max_delay_seconds: 10,
+  web_hourly_limit: 60,
+  web_daily_limit: 300,
+  web_auto_handoff_turns: 30,
+  web_file_upload: true,
+  web_long_output_runes: 2000,
 });
 const modeOptions = [
   { value: "web", label: "网页版会话（默认，需登录 DeepSeek）" },
@@ -119,6 +126,17 @@ const configured = computed(() => {
 });
 const webMode = computed(() => state.value?.config.mode === "web");
 const webReady = computed(() => Boolean(state.value?.web?.ready));
+const webThreadLabel = computed(() => {
+  const web = state.value?.web;
+  if (!web) return "";
+  return web.thread_title || (web.thread_id ? "#" + web.thread_id.slice(0, 8) : "");
+});
+const webBlocked = computed(() => Boolean(state.value?.web?.blocked));
+const webCountdown = computed(() => {
+  const next = state.value?.web?.next_send_at || 0;
+  if (!next) return 0;
+  return Math.max(0, next - Math.floor(Date.now() / 1000));
+});
 const setupTitle = computed(() => {
   if (!hasWorkspace.value) return "先新建工作区";
   return webMode.value ? "先登录 DeepSeek 网页版" : "先填写模型 API Key";
@@ -196,6 +214,13 @@ function asConfig(value: AssistantState["config"]): AssistantConfig {
     max_output: value.max_output,
     max_tokens: value.max_tokens,
     system_prompt: value.system_prompt,
+    web_min_delay_seconds: value.web_min_delay_seconds,
+    web_max_delay_seconds: value.web_max_delay_seconds,
+    web_hourly_limit: value.web_hourly_limit,
+    web_daily_limit: value.web_daily_limit,
+    web_auto_handoff_turns: value.web_auto_handoff_turns,
+    web_file_upload: value.web_file_upload,
+    web_long_output_runes: value.web_long_output_runes,
   };
 }
 
@@ -559,6 +584,15 @@ async function openWebLogin() {
   }
 }
 
+async function interruptWebDelay() {
+  try {
+    await api.assistantWebInterrupt();
+    await refresh(true);
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err);
+  }
+}
+
 async function checkWeb() {
   webBusy.value = true;
   try {
@@ -611,6 +645,7 @@ watch(
             <h1>智能助手</h1>
             <span v-if="state" class="assistant-model">{{ state.config.mode === "web" ? "DeepSeek 网页版" : (state.config.model || "未配置模型") }}</span>
             <span v-if="activeWorkspace" class="assistant-workspace-pill"><AppIcon name="folder" :size="12" />{{ activeWorkspace.name }}</span>
+            <span v-if="webMode && webThreadLabel" class="assistant-workspace-pill">网页对话 {{ webThreadLabel }}</span>
             <span v-if="state && !hasWorkspace" class="assistant-warn">未选择工作区</span>
             <span v-else-if="state && state.config.mode === 'api' && !state.config.has_key" class="assistant-warn">未填写 API Key</span>
             <span v-else-if="state && state.config.mode === 'web' && !state.web.ready" class="assistant-warn">网页未登录</span>
@@ -784,6 +819,12 @@ watch(
           <div v-if="state.run.error && !approval" class="assistant-run-error">
             <AppIcon name="alert" :size="15" /><span>{{ state.run.error }}</span>
           </div>
+          <div v-if="webMode && webBlocked" class="assistant-run-error">
+            <AppIcon name="alert" :size="15" />
+            <span>{{ state.web.blocked_reason || state.web.message }}</span>
+            <span v-if="state.web.retry_after"> · 可重试：{{ timeLabel(state.web.retry_after) }}</span>
+            <Button variant="ghost" size="sm" :disabled="webBusy" @click="checkWeb">重新检查</Button>
+          </div>
           <div v-if="running" class="assistant-thinking">
             <span class="assistant-pulse"></span>
             <span>{{ phaseText }}<template v-if="state.run.step"> · 第 {{ state.run.step }}/{{ state.run.max_steps }} 步</template></span>
@@ -803,10 +844,11 @@ watch(
           <div class="assistant-composer-bar">
             <span class="assistant-composer-hint">
               <template v-if="state.run.approval">请先处理上方的确认请求</template>
-              <template v-else-if="running">{{ phaseText }}</template>
+              <template v-else-if="running">{{ phaseText }}<template v-if="webCountdown > 0"> · {{ webCountdown }} 秒后发送</template></template>
               <template v-else>工作区：{{ rootLabel }}</template>
             </span>
             <div class="assistant-composer-actions">
+              <Button v-if="running && webCountdown > 0" variant="ghost" size="sm" @click="interruptWebDelay">立即发送</Button>
               <Button v-if="running" variant="outline" size="sm" @click="stop">停止</Button>
               <Button type="submit" size="sm" :disabled="!draft.trim() || running || busy">
                 <AppIcon name="arrow-up" :size="15" />发送
@@ -819,7 +861,7 @@ watch(
 
       <aside class="assistant-inspector">
         <section class="assistant-inspector-block">
-          <div class="assistant-inspector-head"><span>上下文</span><span>{{ contextPercent }}%</span></div>
+          <div class="assistant-inspector-head"><span>{{ webMode ? "宿主上下文估算" : "上下文" }}</span><span>{{ contextPercent }}%</span></div>
           <div class="assistant-meter"><span :style="{ width: contextPercent + '%' }"></span></div>
           <dl class="assistant-stats">
             <div><dt>已用</dt><dd>{{ state.usage.context_used.toLocaleString() }} / {{ state.usage.context_budget.toLocaleString() }}</dd></div>
@@ -827,6 +869,8 @@ watch(
             <div><dt>已压缩</dt><dd>{{ state.usage.compacted }} 条</dd></div>
             <div><dt>累计 Token</dt><dd>{{ (state.usage.input_tokens + state.usage.output_tokens).toLocaleString() }}</dd></div>
             <div><dt>通道</dt><dd>{{ webMode ? "DeepSeek 网页版" : "API 接口" }}</dd></div>
+            <div v-if="webMode"><dt>网页对话</dt><dd>{{ webThreadLabel || "未绑定" }}</dd></div>
+            <div v-if="webMode"><dt>本小时发送</dt><dd>{{ state.web.send_count_hour || 0 }} / {{ state.config.web_hourly_limit }}</dd></div>
             <div><dt>审批</dt><dd>{{ state.config.approval_mode === "auto" ? "自动执行" : state.config.approval_mode === "readonly" ? "只读" : "逐次确认" }}</dd></div>
           </dl>
         </section>
@@ -870,9 +914,34 @@ watch(
               <span v-if="state?.web.browser" class="assistant-web-browser">{{ state.web.browser }}</span>
             </div>
             <p>{{ state?.web.message || "点击“打开登录窗口”，在弹出的浏览器中登录 DeepSeek，然后回到这里检查状态。" }}</p>
+            <p v-if="state?.web.thread_title || state?.web.thread_id" class="assistant-web-thread">
+              当前网页对话：{{ state.web.thread_title || ("#" + (state.web.thread_id || "").slice(0, 8)) }}
+              <template v-if="state.web.page_state"> · {{ state.web.page_state }}</template>
+            </p>
+            <p v-if="state?.web.blocked" class="assistant-web-warn">
+              {{ state.web.blocked_reason || state.web.message }}
+              <template v-if="state.web.retry_after">（可重试：{{ timeLabel(state.web.retry_after) }}）</template>
+            </p>
             <div class="assistant-inline-actions">
               <Button variant="outline" :disabled="webBusy" @click="openWebLogin">{{ webBusy ? "处理中…" : "打开登录窗口" }}</Button>
               <Button variant="ghost" :disabled="webBusy" @click="checkWeb">检查状态</Button>
+            </div>
+            <div class="assistant-web-pacing">
+              <label class="assistant-field"><span>发送间隔（秒）</span>
+                <div class="assistant-delay-row">
+                  <Input v-model.number="config.web_min_delay_seconds" type="number" min="2" max="60" class="assistant-delay-input" />
+                  <span>~</span>
+                  <Input v-model.number="config.web_max_delay_seconds" type="number" min="2" max="120" class="assistant-delay-input" />
+                </div>
+                <small>随机等待，降低连续发送被限流的概率；工具续步取窗口上限。</small>
+              </label>
+              <div class="assistant-field-grid">
+                <label class="assistant-field"><span>每小时上限</span><Input v-model.number="config.web_hourly_limit" type="number" min="1" max="500" /></label>
+                <label class="assistant-field"><span>每天上限</span><Input v-model.number="config.web_daily_limit" type="number" min="1" max="2000" /></label>
+                <label class="assistant-field"><span>自动交接（轮）</span><Input v-model.number="config.web_auto_handoff_turns" type="number" min="1" max="200" /><small>超过后新开网页对话并发送交接摘要。</small></label>
+              </div>
+              <label class="assistant-check"><input v-model="config.web_file_upload" type="checkbox" /><span>长工具结果优先上传为网页附件（失败时回退头尾）</span></label>
+              <label class="assistant-field"><span>附件阈值（字符）</span><Input v-model.number="config.web_long_output_runes" type="number" min="500" max="20000" step="100" /><small>默认 2000，对齐 EAgent；超过后完整结果保存到 outbox 并尝试上传。</small></label>
             </div>
             <small class="assistant-web-note">网页版通过浏览器自动化工作，页面改版可能导致暂时不可用，也可能受 DeepSeek 账号使用规则限制；请遵守服务条款。登录状态保存在本机助手专用的浏览器配置中，通常只需首次登录；如果 DeepSeek 主动使会话失效，仍需重新登录。</small>
           </div>
@@ -1101,6 +1170,11 @@ watch(
 .assistant-web-card p { margin: 0; color: var(--muted-foreground); font-size: var(--text-2xs); line-height: 1.55; }
 .assistant-web-card .assistant-inline-actions { margin-top: 2px; }
 .assistant-web-note { color: var(--muted-foreground); font-size: var(--text-2xs); line-height: 1.5; }
+.assistant-web-thread { color: var(--foreground); font-size: var(--text-2xs); }
+.assistant-web-warn { color: var(--destructive); font-size: var(--text-2xs); line-height: 1.5; }
+.assistant-web-pacing { display: grid; gap: 10px; margin: 2px 0; }
+.assistant-delay-row { display: flex; align-items: center; gap: 8px; }
+.assistant-delay-input { width: 96px; }
 .assistant-modal-note { margin: 0 0 14px; color: var(--muted-foreground); font-size: var(--text-xs); line-height: 1.6; }
 .assistant-workspace-suggestions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 2px; color: var(--muted-foreground); font-size: var(--text-2xs); }
 .assistant-workspace-suggestion { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px 8px; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: var(--foreground); font-size: var(--text-2xs); cursor: pointer; }

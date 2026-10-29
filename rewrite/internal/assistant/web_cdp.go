@@ -69,6 +69,18 @@ func (c *cdpClient) fail() {
 	})
 }
 
+// Closed reports whether the WebSocket reader has failed. A page-level target
+// that was closed (tab closed, navigation to a destroyed target) leaves the
+// bridge holding a dead connection; callers must drop and re-attach it.
+func (c *cdpClient) Closed() bool {
+	select {
+	case <-c.closed:
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *cdpClient) readLoop() {
 	for {
 		_, raw, err := c.conn.ReadMessage()

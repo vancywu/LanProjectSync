@@ -13,6 +13,7 @@ exports[`api 对外契约 > 导出的函数集合与参数个数保持稳定 1`]
   "assistantState/0",
   "assistantStop/0",
   "assistantTest/2",
+  "assistantWebInterrupt/0",
   "assistantWebOpen/0",
   "assistantWebStatus/0",
   "assistantWorkspaceCreate/2",

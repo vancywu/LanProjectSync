@@ -20,6 +20,13 @@ func (a *App) AssistantWebOpen() (assistant.WebStatus, error) {
 	return a.assistant.WebOpen(ctx)
 }
 
+// AssistantWebInterrupt skips a pacing countdown so the user can send now.
+func (a *App) AssistantWebInterrupt() {
+	if a.assistant != nil {
+		a.assistant.InterruptWebDelay()
+	}
+}
+
 func (a *App) AssistantWebStatus() (assistant.WebStatus, error) {
 	if a.assistant == nil {
 		return assistant.WebStatus{}, errors.New("智能助手未初始化")

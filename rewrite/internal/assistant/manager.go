@@ -80,11 +80,12 @@ func New(dir string, roots []Root, notify func()) (*Manager, error) {
 		providerFactory: newHTTPProvider,
 		web:             newWebBridge(store.dir),
 	}
-	m.webProvider = &webProvider{bridge: m.web}
 	for _, conv := range convs {
 		m.convs[conv.ID] = conv
 	}
 	m.migrateWorkspacesLocked(workspaces)
+	m.webProvider = newWebProvider(m.web, m.webBinding, m.saveWebBinding)
+	m.web.Configure(cfg)
 	if m.activeWorkspace != "" {
 		m.ensureConversationLocked()
 	}
@@ -342,6 +343,8 @@ func (m *Manager) Approve(id string, allow, remember bool) error {
 }
 
 func (m *Manager) SaveConfig(cfg Config, apiKey string, clearKey bool) (State, error) {
+	// Saving from the UI is an explicit choice, including "turn upload off".
+	cfg.WebFileUploadSet = true
 	cfg.Normalize()
 	if cfg.Mode == ModeAPI {
 		if err := ValidateEndpoint(cfg.Endpoint); err != nil {
@@ -383,6 +386,9 @@ func (m *Manager) SaveConfig(cfg Config, apiKey string, clearKey bool) (State, e
 		m.key = newKey
 	}
 	m.cfg = cfg
+	if m.web != nil {
+		m.web.Configure(cfg)
+	}
 	m.skills = loadSkills(m.store.dir)
 	m.revision++
 	state := m.stateLocked()
@@ -557,10 +563,14 @@ func (m *Manager) loop(ctx context.Context, run *runState) {
 			}
 			m.setPhase(run, "tool", step+1)
 			out, isErr := m.tools().execute(ctx, call)
+			// Save the full (already capped by the tool runner) output before
+			// shortening the transcript copy. The web provider can attach this
+			// file to the DeepSeek message instead of pasting the whole result.
+			artifact := m.saveToolArtifact(run.convID, out)
 			if len(out) > m.maxOutput() {
 				out = truncateBytes(out, m.maxOutput()) + "\n…（工具输出已截断）"
 			}
-			m.appendTool(run.convID, call, out, isErr)
+			m.appendToolWithArtifact(run.convID, call, out, isErr, artifact)
 		}
 	}
 	m.finish(run, "error", fmt.Sprintf("已达到单轮最多 %d 步工具调用上限；请让助手总结当前结果或继续提问", m.maxSteps()))
@@ -620,7 +630,7 @@ func (m *Manager) buildRequest(ctx context.Context, run *runState) (ChatRequest,
 	model := m.cfg.Model
 	temp := m.cfg.Temperature
 	m.mu.Unlock()
-	return ChatRequest{Model: model, SessionKey: run.convID, Messages: append([]ChatMessage{{Role: "system", Content: system}}, wire...), Tools: m.tools().wireSpecs(), Temperature: temp, MaxTokens: maxTokens}, nil
+	return ChatRequest{Model: model, SessionKey: run.convID, AutoHandoffTurns: cfg.WebAutoHandoffTurns, Messages: append([]ChatMessage{{Role: "system", Content: system}}, wire...), Tools: m.tools().wireSpecs(), Temperature: temp, MaxTokens: maxTokens}, nil
 }
 
 func (m *Manager) summarize(ctx context.Context, provider Provider, cfg Config, prior string, dropped []Message) (string, error) {
@@ -683,6 +693,49 @@ func (m *Manager) webStatusLocked() WebStatus {
 		return WebStatus{Message: "网页版会话未初始化"}
 	}
 	return m.web.Status()
+}
+
+// webBinding returns a copy of the active conversation's persisted web
+// binding. The provider only needs identity, never the live conversation.
+// InterruptWebDelay skips the remaining pacing countdown for the next send.
+// The bridge is the only component that knows the current timer.
+func (m *Manager) InterruptWebDelay() {
+	m.mu.Lock()
+	bridge := m.web
+	m.mu.Unlock()
+	if bridge != nil {
+		bridge.InterruptDelay()
+	}
+}
+
+func (m *Manager) webBinding(convID string) *WebBinding {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	conv := m.convs[convID]
+	if conv == nil || conv.Web == nil {
+		return nil
+	}
+	binding := *conv.Web
+	return &binding
+}
+
+// saveWebBinding persists the binding with the conversation so a restart can
+// resume the same DeepSeek thread instead of opening a new one.
+func (m *Manager) saveWebBinding(convID string, binding WebBinding) {
+	m.mu.Lock()
+	conv := m.convs[convID]
+	if conv == nil {
+		m.mu.Unlock()
+		return
+	}
+	if binding.State == "" {
+		binding.State = "active"
+	}
+	conv.Web = &binding
+	_ = m.store.SaveConversation(conv)
+	m.revision++
+	m.mu.Unlock()
+	m.emit()
 }
 
 func (m *Manager) ask(ctx context.Context, run *runState, call ToolCall, risk string) bool {
@@ -772,8 +825,40 @@ func (m *Manager) appendMessage(convID string, msg Message, inputTokens, outputT
 }
 
 func (m *Manager) appendTool(convID string, call ToolCall, result string, isErr bool) {
-	msg := Message{ID: newID("m"), Role: RoleTool, Content: result, ToolCallID: call.ID, Name: call.Name, Error: isErr, Created: now()}
+	m.appendToolWithArtifact(convID, call, result, isErr, "")
+}
+
+func (m *Manager) appendToolWithArtifact(convID string, call ToolCall, result string, isErr bool, artifact string) {
+	msg := Message{ID: newID("m"), Role: RoleTool, Content: result, ToolCallID: call.ID, Name: call.Name, ArtifactPath: artifact, Error: isErr, Created: now()}
 	m.appendMessage(convID, msg, 0, 0)
+}
+
+// saveToolArtifact persists a long tool output under the assistant data
+// directory so the web bridge can upload it as an attachment. It returns an
+// empty path when the feature is off, the output is short, or the write fails;
+// the caller then falls back to the existing head/tail prompt.
+func (m *Manager) saveToolArtifact(convID, output string) string {
+	m.mu.Lock()
+	cfg := m.cfg
+	dir := filepath.Join(m.store.dir, "outbox", convID)
+	m.mu.Unlock()
+	if cfg.Mode != ModeWeb || !cfg.WebFileUpload {
+		return ""
+	}
+	if cfg.WebLongOutputRunes < 500 {
+		return ""
+	}
+	if len([]rune(output)) <= cfg.WebLongOutputRunes {
+		return ""
+	}
+	if err := ensureDir(dir); err != nil {
+		return ""
+	}
+	path := filepath.Join(dir, newID("out")+".txt")
+	if err := writeAtomic(path, []byte(output)); err != nil {
+		return ""
+	}
+	return path
 }
 
 func (m *Manager) finish(run *runState, phase, errText string) {
@@ -852,7 +937,7 @@ func wireMessages(messages []Message) []ChatMessage {
 				}
 			}
 			pending = map[string]bool{}
-			out = append(out, ChatMessage{Role: msg.Role, Content: msg.Content})
+			out = append(out, ChatMessage{ID: msg.ID, Role: msg.Role, Content: msg.Content})
 		case RoleAssistant:
 			calls := make([]ToolCall, 0, len(msg.ToolCalls))
 			for _, call := range msg.ToolCalls {
@@ -867,13 +952,13 @@ func wireMessages(messages []Message) []ChatMessage {
 			for _, call := range calls {
 				pending[call.ID] = true
 			}
-			out = append(out, ChatMessage{Role: msg.Role, Content: msg.Content, ToolCalls: calls})
+			out = append(out, ChatMessage{ID: msg.ID, Role: msg.Role, Content: msg.Content, ToolCalls: calls})
 		case RoleTool:
 			if !pending[msg.ToolCallID] {
 				continue
 			}
 			delete(pending, msg.ToolCallID)
-			out = append(out, ChatMessage{Role: msg.Role, Content: msg.Content, ToolCallID: msg.ToolCallID, Name: msg.Name})
+			out = append(out, ChatMessage{ID: msg.ID, Role: msg.Role, Content: msg.Content, ToolCallID: msg.ToolCallID, Name: msg.Name, ArtifactPath: msg.ArtifactPath})
 		}
 	}
 	return out
@@ -882,6 +967,10 @@ func wireMessages(messages []Message) []ChatMessage {
 func cloneConversation(conv *Conversation) Conversation {
 	out := *conv
 	out.Messages = cloneMessages(conv.Messages)
+	if conv.Web != nil {
+		binding := *conv.Web
+		out.Web = &binding
+	}
 	return out
 }
 

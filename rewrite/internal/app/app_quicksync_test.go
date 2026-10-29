@@ -10,6 +10,17 @@ import (
 	"lanprojectsync/internal/engine"
 )
 
+func TestCountTreeFilesIgnoresDirectories(t *testing.T) {
+	entries := map[string]engine.FileEntry{
+		"nested":           {Dir: true},
+		"nested/child.txt": {Size: 5},
+		"root.txt":         {Size: 4},
+	}
+	if got := countTreeFiles(entries); got != 2 {
+		t.Fatalf("countTreeFiles = %d, want 2", got)
+	}
+}
+
 func TestQuickSyncPushRootFilesAndMirror(t *testing.T) {
 	a := newTestApp(t)
 	local := t.TempDir()

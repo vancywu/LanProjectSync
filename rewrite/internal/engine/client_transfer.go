@@ -330,12 +330,26 @@ func transferControlled(req transferRequest) (Status, error) {
 	if e := ContextError(ctx); e != nil {
 		return fail(e)
 	}
-	tick(0, "")
+	// Every unit completed successfully. Make the terminal transfer event
+	// authoritative: retry refunds and integer scaling can leave the running
+	// byte counter a little short, and a final "99%" event must not survive
+	// into the commit/apply phase.
+	mu.Lock()
+	missing := total - done
+	mu.Unlock()
+	tick(missing, "")
 	finish := &transferFinish{ctx: ctx, c: c, id: id, root: root, data: data, grant: grant, control: control, plan: p, applyPlan: applyPlan, rules: rules, cache: cache, report: report, backup: backup, verified: verified, fail: fail, remoteErr: remoteErr}
 	if direction == "pull" {
 		return finish.pull()
 	}
-	return finish.push()
+	status, e := finish.push()
+	// pollRemoteStatus may have stopped on its last in-flight (pre-completion)
+	// snapshot. The commit response carries the receiver's final apply progress,
+	// so relay it explicitly instead of leaving the sender at 99%.
+	if e == nil && report != nil && status.Progress.Phase != "" {
+		report(status.Progress)
+	}
+	return status, e
 }
 
 // pollRemoteStatus 在后台每 500ms 拉一次对端作业状态；对端失败或取消时

@@ -15,11 +15,16 @@ import (
 )
 
 type ChatMessage struct {
-	Role       string     `json:"role"`
-	Content    string     `json:"content,omitempty"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
-	Name       string     `json:"name,omitempty"`
+	// ID mirrors the persisted Message.ID. It is internal bookkeeping for
+	// deciding whether the browser already has this turn; it is never sent
+	// to the model API.
+	ID           string     `json:"-"`
+	Role         string     `json:"role"`
+	Content      string     `json:"content,omitempty"`
+	ToolCalls    []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID   string     `json:"tool_call_id,omitempty"`
+	Name         string     `json:"name,omitempty"`
+	ArtifactPath string     `json:"-"`
 }
 
 type ToolSpec struct {
@@ -34,12 +39,13 @@ type FunctionSpec struct {
 }
 
 type ChatRequest struct {
-	Model       string
-	SessionKey  string
-	Messages    []ChatMessage
-	Tools       []ToolSpec
-	Temperature float64
-	MaxTokens   int
+	Model            string
+	SessionKey       string
+	AutoHandoffTurns int
+	Messages         []ChatMessage
+	Tools            []ToolSpec
+	Temperature      float64
+	MaxTokens        int
 }
 
 type ChatResponse struct {

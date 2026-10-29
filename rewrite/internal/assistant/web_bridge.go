@@ -22,6 +22,11 @@ const (
 	webChatURL   = "https://chat.deepseek.com/"
 )
 
+// The DevTools HTTP endpoints are local, but a half-dead browser can accept a
+// connection and never answer. A timeout keeps a send from hanging forever
+// before it ever reaches CDP.
+var webHTTPClient = &http.Client{Timeout: 5 * time.Second}
+
 // webBridge owns the dedicated browser profile and its DevTools connection.
 // It does not read the account password; it only promotes DeepSeek's
 // session-only login cookie to a persistent cookie inside that profile.
@@ -33,6 +38,7 @@ type webBridge struct {
 	status  atomic.Value // WebStatus; readable while Send holds mu
 	conn    *cdpClient
 	watch   context.CancelFunc
+	pacer   *webPacer
 }
 
 type chatBrowserStatus struct {
@@ -61,12 +67,15 @@ type chatSnapshot struct {
 	Text  string `json:"text"`
 	Stop  bool   `json:"stop"`
 	URL   string `json:"url"`
+	Title string `json:"title"`
+	Body  string `json:"body"`
 }
 
 func newWebBridge(baseDir string) *webBridge {
 	b := &webBridge{
-		dir:  filepath.Join(baseDir, "web-profile"),
-		port: webDebugPort,
+		dir:   filepath.Join(baseDir, "web-profile"),
+		port:  webDebugPort,
+		pacer: newWebPacer(webPacingFromConfig(DefaultConfig())),
 	}
 	b.status.Store(WebStatus{Message: "网页版浏览器未启动"})
 	return b
@@ -103,7 +112,11 @@ func (b *webBridge) Close() {
 }
 
 func (b *webBridge) Open(ctx context.Context) (WebStatus, error) {
-	b.mu.Lock()
+	if !b.mu.TryLock() {
+		status := b.Status()
+		status.Message = "网页版正在生成回复，请稍后再试"
+		return status, nil
+	}
 	defer b.mu.Unlock()
 	if err := b.ensureBrowserLocked(ctx); err != nil {
 		b.setStatusLocked(WebStatus{Message: err.Error(), Browser: b.browser})
@@ -120,7 +133,7 @@ func (b *webBridge) Open(ctx context.Context) (WebStatus, error) {
 	}
 	if status.Ready {
 		b.persistSessionLocked(ctx)
-	} else {
+	} else if status.LoginRequired {
 		b.startWatchLocked()
 	}
 	return status, nil
@@ -172,7 +185,15 @@ func (b *webBridge) startWatchLocked() {
 // Refresh updates the cached status only when the bridge is already attached.
 // It never starts a browser, so the UI can poll it cheaply.
 func (b *webBridge) Refresh(ctx context.Context) (WebStatus, error) {
-	b.mu.Lock()
+	// Never queue behind a send that can run for minutes. The atomic status
+	// already carries the useful progress message for the UI.
+	if !b.mu.TryLock() {
+		status := b.Status()
+		if status.Message == "" {
+			status.Message = "网页版正在生成回复…"
+		}
+		return status, nil
+	}
 	defer b.mu.Unlock()
 	if b.conn == nil {
 		if !b.cdpAlive(ctx) {
@@ -188,46 +209,271 @@ func (b *webBridge) Refresh(ctx context.Context) (WebStatus, error) {
 	}
 	if status.Ready {
 		b.persistSessionLocked(ctx)
-	} else {
+	} else if status.LoginRequired {
 		b.startWatchLocked()
 	}
 	return status, nil
 }
 
-func (b *webBridge) Send(ctx context.Context, key, prompt string, newChat bool) (string, error) {
+func (b *webBridge) InterruptDelay() {
+	if b.pacer != nil {
+		b.pacer.Interrupt()
+	}
+}
+
+// Configure applies the user's pacing settings. It is called on startup and
+// after saving assistant settings (saving is already blocked while a run is
+// active, so there is no concurrent send).
+func (b *webBridge) Configure(cfg Config) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.pacer != nil {
+		b.pacer.Configure(webPacingFromConfig(cfg))
+	}
+}
+
+// waitForPacingLocked is the single gate before every page send. It shows a
+// countdown in the cached status and can be interrupted from the UI.
+func (b *webBridge) waitForPacingLocked(ctx context.Context, priority int) error {
+	if b.pacer == nil {
+		return nil
+	}
+	wait, err := b.pacer.Delay(priority)
+	if err != nil {
+		status := b.statusLocked()
+		status.Running = true
+		status.Ready = false
+		status.Blocked = true
+		status.BlockedReason = err.Error()
+		status.Message = err.Error()
+		if quota, ok := err.(*webQuotaError); ok {
+			status.RetryAfter = quota.RetryAfter.Unix()
+		}
+		b.setStatusLocked(status)
+		return err
+	}
+	if wait > 0 {
+		status := b.statusLocked()
+		status.Running = true
+		status.Message = fmt.Sprintf("将在 %d 秒后发送…", int(wait.Seconds())+1)
+		status.NextSendAt = time.Now().Add(wait).Unix()
+		b.setStatusLocked(status)
+		select {
+		case <-b.pacer.InterruptCh():
+		default:
+		}
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-b.pacer.InterruptCh():
+		case <-timer.C:
+		}
+	}
+	b.pacer.Consume()
+	status := b.statusLocked()
+	status.NextSendAt = 0
+	status.Message = "正在把消息提交给 DeepSeek…"
+	status.SendCountHour, status.SendCountDay, _ = b.pacer.Counts()
+	status.LastSendAt = time.Now().Unix()
+	b.setStatusLocked(status)
+	return nil
+}
+
+// uploadFilesLocked attaches local artifact files to the DeepSeek composer.
+// It must run after any navigation/new-chat and before the text is submitted,
+// otherwise the attachment belongs to the wrong page. Failure is non-fatal:
+// the prompt already contains a head/tail fallback.
+func (b *webBridge) uploadFilesLocked(ctx context.Context, paths []string) (bool, error) {
+	if len(paths) == 0 {
+		return false, nil
+	}
+	if b.conn == nil {
+		return false, errors.New("浏览器尚未连接")
+	}
+	absolute := make([]string, 0, len(paths))
+	for _, path := range paths {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return false, fmt.Errorf("附件路径无效：%w", err)
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			return false, fmt.Errorf("附件不存在：%w", err)
+		}
+		if info.IsDir() {
+			return false, errors.New("附件不能是目录")
+		}
+		if info.Size() > 8<<20 {
+			return false, errors.New("附件超过 8 MB")
+		}
+		absolute = append(absolute, abs)
+	}
+	_ = b.conn.Call(ctx, "DOM.enable", nil, nil)
+	expression := "(function(){var inputs=Array.from(document.querySelectorAll('input[type=file]'));if(!inputs.length)return null;var ta=document.querySelector('textarea')||document.querySelector('[contenteditable=true]');if(ta){var box=ta;for(var i=0;i<6&&box;i++){var near=Array.from(box.querySelectorAll('input[type=file]'));if(near.length)return near[near.length-1];box=box.parentElement;}}return inputs[inputs.length-1];})()"
+	var evaluated struct {
+		Result struct {
+			ObjectID string `json:"objectId"`
+			Subtype  string `json:"subtype"`
+		} `json:"result"`
+		ExceptionDetails *struct {
+			Text string `json:"text"`
+		} `json:"exceptionDetails"`
+	}
+	params := map[string]any{"expression": expression, "returnByValue": false}
+	if err := b.conn.Call(ctx, "Runtime.evaluate", params, &evaluated); err != nil {
+		return false, fmt.Errorf("查找网页上传入口失败：%w", err)
+	}
+	if evaluated.ExceptionDetails != nil {
+		return false, errors.New("网页上传入口脚本执行失败")
+	}
+	if evaluated.Result.ObjectID == "" {
+		return false, errors.New("网页没有文件上传入口")
+	}
+	if err := b.conn.Call(ctx, "DOM.setFileInputFiles", map[string]any{"files": absolute, "objectId": evaluated.Result.ObjectID}, nil); err != nil {
+		return false, fmt.Errorf("上传附件失败：%w", err)
+	}
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-time.After(3 * time.Second):
+	}
+	return true, nil
+}
+
+func (b *webBridge) Send(ctx context.Context, req webSendRequest) (webSendResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := b.ensureBrowserLocked(ctx); err != nil {
 		b.setStatusLocked(WebStatus{Message: err.Error(), Browser: b.browser})
-		return "", err
+		return webSendResult{}, err
 	}
 	if err := b.ensurePageLocked(ctx); err != nil {
 		b.setStatusLocked(WebStatus{Running: true, Message: err.Error(), Browser: b.browser})
-		return "", err
+		return webSendResult{}, err
 	}
 	status, err := b.refreshLocked(ctx)
 	if err != nil {
-		return "", err
+		return webSendResult{}, err
 	}
 	if !status.Ready {
-		return "", errors.New(status.Message)
+		return webSendResult{}, errors.New(status.Message)
 	}
 	b.persistSessionLocked(ctx)
-	if newChat {
+
+	if req.NewChat {
 		b.setStatusLocked(WebStatus{Running: true, Ready: true, Browser: b.browser, URL: status.URL, Message: "正在新建网页对话…"})
 		if err := b.startNewChatLocked(ctx); err != nil {
 			b.setStatusErrorLocked(err)
-			return "", err
+			return webSendResult{}, err
+		}
+		status, err = b.refreshLocked(ctx)
+		if err != nil {
+			return webSendResult{}, err
+		}
+		if !status.Ready {
+			return webSendResult{}, errors.New(status.Message)
+		}
+	} else if strings.TrimSpace(req.ThreadURL) != "" && !sameWebThread(status.URL, req.ThreadURL) {
+		// The page may have been reloaded, closed, or switched to another
+		// conversation. Navigate back to the bound thread before appending a
+		// delta; never send a delta into a blank or wrong conversation.
+		b.setStatusLocked(WebStatus{Running: true, Ready: true, Browser: b.browser, URL: status.URL, Message: "正在恢复网页对话…"})
+		if err := b.navigateLocked(ctx, req.ThreadURL); err != nil {
+			b.setStatusErrorLocked(err)
+			return webSendResult{}, err
+		}
+		status, err = b.refreshLocked(ctx)
+		if err != nil {
+			return webSendResult{}, err
+		}
+		if !status.Ready {
+			return webSendResult{}, errors.New(status.Message)
+		}
+		if !sameWebThread(status.URL, req.ThreadURL) {
+			err := fmt.Errorf("网页对话恢复到了错误页面：%s", status.URL)
+			b.setStatusErrorLocked(err)
+			return webSendResult{}, err
+		}
+		if err := b.waitForThreadLocked(ctx, req.ThreadURL, 15*time.Second); err != nil {
+			b.setStatusErrorLocked(err)
+			return webSendResult{}, err
 		}
 	}
-	b.setStatusLocked(WebStatus{Running: true, Ready: true, Browser: b.browser, URL: status.URL, Message: "正在把消息提交给 DeepSeek…"})
-	reply, err := b.sendPromptLocked(ctx, prompt)
-	if err != nil {
+
+	if err := b.waitForPacingLocked(ctx, req.Priority); err != nil {
 		b.setStatusErrorLocked(err)
-		return "", err
+		return webSendResult{}, err
 	}
-	b.setStatusLocked(WebStatus{Running: true, Ready: true, Browser: b.browser, URL: status.URL, Message: "网页版已就绪"})
-	return reply, nil
+	uploaded, uploadErr := b.uploadFilesLocked(ctx, req.Files)
+	if uploadErr != nil && ctx.Err() != nil {
+		b.setStatusErrorLocked(ctx.Err())
+		return webSendResult{}, ctx.Err()
+	}
+	reply, err := b.sendPromptLocked(ctx, req.Prompt)
+	if err != nil {
+		// A user stop is not a transport failure; do not add a cooldown to
+		// the next message the user sends after stopping.
+		if b.pacer != nil && ctx.Err() == nil {
+			b.pacer.Fail()
+		}
+		b.setStatusErrorLocked(err)
+		return webSendResult{}, err
+	}
+	if b.pacer != nil {
+		b.pacer.Done(req.Priority)
+	}
+	page := webPageSnapshot{URL: status.URL, ThreadID: parseWebThreadID(status.URL), Ready: true}
+	if snap, snapErr := b.snapshotLocked(ctx); snapErr == nil {
+		page.URL = snap.URL
+		page.ThreadID = parseWebThreadID(snap.URL)
+		page.Title = snap.Title
+		page.UserCount = snap.Users
+		page.AssistantCount = snap.Count
+		page.LastText = snap.Text
+		page.Stop = snap.Stop
+	}
+	final := b.statusLocked()
+	final.Running = true
+	final.Ready = true
+	final.Browser = b.browser
+	if page.URL != "" {
+		final.URL = page.URL
+	}
+	if page.ThreadID != "" {
+		final.ThreadID = page.ThreadID
+	}
+	if page.Title != "" {
+		final.ThreadTitle = page.Title
+	}
+	final.PageState = webPageReady
+	final.Blocked = false
+	final.BlockedReason = ""
+	final.RetryAfter = 0
+	final.NextSendAt = 0
+	final.Message = "网页版已就绪"
+	uploadWarning := ""
+	if uploadErr != nil {
+		uploadWarning = uploadErr.Error()
+		final.Message = "网页版已就绪（附件上传失败，已使用头尾内容）"
+	}
+	b.setStatusLocked(final)
+	return webSendResult{Text: reply, Page: page, Uploaded: uploaded, UploadError: uploadWarning}, nil
+}
+
+// sameWebThread compares two DeepSeek page URLs. The conversation id is the
+// stable part; the full URL is only a fallback for pages we cannot parse.
+func sameWebThread(current, want string) bool {
+	if strings.TrimSpace(want) == "" {
+		return true
+	}
+	currentID := parseWebThreadID(current)
+	wantID := parseWebThreadID(want)
+	if currentID != "" && wantID != "" {
+		return currentID == wantID
+	}
+	return strings.TrimRight(strings.TrimSpace(current), "/") == strings.TrimRight(strings.TrimSpace(want), "/")
 }
 
 type cdpCookie struct {
@@ -297,7 +543,11 @@ func (b *webBridge) setStatusErrorLocked(err error) WebStatus {
 
 func (b *webBridge) ensureBrowserLocked(ctx context.Context) error {
 	if b.conn != nil {
-		return nil
+		if b.conn.Closed() {
+			b.conn = nil
+		} else {
+			return nil
+		}
 	}
 	if !b.cdpAlive(ctx) {
 		browser, err := findChatBrowser()
@@ -354,7 +604,7 @@ func (b *webBridge) cdpAlive(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := webHTTPClient.Do(req)
 	if err != nil {
 		return false
 	}
@@ -436,16 +686,14 @@ func (b *webBridge) chatTarget() (cdpTarget, error) {
 			return target, nil
 		}
 	}
-	for _, target := range targets {
-		if target.Type == "page" && target.WebSocketDebuggerURL != "" {
-			return target, nil
-		}
-	}
+	// The profile is dedicated to this app, but a non-DeepSeek page is still
+	// not a conversation target. Open a real chat page instead of silently
+	// attaching the delta to an unrelated tab.
 	req, err := http.NewRequest(http.MethodPut, fmt.Sprintf("http://127.0.0.1:%d/json/new?%s", b.port, url.QueryEscape(webChatURL)), nil)
 	if err != nil {
 		return cdpTarget{}, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := webHTTPClient.Do(req)
 	if err != nil {
 		return cdpTarget{}, fmt.Errorf("打开浏览器页面失败：%w", err)
 	}
@@ -457,7 +705,7 @@ func (b *webBridge) chatTarget() (cdpTarget, error) {
 			continue
 		}
 		for _, target := range targets {
-			if target.Type == "page" && target.WebSocketDebuggerURL != "" {
+			if target.Type == "page" && target.WebSocketDebuggerURL != "" && strings.Contains(target.URL, "chat.deepseek.com") {
 				return target, nil
 			}
 		}
@@ -470,7 +718,7 @@ func (b *webBridge) readJSON(endpoint string, out any) error {
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := webHTTPClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -482,6 +730,9 @@ func (b *webBridge) readJSON(endpoint string, out any) error {
 }
 
 func (b *webBridge) ensurePageLocked(ctx context.Context) error {
+	if b.conn != nil && b.conn.Closed() {
+		b.conn = nil
+	}
 	if b.conn == nil {
 		if !b.cdpAlive(ctx) {
 			if err := b.ensureBrowserLocked(ctx); err != nil {
@@ -504,20 +755,30 @@ func (b *webBridge) refreshLocked(ctx context.Context) (WebStatus, error) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		return b.statusLocked(), fmt.Errorf("读取网页状态失败：%w", err)
 	}
-	ready := got.Input
-	message := "网页版已就绪"
-	loginRequired := false
-	if !ready {
-		loginRequired = true
-		message = "请在弹出的 Edge/Chrome 窗口中登录 DeepSeek，然后重试"
-	}
+	state, message := classifyWebPage(got.Input, got.Body)
+	previous := b.statusLocked()
 	status := WebStatus{
 		Running:       true,
-		Ready:         ready,
-		LoginRequired: loginRequired,
 		Browser:       b.browser,
 		URL:           got.URL,
+		ThreadID:      parseWebThreadID(got.URL),
+		ThreadTitle:   got.Title,
+		PageState:     state,
 		Message:       message,
+		LastSendAt:    previous.LastSendAt,
+		NextSendAt:    previous.NextSendAt,
+		SendCountHour: previous.SendCountHour,
+		SendCountDay:  previous.SendCountDay,
+	}
+	if state == webPageReady {
+		status.Ready = true
+	} else if state == webPageLogin {
+		status.LoginRequired = true
+	} else {
+		risk := webRisk{Kind: state, Reason: message}
+		status.Blocked = true
+		status.BlockedReason = message
+		status.RetryAfter = risk.retryAfter(time.Now())
 	}
 	b.status.Store(status)
 	return status, nil
@@ -527,7 +788,11 @@ func (b *webBridge) evalLocked(ctx context.Context, expression string) (json.Raw
 	if b.conn == nil {
 		return nil, errors.New("浏览器尚未连接")
 	}
-	return b.conn.Eval(ctx, expression)
+	raw, err := b.conn.Eval(ctx, expression)
+	if err != nil && b.conn != nil && b.conn.Closed() {
+		b.conn = nil
+	}
+	return raw, err
 }
 
 func (b *webBridge) navigateLocked(ctx context.Context, targetURL string) error {
@@ -554,7 +819,7 @@ func (b *webBridge) startNewChatLocked(ctx context.Context) error {
 		deadline := time.Now().Add(8 * time.Second)
 		for time.Now().Before(deadline) {
 			snap, snapErr := b.snapshotLocked(ctx)
-			if snapErr == nil && snap.Count == 0 {
+			if snapErr == nil && snap.Count == 0 && snap.Users == 0 {
 				if err := b.waitForInputLocked(ctx, 3*time.Second); err == nil {
 					time.Sleep(300 * time.Millisecond)
 					return nil
@@ -576,10 +841,32 @@ func (b *webBridge) startNewChatLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if snap.Count != 0 {
-		return errors.New("无法在 DeepSeek 网页中新建对话，请手动点击“开启新对话”后重试")
+	if snap.Count != 0 || snap.Users != 0 {
+		return errors.New("DeepSeek 网页没有切换到空白对话（可能恢复了上次会话）；请手动点击“开启新对话”后重试")
 	}
 	return nil
+}
+
+// waitForThreadLocked waits until the bound conversation has rendered at
+// least one message. A thread URL changes before its history is painted; a
+// delta sent during that window can land in an empty page.
+func (b *webBridge) waitForThreadLocked(ctx context.Context, threadURL string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		raw, err := b.evalLocked(ctx, chatSnapshotScript)
+		if err == nil {
+			var snap chatSnapshot
+			if json.Unmarshal(raw, &snap) == nil && sameWebThread(snap.URL, threadURL) && (snap.Users > 0 || snap.Count > 0) {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return errors.New("网页对话没有加载出历史消息，请手动打开该对话后重试")
 }
 
 func (b *webBridge) waitForInputLocked(ctx context.Context, timeout time.Duration) error {
@@ -624,6 +911,7 @@ func (b *webBridge) sendPromptLocked(ctx context.Context, prompt string) (string
 	status.Message = "网页版正在生成回复…"
 	b.setStatusLocked(status)
 	deadline := time.Now().Add(4 * time.Minute)
+	firstText := time.Now().Add(90 * time.Second)
 	last := ""
 	stable := 0
 	seen := false
@@ -632,7 +920,7 @@ func (b *webBridge) sendPromptLocked(ctx context.Context, prompt string) (string
 		case <-ctx.Done():
 			b.tryStopLocked()
 			return "", ctx.Err()
-		case <-time.After(700 * time.Millisecond):
+		case <-time.After(300 * time.Millisecond):
 		}
 		snap, err := b.snapshotLocked(ctx)
 		if err != nil {
@@ -641,22 +929,52 @@ func (b *webBridge) sendPromptLocked(ctx context.Context, prompt string) (string
 		if snap.Users < start.UserCount {
 			continue
 		}
-		if snap.Count > start.BeforeCount || snap.Text != start.BeforeText {
-			seen = true
-		}
 		if !seen {
-			continue
+			// A risk/verification banner can appear while the send button is
+			// still present. Check only before any answer text is visible, so
+			// an answer that happens to contain 验证码 is not misclassified.
+			if risk := classifyWebRisk(snap.Body); risk.Kind != "" && strings.TrimSpace(snap.Text) == "" {
+				b.setStatusLocked(WebStatus{
+					Running:       true,
+					Browser:       b.browser,
+					URL:           snap.URL,
+					PageState:     risk.Kind,
+					Blocked:       true,
+					BlockedReason: risk.Reason,
+					RetryAfter:    risk.retryAfter(time.Now()),
+					Message:       risk.Reason,
+				})
+				return "", errors.New(risk.Reason)
+			}
+			if snap.Count > start.BeforeCount || snap.Text != start.BeforeText {
+				seen = true
+			}
+			if !seen {
+				if time.Now().After(firstText) {
+					b.tryStopLocked()
+					return "", errors.New("DeepSeek 网页 90 秒内没有开始回复；请确认页面没有停在验证码、登录或限流页")
+				}
+				continue
+			}
 		}
 		if strings.TrimSpace(snap.Text) == "" {
+			if time.Now().After(firstText) {
+				b.tryStopLocked()
+				return "", errors.New("DeepSeek 网页 90 秒内没有返回文本；请确认页面没有停在验证码、登录或限流页")
+			}
+			continue
+		}
+		// The stop control is the most reliable "still generating" signal.
+		// Do not count stability while it is visible; DeepSeek can pause for
+		// several seconds while thinking or streaming a long code block.
+		if snap.Stop {
+			last = snap.Text
+			stable = 0
 			continue
 		}
 		if snap.Text == last {
 			stable++
-			// A working CDP bridge considers the answer complete after about a
-			// second of unchanged text. Do not require the stop button to
-			// disappear: DeepSeek sometimes leaves a hidden or stale control in
-			// the DOM, which used to keep this loop waiting until the timeout.
-			if stable >= 3 {
+			if stable >= 5 {
 				return snap.Text, nil
 			}
 		} else {

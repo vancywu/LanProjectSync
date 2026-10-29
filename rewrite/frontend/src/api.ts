@@ -211,6 +211,13 @@ export type AssistantConfig = {
   max_output: number;
   max_tokens: number;
   system_prompt: string;
+  web_min_delay_seconds: number;
+  web_max_delay_seconds: number;
+  web_hourly_limit: number;
+  web_daily_limit: number;
+  web_auto_handoff_turns: number;
+  web_file_upload: boolean;
+  web_long_output_runes: number;
 };
 export type AssistantPublicConfig = AssistantConfig & { has_key: boolean; key_hint: string };
 export type AssistantToolCall = { id: string; name: string; arguments: string };
@@ -274,6 +281,16 @@ export type AssistantWebStatus = {
   login_required: boolean;
   browser?: string;
   url?: string;
+  thread_id?: string;
+  thread_title?: string;
+  page_state?: string;
+  blocked?: boolean;
+  blocked_reason?: string;
+  retry_after?: number;
+  last_send_at?: number;
+  next_send_at?: number;
+  send_count_hour?: number;
+  send_count_day?: number;
   message: string;
 };
 export type AssistantState = {
@@ -356,6 +373,7 @@ declare global {
           AssistantTest(config: AssistantConfig, apiKey: string): Promise<AssistantTestResult>;
           AssistantWebOpen(): Promise<AssistantWebStatus>;
           AssistantWebStatus(): Promise<AssistantWebStatus>;
+          AssistantWebInterrupt(): Promise<void>;
         };
       };
     };
@@ -483,6 +501,11 @@ export async function assistantWebOpen(): Promise<AssistantWebStatus> {
 export async function assistantWebStatus(): Promise<AssistantWebStatus> {
   if (window.go) return window.go.main.App.AssistantWebStatus();
   return request<AssistantWebStatus>("/api/assistant/action", { action: "web-status" });
+}
+
+export async function assistantWebInterrupt(): Promise<void> {
+  if (window.go) return window.go.main.App.AssistantWebInterrupt();
+  await request<{ ok: boolean }>("/api/assistant/action", { action: "web-interrupt-delay" });
 }
 
 export async function session(): Promise<void> {

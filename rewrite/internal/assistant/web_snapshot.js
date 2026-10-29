@@ -19,6 +19,8 @@
     users: document.querySelectorAll('[class*="fbb737a4"]').length,
     text: textOf(last),
     stop: stop,
-    url: location.href
+    url: location.href,
+    title: document.title,
+    body: ((document.body && document.body.innerText) || '').slice(0, 1200)
   };
 })()

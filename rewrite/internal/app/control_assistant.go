@@ -69,6 +69,9 @@ func (c *Control) apiAssistantAction(w http.ResponseWriter, r *http.Request) {
 	case "web-status":
 		status, err := c.app.AssistantWebStatus()
 		controlResultValue(w, status, err)
+	case "web-interrupt-delay":
+		c.app.AssistantWebInterrupt()
+		controlResult(w, nil)
 	default:
 		http.Error(w, "不支持的操作", http.StatusBadRequest)
 	}
