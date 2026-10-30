@@ -18,14 +18,14 @@ import { formatBytes, formatRelativeTime } from "@/lib/format";
 import type { HostRef } from "@/types";
 
 const useStyles = makeStyles({
-  stats: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: "16px" },
-  stat: { padding: "12px 16px", gap: "0" },
+  stats: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: "18px" },
+  stat: { padding: "14px 18px", gap: "0" },
   statLabel: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200 },
   statValue: { fontSize: tokens.fontSizeBase600, lineHeight: tokens.lineHeightBase600, fontWeight: tokens.fontWeightSemibold, fontVariantNumeric: "tabular-nums" },
   toolbar: { display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", minHeight: "32px" },
   search: { width: "300px", maxWidth: "100%" },
-  grid: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: "16px" },
-  hostCard: { padding: "16px", gap: "12px", display: "flex", flexDirection: "column", border: "1px solid " + tokens.colorNeutralStroke2 },
+  grid: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: "18px" },
+  hostCard: { padding: "18px", gap: "14px", display: "flex", flexDirection: "column", border: "1px solid " + tokens.colorNeutralStroke2 },
   hostHead: { display: "flex", alignItems: "center", gap: "10px" },
   avatar: { width: "36px", height: "36px", borderRadius: "8px", display: "grid", placeItems: "center", backgroundColor: tokens.colorNeutralBackground3, color: tokens.colorNeutralForeground2, flexShrink: 0 },
   hostName: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase400, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
@@ -208,7 +208,7 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
           {visibleRows.map((row) => (
             <Card key={row.key} className={styles.hostCard} onContextMenu={(event) => { event.preventDefault(); setMenuKey(row.key); }}>
               <div className={styles.hostHead}>
-                <div className={styles.avatar}><DesktopRegular style={{ fontSize: 20 }} /></div>
+                <div className={styles.avatar}><DesktopRegular style={{ fontSize: 18 }} /></div>
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div className={styles.hostName} title={row.name}>{row.name}</div>
                   <div className={styles.hostAddr}>{row.address}</div>
@@ -263,7 +263,7 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
         </div>
       ) : (
         <div className={styles.empty}>
-          <ArrowDownload24Regular style={{ fontSize: 32 }} />
+          <ArrowDownload24Regular style={{ fontSize: 28 }} />
           <Text weight="semibold">正在寻找局域网设备</Text>
           <Text>连接同一局域网即可自动发现，也可以手动添加 IP 地址。</Text>
           <Button appearance="primary" icon={<Add24Regular />} onClick={() => setManualOpen(true)} style={{ marginTop: 8 }}>手动添加</Button>

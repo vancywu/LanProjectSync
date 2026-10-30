@@ -25,7 +25,7 @@ import type { HostRef } from "@/types";
 
 const useStyles = makeStyles({
   root: { display: "flex", flexDirection: "column", height: "100%", minHeight: 0 },
-  bar: { display: "flex", alignItems: "center", gap: "8px", padding: "8px 12px", minHeight: "48px", borderBottom: "1px solid " + tokens.colorNeutralStroke2, flexWrap: "wrap" },
+  bar: { display: "flex", alignItems: "center", gap: "10px", padding: "10px 14px", minHeight: "52px", borderBottom: "1px solid " + tokens.colorNeutralStroke2, flexWrap: "wrap" },
   body: { flex: 1, display: "flex", minHeight: 0 },
   main: { flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 },
   headCopy: { display: "grid", gap: "1px", minWidth: 0, maxWidth: "min(46vw, 440px)" },
@@ -33,15 +33,15 @@ const useStyles = makeStyles({
   headMeta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase100, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
   panes: { flex: 1, display: "flex", minWidth: 0, minHeight: 0, position: "relative" },
   pane: { display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, border: "1px solid " + tokens.colorNeutralStroke3 },
-  paneHead: { display: "flex", alignItems: "center", gap: "6px", padding: "4px 8px", minHeight: "28px", backgroundColor: tokens.colorNeutralBackground2, borderBottom: "1px solid " + tokens.colorNeutralStroke3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200, color: tokens.colorNeutralForeground3 },
+  paneHead: { display: "flex", alignItems: "center", gap: "8px", padding: "5px 10px", minHeight: "30px", backgroundColor: tokens.colorNeutralBackground2, borderBottom: "1px solid " + tokens.colorNeutralStroke3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200, color: tokens.colorNeutralForeground3 },
   paneBody: { flex: 1, minHeight: 0 },
   splitter: { width: "5px", cursor: "col-resize", backgroundColor: tokens.colorNeutralBackground3, ":hover": { backgroundColor: tokens.colorBrandBackground2 } },
   splitterCol: { height: "5px", cursor: "row-resize", backgroundColor: tokens.colorNeutralBackground3 },
   gate: { flex: 1, display: "grid", placeItems: "center", padding: "24px", textAlign: "center" },
   gateInner: { display: "grid", gap: "10px", maxWidth: "420px", justifyItems: "center" },
-  side: { width: "320px", flexShrink: 0, borderLeft: "1px solid " + tokens.colorNeutralStroke2, display: "flex", flexDirection: "column", minHeight: 0, backgroundColor: tokens.colorNeutralBackground2 },
-  sideHead: { display: "flex", alignItems: "center", gap: "6px", padding: "10px 12px", borderBottom: "1px solid " + tokens.colorNeutralStroke3, fontWeight: tokens.fontWeightSemibold },
-  sideBody: { flex: 1, overflow: "auto", padding: "12px", display: "grid", gap: "8px", alignContent: "start" },
+  side: { width: "340px", flexShrink: 0, borderLeft: "1px solid " + tokens.colorNeutralStroke2, display: "flex", flexDirection: "column", minHeight: 0, backgroundColor: tokens.colorNeutralBackground2 },
+  sideHead: { display: "flex", alignItems: "center", gap: "8px", padding: "12px 14px", borderBottom: "1px solid " + tokens.colorNeutralStroke3, fontWeight: tokens.fontWeightSemibold },
+  sideBody: { flex: 1, overflow: "auto", padding: "14px", display: "grid", gap: "10px", alignContent: "start" },
   cmd: { display: "grid", gap: "2px", padding: "8px", border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground1, cursor: "pointer", textAlign: "left", ":hover": { border: "1px solid " + tokens.colorBrandStroke1 } },
   mono: { fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200 },
   empty: { flex: 1, display: "grid", placeItems: "center", padding: "30px", textAlign: "center" },
@@ -125,7 +125,7 @@ export default function TerminalPage({ onOpenHost, onHosted }: { onOpenHost: (ho
         <TerminalSidebar tabs={snapshot.tabs} active={snapshot.active} hosted={state.terminal?.sessions?.filter((session) => session.state === "running").length || 0} onSelect={focusTab} onClose={(id) => { if (window.confirm("结束这个终端？对端进程也会被终止。")) void closeTab(id); }} onNew={openPicker} onHosted={onHosted} />
         <div className={styles.main}>
         <div className={styles.bar}>
-          <WindowConsole20Regular />
+          <WindowConsole20Regular style={{ fontSize: 18 }} />
           <div className={styles.headCopy}>
             <span className={styles.headTitle}>{tab ? tab.title : "终端"}</span>
             <span className={styles.headMeta}>{tab ? tab.hostName + (tab.projectName ? " · " + tab.projectName : "") + (tab.dir ? " / " + tab.dir : "") : "选择左侧会话，或新建远程终端"}</span>
@@ -147,7 +147,7 @@ export default function TerminalPage({ onOpenHost, onHosted }: { onOpenHost: (ho
           {!tab ? (
             <div className={styles.empty}>
               <div className={styles.gateInner}>
-                <WindowConsole20Regular style={{ fontSize: 32, color: tokens.colorNeutralForeground3 }} />
+                <WindowConsole20Regular style={{ fontSize: 28, color: tokens.colorNeutralForeground3 }} />
                 <Text weight="semibold" size={500}>终端工作区</Text>
                 <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>从左侧选择会话，或新建远程终端；首次连接需要对方批准。</Text>
                 <div className={styles.devices}>
@@ -173,7 +173,7 @@ export default function TerminalPage({ onOpenHost, onHosted }: { onOpenHost: (ho
               style={tab.panes.length === 1 ? { flex: "1 1 auto" } : tab.panes.length === 2 ? (index === 0 ? { flex: "0 0 " + (tab.ratio * 100) + "%" } : { flex: "1 1 0" }) : { flex: "1 1 0" }}
               onClick={() => setActivePane(tab.id, pane.id)}>
               <div className={styles.paneHead}>
-                <WindowConsole20Regular />
+                <WindowConsole20Regular style={{ fontSize: 18 }} />
                 <span>{pane.name}</span>
                 <Badge size="small" appearance="tint" color={pane.state === "running" ? "success" : "subtle"}>{pane.state === "running" ? "运行中" : "已结束 " + pane.exit}</Badge>
                 <span style={{ flex: 1 }} />

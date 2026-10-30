@@ -14,31 +14,31 @@ import { EntryIcon } from "./EntryIcon";
 
 const useStyles = makeStyles({
   pane: { display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, height: "100%", backgroundColor: tokens.colorNeutralBackground1 },
-  head: { display: "flex", alignItems: "center", gap: "8px", padding: "8px 10px 6px", flexWrap: "wrap" },
+  head: { display: "flex", alignItems: "center", gap: "10px", padding: "10px 12px 8px", flexWrap: "wrap" },
   label: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase400, marginInlineEnd: "4px" },
   grow: { flex: 1 },
-  toolbar: { display: "flex", alignItems: "center", gap: "2px", padding: "0 8px 4px", flexWrap: "wrap", minHeight: "32px" },
+  toolbar: { display: "flex", alignItems: "center", gap: "3px", padding: "2px 10px 6px", flexWrap: "wrap", minHeight: "32px" },
   search: { width: "190px", minWidth: "120px" },
-  crumbs: { display: "flex", alignItems: "center", gap: "2px", padding: "0 10px 8px", overflow: "hidden", flexWrap: "nowrap" },
+  crumbs: { display: "flex", alignItems: "center", gap: "2px", padding: "0 12px 10px", overflow: "hidden", flexWrap: "nowrap" },
   crumbScroll: { overflowX: "auto", whiteSpace: "nowrap", minWidth: 0, flex: 1 },
-  grid: { position: "relative", flex: 1, minHeight: 0, overflow: "auto", padding: "8px", outlineStyle: "none" },
-  tiles: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(118px, 1fr))", gap: "8px", alignContent: "start" },
+  grid: { position: "relative", flex: 1, minHeight: 0, overflow: "auto", padding: "10px", outlineStyle: "none" },
+  tiles: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(118px, 1fr))", gap: "10px", alignContent: "start" },
   tile: {
     position: "relative", display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "4px",
-    minHeight: "92px", padding: "10px", borderRadius: tokens.borderRadiusMedium, border: "1px solid transparent",
+    minHeight: "100px", padding: "12px", borderRadius: tokens.borderRadiusMedium, border: "1px solid transparent",
     cursor: "default", userSelect: "none", contentVisibility: "auto", containIntrinsicSize: "92px",
     ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover, border: "1px solid " + tokens.colorNeutralStroke3 },
     ":focus-visible": { outline: "2px solid " + tokens.colorStrokeFocus2, outlineOffset: "-2px" },
   },
   tileSelected: { backgroundColor: tokens.colorBrandBackground2, border: "1px solid " + tokens.colorBrandStroke2, ":hover": { backgroundColor: tokens.colorBrandBackground2Hover, border: "1px solid " + tokens.colorBrandStroke2 } },
   tileDrop: { border: "1px dashed " + tokens.colorBrandStroke2, backgroundColor: tokens.colorBrandBackground2 },
-  tileIcon: { color: tokens.colorNeutralForeground3, display: "grid", placeItems: "center", width: "40px", height: "40px", borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground2 },
+  tileIcon: { color: tokens.colorNeutralForeground3, display: "grid", placeItems: "center", width: "36px", height: "36px", borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground2 },
   tileIconSelected: { color: tokens.colorBrandForeground2, backgroundColor: tokens.colorBrandBackground2 },
   tileName: { fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300, width: "100%", overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflowWrap: "anywhere" },
   tileMeta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", width: "100%" },
   empty: { display: "grid", placeItems: "center", gap: "4px", minHeight: "180px", color: tokens.colorNeutralForeground3, textAlign: "center", padding: "24px" },
   marquee: { position: "fixed", border: "1px solid " + tokens.colorBrandStroke2, backgroundColor: tokens.colorBrandBackground2, opacity: 0.5, pointerEvents: "none", zIndex: 50 },
-  status: { display: "flex", alignItems: "center", gap: "8px", padding: "4px 10px", borderTop: "1px solid " + tokens.colorNeutralStroke3, color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, minHeight: "26px" },
+  status: { display: "flex", alignItems: "center", gap: "10px", padding: "6px 12px", borderTop: "1px solid " + tokens.colorNeutralStroke3, color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, minHeight: "26px" },
 });
 
 export interface Crumb { label: string; path: string }
@@ -215,7 +215,7 @@ export default function FilePane(props: Props) {
                 onDrop={(event) => { if (entry.dir) { event.preventDefault(); event.stopPropagation(); props.onDrop(entry, event); } }}
                 title={entry.path}
               >
-                <span className={selected.has(entry.path) ? styles.tileIcon + " " + styles.tileIconSelected : styles.tileIcon}><EntryIcon entry={entry} size={28} /></span>
+                <span className={selected.has(entry.path) ? styles.tileIcon + " " + styles.tileIconSelected : styles.tileIcon}><EntryIcon entry={entry} size={24} /></span>
                 <span className={styles.tileName}>{entry.name}</span>
                 <span className={styles.tileMeta}>{entry.dir ? "文件夹" : formatBytes(entry.size)}{entry.modified ? " · " + formatShortDateTime(entry.modified) : ""}</span>
               </div>

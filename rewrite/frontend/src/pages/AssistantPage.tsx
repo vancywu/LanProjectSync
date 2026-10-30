@@ -13,21 +13,21 @@ import { renderAssistantMarkdown } from "@/lib/assistantMarkdown";
 import { formatRelativeTime } from "@/lib/format";
 
 const useStyles = makeStyles({
-  root: { display: "grid", gridTemplateColumns: "280px minmax(0, 1fr)", height: "100%", minHeight: 0 },
+  root: { display: "grid", gridTemplateColumns: "292px minmax(0, 1fr)", height: "100%", minHeight: 0 },
   side: { display: "flex", flexDirection: "column", borderRight: "1px solid " + tokens.colorNeutralStroke2, backgroundColor: tokens.colorNeutralBackground2, minHeight: 0 },
-  sideHead: { display: "flex", alignItems: "center", gap: "6px", padding: "12px 12px 8px" },
-  sideBody: { flex: 1, overflow: "auto", padding: "0 8px 12px", display: "grid", gap: "2px", alignContent: "start" },
+  sideHead: { display: "flex", alignItems: "center", gap: "6px", padding: "14px 14px 10px" },
+  sideBody: { flex: 1, overflow: "auto", padding: "0 10px 14px", display: "grid", gap: "2px", alignContent: "start" },
   ws: { display: "flex", alignItems: "center", gap: "6px", padding: "7px 8px", borderRadius: tokens.borderRadiusMedium, cursor: "pointer", color: tokens.colorNeutralForeground2, fontWeight: tokens.fontWeightSemibold, border: "1px solid transparent", backgroundColor: "transparent", textAlign: "left", width: "100%" },
   wsActive: { backgroundColor: tokens.colorNeutralBackground1, border: "1px solid " + tokens.colorNeutralStroke2, color: tokens.colorNeutralForeground1 },
   convRow: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) 24px", alignItems: "center", borderRadius: tokens.borderRadiusMedium, border: "1px solid transparent", color: tokens.colorNeutralForeground2 },
   convActive: { backgroundColor: tokens.colorBrandBackground2, border: "1px solid " + tokens.colorBrandStroke2, color: tokens.colorBrandForeground1 },
-  convMain: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", alignItems: "center", gap: "8px", minWidth: 0, padding: "7px 2px 7px 28px", border: 0, background: "transparent", color: "inherit", textAlign: "left", cursor: "pointer", fontWeight: tokens.fontWeightSemibold },
+  convMain: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", alignItems: "center", gap: "8px", minWidth: 0, padding: "9px 2px 9px 28px", border: 0, background: "transparent", color: "inherit", textAlign: "left", cursor: "pointer", fontWeight: tokens.fontWeightSemibold },
   convTitle: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   convTime: { color: tokens.colorNeutralForeground3, whiteSpace: "nowrap" },
   convDelete: { opacity: 0, minWidth: "24px", transitionProperty: "opacity", transitionDuration: tokens.durationFaster },
   main: { display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 },
-  head: { display: "flex", alignItems: "center", gap: "8px", padding: "10px 16px", borderBottom: "1px solid " + tokens.colorNeutralStroke2, flexWrap: "wrap" },
-  scroll: { flex: 1, overflow: "auto", padding: "20px 24px", display: "flex", flexDirection: "column", gap: "16px" },
+  head: { display: "flex", alignItems: "center", gap: "8px", padding: "12px 18px", borderBottom: "1px solid " + tokens.colorNeutralStroke2, flexWrap: "wrap" },
+  scroll: { flex: 1, overflow: "auto", padding: "22px 26px", display: "flex", flexDirection: "column", gap: "18px" },
   user: { alignSelf: "flex-end", maxWidth: "76%", backgroundColor: tokens.colorBrandBackground2, borderRadius: tokens.borderRadiusXLarge, padding: "8px 12px", whiteSpace: "pre-wrap", wordBreak: "break-word" },
   assistant: { maxWidth: "88%", display: "grid", gap: "6px" },
   meta: { fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200, color: tokens.colorNeutralForeground3, display: "flex", gap: "8px", alignItems: "center" },
@@ -36,7 +36,7 @@ const useStyles = makeStyles({
   pre: { margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200, maxHeight: "220px", overflow: "auto" },
   notice: { display: "flex", gap: "6px", alignItems: "flex-start", color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, padding: "6px 10px", border: "1px dashed " + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusMedium },
   noticeError: { color: tokens.colorPaletteRedForeground1, border: "1px dashed " + tokens.colorPaletteRedBorder1 },
-  composer: { borderTop: "1px solid " + tokens.colorNeutralStroke2, padding: "12px 16px", display: "grid", gap: "8px", backgroundColor: tokens.colorNeutralBackground1 },
+  composer: { borderTop: "1px solid " + tokens.colorNeutralStroke2, padding: "14px 18px", display: "grid", gap: "10px", backgroundColor: tokens.colorNeutralBackground1 },
   composerRow: { display: "flex", gap: "10px", alignItems: "flex-end" },
   empty: { margin: "auto", maxWidth: "540px", display: "grid", gap: "10px", textAlign: "center", justifyItems: "center", padding: "20px" },
   examples: { display: "flex", flexWrap: "wrap", gap: "6px", justifyContent: "center" },
@@ -307,7 +307,7 @@ export default function AssistantPage() {
           {workspaces.map((workspace) => (
             <div key={workspace.id}>
               <button type="button" className={workspace.id === state?.active_workspace ? styles.ws + " " + styles.wsActive : styles.ws} disabled={running && workspace.id !== state?.active_workspace} onClick={() => void chooseWorkspace(workspace.id)} title={workspace.path}>
-                <Folder24Regular /><span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{workspace.name}</span>
+                <Folder24Regular style={{ fontSize: 18 }} /><span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{workspace.name}</span>
               </button>
               {workspace.id === state?.active_workspace ? (
                 <div style={{ display: "grid", gap: "2px" }}>

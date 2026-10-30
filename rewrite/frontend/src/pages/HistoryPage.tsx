@@ -13,20 +13,20 @@ import { jobFinished } from "@/lib/jobs";
 import { jobStateLabel } from "@/lib/progress";
 
 const useStyles = makeStyles({
-  card: { padding: "16px", display: "grid", gap: "12px" },
+  card: { padding: "18px", display: "grid", gap: "14px" },
   cardHead: { display: "flex", alignItems: "baseline", gap: "8px", flexWrap: "wrap" },
   cardTitle: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase400 },
   count: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   grow: { flex: 1 },
   list: { display: "grid", gap: "8px" },
-  item: { display: "grid", gap: "6px", padding: "12px", border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusMedium },
+  item: { display: "grid", gap: "8px", padding: "14px", border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusMedium },
   itemHead: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
   strong: { fontWeight: tokens.fontWeightSemibold },
   meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   path: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200, fontFamily: tokens.fontFamilyMonospace, overflow: "hidden", textOverflow: "ellipsis" },
   row: { cursor: "pointer" },
   num: { justifyContent: "flex-end", fontVariantNumeric: "tabular-nums" },
-  detail: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "12px", padding: "12px", backgroundColor: tokens.colorNeutralBackground2 },
+  detail: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "14px", padding: "14px", backgroundColor: tokens.colorNeutralBackground2 },
   detailLabel: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   toolbar: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
   empty: { display: "grid", placeItems: "center", gap: "6px", padding: "34px", color: tokens.colorNeutralForeground3, textAlign: "center" },
@@ -102,7 +102,7 @@ export default function HistoryPage() {
               <Button size="small" appearance="outline" disabled={state.busy || !history.length} onClick={() => ask("清空传输记录", "清除已结束的传输记录，不影响项目文件、备份和日志", () => runCommand({ action: "clear-history" }))}>清空记录</Button>
             </div>
           </div>
-          {history.length === 0 ? <div className={styles.empty}><History24Regular style={{ fontSize: 32 }} /><Text>暂无传输记录</Text></div> : filtered.length === 0 ? <div className={styles.empty}><Text>没有匹配的记录</Text></div> : (
+          {history.length === 0 ? <div className={styles.empty}><History24Regular style={{ fontSize: 28 }} /><Text>暂无传输记录</Text></div> : filtered.length === 0 ? <div className={styles.empty}><Text>没有匹配的记录</Text></div> : (
             <Table size="small" aria-label="传输记录">
               <TableHeader><TableRow><TableHeaderCell>状态</TableHeaderCell><TableHeaderCell>任务</TableHeaderCell><TableHeaderCell>方向</TableHeaderCell><TableHeaderCell className={styles.num}>数据量</TableHeaderCell><TableHeaderCell>时间</TableHeaderCell><TableHeaderCell /></TableRow></TableHeader>
               <TableBody>

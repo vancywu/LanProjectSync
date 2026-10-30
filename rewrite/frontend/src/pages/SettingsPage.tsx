@@ -14,21 +14,21 @@ import { monoFontOptions, saveTerminalSettings, useTerminalSettings } from "@/te
 import { terminalThemes } from "@/terminal/themes";
 
 const useStyles = makeStyles({
-  grid: { columns: "2", columnGap: "16px", "@media (max-width: 1100px)": { columns: "1" } },
-  card: { breakInside: "avoid", marginBottom: "16px", padding: "16px", display: "flex", flexDirection: "column", gap: "12px" },
+  grid: { columns: "2", columnGap: "18px", "@media (max-width: 1100px)": { columns: "1" } },
+  card: { breakInside: "avoid", marginBottom: "18px", padding: "18px", display: "flex", flexDirection: "column", gap: "14px" },
   cardHead: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
   cardTitle: { flex: 1, fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase400 },
   row: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "12px", "@media (max-width: 640px)": { gridTemplateColumns: "1fr" } },
   full: { gridColumn: "1 / -1" },
   fingerprint: { fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200, color: tokens.colorNeutralForeground3, overflowWrap: "anywhere" },
   list: { display: "grid", gap: "6px" },
-  listRow: { display: "flex", alignItems: "center", gap: "8px", padding: "8px 10px", borderRadius: tokens.borderRadiusMedium, border: "1px solid " + tokens.colorNeutralStroke3 },
+  listRow: { display: "flex", alignItems: "center", gap: "10px", padding: "10px 12px", borderRadius: tokens.borderRadiusMedium, border: "1px solid " + tokens.colorNeutralStroke3 },
   copy: { flex: 1, minWidth: 0, display: "grid" },
   copyTitle: { fontWeight: tokens.fontWeightSemibold, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
   copySub: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
   footer: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
   spacer: { flex: 1 },
-  logs: { whiteSpace: "pre-wrap", maxHeight: "260px", overflow: "auto", fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200, backgroundColor: tokens.colorNeutralBackground3, padding: "10px", borderRadius: tokens.borderRadiusMedium, margin: 0 },
+  logs: { whiteSpace: "pre-wrap", maxHeight: "260px", overflow: "auto", fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200, backgroundColor: tokens.colorNeutralBackground3, padding: "12px", borderRadius: tokens.borderRadiusMedium, margin: 0 },
   chips: { display: "flex", flexWrap: "wrap", gap: "6px" },
 });
 

@@ -6,7 +6,7 @@ import { percentOf, phaseLabel, progressSummary, remainingText } from "@/lib/pro
 
 const useStyles = makeStyles({
   root: {
-    display: "flex", alignItems: "center", gap: "10px", height: "34px", flexShrink: 0,
+    display: "flex", alignItems: "center", gap: "12px", height: "40px", flexShrink: 0,
     padding: "0 10px 0 12px", borderTop: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground2, color: tokens.colorNeutralForeground3,
     fontSize: tokens.fontSizeBase200,

@@ -13,9 +13,9 @@ const EMPTY: NetworkProfile = { enabled: false, mode: "wifi", ssid: "HNPI-STU", 
 
 const useStyles = makeStyles({
   body: { width: "100%" },
-  card: { padding: "16px", display: "grid", gap: "14px" },
+  card: { padding: "18px", display: "grid", gap: "16px" },
   status: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" },
-  fields: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "12px", "@media (max-width: 760px)": { gridTemplateColumns: "1fr" } },
+  fields: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "14px", "@media (max-width: 760px)": { gridTemplateColumns: "1fr" } },
   modes: { display: "flex", gap: "18px", flexWrap: "wrap" },
   actions: { display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", paddingTop: "12px", borderTop: "1px solid " + tokens.colorNeutralStroke3 },
   hint: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },

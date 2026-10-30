@@ -7,6 +7,7 @@ import {
   Square24Regular,
   SquareMultiple24Regular,
   Dismiss24Regular,
+  DocumentQueue24Regular,
   WeatherMoon24Regular,
   WeatherSunny24Regular,
 } from "@fluentui/react-icons";
@@ -17,20 +18,21 @@ import { Quit, WindowIsMaximised, WindowMinimise, WindowToggleMaximise } from ".
 
 const useStyles = makeStyles({
   root: {
-    display: "flex", alignItems: "center", gap: "10px", height: "48px", flexShrink: 0,
+    display: "flex", alignItems: "center", gap: "12px", height: "52px", flexShrink: 0,
     padding: "0 0 0 14px",
     borderBottom: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground1,
   },
-  mark: { display: "grid", placeItems: "center", width: "30px", height: "30px", borderRadius: "8px", backgroundColor: tokens.colorBrandBackground2, color: tokens.colorNeutralForeground2 },
+  mark: { display: "grid", placeItems: "center", width: "32px", height: "32px", borderRadius: "8px", backgroundColor: tokens.colorBrandBackground2, color: tokens.colorNeutralForeground2 },
   titles: { display: "flex", flexDirection: "column", lineHeight: "1.15", minWidth: 0 },
   name: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase300 },
   subtitle: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "320px" },
   spacer: { flex: 1 },
   actions: { display: "flex", alignItems: "center", gap: "4px" },
-  badge: { marginInlineStart: "4px" },
+  badge: { position: "absolute", top: "-3px", right: "-3px" },
+  queueButton: { position: "relative" },
   windowControls: { display: "flex", alignSelf: "stretch", marginInlineStart: "4px", borderLeft: "1px solid " + tokens.colorNeutralStroke2 },
-  winButton: { width: "46px", height: "100%", minWidth: 0, minHeight: 0, padding: 0, border: 0, borderRadius: 0, backgroundColor: "transparent", color: tokens.colorNeutralForeground3, display: "grid", placeItems: "center", cursor: "default", ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover, color: tokens.colorNeutralForeground1 } },
+  winButton: { width: "50px", height: "100%", minWidth: 0, minHeight: 0, padding: 0, border: 0, borderRadius: 0, backgroundColor: "transparent", color: tokens.colorNeutralForeground3, display: "grid", placeItems: "center", cursor: "default", ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover, color: tokens.colorNeutralForeground1 } },
   winClose: { ":hover": { backgroundColor: "#C42B1C", color: "#FFFFFF" } },
 });
 
@@ -77,9 +79,11 @@ export default function AppHeader({ onNavigate, queueCount, onQueue }: Props) {
       </div>
       <div className={styles.spacer} />
       <div className={styles.actions}>
-        <Button appearance="subtle" onClick={onQueue}>
-          队列{queueCount > 0 ? <Badge appearance="filled" color="danger" size="small">{queueCount}</Badge> : null}
-        </Button>
+        <Tooltip content="传输队列" relationship="label">
+          <Button className={styles.queueButton} appearance="subtle" icon={<DocumentQueue24Regular />} onClick={onQueue} aria-label="传输队列">
+            {queueCount > 0 ? <Badge className={styles.badge} appearance="filled" color="danger" size="small">{queueCount}</Badge> : null}
+          </Button>
+        </Tooltip>
         <Tooltip content={mode === "dark" ? "切换到浅色" : "切换到深色"} relationship="label">
           <Button appearance="subtle" icon={mode === "dark" ? <WeatherSunny24Regular /> : <WeatherMoon24Regular />} onClick={toggleMode} aria-label="切换主题" />
         </Tooltip>
@@ -89,9 +93,9 @@ export default function AppHeader({ onNavigate, queueCount, onQueue }: Props) {
       </div>
       {desktop ? (
         <div className={styles.windowControls}>
-          <button type="button" className={styles.winButton} title="最小化" aria-label="最小化" onClick={() => WindowMinimise()}><Subtract24Regular style={{ fontSize: 12 }} /></button>
-          <button type="button" className={styles.winButton} title={maximised ? "还原" : "最大化"} aria-label={maximised ? "还原" : "最大化"} onClick={toggleMaximise}>{maximised ? <SquareMultiple24Regular style={{ fontSize: 12 }} /> : <Square24Regular style={{ fontSize: 12 }} />}</button>
-          <button type="button" className={styles.winButton + " " + styles.winClose} title="关闭" aria-label="关闭" onClick={() => Quit()}><Dismiss24Regular style={{ fontSize: 14 }} /></button>
+          <button type="button" className={styles.winButton} title="最小化" aria-label="最小化" onClick={() => WindowMinimise()}><Subtract24Regular style={{ fontSize: 10 }} /></button>
+          <button type="button" className={styles.winButton} title={maximised ? "还原" : "最大化"} aria-label={maximised ? "还原" : "最大化"} onClick={toggleMaximise}>{maximised ? <SquareMultiple24Regular style={{ fontSize: 10 }} /> : <Square24Regular style={{ fontSize: 10 }} />}</button>
+          <button type="button" className={styles.winButton + " " + styles.winClose} title="关闭" aria-label="关闭" onClick={() => Quit()}><Dismiss24Regular style={{ fontSize: 12 }} /></button>
         </div>
       ) : null}
     </header>

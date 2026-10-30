@@ -24,7 +24,7 @@ import { fileQueue, useFileQueue, type QueueTask } from "@/files/queue";
 
 const useStyles = makeStyles({
   root: { display: "flex", flexDirection: "column", height: "100%", minHeight: 0 },
-  bar: { display: "flex", alignItems: "center", gap: "8px", padding: "8px 12px", minHeight: "52px", borderBottom: "1px solid " + tokens.colorNeutralStroke2, flexWrap: "wrap" },
+  bar: { display: "flex", alignItems: "center", gap: "8px", padding: "10px 14px", minHeight: "56px", borderBottom: "1px solid " + tokens.colorNeutralStroke2, flexWrap: "wrap" },
   title: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase400 },
   grow: { flex: 1 },
   panes: { flex: 1, display: "flex", minHeight: 0 },

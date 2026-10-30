@@ -15,20 +15,20 @@ import type { NavTarget } from "@/types";
 
 const useStyles = makeStyles({
   root: {
-    width: "88px", flexShrink: 0, height: "100%", padding: "8px 6px",
+    width: "80px", flexShrink: 0, height: "100%", padding: "8px 4px",
     borderRight: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground2,
-    display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "8px", overflow: "hidden",
+    display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "10px", overflow: "hidden",
   },
-  group: { display: "flex", flexDirection: "column", gap: "2px" },
+  group: { display: "flex", flexDirection: "column", gap: "12px" },
   item: {
     position: "relative", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
-    gap: "3px", height: "50px", width: "100%", minWidth: 0, minHeight: 0, padding: "0 4px", boxSizing: "border-box",
+    gap: "4px", height: "46px", width: "100%", minWidth: 0, minHeight: 0, padding: "0 4px", boxSizing: "border-box",
     borderRadius: tokens.borderRadiusMedium,
     color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200, whiteSpace: "nowrap",
   },
   itemActive: { color: tokens.colorNeutralForeground1, backgroundColor: tokens.colorBrandBackground2 },
-  badge: { position: "absolute", top: "4px", insetInlineEnd: "6px" },
+  badge: { position: "absolute", top: "2px", insetInlineEnd: "4px" },
 });
 
 const ITEMS: { value: NavTarget; label: string; icon: ReactElement }[] = [

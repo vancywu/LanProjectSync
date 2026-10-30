@@ -7,7 +7,7 @@ import { formatBytes, formatDateTime } from "@/lib/format";
 import { jobStateLabel, percentOf, phaseLabel } from "@/lib/progress";
 
 const useStyles = makeStyles({
-  card: { display: "grid", gap: "12px", padding: "16px" },
+  card: { display: "grid", gap: "14px", padding: "18px" },
   row: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" },
   name: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase400, flex: 1, minWidth: "200px" },
   meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
@@ -15,7 +15,7 @@ const useStyles = makeStyles({
   stat: { display: "grid", minWidth: "72px" },
   statValue: { fontWeight: tokens.fontWeightSemibold, fontVariantNumeric: "tabular-nums", fontSize: tokens.fontSizeBase400, lineHeight: tokens.lineHeightBase400 },
   statLabel: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200 },
-  actions: { display: "flex", gap: "8px", flexWrap: "wrap", paddingTop: "12px", borderTop: "1px solid " + tokens.colorNeutralStroke3 },
+  actions: { display: "flex", gap: "8px", flexWrap: "wrap", paddingTop: "14px", borderTop: "1px solid " + tokens.colorNeutralStroke3 },
   empty: { display: "grid", placeItems: "center", gap: "8px", padding: "60px 20px", color: tokens.colorNeutralForeground3, textAlign: "center" },
 });
 
@@ -46,7 +46,7 @@ export default function ReceivePage({ onReview }: { onReview: (job: Job) => void
       subtitle="批准后才会写入本机文件；未批准的请求不会产生任何修改。"
     >
         {jobs.length === 0 ? (
-          <div className={styles.empty}><MailInboxRegular style={{ fontSize: 32 }} /><Text weight="semibold">暂无接收申请</Text><Text size={200}>对端发起同步或发送文件时会出现在这里。</Text></div>
+          <div className={styles.empty}><MailInboxRegular style={{ fontSize: 28 }} /><Text weight="semibold">暂无接收申请</Text><Text size={200}>对端发起同步或发送文件时会出现在这里。</Text></div>
         ) : jobs.map((job) => {
           const progress = job.progress;
           const percent = progress?.total ? percentOf(progress) || 0 : 0;

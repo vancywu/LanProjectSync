@@ -32,3 +32,8 @@ a { color: inherit; }
 /* Frameless Wails window: only the header drags; controls stay clickable. */
 .app-header { --wails-draggable: drag; user-select: none; }
 .app-header button, .app-header input, .app-header a { --wails-draggable: no-drag; }
+/* Slightly smaller glyphs in controls; the rail keeps its larger tier. */
+.fui-Button svg { width: 18px; height: 18px; }
+nav[aria-label="主导航"] .fui-Button svg { width: 22px; height: 22px; }
+/* Larger click targets without changing label or glyph size. */
+.fui-Button { min-height: 36px; min-width: 36px; }

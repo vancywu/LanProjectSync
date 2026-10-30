@@ -8,8 +8,8 @@ const useStyles = makeStyles({
   root: { height: "100%", overflow: "auto", backgroundColor: tokens.colorNeutralBackground1 },
   inner: {
     width: "100%", maxWidth: "1180px", margin: "0 auto", minHeight: "100%",
-    padding: "24px 32px 36px", display: "flex", flexDirection: "column", gap: "18px",
-    "@media (max-width: 900px)": { padding: "18px 20px 28px" },
+    padding: "28px 34px 42px", display: "flex", flexDirection: "column", gap: "22px",
+    "@media (max-width: 900px)": { padding: "20px 22px 30px" },
   },
   header: { display: "flex", alignItems: "flex-start", gap: "12px", flexWrap: "wrap" },
   titles: { flex: 1, minWidth: "240px", display: "grid", gap: "2px" },
@@ -20,7 +20,7 @@ const useStyles = makeStyles({
   },
   subtitle: { margin: 0, color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300 },
   actions: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", paddingTop: "2px" },
-  body: { display: "grid", gap: "16px", alignItems: "start", minWidth: 0 },
+  body: { display: "grid", gap: "18px", alignItems: "start", minWidth: 0 },
 });
 
 interface Props {

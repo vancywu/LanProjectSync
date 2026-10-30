@@ -17,11 +17,11 @@ import type { HostRef } from "@/types";
 
 const useStyles = makeStyles({
   body: { width: "100%" },
-  card: { padding: "16px", display: "grid", gap: "14px" },
+  card: { padding: "18px", display: "grid", gap: "16px" },
   cardHead: { display: "flex", alignItems: "center", gap: "10px" },
   icon: { width: "34px", height: "34px", borderRadius: "10px", display: "grid", placeItems: "center", backgroundColor: tokens.colorNeutralBackground3, color: tokens.colorNeutralForeground2 },
   cardTitle: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase400 },
-  pair: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "16px" },
+  pair: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "18px" },
   direction: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", padding: "12px 0", borderTop: "1px solid " + tokens.colorNeutralStroke3, borderBottom: "1px solid " + tokens.colorNeutralStroke3, flexWrap: "wrap" },
   dirLabel: { display: "grid" },
   options: { display: "grid", gap: "10px" },
@@ -144,7 +144,7 @@ export default function SyncPage({ onOpenTerminal }: { onOpenTerminal: (host: Ho
 
         <Card className={styles.card}>
           <div className={styles.cardHead}>
-            <div className={styles.icon}><FolderOpen24Regular style={{ fontSize: 20 }} /></div>
+            <div className={styles.icon}><FolderOpen24Regular style={{ fontSize: 18 }} /></div>
             <Text className={styles.cardTitle}>同步项目</Text>
           </div>
 
@@ -218,7 +218,7 @@ export default function SyncPage({ onOpenTerminal }: { onOpenTerminal: (host: Ho
 
         <Card className={styles.card}>
           <div className={styles.cardHead}>
-            <div className={styles.icon}><ArrowSync24Regular style={{ fontSize: 20 }} /></div>
+            <div className={styles.icon}><ArrowSync24Regular style={{ fontSize: 18 }} /></div>
             <div className={styles.grow}>
               <Text className={styles.cardTitle}>自动同步</Text>
               <div className={styles.hint}>{autoForLocal?.enabled ? (auto.watch ? "目录变化时自动运行" : "按计划自动运行") : "按计划或目录变化自动保持项目一致"}{autoForLocal?.enabled && autoNext ? " · 下次 " + autoNext : ""}</div>
