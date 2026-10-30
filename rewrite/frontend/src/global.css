@@ -1,0 +1,31 @@
+/* Global resets only: every component style lives in Fluent tokens via makeStyles. */
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+button, input, textarea, select { font: inherit; }
+a { color: inherit; }
+::selection { background: rgba(15, 108, 189, 0.28); }
+
+/* Fluent scrollbars: thin, token-driven, visible on hover. */
+* { scrollbar-width: thin; scrollbar-color: rgba(120, 120, 120, 0.45) transparent; }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb { background: rgba(120, 120, 120, 0.42); border-radius: 8px; border: 2px solid transparent; background-clip: content-box; }
+*::-webkit-scrollbar-thumb:hover { background: rgba(120, 120, 120, 0.62); border: 2px solid transparent; background-clip: content-box; }
+*::-webkit-scrollbar-track { background: transparent; }
+
+/* xterm and CodeMirror own their canvases; the wrappers only need to fill. */
+.xterm, .cm-editor { height: 100%; }
+.cm-editor { border-radius: 6px; overflow: hidden; }
+/* xterm paints its scroll viewport black independently of the theme; the
+   pane already owns the themed background, so let the canvas show through. */
+.xterm .xterm-viewport { background-color: transparent !important; }
+/* Conversation delete is a hover/focus affordance; hiding it keeps the
+   sidebar title readable without moving the row on hover. */
+.assistant-conv-row:hover .assistant-conv-delete,
+.assistant-conv-row:focus-within .assistant-conv-delete { opacity: 1; }

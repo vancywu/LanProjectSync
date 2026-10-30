@@ -1,0 +1,193 @@
+import { useSyncExternalStore } from "react";
+import * as api from "@/api";
+import type { State } from "@/api";
+import { stabilizeSnapshot } from "@/lib/state";
+
+export type NoticeIntent = "info" | "success" | "warning" | "error";
+type Notifier = (text: string, intent?: NoticeIntent) => void;
+
+/** Defaults mirror the Go snapshot so every render has a complete shape. */
+const INITIAL: State = {
+  sync_authorizations: [],
+  terminal: { supported: false, requests: [], grants: [], sessions: [] },
+  id: "",
+  name: "邻同步",
+  mappings: {},
+  projects: [],
+  devices: [],
+  connections: [],
+  peer: null,
+  pairing: null,
+  active_job: null,
+  busy: false,
+  receiving: false,
+  message: "准备就绪",
+  error: "",
+  progress: { phase: "idle", done: 0, total: 0, path: "", speed: 0 },
+  preview: null,
+  jobs: [],
+  backups: [],
+  conflicts: [],
+  retries: [],
+  snapshot: [],
+  snapshot_available: false,
+  snapshot_storage: { used: 0, allocated: 0, max: 0, volumes: 0, checked: 0 },
+  file_transfer: { active: false, op: "", current: "", done: 0, total: 0, bytes: 0, file_done: 0, file_total: 0, speed: 0, remaining: 0 },
+  resumes: [],
+  auto_sync: [],
+  parallel: 32,
+  backup_enabled: false,
+  full_check: false,
+  code: "",
+  fingerprint: "",
+  port: 47831,
+  logs: [],
+  version: "",
+  update: {
+    current_version: "", latest_version: "", source: "", source_name: "",
+    gitee_version: "", gitee_sequence: 0, gitee_available: false, downgrade: false,
+    available: false, status: "正在准备", error: "", notes: "", progress: 0, total: 0,
+    downloaded: false, can_install: false, has_key: false, last_checked: 0,
+    preferences: { auto_check: true, auto_download: false },
+  },
+  frontend_version: "",
+  frontend_reload_required: false,
+  frontend_update: {
+    current_version: "", latest_version: "", source: "", source_name: "",
+    gitee_version: "", gitee_sequence: 0, gitee_available: false, downgrade: false,
+    available: false, status: "正在准备", error: "", notes: "", progress: 0, total: 0,
+    downloaded: false, can_install: false, has_key: false, last_checked: 0,
+    preferences: { auto_check: true, auto_download: false },
+  },
+};
+
+let current: State = INITIAL;
+const listeners = new Set<() => void>();
+let notifier: Notifier | null = null;
+let started = false;
+let stopStream: (() => void) | null = null;
+let pendingSnapshot: State | null = null;
+let seenJobStates: Map<string, string> | null = null;
+let previousError = "";
+
+export function setNotifier(fn: Notifier | null): void {
+  notifier = fn;
+}
+
+export function notify(text: string, intent: NoticeIntent = "info"): void {
+  const clean = String(text || "").replace(/^Error: /, "");
+  if (!clean) return;
+  if (notifier) notifier(clean, intent);
+  else console.info(clean);
+}
+
+/** Actions report failures through the same toast channel as state events. */
+export async function runCommand(command: api.Command): Promise<boolean> {
+  try {
+    await api.action(command);
+    return true;
+  } catch (error) {
+    notify(String(error), "error");
+    return false;
+  }
+}
+
+function emit(): void {
+  for (const listener of listeners) listener();
+}
+
+function applySnapshot(next: State): void {
+  for (const key of ["projects", "devices", "jobs", "backups", "conflicts", "auto_sync", "connections"] as const) {
+    if (!next[key]) (next as unknown as Record<string, unknown>)[key] = [];
+  }
+  if (next.id) next.devices = next.devices.filter((device) => device.id !== next.id);
+  stabilizeSnapshot(current, next);
+
+  const jobs = next.jobs || [];
+  let terminalFailureNotified = false;
+  if (seenJobStates === null) {
+    seenJobStates = new Map(jobs.map((job) => [job.id, job.state]));
+    previousError = next.error || "";
+  } else {
+    const nextStates = new Map<string, string>();
+    for (const job of jobs) {
+      const previous = seenJobStates.get(job.id);
+      nextStates.set(job.id, job.state);
+      if (!previous && !job.outgoing && job.state === "waiting" && !job.auto_approved) {
+        notify("收到来自" + (job.requester || "对端设备") + "的审批申请：" + job.name, "warning");
+        continue;
+      }
+      if (!previous || previous === job.state) continue;
+      if (job.state === "approved") notify(job.outgoing ? "对方已批准：" + job.name : "已批准，开始传输：" + job.name, "success");
+      else if (job.state === "complete") notify(job.message?.includes("未应用") ? "同步完成，但有文件未应用：" + job.name : "传输完成：" + job.name, "success");
+      else if (job.state === "failed") { notify("传输失败：" + (job.message || job.name), "error"); terminalFailureNotified = true; }
+      else if (job.state === "cancelled") notify("传输已取消：" + job.name, "warning");
+    }
+    seenJobStates = nextStates;
+    const nextError = next.error || "";
+    if (nextError && nextError !== previousError && !terminalFailureNotified) notify("操作未完成：" + nextError, "error");
+    previousError = nextError;
+  }
+
+  current = next;
+  emit();
+}
+
+function ingest(value: State): void {
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+    pendingSnapshot = value;
+    return;
+  }
+  pendingSnapshot = null;
+  applySnapshot(value);
+}
+
+function flushPending(): void {
+  if (!pendingSnapshot) return;
+  const value = pendingSnapshot;
+  pendingSnapshot = null;
+  applySnapshot(value);
+}
+
+/**
+ * Starts the single state subscription. The Wails runtime pushes complete
+ * snapshots; the browser build uses SSE. Snapshots arriving while the window
+ * is hidden are collapsed into the next visible tick.
+ */
+export function startAppState(): void {
+  if (started) return;
+  started = true;
+  const onVisibility = () => { if (document.visibilityState === "visible") flushPending(); };
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("focus", onVisibility);
+  api.state()
+    .then((initial) => {
+      ingest(initial);
+      if (initial.frontend_reload_required) void api.action({ action: "frontend-reloaded" });
+      stopStream = api.subscribe(ingest);
+    })
+    .catch((error) => notify(String(error), "error"));
+}
+
+export function stopAppState(): void {
+  stopStream?.();
+  stopStream = null;
+  started = false;
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function getSnapshot(): State {
+  return current;
+}
+
+export function useAppState(): State {
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function getAppState(): State {
+  return current;
+}

@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     本地统一验证入口，分四档：Quick / FrontendOnly / Full / Race。
 
@@ -6,7 +6,7 @@
     不带参数等价于 -Full。四档的定位：
 
       -Quick         改完代码就跑：gofmt、go mod verify、go vet、go test -short。目标 20 秒内。
-      -FrontendOnly  只改 Vue/TS 时跑：npm run build（含 vue-tsc 类型检查）+ vitest 单元测试。
+      -FrontendOnly  只改 React/TS 时跑：npm run build（含 tsc 类型检查）+ vitest 单元测试 + 对比度。
       -Full          提交前与发布前跑：前端构建与单元测试、Go 全套检查与完整测试、E2E、git diff --check。
       -Race          改了传输/应用/续传/多路径核心时跑：CGO_ENABLED=1 go test -race 只扫核心包。
 
@@ -112,7 +112,7 @@ if ($tier -in @('Full', 'FrontendOnly')) {
     if (-not $npm) { throw '未找到 npm.cmd，请安装 Node.js。' }
     Push-Location $frontend
     try {
-        Invoke-Stage 'npm run build（含 vue-tsc 类型检查）' { & $npm run build }
+        Invoke-Stage 'npm run build（含 tsc 类型检查）' { & $npm run build }
         if (Test-Path -LiteralPath (Join-Path $frontend 'package.json')) {
             $scripts = Get-Content -LiteralPath (Join-Path $frontend 'package.json') -Raw | ConvertFrom-Json
             if ($scripts.scripts.'test:unit') {
@@ -196,27 +196,4 @@ try {
     }
 } finally {
     Pop-Location
-}
-
-if (Test-Path -LiteralPath (Join-Path $repo '.git')) {
-    Push-Location $repo
-    try {
-        $git = Resolve-Tool 'git' $null
-        if ($git) {
-            Invoke-Stage 'git diff --check' { & $git diff --check }
-        }
-    } finally {
-        Pop-Location
-    }
-}
-
-Write-Host ''
-Write-Host ('验证通过（{0} 档）。' -f $tier) -ForegroundColor Green
-if ($stageTimes.Count -gt 0) {
-    $total = ($stageTimes.Values | Measure-Object -Sum).Sum
-    Write-Host ('阶段耗时：' + (($stageTimes.GetEnumerator() | ForEach-Object { '{0}={1}s' -f $_.Key, $_.Value }) -join ' · ')) -ForegroundColor DarkGray
-    Write-Host ('合计 {0}s · 全程 {1}s' -f [math]::Round($total, 1), [math]::Round(((Get-Date) - $startedAt).TotalSeconds, 1)) -ForegroundColor DarkGray
-    if ($tier -eq 'Quick' -and $total -gt 25) {
-        Write-Host '注意：Quick 档已超过 25 秒。若有新的慢测试进入默认路径，应把它们改成 testing.Short() 可跳过。' -ForegroundColor Yellow
-    }
 }

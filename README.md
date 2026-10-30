@@ -1,22 +1,33 @@
 # 邻同步（LanProjectSync）
 
-当前版本使用 Go + Wails + TypeScript/Vue，源码位于 `rewrite`，Windows 客户端内置网页版，不再依赖 Python 运行时
+当前版本使用 Go + Wails + React 19 + Fluent UI 2，源码位于 `rewrite`，Windows 客户端内置网页版，不再依赖 Python 运行时
 
 邻同步是一款面向 Windows 的局域网主机协同工具：用 xTerminal 风格的工作台管理附近设备，直接打开远程终端、查看主机监控、浏览对端文件并同步项目。文件直接在设备之间传输，不经过云端
+
+## 前端架构
+
+- **技术栈**：React 19 + TypeScript 5.9 + Vite 7 + Fluent UI React v9（`@fluentui/react-components`）+ Fluent 图标 + Griffel `makeStyles`；不使用 Tailwind、Radix、reka-ui、lucide。
+- **主题**：`src/theme.ts` 用官方品牌色阶生成 `createLightTheme`/`createDarkTheme`，品牌按钮下调一档以保证 WCAG AA；全部组件只引用 Fluent 语义令牌。
+- **外壳**：`src/shell/` 包含顶部栏、左侧导航、单一状态栏（含传输进度与控制）、配对与传输队列、托管终端对话框；页面通过 `src/App.tsx` 的路由状态切换，切换时保留终端会话。
+- **状态**：单个模块仓库 + `useSyncExternalStore`（`src/app/state.ts`），快照稳定化、页面隐藏时暂停合并、任务完成通知；Wails 绑定仍走 `src/api.ts`，浏览器预览自动退回 SSE。
+- **页面**：主机总览、同步、文件工作区（双栏/框选/CodeMirror/传输队列）、接收审批、历史、网络认证、终端工作区、智能助手、设置。
+- **终端**：`src/terminal/` 管理会话列表、窗格和屏幕轮询；xterm 6 + Fit/Search addon，支持分屏、快捷命令、主机监视、复制粘贴、查找和 6 套主题。
+- **测试**：纯函数单测 + Playwright 冒烟（`e2e/app.spec.ts`，Wails 桥接用桩替换）；`scripts/contrast.mjs` 从真实的 Fluent 主题对象检查明暗两套对比度。
+- **开发**：`cd rewrite/frontend && npm install && npm run dev`；构建 `npm run build`；单测 `npm run test:unit`；E2E `npm run test:e2e`（需先构建）。
 
 ## 功能
 
 ### 主机工作台
 
 - 自动发现附近设备，也可以手动添加；连接中心展示系统、延迟、地址与主机信息
-- 无原生标题栏的浅色/深色工作台：左侧主机栏、顶部工作区标签、右侧监控 dock；默认浅色
+- 无原生标题栏的浅色/深色工作台：左侧 Fluent 导航栏、顶部设备状态、底部单一状态栏；默认浅色，跟随系统
 - 同步优先：首页每台主机主按钮为“同步”，双击主机进入同步；终端降为次级入口
 - 多主机远程终端：按主机独立连接，标签最多 8 个，每标签支持 4 个分屏窗格
 - 终端内搜索、复制/粘贴、清屏、字号调整、快捷命令与右键菜单
 - 文件工作区复刻 Windows 资源管理器：图标平铺、导航窗格、面包屑、传输队列；已配对设备对共享项目拥有完整读写/重命名/删除权限
 - 文件面板支持鼠标框选多选；常用操作集中在右键菜单，主界面只保留搜索框
 - 实时主机监控：CPU（总体/每核）、内存、网络、磁盘、进程；前台 4 秒刷新，后台自动降频
-- Lucide 线性图标、6 套终端主题；浅色/深色界面与终端主题联动；设置集中在顶部齿轮与 `Ctrl+,`
+- Fluent 系统图标与 6 套终端主题；界面与终端主题独立可调；设置集中在左侧导航与顶部齿轮
 
 ### 智能助手
 
@@ -91,7 +102,7 @@
 .\build.ps1
 ```
 
-脚本会构建 Vue 界面和 Go 内核，运行功能检查及 EXE 自检，然后更新上级目录中的 `LanProjectSync.exe`
+脚本会构建 React + Fluent 界面和 Go 内核，运行功能检查及 EXE 自检，然后更新上级目录中的 `LanProjectSync.exe`
 
 正式发布构建需要带更新验签公钥：
 

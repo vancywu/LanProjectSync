@@ -1,0 +1,132 @@
+import { useEffect, useRef, useState } from "react";
+import { makeStyles, tokens } from "@fluentui/react-components";
+import type { Job, Preview } from "@/api";
+import { useAppState, runCommand } from "@/app/state";
+import { jobInFlight } from "@/lib/jobs";
+import type { HostRef, NavTarget } from "@/types";
+import AppHeader from "@/shell/AppHeader";
+import SideRail from "@/shell/SideRail";
+import StatusBar from "@/shell/StatusBar";
+import PairingDialog from "@/shell/PairingDialog";
+import TransferQueueDialog from "@/shell/TransferQueueDialog";
+import HostedTerminalsDialog from "@/shell/HostedTerminalsDialog";
+import HostOverview from "@/pages/HostOverview";
+import SettingsPage from "@/pages/SettingsPage";
+import FilesPage from "@/pages/FilesPage";
+import SyncPage from "@/pages/SyncPage";
+import ReceivePage from "@/pages/ReceivePage";
+import HistoryPage from "@/pages/HistoryPage";
+import NetworkPage from "@/pages/NetworkPage";
+import TerminalPage from "@/pages/TerminalPage";
+import AssistantPage from "@/pages/AssistantPage";
+import ReviewDialog from "@/review/ReviewDialog";
+import { openTerminal as openTerminalSession } from "@/terminal/store";
+
+const useStyles = makeStyles({
+  root: { height: "100vh", display: "flex", flexDirection: "column", minHeight: 0, backgroundColor: tokens.colorNeutralBackground1, color: tokens.colorNeutralForeground1 },
+  body: { flex: 1, display: "flex", minHeight: 0 },
+  main: { flex: 1, minWidth: 0, minHeight: 0, backgroundColor: tokens.colorNeutralBackground1, overflow: "hidden" },
+});
+
+type ReviewTarget = { preview: Preview; incoming: false } | { preview: Job; incoming: true } | null;
+
+export default function App() {
+  const styles = useStyles();
+  const state = useAppState();
+  const [target, setTarget] = useState<NavTarget>("center");
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [review, setReview] = useState<ReviewTarget>(null);
+  const [hostedOpen, setHostedOpen] = useState(false);
+  const previewSeen = useRef("");
+  const pendingSend = useRef<{ key: string; kind: "file" | "directory" } | null>(null);
+
+  const online = state.devices.filter((device) => device.connected || Date.now() / 1000 - device.seen < 14).length;
+  const pending = state.jobs.filter((job) => !job.outgoing && ["waiting", "resume-waiting"].includes(job.state) && !job.auto_approved).length;
+  const queueCount = (state.file_transfer.active ? 1 : 0) + state.jobs.filter(jobInFlight).length;
+  const hosted = (state.terminal?.sessions || []).filter((session) => session.state === "running").length;
+
+  useEffect(() => {
+    const preview = state.preview;
+    if (!preview || preview.id === previewSeen.current) return;
+    previewSeen.current = preview.id;
+    setReview({ preview, incoming: false });
+  }, [state.preview]);
+
+  useEffect(() => {
+    const pendingItem = pendingSend.current;
+    if (!pendingItem || state.peer?.id !== pendingItem.key) return;
+    pendingSend.current = null;
+    void runCommand({ action: "prepare", kind: pendingItem.kind });
+  }, [state.peer?.id]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key === ",") {
+        event.preventDefault();
+        setTarget("settings");
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  async function openSync(host: HostRef) {
+    if (state.peer?.id !== host.key) await runCommand({ action: "connect", address: host.address });
+    setTarget("sync");
+  }
+
+  async function openFiles(host: HostRef) {
+    if (state.peer?.id !== host.key) await runCommand({ action: "connect", address: host.address });
+    setTarget("files");
+  }
+
+  async function openTerminal(host: HostRef) {
+    if (state.peer?.id !== host.key) await runCommand({ action: "connect", address: host.address });
+    setTarget("terminal");
+    await openTerminalSession({ hostKey: host.key, hostName: host.name, address: host.address });
+  }
+
+  async function openTerminalAt(hostKey: string, project: string, dir: string) {
+    const device = state.devices.find((item) => item.id === hostKey);
+    const peer = state.peer?.id === hostKey ? state.peer : null;
+    setTarget("terminal");
+    await openTerminalSession({
+      hostKey, hostName: peer?.name || device?.name || "终端", address: device?.address || "",
+      project, projectName: peer?.projects.find((item) => item.id === project)?.name, dir,
+    });
+  }
+
+  function sendToHost(host: HostRef, kind: "file" | "directory") {
+    if (state.peer?.id === host.key) {
+      void runCommand({ action: "prepare", kind });
+      return;
+    }
+    pendingSend.current = { key: host.key, kind };
+    void runCommand({ action: "connect", address: host.address });
+  }
+
+  return (
+    <div className={styles.root}>
+      <AppHeader onNavigate={setTarget} queueCount={queueCount} onQueue={() => setQueueOpen(true)} />
+      <div className={styles.body}>
+        <SideRail active={target} pending={pending} onSelect={setTarget} onSettings={() => setTarget("settings")} />
+        <main className={styles.main}>
+          {target === "center" ? <HostOverview onOpenSync={openSync} onOpenFiles={openFiles} onOpenTerminal={openTerminal} onSend={sendToHost} /> : null}
+          {target === "sync" ? <SyncPage onOpenTerminal={openTerminal} /> : null}
+          {target === "files" ? <FilesPage onOpenTerminal={(hostKey, project, dir) => void openTerminalAt(hostKey, project, dir)} /> : null}
+          {target === "receive" ? <ReceivePage onReview={(job) => setReview({ preview: job, incoming: true })} /> : null}
+          {target === "terminal" ? <TerminalPage onOpenHost={(host) => void openTerminal(host)} onHosted={() => setHostedOpen(true)} /> : null}
+          {target === "network" ? <NetworkPage /> : null}
+          {target === "history" ? <HistoryPage /> : null}
+          {target === "assistant" ? <AssistantPage /> : null}
+          {target === "settings" ? <SettingsPage /> : null}
+        </main>
+      </div>
+      <StatusBar online={online} hosted={hosted} onHosted={() => setHostedOpen(true)} />
+      <PairingDialog />
+      <TransferQueueDialog open={queueOpen} onClose={() => setQueueOpen(false)} />
+      <ReviewDialog target={review} onClose={() => setReview(null)} />
+      <HostedTerminalsDialog open={hostedOpen} onClose={() => setHostedOpen(false)} />
+    </div>
+  );
+}
