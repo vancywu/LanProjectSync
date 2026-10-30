@@ -203,7 +203,7 @@ App 编排层 internal/app (app.go, app_state.go, app_peers.go, app_sync.go, app
 
 ## 数据目录
 
-默认 `%LOCALAPPDATA%\LanProjectSync-Go`（`--data` 可覆盖）：
+默认 `%LOCALAPPDATA%\GeneralStore`（显式 `--data` 使用独立目录，不执行默认迁移；首次启动会兼容迁移 `LanProjectSync-Go` 和 `LanProjectSync`）：
 
 | 文件/目录 | 内容 |
 |---|---|

@@ -2,7 +2,11 @@
 $env:GOROOT = Join-Path $toolchainRoot 'go'
 $env:GOPATH = Join-Path $toolchainRoot 'packages'
 $env:GOBIN = Join-Path $toolchainRoot 'bin'
-$env:GOCACHE = Join-Path $toolchainRoot 'cache'
+$goCachePath = Join-Path $toolchainRoot 'cache'
+if ($env:GENERALSTORE_GOCACHE) {
+    $goCachePath = [IO.Path]::GetFullPath($env:GENERALSTORE_GOCACHE)
+}
+$env:GOCACHE = $goCachePath
 $env:Path = "$env:GOROOT\bin;$env:GOBIN;$env:Path"
 
 # -race 需要 cgo：把本机 MinGW 的 gcc 加进 PATH（存在才加，缺失时 -Race 档会给出安装提示）。
@@ -23,5 +27,9 @@ if (Test-Path -LiteralPath $goMod) {
 $env:GOTOOLCHAIN = $required
 
 # 测试临时二进制集中到这里：路径稳定、可预授权、可一键清理，不再每次产生新临时目录里的新 EXE。
-$env:GOTMPDIR = Join-Path $toolchainRoot 'gotmp'
+$goTempPath = Join-Path $toolchainRoot 'gotmp'
+if ($env:GENERALSTORE_GOTMPDIR) {
+    $goTempPath = [IO.Path]::GetFullPath($env:GENERALSTORE_GOTMPDIR)
+}
+$env:GOTMPDIR = $goTempPath
 New-Item -ItemType Directory -Path $env:GOTMPDIR -Force | Out-Null

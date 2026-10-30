@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
+import { makeStyles, mergeClasses, tokens } from "@/ui/fluent";
 
 const useStyles = makeStyles({
   root: { display: "grid", placeItems: "center", gap: "8px", padding: "44px 20px", color: tokens.colorNeutralForeground3, textAlign: "center" },

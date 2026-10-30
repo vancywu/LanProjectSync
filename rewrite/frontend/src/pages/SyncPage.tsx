@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Badge, Button, Dropdown, Field, Input, MessageBar, Option, Select, Switch, Tab, TabList,
+  Badge, Button, Dropdown, Field, Input, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, MessageBar, Option, Select, Switch, Tab, TabList,
   Text, makeStyles, tokens,
-} from "@fluentui/react-components";
+} from "@/ui/fluent";
 import {
-  ArrowDownload24Regular, ArrowSync24Regular, ArrowUpload24Regular, Folder24Regular, FolderOpen24Regular,
+  ArrowDownload24Regular, ArrowSync24Regular, ArrowUpload24Regular, ChevronRight16Regular, Folder24Regular, FolderOpen24Regular,
   Send24Regular, Settings24Regular,
 } from "@fluentui/react-icons";
 import type { AutoSyncProfile } from "@/api";
@@ -16,8 +16,11 @@ import { formatBytes, formatDateTime } from "@/lib/format";
 import Panel from "@/ui/Panel";
 
 const useStyles = makeStyles({
-  pair: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "16px" },
-  path: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
+  pair: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", alignItems: "start", gap: "16px" },
+  projectField: { minWidth: 0 },
+  projectSelect: { width: "100%" },
+  pathSlot: { display: "flex", alignItems: "center", minWidth: 0, minHeight: tokens.lineHeightBase200, overflow: "hidden" },
+  path: { flex: 1, minWidth: 0, color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
   direction: {
     display: "flex", alignItems: "center", gap: "16px",
     flexWrap: "wrap", paddingTop: "2px",
@@ -32,6 +35,16 @@ const useStyles = makeStyles({
   autoGrid: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "12px" },
   hint: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200 },
   error: { color: tokens.colorPaletteRedForeground1, fontSize: tokens.fontSizeBase200 },
+  noticeRow: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
+  notice: { flex: 1, minWidth: "220px" },
+  advanced: { "&[open] .sync-advanced-chevron": { transform: "rotate(90deg)" } },
+  advancedSummary: {
+    display: "flex", alignItems: "center", gap: "6px", minHeight: "24px",
+    listStyleType: "none", cursor: "pointer", color: tokens.colorNeutralForeground2, fontWeight: tokens.fontWeightSemibold,
+    "&::-webkit-details-marker": { display: "none" },
+  },
+  advancedChevron: { display: "flex", alignItems: "center", justifyContent: "center", width: "16px", height: "16px", flexShrink: 0, transition: "transform 120ms ease" },
+  advancedIcon: { display: "flex", alignItems: "center", justifyContent: "center", width: "18px", height: "18px", flexShrink: 0 },
 });
 
 function autoErrorHint(message: string): string {
@@ -81,6 +94,7 @@ export default function SyncPage() {
 
   const ready = !!state.peer && state.projects.some((project) => project.id === local) && (state.peer?.projects || []).some((project) => project.id === remote) && !active;
   const localProject = state.projects.find((project) => project.id === local);
+  const showPeerProjectEmpty = !!state.peer && !(state.peer.projects || []).length;
   const autoNext = autoForLocal?.next_run ? formatDateTime(autoForLocal.next_run) : "";
 
   const localOptions = useMemo(() => state.projects.map((project) => ({
@@ -109,35 +123,52 @@ export default function SyncPage() {
   return (
     <PageShell
       title="项目同步"
-      subtitle={state.peer ? "已连接 " + state.peer.name + "，核对变更清单后执行。" : "连接设备后选择两端项目开始同步。"}
+      subtitle={state.peer ? "已连接 · " + state.peer.name : undefined}
       actions={<>
-        <Button icon={<Send24Regular />} disabled={!state.peer || active} onClick={() => void runCommand({ action: "prepare", kind: "file" })}>发送文件</Button>
-        <Button icon={<Folder24Regular />} disabled={!state.peer || active} onClick={() => void runCommand({ action: "prepare", kind: "directory" })}>发送文件夹</Button>
+        <Menu>
+          <MenuTrigger disableButtonEnhancement>
+            <Button icon={<Send24Regular />} disabled={!state.peer || active}>发送</Button>
+          </MenuTrigger>
+          <MenuPopover>
+            <MenuList>
+              <MenuItem icon={<Send24Regular />} onClick={() => void runCommand({ action: "prepare", kind: "file" })}>发送文件</MenuItem>
+              <MenuItem icon={<Folder24Regular />} onClick={() => void runCommand({ action: "prepare", kind: "directory" })}>发送文件夹</MenuItem>
+            </MenuList>
+          </MenuPopover>
+        </Menu>
         <Button appearance="primary" icon={<ArrowSync24Regular />} disabled={!ready} onClick={prepare}>检查并同步</Button>
       </>}
     >
       <Panel title="同步项目" icon={<FolderOpen24Regular />}>
         {!state.projects.length || !state.peer ? (
-          <MessageBar intent="info">
-            {!state.projects.length ? "先添加本机项目，再选择对端项目。" : "连接一台设备后即可选择对端项目。"}
-            <Button size="small" appearance="outline" style={{ marginInlineStart: 8 }} onClick={() => void runCommand({ action: "add-project" })} disabled={active}>添加项目</Button>
-          </MessageBar>
+          <div className={styles.noticeRow}>
+            <MessageBar className={styles.notice} intent="info">
+              {!state.projects.length ? "先添加本机项目，再选择对端项目。" : "连接一台设备后即可选择对端项目。"}
+            </MessageBar>
+            <Button size="small" appearance="outline" onClick={() => void runCommand({ action: "add-project" })} disabled={active}>添加项目</Button>
+          </div>
         ) : null}
 
         <div className={styles.pair}>
-          <Field label="本机项目">
-            <Dropdown value={localOptions.find((item) => item.value === local)?.label || ""} selectedOptions={local ? [local] : []}
+            <Field className={styles.projectField} label="本机项目">
+            <Dropdown className={styles.projectSelect} value={localOptions.find((item) => item.value === local)?.label || ""} selectedOptions={local ? [local] : []}
               disabled={active || !state.projects.length} onOptionSelect={(_, data) => setLocal(data.optionValue || "")}>
               {localOptions.map((item) => <Option key={item.value} value={item.value}>{item.label}</Option>)}
             </Dropdown>
-            {localProject ? <Text className={styles.path} title={localProject.path}>{localProject.path}</Text> : null}
+            <div className={styles.pathSlot}>
+              <Text className={styles.path} title={localProject?.path}>{localProject?.path || "\u00a0"}</Text>
+            </div>
           </Field>
-          <Field label="对端项目">
-            <Dropdown value={remoteOptions.find((item) => item.value === remote)?.label || ""} selectedOptions={remote ? [remote] : []}
+          <Field className={styles.projectField} label="对端项目">
+            <Dropdown className={styles.projectSelect} value={remoteOptions.find((item) => item.value === remote)?.label || ""} selectedOptions={remote ? [remote] : []}
               disabled={active || !state.peer?.projects.length} onOptionSelect={(_, data) => setRemote(data.optionValue || "")}>
               {remoteOptions.map((item) => <Option key={item.value} value={item.value}>{item.label}</Option>)}
             </Dropdown>
-            {!state.peer?.projects.length ? <Text className={styles.path}>对方没有可同步项目</Text> : null}
+            <div className={styles.pathSlot}>
+              <Text className={styles.path} style={{ visibility: showPeerProjectEmpty ? "visible" : "hidden" }} aria-hidden={!showPeerProjectEmpty}>
+                对方没有可同步项目
+              </Text>
+            </div>
           </Field>
         </div>
 
@@ -149,9 +180,11 @@ export default function SyncPage() {
           </TabList>
         </div>
 
-        <details>
-          <summary style={{ cursor: "pointer", color: tokens.colorNeutralForeground2, fontWeight: tokens.fontWeightSemibold }}>
-            <Settings24Regular style={{ fontSize: 16, verticalAlign: -2, marginInlineEnd: 6 }} />高级选项
+        <details className={styles.advanced}>
+          <summary className={styles.advancedSummary}>
+            <span className={styles.advancedChevron + " sync-advanced-chevron"}><ChevronRight16Regular /></span>
+            <span className={styles.advancedIcon}><Settings24Regular /></span>
+            <span>高级选项</span>
           </summary>
           <div className={styles.options} style={{ marginTop: 10 }}>
             <Switch checked={mirror} disabled={active} onChange={(_, data) => setMirror(data.checked)} label="镜像同步：删除目标端多余内容" />

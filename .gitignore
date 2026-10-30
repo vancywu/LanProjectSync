@@ -17,6 +17,16 @@ rewrite/frontend/wailsjs/*
 !rewrite/frontend/wailsjs/runtime/
 !rewrite/frontend/wailsjs/runtime/**
 rewrite/output/
+rewrite/native/subnetdesk-core/target/
+rewrite/native/vcpkg_installed/
+rewrite/native/vcpkg-root/
+rewrite/native/cargo-home/
+rewrite/native/toolchain/
+tmp-native-build/
+gscargo/
+gscargo2/
+.ayaka-toolkit-inspect/
+.subnetdesk-inspect/
 
 # Local build and test caches.
 .gocache*/

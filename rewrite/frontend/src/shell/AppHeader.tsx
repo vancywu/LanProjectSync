@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Badge, Button, Tooltip, makeStyles, tokens } from "@fluentui/react-components";
+import { Badge, Button, Tooltip, WindowControl, makeStyles, tokens } from "@/ui/fluent";
 import {
   DocumentQueue24Regular,
   FolderSync24Regular,
@@ -16,35 +16,31 @@ import { Quit, WindowIsMaximised, WindowMinimise, WindowToggleMaximise } from ".
 
 const useStyles = makeStyles({
   root: {
-    display: "flex", alignItems: "center", gap: "10px", height: "48px", flexShrink: 0,
-    padding: "0 0 0 14px",
+    display: "flex", alignItems: "center", gap: "12px", height: "52px", flexShrink: 0,
+    padding: "0 18px",
     borderBottom: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground1,
   },
   mark: {
-    display: "grid", placeItems: "center", width: "28px", height: "28px", flexShrink: 0,
-    borderRadius: "7px", backgroundColor: tokens.colorBrandBackground2, color: tokens.colorBrandForeground2,
+    display: "grid", placeItems: "center", width: "30px", height: "30px", flexShrink: 0,
+    borderRadius: "9px", backgroundColor: tokens.colorBrandBackground, color: tokens.colorNeutralForegroundOnBrand,
   },
   identity: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flexShrink: 1 },
-  name: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase300, whiteSpace: "nowrap" },
-  divider: { width: "1px", height: "12px", backgroundColor: tokens.colorNeutralStroke1, flexShrink: 0 },
+  name: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase400, whiteSpace: "nowrap" },
   status: {
-    color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200,
-    whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+    display: "flex", alignItems: "center", gap: "8px", minHeight: "34px", maxWidth: "280px",
+    padding: "5px 14px", border: "1px solid " + tokens.colorBrandStroke2, borderRadius: tokens.borderRadiusCircular,
+    backgroundColor: tokens.colorBrandBackground2, color: tokens.colorBrandForeground1,
+    fontSize: tokens.fontSizeBase200, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
   },
-  dot: { width: "6px", height: "6px", borderRadius: "50%", flexShrink: 0 },
+  statusDisconnected: { border: "1px solid " + tokens.colorNeutralStroke2, backgroundColor: tokens.colorNeutralBackground1, color: tokens.colorNeutralForeground2 },
+  dot: { width: "8px", height: "8px", borderRadius: "50%", flexShrink: 0 },
   spacer: { flex: 1 },
-  actions: { display: "flex", alignItems: "center", gap: "2px" },
+  actions: { display: "flex", alignItems: "center", gap: "4px" },
   queueButton: { position: "relative" },
   queueIcon: { position: "relative", display: "grid", placeItems: "center", width: "18px", height: "18px" },
-  badge: { position: "absolute", top: "-5px", right: "-8px", pointerEvents: "none" },
-  windowControls: { display: "flex", alignSelf: "stretch", marginInlineStart: "4px", borderLeft: "1px solid " + tokens.colorNeutralStroke2 },
-  winButton: {
-    width: "46px", height: "100%", minWidth: 0, minHeight: 0, padding: 0, border: 0, borderRadius: 0,
-    backgroundColor: "transparent", color: tokens.colorNeutralForeground3, display: "grid", placeItems: "center",
-    cursor: "default", ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover, color: tokens.colorNeutralForeground1 },
-  },
-  winClose: { ":hover": { backgroundColor: "#C42B1C", color: "#FFFFFF" } },
+  badge: { position: "absolute", top: "-5px", right: "-8px", minWidth: "20px", minHeight: "20px", paddingInline: "5px", paddingBlock: "1px", pointerEvents: "none" },
+  windowControls: { display: "flex", alignSelf: "stretch", marginInlineStart: "8px", marginInlineEnd: "-18px", borderLeft: "1px solid " + tokens.colorNeutralStroke2 },
 });
 
 interface Props {
@@ -87,10 +83,9 @@ export default function AppHeader({ queueCount, onQueue }: Props) {
     <header className={styles.root + " app-header"} onDoubleClick={onDoubleClick}>
       <div className={styles.mark}><FolderSync24Regular /></div>
       <div className={styles.identity}>
-        <span className={styles.name}>邻同步</span>
-        <span className={styles.divider} />
-        <span className={styles.dot} style={{ backgroundColor: peer ? tokens.colorPaletteGreenForeground1 : tokens.colorNeutralForeground4 }} />
-        <span className={styles.status} title={peer ? peer.name : state.name}>
+        <span className={styles.name}>GeneralStore</span>
+        <span className={peer ? styles.status : styles.status + " " + styles.statusDisconnected} title={peer ? peer.name : state.name}>
+          <span className={styles.dot} style={{ backgroundColor: peer ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteYellowForeground1 }} />
           {peer ? "已连接 " + peer.name : "未连接设备"}
         </span>
       </div>
@@ -111,9 +106,9 @@ export default function AppHeader({ queueCount, onQueue }: Props) {
       </div>
       {desktop ? (
         <div className={styles.windowControls}>
-          <button type="button" className={styles.winButton} title="最小化" aria-label="最小化" onClick={() => { if (canControlWindow) WindowMinimise(); }}><Subtract24Regular style={{ width: 16, height: 16 }} /></button>
-          <button type="button" className={styles.winButton} title={maximised ? "还原" : "最大化"} aria-label={maximised ? "还原" : "最大化"} onClick={toggleMaximise}>{maximised ? <SquareMultiple24Regular style={{ width: 16, height: 16 }} /> : <Square24Regular style={{ width: 16, height: 16 }} />}</button>
-          <button type="button" className={styles.winButton + " " + styles.winClose} title="关闭" aria-label="关闭" onClick={() => { if (canControlWindow) Quit(); }}><Dismiss24Regular style={{ width: 16, height: 16 }} /></button>
+          <WindowControl icon={<Subtract24Regular />} title="最小化" aria-label="最小化" onClick={() => { if (canControlWindow) WindowMinimise(); }} />
+          <WindowControl icon={maximised ? <SquareMultiple24Regular /> : <Square24Regular />} title={maximised ? "还原" : "最大化"} aria-label={maximised ? "还原" : "最大化"} onClick={toggleMaximise} />
+          <WindowControl close icon={<Dismiss24Regular />} title="关闭" aria-label="关闭" onClick={() => { if (canControlWindow) Quit(); }} />
         </div>
       ) : null}
     </header>

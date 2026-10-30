@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { Button, FluentProvider, Toaster, useToastController } from "@fluentui/react-components";
+import { Button, FluentProvider, Toaster, useToastController } from "@/ui/fluent";
 import { darkTheme, lightTheme } from "@/theme";
 import AppDialog from "@/ui/AppDialog";
 import { setNotifier, startAppState, type NoticeIntent } from "./state";

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Badge, Button, MessageBar, Text, makeStyles, tokens } from "@fluentui/react-components";
+import { Badge, Button, MessageBar, makeStyles, tokens } from "@/ui/fluent";
 import * as api from "@/api";
 import { useAppState } from "@/app/state";
 import { formatDateTime } from "@/lib/format";
@@ -11,7 +11,6 @@ const useStyles = makeStyles({
   section: { display: "grid", gap: "8px" },
   title: { display: "flex", alignItems: "center", gap: "6px", fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300 },
   count: { color: tokens.colorNeutralForeground3, fontWeight: tokens.fontWeightRegular, fontSize: tokens.fontSizeBase200 },
-  meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
 });
 
 export default function HostedTerminalsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -42,7 +41,6 @@ export default function HostedTerminalsDialog({ open, onClose }: { open: boolean
       size="large"
       footer={<Button appearance="secondary" onClick={onClose}>关闭</Button>}
     >
-      <Text className={styles.meta}>其他设备连接本机终端时的申请、授权与运行中的会话。</Text>
       {error ? <MessageBar intent="error">{error}</MessageBar> : null}
 
       <div className={styles.section}>

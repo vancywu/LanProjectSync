@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { makeStyles, tokens } from "@fluentui/react-components";
+import { makeStyles, tokens } from "@/ui/fluent";
 import type { Job, Preview } from "@/api";
 import { useAppState, runCommand } from "@/app/state";
 import { jobRunning, jobWaiting } from "@/lib/jobs";
@@ -19,14 +19,16 @@ import ReceivePage from "@/pages/ReceivePage";
 import HistoryPage from "@/pages/HistoryPage";
 import NetworkPage from "@/pages/NetworkPage";
 import TerminalPage from "@/pages/TerminalPage";
+import RemoteDesktopPage from "@/pages/RemoteDesktopPage";
 import AssistantPage from "@/pages/AssistantPage";
+import AyakaleafPage from "@/pages/AyakaleafPage";
 import ReviewDialog from "@/review/ReviewDialog";
 import { openTerminal as openTerminalSession } from "@/terminal/store";
 
 const useStyles = makeStyles({
-  root: { height: "100vh", display: "flex", flexDirection: "column", minHeight: 0, backgroundColor: tokens.colorNeutralBackground1, color: tokens.colorNeutralForeground1 },
+  root: { height: "100vh", display: "flex", flexDirection: "column", minHeight: 0, backgroundColor: tokens.colorNeutralBackground2, color: tokens.colorNeutralForeground1 },
   body: { flex: 1, display: "flex", minHeight: 0 },
-  main: { flex: 1, minWidth: 0, minHeight: 0, backgroundColor: tokens.colorNeutralBackground1, overflow: "hidden" },
+  main: { flex: 1, minWidth: 0, minHeight: 0, backgroundColor: tokens.colorNeutralBackground2, overflow: "hidden" },
 });
 
 type ReviewTarget = { preview: Preview; incoming: false } | { preview: Job; incoming: true } | null;
@@ -126,12 +128,14 @@ export default function App() {
         <main className={styles.main}>
           {target === "center" ? <HostOverview onOpenSync={openSync} onOpenFiles={openFiles} onOpenTerminal={openTerminal} onSend={sendToHost} /> : null}
           {target === "sync" ? <SyncPage /> : null}
-          {target === "files" ? <FilesPage onOpenTerminal={(hostKey, project, dir) => void openTerminalAt(hostKey, project, dir)} onOpenQueue={() => openQueue("files")} /> : null}
+          {target === "files" ? <FilesPage onOpenTerminal={(hostKey, project, dir) => void openTerminalAt(hostKey, project, dir)} /> : null}
           {target === "receive" ? <ReceivePage onReview={(job) => setReview({ preview: job, incoming: true })} /> : null}
           {target === "terminal" ? <TerminalPage /> : null}
+          {target === "remote" ? <RemoteDesktopPage /> : null}
           {target === "network" ? <NetworkPage /> : null}
           {target === "history" ? <HistoryPage /> : null}
           {target === "assistant" ? <AssistantPage /> : null}
+          {target === "ayakaleaf" ? <AyakaleafPage /> : null}
           {target === "settings" ? <SettingsPage /> : null}
         </main>
       </div>

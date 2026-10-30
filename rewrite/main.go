@@ -2,9 +2,9 @@ package main
 
 import (
 	"context"
-	"embed"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -30,8 +30,36 @@ var frontendVersion = ""
 var frontendSequence = ""
 var updatePublicKey = ""
 
-//go:embed all:frontend/dist
-var assets embed.FS
+func runtimeAssets() (fs.FS, error) {
+	candidates := make([]string, 0, 4)
+	if executable, err := os.Executable(); err == nil {
+		if resolved, resolveErr := filepath.EvalSymlinks(executable); resolveErr == nil {
+			executable = resolved
+		}
+		candidates = append(candidates, filepath.Dir(executable))
+	}
+	if working, err := os.Getwd(); err == nil {
+		candidates = append(candidates, working, filepath.Join(working, "rewrite"))
+	}
+	seen := make(map[string]struct{}, len(candidates))
+	for _, root := range candidates {
+		root, err := filepath.Abs(root)
+		if err != nil {
+			continue
+		}
+		key := filepath.Clean(root)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		index := filepath.Join(root, "frontend", "dist", "index.html")
+		info, err := os.Lstat(index)
+		if err == nil && info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+			return os.DirFS(root), nil
+		}
+	}
+	return nil, fmt.Errorf("未找到前端文件，请重新安装 GeneralStore")
+}
 
 func main() {
 	if bindingsOnly() {
@@ -58,6 +86,14 @@ func main() {
 	flag.StringVar(&args.ApplyUpdateHelper, "apply-update-helper", "", "运行更新替换助手")
 	flag.Parse()
 	if networkScheduled || networkNow || networkPortal {
+		if args.Data == "" {
+			dataDir, err := app.DefaultDataDir()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			args.Data = dataDir
+		}
 		mode := "scheduled"
 		if networkNow {
 			mode = "check"
@@ -72,11 +108,19 @@ func main() {
 		return
 	}
 	if args.ApplyUpdateHelper != "" {
-		if e := updater.RunInstallHelper(args.ApplyUpdateHelper); e != nil {
+		if e := updater.RunInstallHelper(args.ApplyUpdateHelper, updatePublicKey); e != nil {
 			fmt.Fprintln(os.Stderr, e)
 			os.Exit(1)
 		}
 		return
+	}
+	assets, e := runtimeAssets()
+	if e != nil {
+		fmt.Fprintln(os.Stderr, e)
+		if !args.Serve {
+			app.StartupMessage()
+		}
+		os.Exit(1)
 	}
 	if args.SelfTest != "" {
 		if e := app.SelfTest(args.SelfTest, assets); e != nil {
@@ -128,7 +172,7 @@ func main() {
 	// 绑定的是 main.App 这层薄壳：Wails 按结构体所在包生成绑定路径，
 	// 前端 wailsjs/go/main/App.js 里的 window.go.main.App.* 因此保持不变。
 	bound := &App{App: core}
-	e = wails.Run(&options.App{Title: "", Frameless: true, Width: 1440, Height: 900, MinWidth: 1040, MinHeight: 700, AssetServer: &assetserver.Options{Assets: core.FrontendAssets()}, Windows: &windows.Options{Theme: windows.Light, DisableWindowIcon: true, WebviewUserDataPath: filepath.Join(os.TempDir(), "LanProjectSync-WebView", core.DeviceID())}, BackgroundColour: &options.RGBA{R: 244, G: 246, B: 249, A: 255}, StartHidden: args.Web, OnStartup: func(ctx context.Context) {
+	e = wails.Run(&options.App{Title: "GeneralStore", Frameless: true, Width: 1440, Height: 900, MinWidth: 1040, MinHeight: 700, AssetServer: &assetserver.Options{Assets: core.FrontendAssets()}, Windows: &windows.Options{Theme: windows.Light, DisableWindowIcon: true, WebviewUserDataPath: filepath.Join(core.DataDir(), "webview")}, BackgroundColour: &options.RGBA{R: 243, G: 246, B: 250, A: 255}, StartHidden: args.Web, OnStartup: func(ctx context.Context) {
 		core.Startup(ctx)
 		if args.Web {
 			core.OpenBrowser()

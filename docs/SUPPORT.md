@@ -157,7 +157,7 @@ Test-NetConnection <对端IP> -Port 47831
 ## 8. 升级/回滚
 
 - 数据文件带 `schema_version`；
-- 升级前建议复制 `%LOCALAPPDATA%\LanProjectSync-Go`；
+- 升级前建议复制 `%LOCALAPPDATA%\GeneralStore`；
 - 回滚旧版本前确认旧版本能读取当前 schema；
 - 不能确定时先备份数据目录。
 

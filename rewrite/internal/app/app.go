@@ -16,6 +16,7 @@ import (
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"lanprojectsync/internal/assistant"
+	"lanprojectsync/internal/ayakaleaf"
 	"lanprojectsync/internal/campus"
 	"lanprojectsync/internal/engine"
 	"lanprojectsync/internal/terminal"
@@ -171,6 +172,8 @@ type App struct {
 	resumes            []TransferResume
 	resumeFile         string
 	assistant          *assistant.Manager
+	ayakaleaf          *ayakaleaf.Manager
+	remoteDesktop      remoteDesktopRuntime
 }
 
 // Build 是构建期注入的版本信息。留在 main 包里是因为 -ldflags -X 只能改
@@ -202,14 +205,30 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 		local, _ = os.UserHomeDir()
 	}
 	data := args.Data
+	var e error
 	legacy := ""
-	if data == "" {
-		data = filepath.Join(local, "LanProjectSync-Go")
-		legacy = filepath.Join(local, "LanProjectSync")
+	useDefaultData := data == ""
+	var legacyDirs []string
+	if useDefaultData {
+		data, e = DefaultDataDir()
+		if e != nil {
+			return nil, e
+		}
+		legacyDirs = safeLegacyDataDirs(data, legacyDataDirs(local))
 	}
-	data, _ = filepath.Abs(data)
+	data, e = filepath.Abs(data)
+	if e != nil {
+		return nil, e
+	}
 	if e := validDataRoot(data); e != nil {
 		return nil, e
+	}
+	migrationPending := false
+	if useDefaultData {
+		migrationPending, e = prepareLegacyData(data, legacyDirs)
+		if e != nil {
+			return nil, fmt.Errorf("兼容旧版数据目录失败；旧目录仍保留：%w", e)
+		}
 	}
 	if e := os.MkdirAll(data, 0700); e != nil {
 		return nil, e
@@ -222,6 +241,15 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 		return nil, e
 	}
 	assetFS := newFrontendAssetFS(baseAssets)
+	if executable, err := os.Executable(); err == nil {
+		if resolved, resolveErr := filepath.EvalSymlinks(executable); resolveErr == nil {
+			executable = resolved
+		}
+		installedFrontend := filepath.Join(filepath.Dir(executable), "frontend", "dist")
+		if valid, _ := validFrontendRoot(installedFrontend); valid {
+			_ = assetFS.SetRoot(installedFrontend)
+		}
+	}
 	activeFrontendVersion, activeFrontendSequence, _ := loadFrontendActivation(data, build.PublicKey, build.FrontendVersion, build.FrontendSequence, assetFS)
 	engine.CleanupStaleStages(data)
 	cfg, e := engine.LoadConfig(data, legacy)
@@ -237,6 +265,7 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	}
 	a := &App{outgoing: map[string]engine.JobView{}, data: data, legacy: legacy, cfg: cfg, cache: cache, notify: make(chan struct{}, 1), subscribers: map[chan []byte]bool{}, args: args, retries: []engine.RetryView{}, frontendAssets: assetFS, frontendVersion: activeFrontendVersion, frontendSequence: activeFrontendSequence, links: map[string]*peerLink{},
 		autoWatchers: map[string]context.CancelFunc{}, autoPending: map[string]*time.Timer{}, autoSuppress: map[string]time.Time{}}
+	a.remoteDesktop = newRemoteDesktopRuntime(filepath.Join(data, "remote-desktop"), a.emitRemoteDesktopEvent)
 	asst, e := assistant.New(filepath.Join(data, "assistant"), assistantRoots(cfg), a.changed)
 	if e != nil {
 		cache.Close()
@@ -251,14 +280,35 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	a.resumeFile = filepath.Join(data, "transfer-resumes.json")
 	a.loadResumes()
 	a.networkAuth = campus.New(data)
+	migrationNotice := ""
+	migrationCleanupReady := false
+	if migrationPending {
+		executable, err := os.Executable()
+		if err == nil {
+			err = campus.RelocateScheduledTask(legacyDirs, data, executable)
+		}
+		if err != nil {
+			migrationNotice = "网络认证定时任务未能切换到 GeneralStore；仍存在的旧目录暂不清理，已迁入的数据保留在新目录：" + err.Error()
+		} else {
+			migrationCleanupReady = true
+		}
+	}
 	ctx, stop := context.WithCancel(context.Background())
 	a.task = ctx
 	a.stop = stop
 	a.networkAuth.Start(ctx, a.changed)
+	a.ayakaleaf = ayakaleaf.New(data, a.changed)
 	s, e := engine.NewService(data, &a.cfg, cache, cfg.Port, !args.NoDiscovery, a.onEngine)
 	if e != nil {
 		cache.Close()
 		return nil, e
+	}
+	if migrationPending && migrationCleanupReady {
+		if err := cleanupLegacyData(local, data, legacyDirs); err != nil {
+			migrationNotice = "数据已迁移，但有旧版目录未能清理：" + err.Error()
+		} else {
+			migrationNotice = "旧版数据已迁移到 GeneralStore，旧版目录已清理"
+		}
 	}
 	s.Legacy = legacy
 	a.service = s
@@ -291,6 +341,9 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 		}
 		a.logs = append(lines, "Go 同步内核已就绪")
 	}
+	if migrationNotice != "" {
+		a.logs = append(a.logs, migrationNotice)
+	}
 	if raw, err := os.ReadFile(filepath.Join(data, "outgoing.json")); err == nil {
 		if unmarshalErr := json.Unmarshal(raw, &a.outgoing); unmarshalErr != nil {
 			a.outgoing = map[string]engine.JobView{}
@@ -309,6 +362,7 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 		defer cancel()
 		a.refreshSnapshotStorage(storageCtx)
 	}()
+	a.ayakaleaf.Start(ctx)
 	return a, nil
 }
 func (a *App) startup(ctx context.Context) {
@@ -348,6 +402,15 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	}
 	busy := a.busy
 	a.mu.Unlock()
+	if a.ayakaleaf != nil && a.ayakaleaf.Busy() {
+		state := a.ayakaleaf.View()
+		_, _ = wr.MessageDialog(ctx, wr.MessageDialogOptions{
+			Type: wr.InfoDialog, Title: "Ayakaleaf Pro 正在处理",
+			Message: state.Operation + "。请等待当前操作完成后再退出。",
+			Buttons: []string{"OK"}, DefaultButton: "OK",
+		})
+		return true
+	}
 
 	a.service.Mu.Lock()
 	pending := []string{}
@@ -391,7 +454,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		parts = append(parts, fmt.Sprintf("%d 个传输任务", transfers))
 	}
 	message := fmt.Sprintf("本机有 %s 正在运行。\n\n选择“是”：全部终止并退出（未完成的传输会取消）\n选择“否”：返回程序", strings.Join(parts, "、"))
-	choice, err := wr.MessageDialog(ctx, wr.MessageDialogOptions{Type: wr.QuestionDialog, Title: "退出邻同步", Message: message, Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No"})
+	choice, err := wr.MessageDialog(ctx, wr.MessageDialogOptions{Type: wr.QuestionDialog, Title: "退出 GeneralStore", Message: message, Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No"})
 	if err != nil || choice != "Yes" {
 		return true
 	}
@@ -428,6 +491,9 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	if a.remoteDesktop != nil {
+		a.remoteDesktop.Close()
+	}
 	if a.assistant != nil {
 		a.assistant.Close()
 	}

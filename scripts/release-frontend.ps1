@@ -19,7 +19,7 @@ if ($Sequence -eq 0) { $Sequence = $versionDefaults.FrontendSequence }
 Assert-VersionAtLeast -Sequence $Sequence -Minimum $versionDefaults.FrontendSequence
 $frontend = Join-Path $rewrite 'frontend'
 $destinationPath = [IO.Path]::GetFullPath($Destination)
-$zip = Join-Path $destinationPath 'LanProjectSync-frontend.zip'
+$zip = Join-Path $destinationPath 'GeneralStore-frontend.zip'
 $manifest = Join-Path $destinationPath 'frontend-manifest.json'
 New-Item -ItemType Directory -Path $destinationPath -Force | Out-Null
 if (-not $SkipBuild) {
@@ -38,7 +38,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $dist 'index.html'))) { throw 'front
 Compress-Archive -Path (Join-Path $dist '*') -DestinationPath $zip -CompressionLevel Optimal -Force
 Push-Location $rewrite
 try {
-    & go run ./cmd/release -asset $zip -product lan-project-sync-frontend -asset-name LanProjectSync-frontend.zip -version $Version -sequence $Sequence -notes $Notes -private $PrivateKeyPath -out $manifest
+    & go run ./cmd/release -asset $zip -product lan-project-sync-frontend -asset-name GeneralStore-frontend.zip -version $Version -sequence $Sequence -notes $Notes -private $PrivateKeyPath -out $manifest
     if ($LASTEXITCODE -ne 0) { throw 'frontend manifest signing failed' }
     & go run ./cmd/release-verifier -exe $zip -manifest $manifest -public-key $PublicKeyPath -version $Version -sequence $Sequence
     if ($LASTEXITCODE -ne 0) { throw 'frontend manifest verification failed' }

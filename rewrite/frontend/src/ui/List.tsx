@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
+import { makeStyles, mergeClasses, tokens } from "@/ui/fluent";
 
 const useStyles = makeStyles({
   list: { display: "grid", minWidth: 0 },

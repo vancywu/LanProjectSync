@@ -11,7 +11,7 @@ const INITIAL: State = {
   sync_authorizations: [],
   terminal: { supported: false, requests: [], grants: [], sessions: [] },
   id: "",
-  name: "邻同步",
+  name: "GeneralStore",
   mappings: {},
   projects: [],
   devices: [],
@@ -58,6 +58,13 @@ const INITIAL: State = {
     available: false, status: "正在准备", error: "", notes: "", progress: 0, total: 0,
     downloaded: false, can_install: false, has_key: false, last_checked: 0,
     preferences: { auto_check: true, auto_download: false },
+  },
+  ayakaleaf: {
+    supported: false, checked: false, background_check_enabled: false, environment_ready: false, distro: "", docker_ready: false,
+    toolkit_ready: false, installed: false, running: false, busy: false, operation: "",
+    status: "尚未检查运行环境", error: "", url: "", lan_urls: [], lan_enabled: false,
+    port: 18080, current_version: "", latest_version: "", update_available: false,
+    release_url: "", release_notes: "", published_at: "", last_checked: 0, backups: [], logs: [],
   },
 };
 

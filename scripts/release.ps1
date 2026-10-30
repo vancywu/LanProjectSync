@@ -11,6 +11,7 @@
     [switch]$SkipBuild,
     # 归档 CHANGELOG 的小节会改动仓库文件；脚本化重建历史版本时可关掉。
     [switch]$SkipChangelog,
+    [switch]$SkipChecks,
     [switch]$SkipTests,
     [string]$CodeSignThumbprint = '',
     [string]$TimestampUrl = 'http://timestamp.digicert.com'
@@ -31,41 +32,49 @@ Assert-VersionAtLeast -Sequence $FrontendSequence -Minimum $versionDefaults.Fron
 Write-Host ("发布 {0} (序号 {1}) · 前端 {2} (序号 {3})" -f $Version, $Sequence, $FrontendVersion, $FrontendSequence)
 $destinationPath = [IO.Path]::GetFullPath($Destination)
 New-Item -ItemType Directory -Path $destinationPath -Force | Out-Null
-$exe = Join-Path $destinationPath 'LanProjectSync.exe'
+$exe = Join-Path $destinationPath 'GeneralStore.exe'
 $manifest = Join-Path $destinationPath 'update-manifest.json'
-$frontendZip = Join-Path $destinationPath 'LanProjectSync-frontend.zip'
+$frontendZip = Join-Path $destinationPath 'GeneralStore-frontend.zip'
 $frontendManifest = Join-Path $destinationPath 'frontend-manifest.json'
 $notesPath = Join-Path $destinationPath 'RELEASE-NOTES.md'
-$zip = Join-Path $destinationPath ("LanProjectSync-$Version-win64.zip")
+$zip = Join-Path $destinationPath ("GeneralStore-$Version-win64.zip")
+$installer = Join-Path $destinationPath 'GeneralStore-Setup.exe'
 
 if (-not $SkipBuild) {
-    & (Join-Path $repo 'build.ps1') -Version $Version -ReleaseSequence $Sequence -FrontendVersion $FrontendVersion -FrontendSequence $FrontendSequence -UpdatePublicKeyPath $PublicKeyPath -Destination $destinationPath -SkipTests:$SkipTests -CodeSignThumbprint $CodeSignThumbprint -TimestampUrl $TimestampUrl
+    & (Join-Path $repo 'build.ps1') -Version $Version -ReleaseSequence $Sequence -FrontendVersion $FrontendVersion -FrontendSequence $FrontendSequence -UpdatePublicKeyPath $PublicKeyPath -Destination $destinationPath -SkipChecks:$SkipChecks -SkipTests:$SkipTests -CodeSignThumbprint $CodeSignThumbprint -TimestampUrl $TimestampUrl
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 }
 if (-not (Test-Path -LiteralPath $exe)) { throw "missing $exe" }
+if (-not (Test-Path -LiteralPath (Join-Path $destinationPath 'engine\librustdesk.dll'))) { throw 'native remote desktop engine is missing' }
 if (-not (Test-Path -LiteralPath (Join-Path $rewrite 'frontend\dist\index.html'))) { throw 'frontend build output is missing' }
 Compress-Archive -Path (Join-Path $rewrite 'frontend\dist\*') -DestinationPath $frontendZip -CompressionLevel Optimal -Force
 if (-not (Test-Path -LiteralPath $notesPath)) {
     # LF 行尾、无 BOM：与 .gitattributes 对 *.md 的约定一致。
-    [IO.File]::WriteAllText($notesPath, "# LanProjectSync $Version`n`n$Notes`n", (New-Object Text.UTF8Encoding($false)))
+    [IO.File]::WriteAllText($notesPath, "# GeneralStore $Version`n`n$Notes`n", (New-Object Text.UTF8Encoding($false)))
 }
 
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install.ps1'), (Join-Path $PSScriptRoot 'uninstall.ps1') -Destination $destinationPath -Force
 Push-Location $rewrite
 try {
-    & go run ./cmd/release -asset $exe -version $Version -sequence $Sequence -notes $Notes -private $PrivateKeyPath -out $manifest
-    if ($LASTEXITCODE -ne 0) { throw 'manifest signing failed' }
-    & go run ./cmd/release-verifier -exe $exe -manifest $manifest -public-key $PublicKeyPath -version $Version -sequence $Sequence
-    if ($LASTEXITCODE -ne 0) { throw 'manifest verification failed' }
-    & go run ./cmd/release -asset $frontendZip -product lan-project-sync-frontend -asset-name LanProjectSync-frontend.zip -version $FrontendVersion -sequence $FrontendSequence -notes $Notes -private $PrivateKeyPath -out $frontendManifest
+    & go run ./cmd/release -asset $frontendZip -product lan-project-sync-frontend -asset-name GeneralStore-frontend.zip -version $FrontendVersion -sequence $FrontendSequence -notes $Notes -private $PrivateKeyPath -out $frontendManifest
     if ($LASTEXITCODE -ne 0) { throw 'frontend manifest signing failed' }
     & go run ./cmd/release-verifier -exe $frontendZip -manifest $frontendManifest -public-key $PublicKeyPath -version $FrontendVersion -sequence $FrontendSequence
     if ($LASTEXITCODE -ne 0) { throw 'frontend manifest verification failed' }
 } finally {
     Pop-Location
 }
-
-Compress-Archive -LiteralPath $exe, $manifest, $frontendZip, $frontendManifest, $notesPath, (Join-Path $PSScriptRoot 'install.ps1'), (Join-Path $PSScriptRoot 'uninstall.ps1') -DestinationPath $zip -CompressionLevel Optimal -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install.ps1'), (Join-Path $PSScriptRoot 'uninstall.ps1') -Destination $destinationPath -Force
+& (Join-Path $PSScriptRoot 'package-installer.ps1') -SourceDir $destinationPath -OutputDir $destinationPath -Version $Version
+if ($LASTEXITCODE -ne 0) { throw 'installer packaging failed' }
+Push-Location $rewrite
+try {
+    & go run ./cmd/release -asset $installer -version $Version -sequence $Sequence -notes $Notes -private $PrivateKeyPath -out $manifest
+    if ($LASTEXITCODE -ne 0) { throw 'installer manifest signing failed' }
+	& go run ./cmd/release-verifier -exe $installer -app-exe $exe -manifest $manifest -public-key $PublicKeyPath -version $Version -sequence $Sequence
+    if ($LASTEXITCODE -ne 0) { throw 'installer manifest verification failed' }
+} finally {
+    Pop-Location
+}
+Compress-Archive -Path $exe, $installer, (Join-Path $destinationPath 'engine'), (Join-Path $destinationPath 'frontend'), (Join-Path $destinationPath 'SubnetDesk-LICENCE.txt'), $manifest, $frontendZip, $frontendManifest, $notesPath, (Join-Path $PSScriptRoot 'install.ps1'), (Join-Path $PSScriptRoot 'uninstall.ps1'), (Join-Path $destinationPath 'app-version.txt') -DestinationPath $zip -CompressionLevel Optimal -Force
 # 校验和清单落盘。以前只 Write-Host 打印，SHA256SUMS.txt 是手工生成的，
 # 所以漏掉了 install/uninstall/RELEASE-NOTES，而且行尾是 CRLF，sha256sum -c 会全部失败。
 # 现在：对发布目录里的全部产物求哈希，使用 LF 行尾与小写文件名相对路径，
@@ -73,13 +82,17 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install.ps1'), (Join-Path $PSSc
 $sumsPath = Join-Path $destinationPath 'SHA256SUMS.txt'
 $expectedNames = @((
     (Split-Path -Leaf $zip),
-    'LanProjectSync.exe',
+    'GeneralStore.exe',
+    'engine/librustdesk.dll',
+    'SubnetDesk-LICENCE.txt',
     'update-manifest.json',
-    'LanProjectSync-frontend.zip',
+    'GeneralStore-frontend.zip',
     'frontend-manifest.json',
     'RELEASE-NOTES.md',
     'install.ps1',
-    'uninstall.ps1'
+    'uninstall.ps1',
+    'GeneralStore-Setup.exe',
+    'app-version.txt'
 ))
 $present = @(
     Get-ChildItem -LiteralPath $destinationPath -File | ForEach-Object { $_.Name }

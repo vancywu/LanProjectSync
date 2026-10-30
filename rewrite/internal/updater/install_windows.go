@@ -3,7 +3,9 @@
 package updater
 
 import (
+	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,14 +22,16 @@ import (
 )
 
 type installConfig struct {
-	Target string `json:"target"`
-	Staged string `json:"staged"`
-	SHA256 string `json:"sha256"`
-	Parent uint32 `json:"parent"`
-	Health string `json:"health"`
+	Target         string `json:"target"`
+	Staged         string `json:"staged"`
+	SHA256         string `json:"sha256"`
+	Manifest       string `json:"manifest,omitempty"`
+	ManifestSHA256 string `json:"manifest_sha256,omitempty"`
+	Parent         uint32 `json:"parent"`
+	Health         string `json:"health"`
 }
 
-func LaunchInstall(staged, expectedSHA, data string, parentPID int) error {
+func LaunchInstall(staged, expectedSHA, data string, parentPID int, manifestPath ...string) error {
 	if parentPID <= 0 || parentPID != os.Getpid() || len(expectedSHA) != 64 {
 		return errors.New("更新安装参数无效")
 	}
@@ -54,7 +58,7 @@ func LaunchInstall(staged, expectedSHA, data string, parentPID int) error {
 	if !pathWithin(updatesDir, staged) || !regularNonReparse(staged) {
 		return errors.New("更新文件不在可信缓存目录中")
 	}
-	if !strings.EqualFold(filepath.Base(current), AssetName) {
+	if !strings.EqualFold(filepath.Base(current), "GeneralStore.exe") {
 		return errors.New("当前程序文件名无效")
 	}
 	got, err := fileSHA(staged)
@@ -64,7 +68,7 @@ func LaunchInstall(staged, expectedSHA, data string, parentPID int) error {
 	if !strings.EqualFold(got, expectedSHA) {
 		return errors.New("更新文件校验失败，请重新下载")
 	}
-	stage := filepath.Join(filepath.Dir(current), ".LanProjectSync-update.tmp.exe")
+	stage := filepath.Join(updatesDir, ".generalstore-installer.tmp.exe")
 	if err := moveOrCopyRetry(staged, stage); err != nil {
 		return fmt.Errorf("无法准备更新文件：%w", err)
 	}
@@ -78,6 +82,19 @@ func LaunchInstall(staged, expectedSHA, data string, parentPID int) error {
 	}
 	health := filepath.Join(data, "update-started-"+fmt.Sprint(time.Now().UnixNano())+".marker")
 	config := installConfig{Target: current, Staged: stage, SHA256: expectedSHA, Parent: uint32(parentPID), Health: health}
+	if len(manifestPath) > 0 && strings.TrimSpace(manifestPath[0]) != "" {
+		manifest, err := filepath.Abs(manifestPath[0])
+		if err != nil || !pathWithin(data, manifest) || !regularNonReparse(manifest) {
+			_ = os.Remove(stage)
+			return errors.New("更新清单不在可信数据目录中")
+		}
+		config.Manifest = manifest
+		config.ManifestSHA256, err = fileSHA(manifest)
+		if err != nil {
+			_ = os.Remove(stage)
+			return err
+		}
+	}
 	configPath := filepath.Join(data, "update-install.json")
 	if err := writeConfig(configPath, config); err != nil {
 		_ = os.Remove(stage)
@@ -97,7 +114,7 @@ func LaunchInstall(staged, expectedSHA, data string, parentPID int) error {
 	return nil
 }
 
-func RunInstallHelper(configPath string) error {
+func RunInstallHelper(configPath string, publicKeyText ...string) error {
 	configPath, err := filepath.Abs(configPath)
 	if err != nil {
 		return err
@@ -158,25 +175,60 @@ func RunInstallHelper(configPath string) error {
 		relaunchTarget(cfg.Target)
 		return errors.New("待安装文件校验失败")
 	}
-	backup := cfg.Target + ".previous"
-	if err := retryFileOperation(func() error { return os.Remove(backup) }); err != nil && !os.IsNotExist(err) {
-		relaunchTarget(cfg.Target)
-		return fmt.Errorf("无法清理旧备份：%w", err)
+	if cfg.Manifest != "" {
+		if len(publicKeyText) == 0 || strings.TrimSpace(publicKeyText[0]) == "" {
+			relaunchTarget(cfg.Target)
+			return errors.New("当前程序缺少更新验签公钥")
+		}
+		if err := verifyInstallerManifest(cfg, publicKeyText[0]); err != nil {
+			relaunchTarget(cfg.Target)
+			return err
+		}
 	}
-	if err := retryFileOperation(func() error { return os.Rename(cfg.Target, backup) }); err != nil {
+	data := filepath.Dir(configPath)
+	backup := filepath.Join(data, "update-rollback-"+fmt.Sprint(time.Now().UnixNano()))
+	if err := backupManagedInstall(filepath.Dir(cfg.Target), backup); err != nil {
 		relaunchTarget(cfg.Target)
-		return fmt.Errorf("无法保存当前版本：%w", err)
+		return fmt.Errorf("无法保存当前安装文件：%w", err)
 	}
-	if err := retryFileOperation(func() error { return os.Rename(cfg.Staged, cfg.Target) }); err != nil {
-		_ = retryFileOperation(func() error { return os.Rename(backup, cfg.Target) })
+	installCtx, cancelInstall := context.WithTimeout(context.Background(), 30*time.Minute)
+	installer := exec.CommandContext(installCtx, cfg.Staged,
+		"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/CLOSEAPPLICATIONS",
+		"/DIR="+filepath.Dir(cfg.Target),
+	)
+	installer.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	installErr := installer.Run()
+	cancelInstall()
+	if installErr != nil || !regularNonReparse(cfg.Target) {
+		if restoreErr := restoreManagedInstall(filepath.Dir(cfg.Target), backup); restoreErr != nil {
+			return fmt.Errorf("安装程序失败（%v），且自动恢复失败：%w", installErr, restoreErr)
+		}
 		relaunchTarget(cfg.Target)
-		return fmt.Errorf("无法替换程序文件：%w", err)
+		_ = os.Remove(cfg.Staged)
+		_ = os.RemoveAll(backup)
+		if installErr == nil {
+			installErr = errors.New("安装程序未生成 GeneralStore.exe")
+		}
+		return fmt.Errorf("安装程序失败，已恢复旧版本：%w", installErr)
+	}
+	if cfg.Manifest != "" {
+		if err := copySyncedRetry(cfg.Manifest, filepath.Join(filepath.Dir(cfg.Target), "update-manifest.json")); err != nil {
+			if restoreErr := restoreManagedInstall(filepath.Dir(cfg.Target), backup); restoreErr != nil {
+				return fmt.Errorf("保存更新清单失败，且自动恢复失败：%w", restoreErr)
+			}
+			relaunchTarget(cfg.Target)
+			return fmt.Errorf("保存更新清单失败：%w", err)
+		}
 	}
 	_ = os.Remove(cfg.Health)
 	newProcess := exec.Command(cfg.Target, "--update-health-file", cfg.Health)
 	err = newProcess.Start()
 	if err != nil {
-		return rollbackInstall(cfg, backup, nil, err)
+		if restoreErr := restoreManagedInstall(filepath.Dir(cfg.Target), backup); restoreErr != nil {
+			return fmt.Errorf("新版启动失败（%v），且自动恢复失败：%w", err, restoreErr)
+		}
+		relaunchTarget(cfg.Target)
+		return err
 	}
 	started := newProcess.Process
 	deadline := time.NewTimer(120 * time.Second)
@@ -189,11 +241,18 @@ func RunInstallHelper(configPath string) error {
 			if info, err := os.Stat(cfg.Health); err == nil && info.Size() > 0 {
 				_ = os.Remove(cfg.Health)
 				_ = os.Remove(configPath)
+				_ = os.RemoveAll(backup)
+				_ = os.Remove(cfg.Staged)
 				return nil
 			}
 		case <-deadline.C:
 			_ = started.Kill()
-			return rollbackInstall(cfg, backup, started, errors.New("新版启动检查超时，已恢复原版本"))
+			_, _ = started.Wait()
+			if err := restoreManagedInstall(filepath.Dir(cfg.Target), backup); err != nil {
+				return fmt.Errorf("新版启动检查超时，自动恢复失败：%w", err)
+			}
+			relaunchTarget(cfg.Target)
+			return errors.New("新版启动检查超时，已恢复原版本")
 		}
 	}
 }
@@ -210,16 +269,213 @@ func validateInstallConfig(cfg installConfig, configPath, helperPath string) err
 		return errors.New("更新助手路径无效")
 	}
 	target, err := filepath.Abs(cfg.Target)
-	if err != nil || !strings.EqualFold(filepath.Base(target), AssetName) {
+	if err != nil || !strings.EqualFold(filepath.Base(target), "GeneralStore.exe") {
 		return errors.New("更新目标路径无效")
 	}
 	staged, err := filepath.Abs(cfg.Staged)
-	if err != nil || !samePath(staged, filepath.Join(filepath.Dir(target), ".LanProjectSync-update.tmp.exe")) {
+	if err != nil || !samePath(staged, filepath.Join(data, "updates", ".generalstore-installer.tmp.exe")) {
 		return errors.New("待安装文件路径无效")
+	}
+	if cfg.Manifest != "" {
+		manifest, err := filepath.Abs(cfg.Manifest)
+		if err != nil || !samePath(manifest, filepath.Join(data, "updates", "update-manifest.json")) || len(cfg.ManifestSHA256) != 64 {
+			return errors.New("更新清单路径无效")
+		}
+		if _, err := hex.DecodeString(cfg.ManifestSHA256); err != nil {
+			return errors.New("更新清单摘要无效")
+		}
+	} else if cfg.ManifestSHA256 != "" {
+		return errors.New("更新清单摘要无效")
 	}
 	health, err := filepath.Abs(cfg.Health)
 	if err != nil || !pathWithin(data, health) || !strings.HasPrefix(strings.ToLower(filepath.Base(health)), "update-started-") || !strings.HasSuffix(strings.ToLower(health), ".marker") {
 		return errors.New("更新启动标记路径无效")
+	}
+	return nil
+}
+
+func verifyInstallerManifest(cfg installConfig, publicKeyText string) error {
+	if !regularNonReparse(cfg.Manifest) {
+		return errors.New("更新清单文件无效")
+	}
+	if got, err := fileSHA(cfg.Manifest); err != nil || !strings.EqualFold(got, cfg.ManifestSHA256) {
+		return errors.New("更新清单摘要校验失败")
+	}
+	raw, err := os.ReadFile(cfg.Manifest)
+	if err != nil || len(raw) == 0 || len(raw) > MaxManifest {
+		return errors.New("更新清单大小无效")
+	}
+	keyBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(publicKeyText))
+	if err != nil {
+		return errors.New("更新验签公钥编码无效")
+	}
+	key, err := ParsePublicKey(keyBytes)
+	if err != nil {
+		return err
+	}
+	verified, err := Verify(raw, key, time.Now())
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(cfg.Staged)
+	if err != nil {
+		return err
+	}
+	manifest := verified.Manifest
+	if manifest.Product != ProductID || manifest.Asset != AssetName || manifest.Size != info.Size() || !strings.EqualFold(manifest.SHA256, cfg.SHA256) {
+		return errors.New("签名清单与安装文件不匹配")
+	}
+	return nil
+}
+
+var managedInstallFiles = []string{
+	"GeneralStore.exe",
+	"app-version.txt",
+	"update-manifest.json",
+	"GeneralStore-frontend.zip",
+	"frontend-manifest.json",
+}
+
+var managedInstallDirs = []string{
+	"engine",
+	filepath.Join("frontend", "dist"),
+}
+
+func backupManagedInstall(root, backup string) error {
+	if !pathWithin(filepath.Join(root, "data"), backup) {
+		return errors.New("更新回滚目录无效")
+	}
+	if _, err := os.Lstat(backup); err == nil {
+		return errors.New("更新回滚目录已存在")
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.MkdirAll(backup, 0700); err != nil {
+		return err
+	}
+	for _, rel := range managedInstallFiles {
+		source := filepath.Join(root, rel)
+		if _, err := os.Lstat(source); os.IsNotExist(err) {
+			continue
+		}
+		if err := copyManagedFile(root, backup, rel); err != nil {
+			return err
+		}
+	}
+	for _, rel := range managedInstallDirs {
+		source := filepath.Join(root, rel)
+		if _, err := os.Lstat(source); os.IsNotExist(err) {
+			continue
+		}
+		if err := copyManagedTree(root, backup, rel); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func restoreManagedInstall(root, backup string) error {
+	if !pathWithin(filepath.Join(root, "data"), backup) {
+		return errors.New("自动恢复目录无效")
+	}
+	for _, rel := range managedInstallFiles {
+		if _, err := os.Lstat(filepath.Join(backup, rel)); os.IsNotExist(err) {
+			continue
+		}
+		if err := copyManagedFile(backup, root, rel); err != nil {
+			return err
+		}
+	}
+	for _, rel := range managedInstallDirs {
+		if _, err := os.Lstat(filepath.Join(backup, rel)); os.IsNotExist(err) {
+			continue
+		}
+		if err := copyManagedTree(backup, root, rel); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyManagedFile(sourceRoot, targetRoot, rel string) error {
+	source := filepath.Join(sourceRoot, rel)
+	if !regularNonReparse(source) {
+		return fmt.Errorf("安装文件无效：%s", rel)
+	}
+	target := filepath.Join(targetRoot, rel)
+	if err := ensureManagedParents(targetRoot, filepath.Dir(rel)); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(target); err == nil && (!info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || !regularNonReparse(target)) {
+		return fmt.Errorf("安装目标不是普通文件：%s", rel)
+	}
+	return copySynced(source, target)
+}
+
+func copyManagedTree(sourceRoot, targetRoot, rel string) error {
+	source := filepath.Join(sourceRoot, rel)
+	info, err := os.Lstat(source)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("安装目录无效：%s", rel)
+	}
+	err = filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		fileInfo, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if fileInfo.Mode()&os.ModeSymlink != 0 || fileInfo.Mode()&os.ModeIrregular != 0 {
+			return fmt.Errorf("安装目录包含不支持的路径：%s", path)
+		}
+		relative, err := filepath.Rel(sourceRoot, path)
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return ensureManagedParents(targetRoot, relative)
+		}
+		if !fileInfo.Mode().IsRegular() {
+			return fmt.Errorf("安装目录包含非普通文件：%s", path)
+		}
+		return copyManagedFile(sourceRoot, targetRoot, relative)
+	})
+	return err
+}
+
+func ensureManagedParents(root, rel string) error {
+	if rel == "." || rel == "" {
+		return nil
+	}
+	clean := filepath.Clean(rel)
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) || filepath.IsAbs(clean) {
+		return errors.New("安装路径越界")
+	}
+	current := root
+	for _, part := range strings.Split(clean, string(os.PathSeparator)) {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if os.IsNotExist(err) {
+			if err := os.Mkdir(current, 0700); err != nil && !os.IsExist(err) {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("安装路径包含非目录或重解析点：%s", current)
+		}
+		p, err := windows.UTF16PtrFromString(current)
+		if err != nil {
+			return err
+		}
+		attrs, err := windows.GetFileAttributes(p)
+		if err != nil || attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+			return fmt.Errorf("安装路径包含重解析点：%s", current)
+		}
 	}
 	return nil
 }

@@ -1,4 +1,4 @@
-import { Button, Text, makeStyles, tokens } from "@fluentui/react-components";
+import { Button, Text, makeStyles, tokens } from "@/ui/fluent";
 import { ChevronLeft24Regular, ChevronRight24Regular } from "@fluentui/react-icons";
 
 const useStyles = makeStyles({

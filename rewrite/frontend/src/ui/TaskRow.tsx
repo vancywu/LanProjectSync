@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { Badge, ProgressBar, makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
-import type { BadgeProps } from "@fluentui/react-components";
+import { Badge, ProgressBar, makeStyles, mergeClasses, tokens } from "@/ui/fluent";
+import type { BadgeProps } from "@/ui/fluent";
 
 const useStyles = makeStyles({
   row: { display: "grid", gap: "6px", padding: "10px 0", borderBottom: "1px solid " + tokens.colorNeutralStroke3, ":last-child": { borderBottom: "none" } },

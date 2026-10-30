@@ -1,4 +1,3 @@
-import PageBar from "@/ui/PageBar";
 import ContextMenu from "@/ui/ContextMenu";
 import AppDialog from "@/ui/AppDialog";
 import EmptyState from "@/ui/EmptyState";
@@ -6,18 +5,18 @@ import PromptDialog from "@/ui/PromptDialog";
 import { useEffect, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent } from "react";
 import {
-  Badge, Button, Field, MenuDivider, MenuItem, MenuList, MessageBar, Select, Spinner,
-  Switch, Tab, TabList, Text, makeStyles, tokens,
-} from "@fluentui/react-components";
+  Badge, Button, MenuDivider, MenuItem, MenuList, MessageBar, Select, Spinner,
+  Text, makeStyles, tokens,
+} from "@/ui/fluent";
 import {
-  ArrowClockwise24Regular, ArrowDownload24Regular, ArrowSync24Regular, ArrowUpload24Regular,
+  ArrowClockwise24Regular, ArrowDownload24Regular, ArrowUpload24Regular,
   ClipboardPaste24Regular, Copy24Regular, Delete24Regular, DocumentText24Regular, FolderAdd24Regular,
   FolderOpen24Regular, Rename24Regular, Save24Regular,
 } from "@fluentui/react-icons";
 import * as api from "@/api";
 import type { FileEntry, FileListing, FileRoot } from "@/api";
-import { runCommand, useAppState } from "@/app/state";
-import { fileQueue, useFileQueue } from "@/files/queue";
+import { useAppState } from "@/app/state";
+import { fileQueue } from "@/files/queue";
 import { useShell } from "@/app/AppProvider";
 import { formatBytes } from "@/lib/format";
 import { isTextFile, parentRemotePath, sortEntries } from "@/lib/explorer";
@@ -26,19 +25,16 @@ import type { Crumb } from "@/files/FilePane";
 import CodeEditor from "@/files/CodeEditor";
 
 const useStyles = makeStyles({
-  root: { display: "flex", flexDirection: "column", height: "100%", minHeight: 0 },
-  panes: { flex: 1, display: "flex", minHeight: 0 },
-  paneWrap: { minWidth: 0, display: "flex", flexDirection: "column", height: "100%" },
+  root: { display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "hidden" },
+  panes: { flex: 1, display: "flex", minHeight: 0, minWidth: 0, padding: "14px 18px", alignItems: "stretch", overflowX: "auto", overflowY: "hidden" },
+  paneWrap: { minWidth: "380px", minHeight: 0, flexShrink: 0, display: "flex", flexDirection: "column", height: "100%" },
   splitter: {
-    width: "5px", cursor: "col-resize", backgroundColor: tokens.colorNeutralBackground3,
+    width: "5px", minWidth: "5px", flexShrink: 0, cursor: "col-resize", touchAction: "none", backgroundColor: tokens.colorNeutralBackground3,
     borderLeft: "1px solid " + tokens.colorNeutralStroke3, borderRight: "1px solid " + tokens.colorNeutralStroke3,
     ":hover": { backgroundColor: tokens.colorBrandBackground2 },
   },
   editor: { height: "58vh", minHeight: "300px" },
-  syncGrid: { display: "grid", gap: "12px" },
-  plan: { padding: "10px 12px", borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground2, border: "1px solid " + tokens.colorNeutralStroke3, display: "grid", gap: "4px" },
   meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
-  queueBadge: { marginInlineStart: "4px" },
 });
 
 type Side = "local" | "remote";
@@ -49,6 +45,8 @@ type EditorState = {
   open: boolean; side: Side; entry: FileEntry | null; content: string; hash: string; size: number;
   loading: boolean; saving: boolean; error: string;
 };
+
+const MIN_PANE_WIDTH = 380;
 
 const SAFE = (name: string) => !!name && name !== "." && name !== ".." && !/[\\/:*?"<>|]/.test(name) && !/[ .]$/.test(name);
 
@@ -82,24 +80,14 @@ function remoteCrumbs(path: string): Crumb[] {
   return crumbs;
 }
 
-function relativeTo(root: string, target: string): string | null {
-  const base = root.replace(/\\/g, "/").replace(/\/+$/, "");
-  const path = target.replace(/\\/g, "/").replace(/\/+$/, "");
-  if (path === base) return "";
-  if (!path.startsWith(base + "/")) return null;
-  return path.slice(base.length + 1);
-}
-
 interface Props {
   onOpenTerminal?: (hostKey: string, project: string, dir: string) => void;
-  onOpenQueue?: () => void;
 }
 
-export default function FilesPage({ onOpenTerminal, onOpenQueue }: Props) {
+export default function FilesPage({ onOpenTerminal }: Props) {
   const styles = useStyles();
   const state = useAppState();
   const { notify, ask } = useShell();
-  const queue = useFileQueue();
 
   const [roots, setRoots] = useState<FileRoot[]>([]);
   const [localPath, setLocalPath] = useState("");
@@ -112,32 +100,59 @@ export default function FilesPage({ onOpenTerminal, onOpenQueue }: Props) {
   const [remoteHost, setRemoteHost] = useState("");
   const [selection, setSelection] = useState<Record<Side, string[]>>({ local: [], remote: [] });
   const [history, setHistory] = useState<Record<Side, { items: string[]; index: number }>>({ local: { items: [], index: -1 }, remote: { items: [], index: -1 } });
-  const [split, setSplit] = useState(() => { const saved = Number(localStorage.getItem("lps.files.split")); return saved >= 0.2 && saved <= 0.8 ? saved : 0.5; });
+  const [split, setSplit] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem("lps.files.split"));
+      return Number.isFinite(saved) && saved > 0 && saved < 1 ? saved : 0.5;
+    } catch { return 0.5; }
+  });
   const [menu, setMenu] = useState<MenuState>(null);
   const [prompt, setPrompt] = useState<Prompt>(null);
   const [clip, setClip] = useState<Clip | null>(null);
   const [dropTarget, setDropTarget] = useState("");
-  const [syncOpen, setSyncOpen] = useState(false);
-  const [syncMode, setSyncMode] = useState<"quick" | "transaction">("quick");
-  const [syncDirection, setSyncDirection] = useState<"push" | "pull">("push");
-  const [syncMirror, setSyncMirror] = useState(false);
-  const [syncSnapshot, setSyncSnapshot] = useState(false);
-  const [syncPlan, setSyncPlan] = useState<api.QuickSyncPlan | null>(null);
-  const [syncBusy, setSyncBusy] = useState(false);
-  const [syncError, setSyncError] = useState("");
   const [editor, setEditor] = useState<EditorState>({ open: false, side: "local", entry: null, content: "", hash: "", size: 0, loading: false, saving: false, error: "" });
 
   const drag = useRef<{ side: Side; entries: FileEntry[]; project?: string; copy: boolean } | null>(null);
-  const last = useRef<Record<Side, number>>({ local: -1, remote: -1 });
-  const anchor = useRef<Record<Side, number>>({ local: -1, remote: -1 });
+  const panesRef = useRef<HTMLDivElement>(null);
+  const splitterRef = useRef<HTMLDivElement>(null);
+  const [paneAvailableWidth, setPaneAvailableWidth] = useState(0);
+  const last = useRef<Record<Side, string | null>>({ local: null, remote: null });
   const seqLocal = useRef(0);
   const seqRemote = useRef(0);
 
   const localEntries = sortEntries(localListing);
   const remoteEntries = sortEntries(remoteListing);
+  const normalizedLocalPath = localPath.replace(/\//g, "\\").replace(/\\+$/, "").toLocaleLowerCase();
+  const activeLocalRoot = roots
+    .filter((root) => {
+      const rootPath = root.path.replace(/\//g, "\\").replace(/\\+$/, "").toLocaleLowerCase();
+      return normalizedLocalPath === rootPath || normalizedLocalPath.startsWith(rootPath + "\\");
+    })
+    .sort((left, right) => right.path.length - left.path.length)[0] || roots[0];
   const peerProjects = state.peer?.projects || [];
   const activeRemoteProject = peerProjects.find((project) => project.id === remoteProject);
   const remoteWritable = !!activeRemoteProject?.file_write;
+
+  useEffect(() => {
+    const element = panesRef.current;
+    if (!element) return;
+    const measure = () => {
+      const rect = element.getBoundingClientRect();
+      const style = window.getComputedStyle(element);
+      const padding = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+      const splitterWidth = splitterRef.current?.getBoundingClientRect().width || 5;
+      const width = Math.max(0, Math.floor(rect.width - padding - splitterWidth));
+      setPaneAvailableWidth((current) => current === width ? current : width);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  const leftPaneWidth = paneAvailableWidth >= MIN_PANE_WIDTH * 2
+    ? Math.max(MIN_PANE_WIDTH, Math.min(paneAvailableWidth - MIN_PANE_WIDTH, paneAvailableWidth * split))
+    : MIN_PANE_WIDTH;
 
   useEffect(() => {
     void api.fileRoots().then((list) => {
@@ -168,8 +183,7 @@ export default function FilesPage({ onOpenTerminal, onOpenQueue }: Props) {
 
   function resetSelection(side: Side) {
     setSelection((current) => ({ ...current, [side]: [] }));
-    last.current[side] = -1;
-    anchor.current[side] = -1;
+    last.current[side] = null;
   }
 
   async function loadLocal(path: string, record = true) {
@@ -212,18 +226,17 @@ export default function FilesPage({ onOpenTerminal, onOpenQueue }: Props) {
     else void loadRemote(remoteProject, path, record);
   }
 
-  function selectEntry(side: Side, index: number, event: ReactMouseEvent) {
-    const entries = side === "local" ? localEntries : remoteEntries;
-    if (!entries[index]) return;
-    const paths = entries.map((entry) => entry.path);
-    const chosen = paths[index];
+  function selectEntry(side: Side, entry: FileEntry, event: ReactMouseEvent, visiblePaths: string[]) {
+    const paths = visiblePaths;
+    const chosen = entry.path;
+    const previous = last.current[side];
     setSelection((current) => {
       const selected = current[side];
       let next: string[];
-      if (event.shiftKey && last.current[side] >= 0) {
-        const start = Math.max(0, Math.min(last.current[side], index));
-        const end = Math.min(paths.length - 1, Math.max(last.current[side], index));
-        next = paths.slice(start, end + 1);
+      if (event.shiftKey && previous) {
+        const start = paths.indexOf(previous);
+        const end = paths.indexOf(chosen);
+        next = start >= 0 && end >= 0 ? paths.slice(Math.min(start, end), Math.max(start, end) + 1) : [chosen];
       } else if (event.ctrlKey || event.metaKey) {
         next = selected.includes(chosen) ? selected.filter((path) => path !== chosen) : [...selected, chosen];
       } else {
@@ -231,8 +244,7 @@ export default function FilesPage({ onOpenTerminal, onOpenQueue }: Props) {
       }
       return { ...current, [side]: next };
     });
-    last.current[side] = index;
-    if (!event.shiftKey) anchor.current[side] = index;
+    last.current[side] = chosen;
   }
 
   function selectPaths(side: Side, paths: string[], additive: boolean) {
@@ -424,55 +436,6 @@ export default function FilesPage({ onOpenTerminal, onOpenQueue }: Props) {
     else transferItems(current.side, mode, current.entries, side, targetDir, current.project);
   }
 
-  function openSyncDialog() {
-    if (!remoteProject) { notify("请先连接设备并选择对端项目"); return; }
-    setSyncOpen(true);
-    setSyncMode("quick");
-    setSyncPlan(null);
-    setSyncError("");
-    setSyncSnapshot(!!state.snapshot_available);
-  }
-
-  async function runQuickSync() {
-    if (!remoteProject) return;
-    setSyncBusy(true);
-    setSyncError("");
-    try {
-      const plan = await api.quickSyncPreview(remoteProject, localPath, remotePath, syncDirection, syncMirror);
-      setSyncPlan(plan);
-    } catch (error) {
-      setSyncError(String(error));
-    } finally {
-      setSyncBusy(false);
-    }
-  }
-
-  async function confirmQuickSync() {
-    if (!syncPlan) return;
-    setSyncBusy(true);
-    try {
-      await api.quickSync(remoteProject, localPath, remotePath, syncDirection, syncMirror);
-      notify("快速同步完成", "success");
-      setSyncOpen(false);
-      void loadLocal(localPath, false);
-      void loadRemote(remoteProject, remotePath, false);
-    } catch (error) {
-      setSyncError(String(error));
-    } finally {
-      setSyncBusy(false);
-    }
-  }
-
-  function runTransactionalSync() {
-    const project = state.projects.find((item) => relativeTo(item.path, localPath) !== null);
-    if (!project) { setSyncError("请先在本机项目目录内选择要同步的文件夹"); return; }
-    const rel = relativeTo(project.path, localPath);
-    const remoteRel = remotePath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-    if (rel !== remoteRel) { setSyncError("请先让对端进入对应目录：" + (rel || "项目根目录")); return; }
-    setSyncOpen(false);
-    void runCommand({ action: "prepare", kind: "project", project: project.id, remote: remoteProject, direction: syncDirection, mirror: syncMirror, snapshot: syncSnapshot && (syncDirection === "pull" || state.snapshot_available), selections: rel ? [rel] : [] });
-  }
-
   function contextItems() {
     const current = menu;
     if (!current) return null;
@@ -505,22 +468,10 @@ export default function FilesPage({ onOpenTerminal, onOpenQueue }: Props) {
   const localCanForward = history.local.index < history.local.items.length - 1;
   const remoteCanBack = history.remote.index > 0;
   const remoteCanForward = history.remote.index < history.remote.items.length - 1;
-  const pendingQueue = queue.tasks.filter((task) => task.status === "pending" || task.status === "running").length;
-
   return (
     <div className={styles.root}>
-      <PageBar
-        title="文件"
-        badge={<Badge appearance="tint" color={state.peer ? "success" : "subtle"}>{state.peer ? state.peer.name : "未连接"}</Badge>}
-        meta={state.peer ? "本机 ↔ " + (activeRemoteProject?.name || "对端") : "连接设备后可浏览对端"}
-        actions={<>
-          <Button icon={<ArrowSync24Regular />} onClick={openSyncDialog} disabled={!remoteReady}>快速同步</Button>
-          <Button icon={<FolderOpen24Regular />} onClick={onOpenQueue}>队列{pendingQueue ? <Badge className={styles.queueBadge} size="small" appearance="filled" color="brand">{pendingQueue}</Badge> : null}</Button>
-        </>}
-      />
-
-      <div className={styles.panes}>
-        <div className={styles.paneWrap} style={{ flex: "0 0 " + (split * 100).toFixed(3) + "%" }}>
+      <div ref={panesRef} className={styles.panes}>
+        <div className={styles.paneWrap} style={{ flex: "0 0 " + leftPaneWidth + "px" }}>
           <FilePane
             side="local" label="本机" listing={localListing} entries={localEntries} selection={selection.local}
             loading={loadingLocal}
@@ -534,7 +485,7 @@ export default function FilesPage({ onOpenTerminal, onOpenQueue }: Props) {
             onNewFolder={() => createFolder("local")}
             onPaste={() => pasteClipboard("local")}
             onUpload={uploadSelection} transferCount={selectedEntries("local").length}
-            onSelect={(index, event) => selectEntry("local", index, event)}
+            onSelect={(entry, event, paths) => selectEntry("local", entry, event, paths)}
             onSelectPaths={(paths, additive) => selectPaths("local", paths, additive)}
             onOpen={(entry) => void openEntry(entry, "local")}
             onContextMenu={(entry, event) => setMenu({ x: event.clientX, y: event.clientY, side: "local", entry })}
@@ -545,7 +496,7 @@ export default function FilesPage({ onOpenTerminal, onOpenQueue }: Props) {
             emptyHint="双击进入目录，或把文件拖到对端"
             headerExtra={
               roots.length ? (
-                <Select size="small" value={localPath} onChange={(event) => navigate("local", event.target.value)} aria-label="本机根目录">
+                <Select className="file-pane-selector" value={activeLocalRoot?.path || ""} onChange={(event) => navigate("local", event.target.value)} aria-label="本机根目录">
                   {roots.map((root) => <option key={root.id} value={root.path}>{root.kind === "project" ? "项目 · " + root.name : root.name}</option>)}
                 </Select>
               ) : null
@@ -553,21 +504,58 @@ export default function FilesPage({ onOpenTerminal, onOpenQueue }: Props) {
           />
         </div>
 
-        <div className={styles.splitter} onPointerDown={(event) => {
-          const container = (event.currentTarget.parentElement as HTMLElement | null);
-          if (!container) return;
-          const rect = container.getBoundingClientRect();
-          const move = (moveEvent: PointerEvent) => {
-            const ratio = Math.min(0.8, Math.max(0.2, (moveEvent.clientX - rect.left) / rect.width));
+        <div
+          ref={splitterRef}
+          className={styles.splitter}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整本机与对端文件区域宽度"
+          tabIndex={0}
+          aria-disabled={paneAvailableWidth < MIN_PANE_WIDTH * 2}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            event.preventDefault();
+            if (paneAvailableWidth < MIN_PANE_WIDTH * 2) return;
+            const delta = event.key === "ArrowLeft" ? -24 : 24;
+            const next = Math.max(MIN_PANE_WIDTH, Math.min(paneAvailableWidth - MIN_PANE_WIDTH, leftPaneWidth + delta));
+            const ratio = next / paneAvailableWidth;
             setSplit(ratio);
-          };
-          const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); document.body.style.cursor = ""; };
-          document.body.style.cursor = "col-resize";
-          window.addEventListener("pointermove", move);
-          window.addEventListener("pointerup", up);
-        }} />
+            try { localStorage.setItem("lps.files.split", String(ratio)); } catch { /* preference is optional */ }
+          }}
+          onPointerDown={(event) => {
+            event.preventDefault();
+            const container = (event.currentTarget.parentElement as HTMLElement | null);
+            if (!container) return;
+            const rect = container.getBoundingClientRect();
+            const style = window.getComputedStyle(container);
+            const paddingLeft = Number.parseFloat(style.paddingLeft) || 0;
+            const paddingRight = Number.parseFloat(style.paddingRight) || 0;
+            const available = rect.width - paddingLeft - paddingRight - event.currentTarget.getBoundingClientRect().width;
+            if (available < MIN_PANE_WIDTH * 2) return;
+            const contentLeft = rect.left + paddingLeft;
+            let finalRatio = split;
+            const move = (moveEvent: PointerEvent) => {
+              const left = Math.max(MIN_PANE_WIDTH, Math.min(available - MIN_PANE_WIDTH, moveEvent.clientX - contentLeft + container.scrollLeft));
+              finalRatio = left / available;
+              setSplit(finalRatio);
+            };
+            const up = () => {
+              window.removeEventListener("pointermove", move);
+              window.removeEventListener("pointerup", up);
+              window.removeEventListener("pointercancel", up);
+              document.body.style.cursor = "";
+              document.body.style.userSelect = "";
+              try { localStorage.setItem("lps.files.split", String(finalRatio)); } catch { /* preference is optional */ }
+            };
+            document.body.style.cursor = "col-resize";
+            document.body.style.userSelect = "none";
+            window.addEventListener("pointermove", move);
+            window.addEventListener("pointerup", up);
+            window.addEventListener("pointercancel", up);
+          }}
+        />
 
-        <div className={styles.paneWrap} style={{ flex: 1 }}>
+        <div className={styles.paneWrap} style={{ flex: "1 0 " + MIN_PANE_WIDTH + "px" }}>
           {remoteReady ? (
             <FilePane
               side="remote" label="对端" listing={remoteListing} entries={remoteEntries} selection={selection.remote}
@@ -582,7 +570,7 @@ export default function FilesPage({ onOpenTerminal, onOpenQueue }: Props) {
               onNewFolder={() => createFolder("remote")}
               onPaste={() => pasteClipboard("remote")}
               onDownload={downloadSelection} transferCount={selectedEntries("remote").length}
-              onSelect={(index, event) => selectEntry("remote", index, event)}
+              onSelect={(entry, event, paths) => selectEntry("remote", entry, event, paths)}
               onSelectPaths={(paths, additive) => selectPaths("remote", paths, additive)}
               onOpen={(entry) => void openEntry(entry, "remote")}
               onContextMenu={(entry, event) => setMenu({ x: event.clientX, y: event.clientY, side: "remote", entry })}
@@ -592,7 +580,7 @@ export default function FilesPage({ onOpenTerminal, onOpenQueue }: Props) {
               dropTarget={dropTarget}
               emptyHint={remoteWritable ? "把本机文件拖到这里即可上传" : "该共享目录为只读，可下载但不可写入"}
               headerExtra={
-                <Select size="small" value={remoteProject} onChange={(event) => { setRemoteProject(event.target.value); void loadRemote(event.target.value, "", true); }} aria-label="对端项目">
+                <Select className="file-pane-selector" value={remoteProject} onChange={(event) => { setRemoteProject(event.target.value); void loadRemote(event.target.value, "", true); }} aria-label="对端项目">
                   {peerProjects.map((project) => <option key={project.id} value={project.id}>{project.name}{project.file_write ? " · 可写" : ""}</option>)}
                 </Select>
               }
@@ -639,39 +627,6 @@ export default function FilesPage({ onOpenTerminal, onOpenQueue }: Props) {
         {editor.error ? <MessageBar intent="error">{editor.error}</MessageBar> : null}
       </AppDialog>
 
-      <AppDialog
-        open={syncOpen}
-        onClose={() => setSyncOpen(false)}
-        title="同步当前目录"
-        footer={<>
-          <Button appearance="secondary" onClick={() => setSyncOpen(false)}>取消</Button>
-          {syncMode === "quick" && !syncPlan ? <Button appearance="primary" disabled={syncBusy || !localPath} onClick={() => void runQuickSync()}>{syncBusy ? "正在计算" : "预览"}</Button> : null}
-          {syncMode === "quick" && syncPlan ? <Button appearance="primary" disabled={syncBusy} onClick={() => void confirmQuickSync()}>{syncBusy ? "同步中" : "确认同步"}</Button> : null}
-          {syncMode === "transaction" ? <Button appearance="primary" onClick={runTransactionalSync}>继续到清单</Button> : null}
-        </>}
-      >
-        <div className={styles.syncGrid}>
-          <TabList selectedValue={syncMode} onTabSelect={(_, data) => setSyncMode(data.value as "quick" | "transaction")}>
-            <Tab value="quick">快速同步</Tab>
-            <Tab value="transaction">事务同步</Tab>
-          </TabList>
-          <Field label="方向">
-            <Select value={syncDirection} onChange={(event) => { setSyncDirection(event.target.value as "push" | "pull"); setSyncPlan(null); }}>
-              <option value="push">本机 → 对端</option><option value="pull">对端 → 本机</option>
-            </Select>
-          </Field>
-          <Switch checked={syncMirror} onChange={(_, data) => { setSyncMirror(data.checked); setSyncPlan(null); }} label="镜像：删除目标端多余内容" />
-          {syncMode === "transaction" ? <Switch checked={syncSnapshot} onChange={(_, data) => setSyncSnapshot(data.checked)} label="使用一致性快照" /> : null}
-          <Text className={styles.meta}>{syncMode === "quick" ? "直接覆盖当前目录，不生成事务与备份。" : "生成变更清单、备份与可回滚记录。"}</Text>
-          {syncPlan ? (
-            <div className={styles.plan}>
-              <Text weight="semibold">计划：{syncPlan.copy_files} 个文件，{formatBytes(syncPlan.copy_bytes)}</Text>
-              {syncPlan.deletes.length ? <Text size={200}>删除 {syncPlan.deletes.length} 项：{syncPlan.deletes.slice(0, 5).join("、")}{syncPlan.deletes.length > 5 ? "…" : ""}</Text> : <Text size={200}>没有需要删除的项。</Text>}
-            </div>
-          ) : null}
-          {syncError ? <MessageBar intent="error">{syncError}</MessageBar> : null}
-        </div>
-      </AppDialog>
     </div>
   );
 }

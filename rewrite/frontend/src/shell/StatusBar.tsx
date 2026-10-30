@@ -1,29 +1,32 @@
-import { Badge, Button, ProgressBar, Text, Tooltip, makeStyles, tokens } from "@fluentui/react-components";
+import { Badge, Button, ProgressBar, Text, Tooltip, makeStyles, tokens } from "@/ui/fluent";
 import { Desktop24Regular, Dismiss24Regular, Pause24Regular, Play24Regular } from "@fluentui/react-icons";
 import { useAppState, runCommand } from "@/app/state";
 import { formatBytes } from "@/lib/format";
 import { jobPausable, jobResumable, jobRunning } from "@/lib/jobs";
-import { percentOf, phaseLabel, progressSummary, remainingText } from "@/lib/progress";
+import { percentOf, phaseLabel } from "@/lib/progress";
 
 const useStyles = makeStyles({
   root: {
-    display: "flex", alignItems: "center", gap: "10px", height: "38px", flexShrink: 0,
-    padding: "0 8px 0 12px", borderTop: "1px solid " + tokens.colorNeutralStroke2,
-    backgroundColor: tokens.colorNeutralBackground2, color: tokens.colorNeutralForeground3,
+    display: "flex", alignItems: "center", gap: "10px", height: "40px", flexShrink: 0,
+    padding: "0 16px", borderTop: "1px solid " + tokens.colorNeutralStroke2,
+    backgroundColor: tokens.colorNeutralBackground1, color: tokens.colorNeutralForeground2,
     fontSize: tokens.fontSizeBase200,
   },
-  dot: { width: "7px", height: "7px", borderRadius: "50%", backgroundColor: tokens.colorPaletteGreenForeground1, flexShrink: 0 },
+  dot: { width: "8px", height: "8px", borderRadius: "50%", backgroundColor: tokens.colorPaletteGreenForeground1, flexShrink: 0 },
   dotError: { backgroundColor: tokens.colorPaletteRedForeground1 },
   dotBusy: { backgroundColor: tokens.colorBrandForeground1 },
-  message: { minWidth: 0, maxWidth: "280px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", flexShrink: 1 },
-  progress: { width: "170px", flexShrink: 0 },
-  stats: { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "320px" },
+  message: { minWidth: 0, maxWidth: "240px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", flexShrink: 1 },
+  progress: { width: "min(190px, 18vw)", minWidth: "90px", flexShrink: 0 },
+  stats: { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "230px", fontVariantNumeric: "tabular-nums" },
   grow: { flex: 1 },
-  meta: { display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 },
+  meta: { display: "flex", alignItems: "center", gap: "6px", flexShrink: 0, fontSize: tokens.fontSizeBase200 },
   "@media (max-width: 900px)": {
-    message: { maxWidth: "120px" },
-    progress: { width: "110px" },
+    message: { maxWidth: "180px" },
+    progress: { width: "120px" },
+  },
+  "@media (max-width: 650px)": {
     stats: { display: "none" },
+    progress: { width: "90px", minWidth: "70px" },
   },
 });
 
@@ -44,8 +47,7 @@ export default function StatusBar({ online, hosted, onHosted }: Props) {
   const progress = !state.busy && activeIncoming?.progress?.phase ? activeIncoming.progress : state.progress;
   const visible = busy || !!state.error;
   const percent = percentOf(progress);
-  const remaining = remainingText(progress);
-  const label = state.error || (visible ? phaseLabel(progress, state.message) : state.message || "准备就绪");
+  const label = state.error || (visible ? phaseLabel(progress, state.message) : "就绪");
   const active = activeOutgoing || activeIncoming;
   const canPause = !!active && jobPausable(active);
   const canResume = !!active && jobResumable(active);
@@ -58,7 +60,7 @@ export default function StatusBar({ online, hosted, onHosted }: Props) {
         <>
           <ProgressBar className={styles.progress} thickness="medium" value={percent === undefined ? undefined : percent / 100} />
           <span className={styles.stats}>
-            {progressSummary(progress)}{progress.speed ? " · " + formatBytes(progress.speed) + "/s" : ""}{remaining ? " · 剩余 " + remaining : ""}
+            {formatBytes(progress.done)} / {formatBytes(progress.total)}{progress.speed ? " · " + formatBytes(progress.speed) + "/s" : ""}
           </span>
           {active ? (
             canPause ? (
@@ -75,11 +77,10 @@ export default function StatusBar({ online, hosted, onHosted }: Props) {
       <span className={styles.grow} />
       <div className={styles.meta}>
         {state.progress.scheduling && state.progress.scheduling.paths.length > 1 ? <Badge appearance="tint" size="small" color="informative">{state.progress.scheduling.paths.length} 条链路</Badge> : null}
-        <span>{online} 台设备在线</span>
+        <span>{online} 在线</span>
         <Button className={styles.meta} appearance="subtle" size="small" icon={<Desktop24Regular />} onClick={onHosted} aria-label="本机托管终端">
-          托管终端{hosted > 0 ? " · " + hosted : ""}
+          {hosted > 0 ? hosted : null}
         </Button>
-        <span>v{state.version || "—"}</span>
       </div>
     </footer>
   );

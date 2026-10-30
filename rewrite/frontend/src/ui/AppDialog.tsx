@@ -1,20 +1,20 @@
 import type { ReactNode } from "react";
 import {
   Button, Dialog, DialogBody, DialogContent, DialogSurface, DialogTitle,
-  makeStyles, mergeClasses,
-} from "@fluentui/react-components";
+  makeStyles, mergeClasses, tokens,
+} from "@/ui/fluent";
 import { Dismiss24Regular } from "@fluentui/react-icons";
 
 const useStyles = makeStyles({
-  surface: { minWidth: 0 },
-  small: { maxWidth: "440px" },
-  medium: { maxWidth: "560px" },
-  large: { maxWidth: "720px" },
-  xlarge: { maxWidth: "960px", width: "92vw" },
-  body: { minHeight: 0, gap: "10px", padding: "18px 20px" },
-  title: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", margin: 0 },
-  content: { minHeight: 0, display: "grid", gap: "12px" },
-  footer: { display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap", paddingTop: "4px", width: "100%", justifySelf: "stretch", gridColumn: "1 / -1" },
+  surface: { minWidth: 0, maxHeight: "calc(100vh - 40px)", padding: 0, borderRadius: "16px", overflow: "hidden" },
+  small: { maxWidth: "440px", width: "calc(100vw - 32px)" },
+  medium: { maxWidth: "600px", width: "calc(100vw - 32px)" },
+  large: { maxWidth: "800px", width: "calc(100vw - 32px)" },
+  xlarge: { maxWidth: "1040px", width: "94vw" },
+  body: { minHeight: 0, maxHeight: "calc(100vh - 40px)", gap: "10px", margin: 0, padding: "12px 16px", overflow: "hidden" },
+  title: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", minHeight: "36px", margin: 0, fontSize: tokens.fontSizeBase400, lineHeight: tokens.lineHeightBase400, fontWeight: tokens.fontWeightSemibold },
+  content: { minHeight: 0, display: "grid", alignContent: "start", gap: "10px", overflowY: "auto", overflowX: "hidden", scrollbarGutter: "stable", paddingInlineEnd: "4px" },
+  footer: { display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap", paddingTop: "12px", borderTop: "1px solid var(--colorNeutralStroke3)", width: "100%", justifySelf: "stretch", gridColumn: "1 / -1" },
 });
 
 type Size = "small" | "medium" | "large" | "xlarge";

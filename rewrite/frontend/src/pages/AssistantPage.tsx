@@ -1,61 +1,94 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Badge, Button, Field, Input, MessageBar, Select, Spinner, Switch, Tab, TabList, Text, Textarea,
-  makeStyles, tokens,
-} from "@fluentui/react-components";
+  makeStyles, mergeClasses, tokens,
+} from "@/ui/fluent";
 import {
   Add24Regular, ArrowClockwise24Regular, Bot24Regular, Checkmark24Regular, Dismiss24Regular,
-  Folder24Regular, Send24Regular, Settings24Regular, Stop24Regular, Warning24Regular,
+  ChevronLeft20Regular, ChevronRight20Regular, Folder24Regular, Send24Regular, Settings24Regular, Stop24Regular, Warning24Regular,
 } from "@fluentui/react-icons";
 import * as api from "@/api";
 import { useShell } from "@/app/AppProvider";
 import { renderAssistantMarkdown } from "@/lib/assistantMarkdown";
 import { formatRelativeTime } from "@/lib/format";
 import AppDialog from "@/ui/AppDialog";
-import EmptyState from "@/ui/EmptyState";
 
 const useStyles = makeStyles({
-  root: { display: "grid", gridTemplateColumns: "272px minmax(0, 1fr)", height: "100%", minHeight: 0 },
-  side: { display: "flex", flexDirection: "column", borderRight: "1px solid " + tokens.colorNeutralStroke2, backgroundColor: tokens.colorNeutralBackground2, minHeight: 0 },
-  sideHead: { display: "flex", alignItems: "center", gap: "6px", padding: "10px 8px 8px 12px" },
-  sideBody: { flex: 1, overflow: "auto", padding: "0 8px 12px", display: "grid", gap: "2px", alignContent: "start" },
+  root: {
+    position: "relative", display: "grid", gridTemplateColumns: "264px minmax(0, 1fr)", height: "100%", minHeight: 0, backgroundColor: tokens.colorNeutralBackground2,
+    "@media (max-width: 980px)": { gridTemplateColumns: "224px minmax(0, 1fr)" },
+    "@media (max-width: 680px)": { gridTemplateColumns: "minmax(0, 1fr)" },
+  },
+  rootCollapsed: { gridTemplateColumns: "0 minmax(0, 1fr)" },
+  side: {
+    display: "flex", flexDirection: "column", borderRight: "1px solid " + tokens.colorNeutralStroke3, backgroundColor: tokens.colorNeutralBackground1, minHeight: 0, overflow: "hidden",
+    "@media (max-width: 680px)": { position: "absolute", inset: "0 auto 0 0", width: "min(80vw, 280px)", zIndex: 5 },
+  },
+  sideHidden: { display: "none" },
+  sideHead: { display: "flex", alignItems: "center", gap: "8px", padding: "16px 12px 12px" },
+  sideToggle: { width: "30px", minWidth: "30px", height: "30px", minHeight: "30px", paddingInline: 0, flexShrink: 0 },
+  sideBody: { flex: 1, overflow: "auto", scrollbarGutter: "stable", padding: "4px 10px 16px", display: "grid", gap: "4px", alignContent: "start" },
+  newConversation: { justifyContent: "flex-start", width: "100%", minHeight: "38px", margin: "4px 0 10px", paddingInline: "12px", borderRadius: tokens.borderRadiusMedium },
+  sectionLabel: { padding: "8px 10px 4px", color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, fontWeight: tokens.fontWeightSemibold },
   ws: {
-    display: "flex", alignItems: "center", gap: "6px", padding: "7px 8px", borderRadius: tokens.borderRadiusMedium,
+    display: "flex", alignItems: "center", gap: "8px", padding: "8px 10px", borderRadius: tokens.borderRadiusMedium,
     cursor: "pointer", color: tokens.colorNeutralForeground2, fontWeight: tokens.fontWeightSemibold,
     border: "1px solid transparent", backgroundColor: "transparent", textAlign: "left", width: "100%",
+    ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover, color: tokens.colorNeutralForeground2 },
   },
-  wsActive: { backgroundColor: tokens.colorNeutralBackground1, border: "1px solid " + tokens.colorNeutralStroke2, color: tokens.colorNeutralForeground1 },
-  convRow: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) 24px", alignItems: "center", borderRadius: tokens.borderRadiusMedium, border: "1px solid transparent", color: tokens.colorNeutralForeground2 },
-  convActive: { backgroundColor: tokens.colorBrandBackground2, border: "1px solid " + tokens.colorBrandStroke2, color: tokens.colorBrandForeground1 },
-  convMain: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", alignItems: "center", gap: "8px", minWidth: 0, padding: "8px 2px 8px 26px", border: 0, background: "transparent", color: "inherit", textAlign: "left", cursor: "pointer", fontWeight: tokens.fontWeightSemibold },
+  wsActive: { backgroundColor: tokens.colorNeutralBackground1Hover, border: "1px solid " + tokens.colorNeutralStroke3, color: tokens.colorNeutralForeground1, ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover, color: tokens.colorNeutralForeground1 } },
+  convRow: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) 30px", alignItems: "center", borderRadius: tokens.borderRadiusMedium, border: "1px solid transparent", color: tokens.colorNeutralForeground2, minWidth: 0 },
+  convActive: { backgroundColor: tokens.colorNeutralBackground1Hover, border: "1px solid " + tokens.colorNeutralStroke3, color: tokens.colorNeutralForeground1 },
+  convMain: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", alignItems: "center", gap: "8px", minWidth: 0, minHeight: "36px", padding: "6px 8px 6px 14px", border: 0, background: "transparent", color: "inherit", textAlign: "left", cursor: "pointer", fontWeight: tokens.fontWeightRegular, ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover, color: "inherit" } },
   convTitle: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   convTime: { color: tokens.colorNeutralForeground3, whiteSpace: "nowrap" },
-  convDelete: { minWidth: "24px" },
-  main: { display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 },
-  head: { display: "flex", alignItems: "center", gap: "8px", padding: "8px 14px", minHeight: "48px", borderBottom: "1px solid " + tokens.colorNeutralStroke2, flexWrap: "wrap" },
-  headCopy: { display: "grid", gap: "1px", minWidth: 0, flex: 1 },
-  headTitle: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
-  headMeta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase100, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
-  scroll: { flex: 1, overflow: "auto", padding: "20px 24px" },
-  thread: { display: "flex", flexDirection: "column", gap: "16px", width: "100%", maxWidth: "980px", minHeight: "100%", margin: "0 auto" },
-  user: { alignSelf: "flex-end", maxWidth: "76%", backgroundColor: tokens.colorBrandBackground2, borderRadius: tokens.borderRadiusXLarge, padding: "8px 12px", whiteSpace: "pre-wrap", wordBreak: "break-word" },
-  assistant: { maxWidth: "88%", display: "grid", gap: "5px" },
+  convDelete: { width: "30px", minWidth: "30px", maxWidth: "30px", minHeight: "30px", height: "30px", paddingInline: 0 },
+  main: { display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, backgroundColor: tokens.colorNeutralBackground2 },
+  mainCollapsed: { gridColumn: "2" },
+  topbar: { display: "flex", alignItems: "center", gap: "12px", minHeight: "58px", padding: "8px 20px", borderBottom: "1px solid " + tokens.colorNeutralStroke3, backgroundColor: tokens.colorNeutralBackground1 },
+  topbarTitle: { display: "grid", minWidth: 0, flex: 1, gap: "1px" },
+  topbarActions: { display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 },
+  workspacePath: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "min(54vw, 680px)", color: tokens.colorNeutralForeground3 },
+  scroll: {
+    flex: 1, minHeight: 0, overflow: "auto", scrollbarGutter: "stable", padding: "24px 28px 28px",
+    "@media (max-width: 700px)": { padding: "18px 14px 20px" },
+  },
+  thread: { display: "flex", flexDirection: "column", gap: "22px", width: "100%", maxWidth: "900px", minHeight: "100%", margin: "0 auto" },
+  userRow: { display: "grid", justifyItems: "end", gap: "6px" },
+  user: { alignSelf: "flex-end", maxWidth: "78%", backgroundColor: tokens.colorBrandBackground2, borderRadius: "18px 18px 5px 18px", padding: "11px 16px", whiteSpace: "pre-wrap", wordBreak: "break-word", lineHeight: 1.6, fontSize: tokens.fontSizeBase300, color: tokens.colorNeutralForeground1 },
+  assistant: { width: "100%", display: "grid", gap: "8px" },
+  assistantMeta: { display: "flex", gap: "8px", alignItems: "center", minHeight: "26px", color: tokens.colorNeutralForeground2 },
+  assistantMark: { width: "26px", height: "26px", display: "grid", placeItems: "center", flex: "0 0 26px", color: tokens.colorBrandForeground1, borderRadius: "9px", backgroundColor: tokens.colorBrandBackground2 },
   meta: { fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200, color: tokens.colorNeutralForeground3, display: "flex", gap: "8px", alignItems: "center" },
-  bubble: { lineHeight: 1.65, fontSize: tokens.fontSizeBase300, wordBreak: "break-word" },
-  tool: { border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusMedium, padding: "9px 11px", backgroundColor: tokens.colorNeutralBackground2, fontSize: tokens.fontSizeBase200, display: "grid", gap: "4px" },
-  pre: { margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200, maxHeight: "220px", overflow: "auto" },
-  notice: { display: "flex", gap: "6px", alignItems: "flex-start", color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, padding: "6px 10px", border: "1px dashed " + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusMedium },
+  bubble: { lineHeight: 1.72, fontSize: tokens.fontSizeBase300, wordBreak: "break-word", paddingLeft: "34px", color: tokens.colorNeutralForeground1 },
+  tool: { border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusLarge, padding: "0 12px", backgroundColor: tokens.colorNeutralBackground1, fontSize: tokens.fontSizeBase200, display: "grid", gap: "8px", width: "100%", overflow: "hidden" },
+  toolSummary: { display: "flex", alignItems: "center", gap: "8px", minHeight: "42px", cursor: "pointer", color: tokens.colorNeutralForeground2, listStyle: "none" },
+  toolContent: { borderTop: "1px solid " + tokens.colorNeutralStroke3, padding: "10px 0 12px", display: "grid", gap: "8px", minWidth: 0 },
+  reasoning: { marginLeft: "34px", borderRadius: tokens.borderRadiusLarge, padding: "0 12px", backgroundColor: tokens.colorNeutralBackground1, color: tokens.colorNeutralForeground2 },
+  reasoningSummary: { display: "flex", alignItems: "center", gap: "8px", minHeight: "38px", cursor: "pointer", listStyle: "none", fontSize: tokens.fontSizeBase200 },
+  reasoningBody: { borderTop: "1px solid " + tokens.colorNeutralStroke3, padding: "10px 0 12px", lineHeight: 1.65, fontSize: tokens.fontSizeBase200 },
+  pre: { margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200, lineHeight: 1.55, maxHeight: "260px", overflow: "auto", scrollbarGutter: "stable", color: tokens.colorNeutralForeground2 },
+  notice: { display: "flex", gap: "8px", alignItems: "flex-start", color: tokens.colorNeutralForeground2, fontSize: tokens.fontSizeBase200, padding: "10px 12px", border: "1px solid " + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusLarge, backgroundColor: tokens.colorNeutralBackground1 },
   noticeError: { color: tokens.colorPaletteRedForeground1, border: "1px dashed " + tokens.colorPaletteRedBorder1 },
-  composer: { borderTop: "1px solid " + tokens.colorNeutralStroke2, padding: "12px 16px", display: "grid", gap: "8px", backgroundColor: tokens.colorNeutralBackground1 },
+  composer: {
+    flexShrink: 0, padding: "10px 24px 16px", backgroundColor: tokens.colorNeutralBackground2,
+    "@media (max-width: 700px)": { padding: "8px 12px 12px" },
+  },
+  composerCard: { width: "100%", maxWidth: "940px", margin: "0 auto", border: "1px solid " + tokens.colorNeutralStroke2, borderRadius: "18px", padding: "10px 12px 8px", display: "grid", gap: "6px", backgroundColor: tokens.colorNeutralBackground1 },
   composerRow: { display: "flex", gap: "10px", alignItems: "flex-end" },
-  empty: { margin: "auto", maxWidth: "540px", display: "grid", gap: "12px", textAlign: "center", justifyItems: "center", padding: "20px" },
-  examples: { display: "flex", flexWrap: "wrap", gap: "6px", justifyContent: "center" },
-  approval: { border: "1px solid " + tokens.colorPaletteYellowBorder1, backgroundColor: tokens.colorPaletteYellowBackground1, borderRadius: tokens.borderRadiusMedium, padding: "10px 12px", display: "grid", gap: "6px" },
-  settings: { display: "grid", gap: "12px", maxHeight: "62vh", overflow: "auto", paddingRight: "4px" },
+  composerInput: { flex: 1, minWidth: 0, border: 0, backgroundColor: "transparent", boxShadow: "none", "&::after": { borderBottom: "0 !important" }, "&:focus-within": { boxShadow: "none" } },
+  composerFooter: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", padding: "2px 2px 0" },
+  empty: { margin: "auto", maxWidth: "600px", display: "grid", gap: "14px", textAlign: "center", justifyItems: "center", padding: "24px 20px" },
+  welcomeIcon: { width: "54px", height: "54px", display: "grid", placeItems: "center", color: tokens.colorBrandForeground1, borderRadius: "18px", backgroundColor: tokens.colorBrandBackground2 },
+  examples: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "8px", width: "100%", marginTop: "6px" },
+  example: { justifyContent: "flex-start", minHeight: "40px", padding: "8px 12px", whiteSpace: "normal", textAlign: "left", borderRadius: tokens.borderRadiusLarge },
+  approval: { marginLeft: "34px", border: "1px solid " + tokens.colorPaletteYellowBorder1, backgroundColor: tokens.colorPaletteYellowBackground1, borderRadius: tokens.borderRadiusLarge, padding: "14px 16px", display: "grid", gap: "10px" },
+  settings: { display: "grid", gap: "12px", maxHeight: "62vh", overflow: "auto", scrollbarGutter: "stable", paddingRight: "8px" },
   grid2: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" },
-  web: { border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusMedium, padding: "10px 12px", display: "grid", gap: "6px", backgroundColor: tokens.colorNeutralBackground2 },
-  spacer: { flex: 1 },
+  web: { border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusLarge, padding: "12px 14px", display: "grid", gap: "8px", backgroundColor: tokens.colorNeutralBackground2 },
   hint: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
+  runStatus: { marginLeft: "34px", display: "flex", alignItems: "center", gap: "8px", color: tokens.colorBrandForeground1, fontSize: tokens.fontSizeBase200 },
+  footerHint: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
 });
 
 const EXAMPLES = [
@@ -93,6 +126,9 @@ export default function AssistantPage() {
   const [workspacePath, setWorkspacePath] = useState("");
   const [workspaceSaving, setWorkspaceSaving] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [sideHidden, setSideHidden] = useState(() => {
+    try { return localStorage.getItem("lps.assistant.sidebar.hidden") === "true"; } catch { return false; }
+  });
   const scroller = useRef<HTMLDivElement>(null);
   const stateRef = useRef<api.AssistantState | null>(null);
   const conversationId = useRef("");
@@ -107,6 +143,14 @@ export default function AssistantPage() {
   const workspaces = state?.workspaces || [];
   const allConversations = (state?.conversations || []).filter((item) => item.workspace_id === state?.active_workspace);
   const conversations = expanded ? allConversations : allConversations.slice(0, 12);
+
+  function toggleSidebar() {
+    setSideHidden((current) => {
+      const next = !current;
+      try { localStorage.setItem("lps.assistant.sidebar.hidden", String(next)); } catch { /* optional preference */ }
+      return next;
+    });
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -174,7 +218,7 @@ export default function AssistantPage() {
     if (!text || busy || running) return;
     if (!activeWorkspace) { setWorkspaceOpen(true); return; }
     if (!configured) { openSettings(); return; }
-    if (webMode && !webReady) { openSettings(); notify("请先打开网页登录窗口并登录 DeepSeek", "warning"); return; }
+    if (webMode && !webReady) { openSettings(); return; }
     setBusy(true); setError("");
     try {
       const next = await api.assistantSend(text);
@@ -304,97 +348,102 @@ export default function AssistantPage() {
 
   const configuredBadge = state ? (
     <Badge appearance="tint" color={webMode ? (webReady ? "success" : "warning") : configured ? "success" : "warning"}>
-      {webMode ? (webReady ? "网页版已登录" : "等待网页登录") : configured ? state.config.model || "已配置" : "未配置模型"}
+      {webMode ? (webReady ? "网页版已登录" : "等待登录") : configured ? state.config.model || "已配置" : "未配置模型"}
     </Badge>
   ) : null;
 
   return (
-    <div className={styles.root}>
-      <aside className={styles.side}>
+    <div className={mergeClasses(styles.root, sideHidden && styles.rootCollapsed)}>
+      <aside className={mergeClasses(styles.side, sideHidden && styles.sideHidden)}>
         <div className={styles.sideHead}>
-          <Bot24Regular style={{ fontSize: 18 }} />
+          <span className={styles.assistantMark}><Bot24Regular /></span>
           <Text weight="semibold" style={{ flex: 1 }}>智能助手</Text>
-          <Button size="small" appearance="subtle" icon={<Add24Regular />} disabled={running} onClick={() => { setWorkspaceName(""); setWorkspacePath(""); setWorkspaceOpen(true); }} aria-label="新建工作区" />
-          <Button size="small" appearance="subtle" icon={<Settings24Regular />} onClick={() => openSettings()} aria-label="助手设置" />
+          <Button size="small" appearance="subtle" icon={<Add24Regular />} disabled={running} onClick={() => { setWorkspaceName(""); setWorkspacePath(""); setWorkspaceOpen(true); }} aria-label="新建工作区" title="新建工作区" />
         </div>
         <div className={styles.sideBody}>
+          <Button className={styles.newConversation} appearance="outline" icon={<Add24Regular />} disabled={running} onClick={() => void newConversation()}>新建对话</Button>
+          <Text className={styles.sectionLabel}>工作区</Text>
           {workspaces.map((workspace) => (
             <div key={workspace.id}>
-              <button type="button" className={workspace.id === state?.active_workspace ? styles.ws + " " + styles.wsActive : styles.ws} disabled={running && workspace.id !== state?.active_workspace} onClick={() => void chooseWorkspace(workspace.id)} title={workspace.path}>
+              <Button type="button" appearance="transparent" className={workspace.id === state?.active_workspace ? styles.ws + " " + styles.wsActive : styles.ws} disabled={running && workspace.id !== state?.active_workspace} onClick={() => void chooseWorkspace(workspace.id)} title={workspace.path}>
                 <Folder24Regular style={{ fontSize: 18 }} /><span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{workspace.name}</span>
-              </button>
+              </Button>
               {workspace.id === state?.active_workspace ? (
                 <div style={{ display: "grid", gap: "2px" }}>
+                  <Text className={styles.sectionLabel}>最近对话</Text>
                   {conversations.map((item) => (
                     <div key={item.id} className={styles.convRow + " assistant-conv-row " + (item.id === state?.active_id ? styles.convActive : "")}>
-                      <button type="button" className={styles.convMain} disabled={running && item.id !== state?.active_id} onClick={() => void chooseConversation(item.id)}>
+                      <Button type="button" size="small" appearance="transparent" className={styles.convMain} disabled={running && item.id !== state?.active_id} onClick={() => void chooseConversation(item.id)}>
                         <span className={styles.convTitle}>{item.title || "新对话"}</span>
                         <Text size={200} className={styles.convTime}>{formatRelativeTime(item.updated)}</Text>
-                      </button>
+                      </Button>
                       {item.id !== state?.active_id || !running ? <Button className={"assistant-conv-delete " + styles.convDelete} size="small" appearance="subtle" icon={<Dismiss24Regular />} aria-label="删除对话" onClick={(event) => { event.stopPropagation(); removeConversation(item.id); }} /> : null}
                     </div>
                   ))}
-                  {allConversations.length > conversations.length ? <Button size="small" appearance="subtle" onClick={() => setExpanded(true)}>展开其余会话</Button> : null}
-                  {!conversations.length ? <Text size={200} style={{ color: tokens.colorNeutralForeground3, padding: "4px 8px 4px 26px" }}>这个工作区还没有对话</Text> : null}
+                  {allConversations.length > conversations.length ? <Button size="small" appearance="subtle" onClick={() => setExpanded(true)}>显示更多</Button> : null}
+                  {!conversations.length ? <Text size={200} style={{ color: tokens.colorNeutralForeground3, padding: "4px 10px 4px 14px" }}>还没有对话</Text> : null}
                 </div>
               ) : null}
             </div>
           ))}
-          {!workspaces.length ? <Text size={200} style={{ color: tokens.colorNeutralForeground3, padding: 8 }}>还没有工作区</Text> : null}
+          {!workspaces.length ? <Text size={200} style={{ color: tokens.colorNeutralForeground3, padding: "4px 10px" }}>先添加一个工作区</Text> : null}
         </div>
       </aside>
 
-      <main className={styles.main}>
-        <div className={styles.head}>
-          <div className={styles.headCopy}>
-            <span className={styles.headTitle}>{activeWorkspace?.name || "智能助手"}</span>
-            <span className={styles.headMeta}>{activeWorkspace?.path || "先创建或选择工作区"}</span>
+      <main className={mergeClasses(styles.main, sideHidden && styles.mainCollapsed)}>
+        <header className={styles.topbar}>
+          <Button className={styles.sideToggle} size="small" appearance="subtle" icon={sideHidden ? <ChevronRight20Regular /> : <ChevronLeft20Regular />} onClick={toggleSidebar} aria-label={sideHidden ? "展开工作区侧栏" : "收起工作区侧栏"} title={sideHidden ? "展开工作区侧栏" : "收起工作区侧栏"} />
+          <div className={styles.topbarTitle}>
+            <Text size={400} weight="semibold" title={conversation?.title || activeWorkspace?.name || "智能助手"} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{conversation?.title || activeWorkspace?.name || "智能助手"}</Text>
+            <Text size={200} className={styles.workspacePath} title={activeWorkspace?.path || "未选择工作区"}>{activeWorkspace?.path || "未选择工作区"}</Text>
           </div>
-          {configuredBadge}
-          <Button size="small" appearance="subtle" icon={<ArrowClockwise24Regular />} onClick={() => void refresh(true)} aria-label="刷新" />
-          <Button size="small" appearance="subtle" icon={<Add24Regular />} disabled={running} onClick={() => void newConversation()}>新对话</Button>
-        </div>
+          <div className={styles.topbarActions}>
+            {configuredBadge}
+            <Button size="small" appearance="subtle" icon={<ArrowClockwise24Regular />} onClick={() => void refresh(true)} aria-label="刷新" />
+            <Button size="small" appearance="subtle" icon={<Settings24Regular />} onClick={() => openSettings()} aria-label="助手设置" />
+          </div>
+        </header>
 
         <div className={styles.scroll} ref={scroller}>
           <div className={styles.thread}>
           {loading ? <Spinner label="加载助手状态" /> : !configured && !messages.length ? (
             <div className={styles.empty}>
-              <EmptyState
-                icon={<Bot24Regular />}
-                title={activeWorkspace ? "配置助手通道" : "先创建一个工作区"}
-                text={activeWorkspace ? "网页版用 DeepSeek 账号登录；API 模式需要接口地址与 Key。" : "工作区决定助手可读写的本地目录，写入和命令都需要你确认。"}
-                action={<Button appearance="primary" onClick={() => activeWorkspace ? openSettings() : setWorkspaceOpen(true)}>{activeWorkspace ? "打开设置" : "新建工作区"}</Button>}
-              />
+              <span className={styles.welcomeIcon}><Bot24Regular style={{ fontSize: 28 }} /></span>
+              <Text size={500} weight="semibold">{activeWorkspace ? "配置助手后开始工作" : "先添加一个工作区"}</Text>
+              <Text className={styles.hint}>{activeWorkspace ? "连接模型或登录 DeepSeek 网页版" : "选择助手可以访问的本地项目目录"}</Text>
+              <Button appearance="primary" onClick={() => activeWorkspace ? openSettings() : setWorkspaceOpen(true)}>{activeWorkspace ? "配置助手" : "添加工作区"}</Button>
             </div>
           ) : !messages.length ? (
             <div className={styles.empty}>
+              <span className={styles.welcomeIcon}><Bot24Regular style={{ fontSize: 28 }} /></span>
               <Text weight="semibold" size={500}>今天想处理什么？</Text>
-              <Text className={styles.hint}>助手先读后改，命令与写入会暂停等你确认。</Text>
-              <div className={styles.examples}>{EXAMPLES.map((text) => <Button key={text} size="small" appearance="outline" onClick={() => setDraft(text)}>{text}</Button>)}</div>
+              <Text className={styles.hint}>描述任务，助手会在需要时请求确认</Text>
+              <div className={styles.examples}>{EXAMPLES.map((text) => <Button className={styles.example} key={text} size="small" appearance="outline" onClick={() => setDraft(text)}>{text}</Button>)}</div>
             </div>
           ) : messages.map((message) => {
             if (message.role === "user") return (
-              <div key={message.id} style={{ display: "grid", gap: 2, justifyItems: "end" }}>
-                <div className={styles.meta}><Text size={200}>你</Text><Text size={200}>{new Date(message.created).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</Text></div>
+              <div key={message.id} className={styles.userRow}>
+                <div className={styles.meta}><Text size={200}>{new Date(message.created).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</Text></div>
                 <div className={styles.user}>{message.content}</div>
               </div>
             );
             if (message.role === "notice") return <div key={message.id} className={message.error ? styles.notice + " " + styles.noticeError : styles.notice}><Warning24Regular style={{ fontSize: 15, flexShrink: 0 }} /><span>{message.content}</span></div>;
             if (message.role === "tool") return (
-              <div key={message.id} className={styles.tool} style={{ maxWidth: "88%" }}>
-                <div className={styles.meta}><Text weight="semibold">{message.name || "工具结果"}</Text><Badge size="small" appearance="tint" color={message.error ? "danger" : "success"}>{message.error ? "失败" : "完成"}</Badge></div>
-                <pre className={styles.pre}>{message.content || ""}</pre>
-              </div>
+              <details key={message.id} className={styles.tool} open={Boolean(message.error)}>
+                <summary className={styles.toolSummary}><Text weight="semibold">{message.name || "工具结果"}</Text><Badge size="small" appearance="tint" color={message.error ? "danger" : "success"}>{message.error ? "失败" : "完成"}</Badge><Text size={200} style={{ marginLeft: "auto", color: tokens.colorNeutralForeground3 }}>查看结果</Text></summary>
+                <div className={styles.toolContent}><pre className={styles.pre}>{message.content || ""}</pre></div>
+              </details>
             );
             return (
               <div key={message.id} className={styles.assistant}>
-                <div className={styles.meta}><Text size={200}>助手</Text><Text size={200}>{new Date(message.created).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</Text>{message.reasoning ? <Badge size="small" appearance="tint">已推理</Badge> : null}</div>
+                <div className={styles.assistantMeta}><span className={styles.assistantMark}><Bot24Regular /></span><Text weight="semibold">助手</Text><Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{new Date(message.created).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</Text>{message.reasoning ? <Badge size="small" appearance="tint">已推理</Badge> : null}</div>
                 {message.content ? <div className={styles.bubble} dangerouslySetInnerHTML={{ __html: renderAssistantMarkdown(message.content) }} /> : null}
+                {message.reasoning ? <details className={styles.reasoning}><summary className={styles.reasoningSummary}>查看思考过程</summary><div className={styles.reasoningBody} dangerouslySetInnerHTML={{ __html: renderAssistantMarkdown(message.reasoning) }} /></details> : null}
                 {(message.tool_calls || []).map((call) => (
-                  <div key={call.id} className={styles.tool}>
-                    <Text weight="semibold">{call.name}</Text>
-                    <pre className={styles.pre}>{call.arguments}</pre>
-                  </div>
+                  <details key={call.id} className={styles.tool}>
+                    <summary className={styles.toolSummary}><Text weight="semibold">{call.name}</Text><Text size={200} style={{ marginLeft: "auto", color: tokens.colorNeutralForeground3 }}>查看调用</Text></summary>
+                    <div className={styles.toolContent}><pre className={styles.pre}>{call.arguments}</pre></div>
+                  </details>
                 ))}
               </div>
             );
@@ -412,18 +461,24 @@ export default function AssistantPage() {
               </div>
             </div>
           ) : null}
-          {state?.run.running ? <Text size={200} className={styles.hint}>{state.run.phase || "处理中"} · 第 {state.run.step}/{state.run.max_steps} 步</Text> : null}
+          {state?.run.running ? <div className={styles.runStatus}><Spinner size="tiny" /><Text>{state.run.phase || "处理中"}</Text><Text size={200}>{state.run.step}/{state.run.max_steps}</Text></div> : null}
           </div>
         </div>
 
         <div className={styles.composer}>
-          {error ? <div style={{ display: "flex", gap: 8, alignItems: "center" }}><MessageBar intent="error" style={{ flex: 1 }}>{error}</MessageBar><Button size="small" appearance="transparent" onClick={() => setError("")}>关闭</Button></div> : null}
-          {webMode && !webReady ? <div style={{ display: "flex", gap: 8, alignItems: "center" }}><MessageBar intent="warning" style={{ flex: 1 }}>网页版尚未登录。</MessageBar><Button size="small" onClick={() => void openWeb()}>{webBusy ? "处理中…" : "打开登录窗口"}</Button></div> : null}
-          <div className={styles.composerRow}>
-            <Textarea style={{ flex: 1 }} resize="vertical" rows={3} value={draft} placeholder={running ? "助手正在处理…" : "描述要完成的任务，Enter 发送，Shift+Enter 换行"} onChange={(_, data) => setDraft(data.value)}
-              onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
-            <Button appearance="primary" icon={<Send24Regular />} disabled={!draft.trim() || busy || running} onClick={() => void send()}>发送</Button>
-            {running ? <Button appearance="outline" icon={<Stop24Regular />} onClick={() => void stop()}>停止</Button> : null}
+          <div className={styles.composerCard}>
+            {error ? <div style={{ display: "flex", gap: 8, alignItems: "center" }}><MessageBar intent="error" style={{ flex: 1 }}>{error}</MessageBar><Button size="small" appearance="transparent" onClick={() => setError("")}>关闭</Button></div> : null}
+            <div className={styles.composerRow}>
+              <Textarea className={styles.composerInput} resize="vertical" rows={3} value={draft} placeholder={running ? "助手正在处理…" : "给智能助手发送消息…"} onChange={(_, data) => setDraft(data.value)}
+                onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
+            </div>
+            <div className={styles.composerFooter}>
+              <Text size={200} className={styles.footerHint}>{activeWorkspace?.name || "选择工作区"}{state?.config.model ? " · " + state.config.model : ""}</Text>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                {running ? <Button size="small" appearance="outline" icon={<Stop24Regular />} onClick={() => void stop()}>停止</Button> : null}
+                <Button size="small" appearance="primary" icon={<Send24Regular />} disabled={!draft.trim() || busy || running} onClick={() => void send()}>发送</Button>
+              </div>
+            </div>
           </div>
         </div>
       </main>
@@ -438,10 +493,10 @@ export default function AssistantPage() {
           <Button appearance="primary" disabled={workspaceSaving} onClick={() => void createWorkspace()}>{workspaceSaving ? "创建中…" : "创建"}</Button>
         </>}
       >
-        <Field label="名称"><Input value={workspaceName} placeholder="例如 LanProjectSync" onChange={(_, data) => setWorkspaceName(data.value)} /></Field>
+        <Field label="名称"><Input value={workspaceName} placeholder="例如 GeneralStore" onChange={(_, data) => setWorkspaceName(data.value)} /></Field>
         <Field label="本地目录">
           <div style={{ display: "flex", gap: 6 }}>
-            <Input style={{ flex: 1 }} value={workspacePath} placeholder="D:\code\LanProjectSync" onChange={(_, data) => setWorkspacePath(data.value)} />
+            <Input style={{ flex: 1 }} value={workspacePath} placeholder="D:\code\GeneralStore" onChange={(_, data) => setWorkspacePath(data.value)} />
             <Button onClick={() => void pickPath()}>选择…</Button>
           </div>
         </Field>
@@ -469,6 +524,7 @@ export default function AssistantPage() {
                 <Text size={200}>{state?.web.message || "打开登录窗口并登录 DeepSeek，然后检查状态。"}</Text>
                 {state?.web.thread_title || state?.web.thread_id ? <Text size={200}>当前网页对话：{state.web.thread_title || ("#" + (state.web.thread_id || "").slice(0, 8))}{state.web.page_state ? " · " + state.web.page_state : ""}</Text> : null}
                 <div style={{ display: "flex", gap: 6 }}><Button size="small" appearance="outline" disabled={webBusy} onClick={() => void openWeb()}>{webBusy ? "处理中…" : "打开登录窗口"}</Button><Button size="small" appearance="subtle" disabled={webBusy} onClick={() => void checkWeb()}>检查状态</Button></div>
+                {testText ? <Text size={200}>{testText}</Text> : null}
                 <div className={styles.grid2}>
                   <Field label="最小间隔（秒）"><Input type="number" value={String(config.web_min_delay_seconds)} onChange={(_, data) => setConfig({ ...config, web_min_delay_seconds: Number(data.value) })} /></Field>
                   <Field label="最大间隔（秒）"><Input type="number" value={String(config.web_max_delay_seconds)} onChange={(_, data) => setConfig({ ...config, web_max_delay_seconds: Number(data.value) })} /></Field>
@@ -487,7 +543,7 @@ export default function AssistantPage() {
               </>
             )}
             <Field label="单次回复上限（token）"><Input type="number" value={String(config.max_tokens)} onChange={(_, data) => setConfig({ ...config, max_tokens: Number(data.value) })} /></Field>
-            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}><Button size="small" appearance="outline" disabled={testing || webBusy} onClick={() => void testConnection()}>{testing ? "检查中…" : config.mode === "web" ? "打开 / 检查网页" : "测试连接"}</Button>{testText ? <Text size={200}>{testText}</Text> : null}</div>
+            {config.mode === "api" ? <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}><Button size="small" appearance="outline" disabled={testing} onClick={() => void testConnection()}>{testing ? "检查中…" : "测试连接"}</Button>{testText ? <Text size={200}>{testText}</Text> : null}</div> : null}
           </div>
         ) : settingsTab === "safety" ? (
           <div className={styles.settings}>

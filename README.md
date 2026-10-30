@@ -1,8 +1,8 @@
-# 邻同步（LanProjectSync）
+# GeneralStore
 
 当前版本使用 Go + Wails + React 19 + Fluent UI 2，源码位于 `rewrite`，Windows 客户端内置网页版，不再依赖 Python 运行时
 
-邻同步是一款面向 Windows 的局域网主机协同工具：用 xTerminal 风格的工作台管理附近设备，直接打开远程终端、查看主机监控、浏览对端文件并同步项目。文件直接在设备之间传输，不经过云端
+GeneralStore 是一款面向 Windows 的局域网主机协同工具：用 xTerminal 风格的工作台管理附近设备，直接打开远程终端、查看主机监控、浏览对端文件并同步项目。文件直接在设备之间传输，不经过云端
 
 ## 前端架构
 
@@ -10,7 +10,7 @@
 - **主题**：`src/theme.ts` 用官方品牌色阶生成 `createLightTheme`/`createDarkTheme`，品牌按钮下调一档以保证 WCAG AA；全部组件只引用 Fluent 语义令牌。
 - **外壳**：`src/shell/` 包含顶部栏、左侧导航、单一状态栏（含传输进度与控制）、配对与传输队列、托管终端对话框；页面通过 `src/App.tsx` 的路由状态切换，切换时保留终端会话。
 - **状态**：单个模块仓库 + `useSyncExternalStore`（`src/app/state.ts`），快照稳定化、页面隐藏时暂停合并、任务完成通知；Wails 绑定仍走 `src/api.ts`，浏览器预览自动退回 SSE。
-- **页面**：主机总览、同步、文件工作区（双栏/框选/CodeMirror/传输队列）、接收审批、历史、网络认证、终端工作区、智能助手、设置。
+- **页面**：主机总览、同步、文件工作区（双栏/框选/CodeMirror/传输队列）、接收审批、历史、网络认证、终端工作区、智能助手、论文写作、设置。
 - **终端**：`src/terminal/` 管理会话列表、窗格和屏幕轮询；xterm 6 + Fit/Search addon，支持分屏、快捷命令、主机监视、复制粘贴、查找和 6 套主题。
 - **测试**：纯函数单测 + Playwright 冒烟（`e2e/app.spec.ts`，Wails 桥接用桩替换）；`scripts/contrast.mjs` 从真实的 Fluent 主题对象检查明暗两套对比度。
 - **开发**：`cd rewrite/frontend && npm install && npm run dev`；构建 `npm run build`；单测 `npm run test:unit`；E2E `npm run test:e2e`（需先构建）。
@@ -36,6 +36,18 @@
 - 网页版登录态保存在本机专用浏览器配置中；API Key 用 Windows DPAPI 保存在本机；命令环境变量自动去除 Key/Token/密码类变量
 - 上下文按预算压缩，长对话生成摘要；会话和工具记录保存在本机
 - 详细的安全边界、限制和手工验收见 [docs/ASSISTANT.md](docs/ASSISTANT.md)
+
+### 论文写作（Ayakaleaf Pro）
+
+- 左侧“论文写作”面板管理独立运行的 Ayakaleaf Pro 服务：初始化、启动/停止、打开网页、状态与容器日志、局域网访问、备份和恢复
+- 使用 Ayaka-notes 官方 Toolkit 与官方容器镜像；不会修改或复制 Ayakaleaf Pro 上游源码到本项目
+- Windows 需要 WSL2 Ubuntu、Ubuntu 内 Git，以及已启动并启用该发行版集成的 Docker Desktop；首次安装会下载 Ayakaleaf Pro、MongoDB、Redis、Git Bridge 和沙箱 TeX Live 镜像
+- WSL 后台状态检查默认关闭；用户可手动刷新，或自行开启每分钟一次的后台检查。WSL 命令以隐藏窗口方式运行
+- 面板可按 Docker 的 24 小时规则清理当前构建器的旧缓存、清空 Toolkit 程序依赖（保留数据、配置和备份），或清除 Ayakaleaf Pro、Git Bridge、TeX Live 镜像（保留 MongoDB、Redis 镜像和数据卷）
+- 服务默认只监听本机 `http://127.0.0.1:18080`；可在面板中启用局域网访问。若其他设备无法连接，需要在 Windows 防火墙允许该 TCP 端口
+- Ayakaleaf Pro 版本在面板中独立查询 GitHub Releases；升级前自动停止服务并备份项目、数据库和配置，升级后检查 Web 服务状态，失败时尝试切回旧镜像版本
+- Ayakaleaf Pro 数据和备份保存在 WSL2 发行版的 `~/.local/share/lanprojectsync/ayakaleaf-pro/`；邻同步 EXE 更新不会更新或删除这些数据。建议定期把备份复制到 WSL2 之外
+- AI、SSO、OAuth 同步等服务端功能仍需按上游文档配置密钥或外部服务。Ayakaleaf Pro 采用 AGPL-3.0，参见[上游许可证](https://github.com/ayaka-notes/ayakaleaf-pro/blob/server-pro/LICENSE)
 
 ### 项目同步
 - 自动发现附近设备，也可以手动连接
@@ -79,7 +91,7 @@
 
 ## 使用
 
-1. 先按下方说明构建 `LanProjectSync.exe`，再在两台 Windows 设备上运行，并允许软件通过 Windows 防火墙的专用网络
+1. 先按下方说明构建 `GeneralStore.exe`，再在两台 Windows 设备上运行，并允许软件通过 Windows 防火墙的专用网络
 2. 在两台设备上分别添加要同步的项目文件夹；两端的文件夹路径可以不同
 3. 在同步页选择本机项目，再选择附近设备；设备未出现时可手动连接
 4. 选择“发送到另一台”或“从另一台取回”，并按需选择整个项目或指定文件、文件夹
@@ -88,7 +100,7 @@
 
 镜像模式会删除目标端中所选范围内多出的内容。删除项会列入清单，并且仍需接收端批准
 
-设置、设备和同步历史保存在 `%LOCALAPPDATA%\LanProjectSync-Go`，首次启动会导入 Python 版设置，并保留旧版备份供恢复。清理备份或重置软件数据不会删除已经同步的项目文件
+默认数据目录为 `%LOCALAPPDATA%\GeneralStore`，也可用 `--data` 指定独立目录；显式指定 `--data` 时不迁移默认目录。首次启动会兼容迁移 `%LOCALAPPDATA%\LanProjectSync-Go` 和 `%LOCALAPPDATA%\LanProjectSync`：新目录中的有效设置和设备证书优先，旧目录缺少的文件会补入；可重建的旧版 SQLite 扫描缓存不会搬入。确认新目录完整并切换网络认证计划任务后，旧目录会自动清理。`LanProjectSync-Signing` 中的发布签名密钥不属于运行数据，迁移不会触碰它。清理同步备份或重置软件数据不会删除已经同步的项目文件
 
 备份默认关闭。需要在覆盖前保留旧版本时，在设置中开启“保留历史备份”；开启后每次事务的旧文件会保留，可在历史页恢复或清理
 
@@ -102,7 +114,7 @@
 .\build.ps1
 ```
 
-脚本会构建 React + Fluent 界面和 Go 内核，运行功能检查及 EXE 自检，然后更新上级目录中的 `LanProjectSync.exe`
+脚本会构建 React + Fluent 界面和 Go 内核，运行功能检查及 EXE 自检，然后更新上级目录中的 `GeneralStore.exe`
 
 正式发布构建需要带更新验签公钥：
 

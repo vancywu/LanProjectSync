@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Badge, Button, Field, Input, MessageBar, Switch, Text, Textarea, makeStyles, tokens,
-} from "@fluentui/react-components";
+} from "@/ui/fluent";
 import type { Project } from "@/api";
 import * as api from "@/api";
 import { useShell } from "@/app/AppProvider";

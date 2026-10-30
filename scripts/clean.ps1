@@ -58,6 +58,12 @@ if ($Deep) {
     foreach ($stale in @(Get-ChildItem -LiteralPath ([IO.Path]::GetFullPath($env:TEMP)) -Directory -Filter 'LanProjectSync-build-check-*' -ErrorAction SilentlyContinue)) {
         Add-Target -Path $stale.FullName -Why 'build.ps1 自检目录残留'
     }
+    foreach ($stale in @(Get-ChildItem -LiteralPath ([IO.Path]::GetFullPath($env:TEMP)) -Filter 'GeneralStore-check-*.json' -File -ErrorAction SilentlyContinue)) {
+        Add-Target -Path $stale.FullName -Why 'build.ps1 自检报告残留'
+    }
+    foreach ($stale in @(Get-ChildItem -LiteralPath ([IO.Path]::GetFullPath($env:TEMP)) -Directory -Filter 'GeneralStore-build-check-*' -ErrorAction SilentlyContinue)) {
+        Add-Target -Path $stale.FullName -Why 'build.ps1 自检目录残留'
+    }
     foreach ($stale in @(Get-ChildItem -LiteralPath ([IO.Path]::GetFullPath($env:TEMP)) -Filter '*.test.exe' -File -ErrorAction SilentlyContinue)) {
         Add-Target -Path $stale.FullName -Why '历史 go test 临时二进制'
     }

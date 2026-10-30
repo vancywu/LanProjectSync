@@ -1,4 +1,4 @@
-import { Button, MessageBar, ProgressBar, Text, makeStyles, tokens } from "@fluentui/react-components";
+import { Button, MessageBar, ProgressBar, Text, makeStyles, tokens } from "@/ui/fluent";
 import type { UpdateState } from "@/api";
 import { formatBytes } from "@/lib/format";
 

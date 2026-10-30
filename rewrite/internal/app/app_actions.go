@@ -36,6 +36,8 @@ type Command struct {
 	BackupEnabled    bool            `json:"backup_enabled"`
 	FullCheck        bool            `json:"full_check"`
 	Port             int             `json:"port"`
+	LANEnabled                       bool            `json:"lan_enabled"`
+	AyakaleafBackgroundCheckEnabled  bool            `json:"background_check_enabled"`
 	Rules            []string        `json:"rules"`
 	FileWrite        *bool           `json:"file_write,omitempty"`
 	AutoCheck        bool            `json:"auto_check"`
@@ -61,6 +63,21 @@ func (a *App) Action(cmd Command) error {
 func (a *App) actions() map[string]func(Command) error {
 	return map[string]func(Command) error{
 		"network":                     a.actionNetwork,
+		"ayakaleaf-refresh":            a.actionAyakaleafRefresh,
+		"ayakaleaf-background-check":   a.actionAyakaleafBackgroundCheck,
+		"ayakaleaf-clean-cache":        a.actionAyakaleafCleanCache,
+		"ayakaleaf-install":            a.actionAyakaleafInstall,
+		"ayakaleaf-start":              a.actionAyakaleafStart,
+		"ayakaleaf-stop":               a.actionAyakaleafStop,
+		"ayakaleaf-open":               a.actionAyakaleafOpen,
+		"ayakaleaf-check-updates":      a.actionAyakaleafCheckUpdates,
+		"ayakaleaf-update":             a.actionAyakaleafUpdate,
+		"ayakaleaf-lan-access":         a.actionAyakaleafLANAccess,
+		"ayakaleaf-backup":             a.actionAyakaleafBackup,
+		"ayakaleaf-restore":            a.actionAyakaleafRestore,
+		"ayakaleaf-logs":               a.actionAyakaleafLogs,
+		"ayakaleaf-clear-dependencies": a.actionAyakaleafClearDependencies,
+		"ayakaleaf-clear-images":        a.actionAyakaleafClearImages,
 		"revoke-sync-authorization":   a.actionRevokeSyncAuthorization,
 		"check-updates":               a.actionCheckUpdates,
 		"check-frontend-updates":      a.actionCheckFrontendUpdates,
@@ -225,11 +242,19 @@ func (a *App) actionInstallUpdate(cmd Command) error {
 	if err := a.idle(); err != nil {
 		return err
 	}
-	path, sha, err := a.updates.ReadyInfo()
+	path, artifact, err := a.updates.ReadyArtifact()
 	if err != nil {
 		return err
 	}
-	if err := updater.LaunchInstall(path, sha, a.data, os.Getpid()); err != nil {
+	updatesDir := filepath.Join(a.data, "updates")
+	if err := os.MkdirAll(updatesDir, 0700); err != nil {
+		return err
+	}
+	manifestPath := filepath.Join(updatesDir, "update-manifest.json")
+	if err := os.WriteFile(manifestPath, artifact.Envelope, 0600); err != nil {
+		return fmt.Errorf("保存已验签的更新清单失败：%w", err)
+	}
+	if err := updater.LaunchInstall(path, artifact.Manifest.SHA256, a.data, os.Getpid(), manifestPath); err != nil {
 		return err
 	}
 	if a.ctx != nil {

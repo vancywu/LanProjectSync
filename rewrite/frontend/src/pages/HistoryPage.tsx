@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import type { Job } from "@/api";
 import {
   Badge, Button, Text, makeStyles, mergeClasses, tokens,
-} from "@fluentui/react-components";
+} from "@/ui/fluent";
 import {
   ArrowClockwise24Regular, ArrowDownload24Regular, ChevronDown24Regular, ChevronRight24Regular,
   DocumentCopy24Regular, History24Regular, Warning24Regular,
@@ -18,7 +18,8 @@ import Panel from "@/ui/Panel";
 
 const useStyles = makeStyles({
   count: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
-  item: { display: "grid", gap: "8px", padding: "12px 14px", border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusMedium },
+  item: { display: "grid", gap: "7px", padding: "10px 0", borderBottom: "1px solid " + tokens.colorNeutralStroke3, ":last-child": { borderBottom: 0 } },
+  record: { borderBottom: "1px solid " + tokens.colorNeutralStroke3, overflow: "hidden" },
   itemHead: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
   strong: { fontWeight: tokens.fontWeightSemibold },
   meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200 },
@@ -26,9 +27,9 @@ const useStyles = makeStyles({
   grow: { flex: 1, minWidth: "8px" },
   toolbar: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
   filters: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
-  list: { display: "grid", gap: "4px" },
+  list: { display: "grid", gap: 0 },
   row: {
-    display: "flex", alignItems: "center", gap: "10px", padding: "9px 10px", borderRadius: tokens.borderRadiusMedium,
+    display: "flex", alignItems: "center", gap: "10px", minHeight: "54px", padding: "8px 2px",
     cursor: "pointer", ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover },
   },
   rowOpen: { backgroundColor: tokens.colorNeutralBackground2 },
@@ -37,12 +38,12 @@ const useStyles = makeStyles({
   amount: { fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" },
   detail: {
     display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: "10px 18px",
-    padding: "12px 14px 14px", backgroundColor: tokens.colorNeutralBackground2,
+    padding: "10px 12px", backgroundColor: tokens.colorNeutralBackground2,
     borderTop: "1px solid " + tokens.colorNeutralStroke3,
   },
   detailLabel: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   detailValue: { fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300, overflowWrap: "anywhere" },
-  failure: { display: "grid", gap: "2px", padding: "6px 8px", borderRadius: tokens.borderRadiusSmall, backgroundColor: tokens.colorNeutralBackground3 },
+  failure: { display: "grid", gap: "2px", padding: "5px 0", borderTop: "1px solid " + tokens.colorNeutralStroke3 },
 });
 
 const FILTERS = [{ id: "all", label: "全部" }, { id: "complete", label: "完成" }, { id: "failed", label: "失败" }, { id: "cancelled", label: "已取消" }] as const;
@@ -83,7 +84,7 @@ export default function HistoryPage() {
   const filtered = filter === "all" ? history : history.filter((job) => job.state === filter);
 
   return (
-    <PageShell title="传输历史" subtitle="失败重试、续传、备份与冲突副本。">
+    <PageShell title="传输历史">
       {(state.retries || []).length ? (
         <Panel
           title="未应用文件"
@@ -153,7 +154,7 @@ export default function HistoryPage() {
             {filtered.length === 0 ? <EmptyState compact title="没有匹配的记录" /> : (
               <div className={styles.list}>
                 {filtered.map((job) => (
-                  <div key={job.id} className={styles.item} style={{ padding: 0, gap: 0 }}>
+                  <div key={job.id} className={styles.record}>
                     <div className={mergeClasses(styles.row, expanded === job.id && styles.rowOpen)} onClick={() => setExpanded(expanded === job.id ? null : job.id)}>
                       <Badge size="small" appearance="tint" color={job.state === "complete" ? "success" : job.state === "failed" ? "danger" : job.state === "cancelled" ? "warning" : "subtle"}>{jobStateLabel(job.state)}</Badge>
                       <div className={styles.rowCopy}>

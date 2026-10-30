@@ -3,17 +3,17 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import "@xterm/xterm/css/xterm.css";
-import { Button, Input, makeStyles, tokens } from "@fluentui/react-components";
+import { Button, Input, makeStyles, tokens } from "@/ui/fluent";
 import { Dismiss24Regular, Search24Regular } from "@fluentui/react-icons";
 import * as api from "@/api";
 import { xtermTheme } from "./themes";
 import type { TerminalSettings } from "./settings";
 
 const useStyles = makeStyles({
-  root: { position: "relative", display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%", backgroundColor: "#0f1113" },
+  root: { position: "relative", display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" },
   host: { flex: 1, minHeight: 0, padding: "4px 0 0 6px" },
   search: { position: "absolute", top: "6px", right: "12px", display: "flex", gap: "4px", alignItems: "center", padding: "4px", backgroundColor: tokens.colorNeutralBackground1, border: "1px solid " + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusMedium, boxShadow: tokens.shadow8, zIndex: 5 },
-  error: { position: "absolute", left: "8px", bottom: "6px", color: "#ffb4b4", fontSize: tokens.fontSizeBase200, backgroundColor: "rgba(0,0,0,.55)", padding: "2px 6px", borderRadius: "4px" },
+  error: { position: "absolute", left: "8px", bottom: "6px", color: tokens.colorPaletteRedForeground1, fontSize: tokens.fontSizeBase200, backgroundColor: tokens.colorNeutralBackground1, padding: "4px 8px", borderRadius: tokens.borderRadiusMedium, boxShadow: tokens.shadow8 },
 });
 
 export interface TerminalPaneHandle {

@@ -3,7 +3,7 @@ import type { NetworkProfile } from "@/api";
 import * as api from "@/api";
 import {
   Badge, Button, Field, Input, Radio, RadioGroup, Switch, Text, makeStyles, tokens,
-} from "@fluentui/react-components";
+} from "@/ui/fluent";
 import { Globe24Regular, Open24Regular } from "@fluentui/react-icons";
 import { useAppState } from "@/app/state";
 import PageShell from "@/app/PageShell";
@@ -61,7 +61,7 @@ export default function NetworkPage() {
   const tone = result?.state === "online" ? "success" : result?.state === "failed" ? "danger" : "subtle";
 
   return (
-    <PageShell title="校园网" subtitle="校园网网页认证与自动登录。">
+    <PageShell title="网络">
       <Panel
         title="连接状态"
         icon={<Globe24Regular />}

@@ -1,4 +1,4 @@
-import { Badge, Button, Text, Tooltip, makeStyles, tokens } from "@fluentui/react-components";
+import { Badge, Button, Text, Tooltip, makeStyles, tokens } from "@/ui/fluent";
 import { Add24Regular, Dismiss24Regular, WindowConsole20Regular } from "@fluentui/react-icons";
 import type { TermTab } from "./store";
 
@@ -9,7 +9,7 @@ const useStyles = makeStyles({
   },
   head: { display: "flex", alignItems: "center", gap: "6px", padding: "10px 8px 8px 12px" },
   heading: { flex: 1, fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300 },
-  body: { flex: 1, minHeight: 0, overflow: "auto", padding: "2px 8px 10px", display: "grid", gap: "2px", alignContent: "start" },
+  body: { flex: 1, minHeight: 0, overflow: "auto", scrollbarGutter: "stable", padding: "2px 8px 10px", display: "grid", gap: "2px", alignContent: "start" },
   section: { padding: "6px 6px 2px", color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, fontWeight: tokens.fontWeightSemibold },
   row: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) 24px", alignItems: "center", borderRadius: tokens.borderRadiusMedium, border: "1px solid transparent" },
   rowActive: { backgroundColor: tokens.colorBrandBackground2, border: "1px solid " + tokens.colorBrandStroke2 },
@@ -66,13 +66,13 @@ export default function TerminalSidebar({ tabs, active, onSelect, onClose, onNew
             <div className={styles.section}>会话</div>
             {tabs.map((tab) => (
               <div key={tab.id} className={tab.id === active ? styles.row + " " + styles.rowActive : styles.row}>
-                <button type="button" className={tab.id === active ? styles.main + " " + styles.mainActive : styles.main} onClick={() => onSelect(tab.id)} aria-current={tab.id === active ? "true" : undefined}>
+                <Button type="button" size="small" appearance="transparent" className={tab.id === active ? styles.main + " " + styles.mainActive : styles.main} onClick={() => onSelect(tab.id)} aria-current={tab.id === active ? "true" : undefined}>
                   <span className={styles.dot} style={{ backgroundColor: tone(tab) }} />
                   <span className={styles.copy}>
                     <span className={styles.title}>{tab.title}</span>
                     <span className={styles.meta}>{tab.hostName} · {stateText(tab)}</span>
                   </span>
-                </button>
+                </Button>
                 <Tooltip content="结束终端" relationship="label">
                   <Button size="small" appearance="subtle" icon={<Dismiss24Regular />} aria-label={"结束 " + tab.title} onClick={() => onClose(tab.id)} />
                 </Tooltip>

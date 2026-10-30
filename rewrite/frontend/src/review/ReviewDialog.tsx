@@ -3,7 +3,7 @@ import type { Job, Preview, FileRow, PreviewPage } from "@/api";
 import * as api from "@/api";
 import {
   Badge, Button, Checkbox, Input, Select, Spinner, Tab, TabList, Text, makeStyles, tokens,
-} from "@fluentui/react-components";
+} from "@/ui/fluent";
 import { Dismiss24Regular, Folder24Regular, FolderOpen24Regular } from "@fluentui/react-icons";
 import { runCommand } from "@/app/state";
 import { lastPrepare } from "@/app/review";
@@ -20,7 +20,7 @@ const useStyles = makeStyles({
   tools: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" },
   search: { width: "300px", maxWidth: "100%" },
   scope: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", color: tokens.colorNeutralForeground2, fontSize: tokens.fontSizeBase200 },
-  table: { border: "1px solid " + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusMedium, overflow: "auto", minHeight: "220px", maxHeight: "44vh" },
+  table: { border: "1px solid " + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusMedium, overflow: "auto", scrollbarGutter: "stable", minHeight: "220px", maxHeight: "44vh" },
   head: { display: "grid", gridTemplateColumns: "32px minmax(200px, 1fr) 76px 92px 84px", gap: "8px", padding: "6px 10px", position: "sticky", top: 0, backgroundColor: tokens.colorNeutralBackground2, borderBottom: "1px solid " + tokens.colorNeutralStroke2, fontSize: tokens.fontSizeBase200, color: tokens.colorNeutralForeground3, zIndex: 1 },
   row: { display: "grid", gridTemplateColumns: "32px minmax(200px, 1fr) 76px 92px 84px", gap: "8px", alignItems: "center", padding: "4px 10px", borderBottom: "1px solid " + tokens.colorNeutralStroke3, fontSize: tokens.fontSizeBase200, ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover } },
   path: { display: "flex", alignItems: "center", gap: "4px", minWidth: 0 },

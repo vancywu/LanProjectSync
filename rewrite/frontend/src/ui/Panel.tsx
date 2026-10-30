@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
+import { makeStyles, mergeClasses, tokens } from "@/ui/fluent";
 
 // The single card/section frame used by every page. Keeping the border, radius,
 // header height and body rhythm here is what makes settings, sync, history and
@@ -8,18 +8,18 @@ const useStyles = makeStyles({
   root: {
     display: "flex", flexDirection: "column", minWidth: 0, flexShrink: 0,
     border: "1px solid " + tokens.colorNeutralStroke2,
-    borderRadius: tokens.borderRadiusLarge,
+    borderRadius: "14px",
     backgroundColor: tokens.colorNeutralBackground1,
   },
-  head: { display: "flex", alignItems: "center", gap: "10px", padding: "8px 10px 8px 16px", minHeight: "48px", flexWrap: "wrap" },
+  head: { display: "flex", alignItems: "center", gap: "12px", padding: "12px 16px", minHeight: "54px", flexWrap: "wrap" },
   icon: {
-    display: "grid", placeItems: "center", width: "26px", height: "26px", flexShrink: 0,
-    borderRadius: tokens.borderRadiusSmall, backgroundColor: tokens.colorNeutralBackground3,
-    color: tokens.colorNeutralForeground2,
+    display: "grid", placeItems: "center", width: "36px", height: "36px", flexShrink: 0,
+    borderRadius: "11px", backgroundColor: tokens.colorBrandBackground2,
+    color: tokens.colorBrandForeground2,
   },
-  titles: { display: "grid", gap: "1px", minWidth: 0, flex: 1 },
+  titles: { display: "grid", gap: "2px", minWidth: 0, flex: 1 },
   title: {
-    fontSize: tokens.fontSizeBase400, lineHeight: tokens.lineHeightBase400, fontWeight: tokens.fontWeightSemibold,
+    fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300, fontWeight: tokens.fontWeightSemibold,
     whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
   },
   description: {
@@ -28,11 +28,11 @@ const useStyles = makeStyles({
   },
   actions: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", justifyContent: "flex-end" },
   body: { display: "grid", gap: "14px", padding: "0 16px 16px", minWidth: 0 },
-  bodyAlone: { paddingTop: "16px" },
-  bodyTight: { gap: "10px" },
+  bodyAlone: { paddingTop: "14px" },
+  bodyTight: { gap: "8px" },
   footer: {
-    display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", minHeight: "48px",
-    padding: "8px 16px", borderTop: "1px solid " + tokens.colorNeutralStroke3,
+    display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minHeight: "42px",
+    padding: "10px 16px", borderTop: "1px solid " + tokens.colorNeutralStroke3,
   },
 });
 

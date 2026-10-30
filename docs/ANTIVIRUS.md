@@ -19,7 +19,7 @@
 <仓库>\rewrite\build\bin\LanProjectSync.exe
 <仓库>\rewrite\*.test.exe
 <仓库>\rewrite\cmd\*\*.exe
-%LOCALAPPDATA%\LanProjectSync-Go\
+%LOCALAPPDATA%\GeneralStore\
 ```
 
 验证完成后删除临时测试 EXE，不要把它们提交到仓库。

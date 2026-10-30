@@ -1,4 +1,4 @@
-import { Button, MessageBar, Tab, TabList, makeStyles } from "@fluentui/react-components";
+import { Button, MessageBar, Tab, TabList, makeStyles } from "@/ui/fluent";
 import { Pause24Regular, Play24Regular } from "@fluentui/react-icons";
 import { runCommand, useAppState } from "@/app/state";
 import { fileQueue, useFileQueue } from "@/files/queue";
@@ -10,7 +10,7 @@ import EmptyState from "@/ui/EmptyState";
 import TaskRow from "@/ui/TaskRow";
 
 const useStyles = makeStyles({
-  body: { display: "grid", gap: "10px", maxHeight: "58vh", overflow: "auto", paddingRight: "2px" },
+  body: { display: "grid", gap: "10px", maxHeight: "58vh", overflow: "auto", scrollbarGutter: "stable", paddingRight: "8px" },
   toolbar: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" },
   tabs: { marginBottom: "2px" },
 });
@@ -52,7 +52,7 @@ export default function TransferQueueDialog({ open, onClose, tab, onTab }: Props
 
       {tab === "network" ? (
         jobs.length === 0 ? (
-          <EmptyState compact title="没有进行中的传输" text="发起同步或发送文件后，进度会显示在这里。" />
+          <EmptyState compact title="没有进行中的传输" />
         ) : jobs.map((job) => {
           const percent = job.progress.total > 0 ? percentOf(job.progress) : undefined;
           return (
@@ -79,7 +79,7 @@ export default function TransferQueueDialog({ open, onClose, tab, onTab }: Props
             <Button size="small" appearance="subtle" onClick={() => fileQueue.clear()}>清理已完成</Button>
           </div>
           {queue.tasks.length === 0 ? (
-            <EmptyState compact title="没有文件任务" text="在文件页复制、移动或上传后，任务会出现在这里。" />
+            <EmptyState compact title="没有文件任务" />
           ) : queue.tasks.map((task) => (
             <TaskRow
               key={task.id}

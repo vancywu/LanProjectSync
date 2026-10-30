@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Badge, Button, Field, Input, MenuDivider, MenuItem, MenuList, MessageBar, ProgressBar,
   Select, Spinner, Text, Tooltip, makeStyles, tokens,
-} from "@fluentui/react-components";
+} from "@/ui/fluent";
 import {
   Add24Regular, Dismiss24Regular, Grid24Regular, Search24Regular,
   Send24Regular, SplitHorizontal24Regular, SplitVertical24Regular, WindowConsole20Regular,
@@ -22,15 +22,12 @@ import {
 import AppDialog from "@/ui/AppDialog";
 import ContextMenu from "@/ui/ContextMenu";
 import EmptyState from "@/ui/EmptyState";
+import PageBar from "@/ui/PageBar";
 
 const useStyles = makeStyles({
   root: { display: "flex", flexDirection: "column", height: "100%", minHeight: 0 },
   body: { flex: 1, display: "flex", minHeight: 0 },
   main: { flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 },
-  bar: { display: "flex", alignItems: "center", gap: "8px", padding: "8px 12px", minHeight: "48px", borderBottom: "1px solid " + tokens.colorNeutralStroke2, flexWrap: "wrap" },
-  headCopy: { display: "grid", gap: "1px", minWidth: 0, maxWidth: "min(44vw, 460px)" },
-  headTitle: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
-  headMeta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase100, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
   grow: { flex: 1 },
   panes: { flex: 1, display: "flex", minWidth: 0, minHeight: 0, position: "relative", gap: "4px", padding: "4px" },
   pane: { display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusMedium, overflow: "hidden", backgroundColor: tokens.colorNeutralBackground1 },
@@ -40,8 +37,8 @@ const useStyles = makeStyles({
   gateInner: { display: "grid", gap: "10px", maxWidth: "420px", justifyItems: "center" },
   side: { width: "320px", flexShrink: 0, borderLeft: "1px solid " + tokens.colorNeutralStroke2, display: "flex", flexDirection: "column", minHeight: 0, backgroundColor: tokens.colorNeutralBackground2 },
   sideHead: { display: "flex", alignItems: "center", gap: "8px", padding: "10px 10px 10px 14px", borderBottom: "1px solid " + tokens.colorNeutralStroke3, fontWeight: tokens.fontWeightSemibold },
-  sideBody: { flex: 1, overflow: "auto", padding: "12px", display: "grid", gap: "8px", alignContent: "start" },
-  cmd: { display: "grid", gap: "2px", padding: "8px 10px", border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground1, cursor: "pointer", textAlign: "left", ":hover": { border: "1px solid " + tokens.colorBrandStroke1 } },
+  sideBody: { flex: 1, overflow: "auto", scrollbarGutter: "stable", padding: "12px", display: "grid", gap: "8px", alignContent: "start" },
+  cmd: { display: "grid", gap: "2px", padding: "8px 10px", width: "100%", minHeight: "unset", border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground1, cursor: "pointer", textAlign: "left", justifyContent: "start", ":hover": { border: "1px solid " + tokens.colorBrandStroke1 } },
   mono: { fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200 },
   metric: { display: "grid", gap: "3px", padding: "9px 10px", border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground1 },
   hint: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
@@ -128,20 +125,19 @@ export default function TerminalPage() {
           onSelect={focusTab} onClose={requestClose} onNew={openPicker} />
         <div className={styles.main}>
           {tab ? (
-            <div className={styles.bar}>
-              <WindowConsole20Regular style={{ fontSize: 18 }} />
-              <div className={styles.headCopy}>
-                <span className={styles.headTitle}>{tab.title}</span>
-                <span className={styles.headMeta}>{tab.hostName + (tab.projectName ? " · " + tab.projectName : "") + (tab.dir ? " / " + tab.dir : "")}</span>
-              </div>
-              <Badge appearance="tint" color={tab.status === "ready" ? "success" : tab.status === "error" || tab.status === "rejected" ? "danger" : "warning"}>{tab.status === "ready" ? runningCount + " 个会话" : tab.status === "waiting" ? "等待授权" : tab.status === "requesting" ? "申请授权" : tab.status === "rejected" ? "已拒绝" : "连接异常"}</Badge>
-              <span className={styles.grow} />
-              <Tooltip content="新窗格" relationship="label"><Button size="small" appearance="subtle" icon={<Add24Regular />} disabled={tab.status !== "ready" || tab.panes.length >= 4} onClick={() => void addPane(tab.id)} aria-label="新窗格" /></Tooltip>
-              <Tooltip content={tab.layout === "row" ? "上下分屏" : "左右分屏"} relationship="label"><Button size="small" appearance="subtle" icon={<SplitHorizontal24Regular />} disabled={tab.status !== "ready" || tab.panes.length >= 4} onClick={async () => { setLayout(tab.id, tab.layout === "row" ? "column" : "row"); if (tab.panes.length < 2) await addPane(tab.id); }} aria-label="切换分屏" /></Tooltip>
-              <Tooltip content="快捷命令" relationship="label"><Button size="small" appearance={quickOpen ? "primary" : "subtle"} icon={<Send24Regular />} onClick={() => { setQuickOpen(!quickOpen); setMonitorOpen(false); }} aria-label="快捷命令" /></Tooltip>
-              <Tooltip content="主机监视" relationship="label"><Button size="small" appearance={monitorOpen ? "primary" : "subtle"} icon={<Grid24Regular />} onClick={() => { setMonitorOpen(!monitorOpen); setQuickOpen(false); }} aria-label="主机监视" /></Tooltip>
-              <Tooltip content="结束终端" relationship="label"><Button size="small" appearance="subtle" icon={<Dismiss24Regular />} onClick={() => requestClose(tab.id)} aria-label="关闭标签" /></Tooltip>
-            </div>
+            <PageBar
+              title={tab.title}
+              icon={<WindowConsole20Regular />}
+              meta={tab.hostName + (tab.projectName ? " · " + tab.projectName : "") + (tab.dir ? " / " + tab.dir : "")}
+              badge={<Badge appearance="tint" color={tab.status === "ready" ? "success" : tab.status === "error" || tab.status === "rejected" ? "danger" : "warning"}>{tab.status === "ready" ? runningCount + " 会话" : tab.status === "waiting" ? "等待授权" : tab.status === "requesting" ? "申请授权" : tab.status === "rejected" ? "已拒绝" : "连接异常"}</Badge>}
+              actions={<>
+                <Tooltip content="新窗格" relationship="label"><Button size="small" appearance="subtle" icon={<Add24Regular />} disabled={tab.status !== "ready" || tab.panes.length >= 4} onClick={() => void addPane(tab.id)} aria-label="新窗格" /></Tooltip>
+                <Tooltip content={tab.layout === "row" ? "上下分屏" : "左右分屏"} relationship="label"><Button size="small" appearance="subtle" icon={<SplitHorizontal24Regular />} disabled={tab.status !== "ready" || tab.panes.length >= 4} onClick={async () => { setLayout(tab.id, tab.layout === "row" ? "column" : "row"); if (tab.panes.length < 2) await addPane(tab.id); }} aria-label="切换分屏" /></Tooltip>
+                <Tooltip content="快捷命令" relationship="label"><Button size="small" appearance={quickOpen ? "primary" : "subtle"} icon={<Send24Regular />} onClick={() => { setQuickOpen(!quickOpen); setMonitorOpen(false); }} aria-label="快捷命令" /></Tooltip>
+                <Tooltip content="主机监视" relationship="label"><Button size="small" appearance={monitorOpen ? "primary" : "subtle"} icon={<Grid24Regular />} onClick={() => { setMonitorOpen(!monitorOpen); setQuickOpen(false); }} aria-label="主机监视" /></Tooltip>
+                <Tooltip content="结束终端" relationship="label"><Button size="small" appearance="subtle" icon={<Dismiss24Regular />} onClick={() => requestClose(tab.id)} aria-label="关闭标签" /></Tooltip>
+              </>}
+            />
           ) : null}
           <div className={styles.panes} style={{ flexDirection: tab?.layout === "row" ? "row" : "column" }}>
             {!tab ? (
@@ -190,10 +186,10 @@ export default function TerminalPage() {
             <div className={styles.sideHead}><Send24Regular /><span>快捷命令</span><span className={styles.grow} /><Button size="small" appearance="subtle" icon={<Dismiss24Regular />} onClick={() => setQuickOpen(false)} aria-label="关闭" /></div>
             <div className={styles.sideBody}>
               {commands.map((command) => (
-                <button key={command.id} type="button" className={styles.cmd} onClick={() => { void runCommandText(command.command); notify("已发送：" + command.command); }}>
+                <Button key={command.id} type="button" size="small" appearance="transparent" className={styles.cmd} onClick={() => { void runCommandText(command.command); notify("已发送：" + command.command); }}>
                   <Text weight="semibold">{command.name}</Text>
                   <Text className={styles.mono}>{command.command}</Text>
-                </button>
+                </Button>
               ))}
               <Field label="名称"><Input size="small" value={newName} onChange={(_, data) => setNewName(data.value)} /></Field>
               <Field label="命令"><Input size="small" className={styles.mono} value={newCommand} onChange={(_, data) => setNewCommand(data.value)} onKeyDown={(event) => { if (event.key === "Enter" && newCommand.trim()) { saveCommands([...commands, { id: "qc-" + Date.now(), name: newName.trim() || newCommand.trim(), command: newCommand.trim() }]); setNewName(""); setNewCommand(""); } }} /></Field>

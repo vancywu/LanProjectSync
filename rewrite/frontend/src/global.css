@@ -1,40 +1,59 @@
-/* Global resets only: every component style lives in Fluent tokens via makeStyles. */
+/* App-wide resets. Component styling uses Fluent UI tokens so themes stay in sync. */
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; }
 body {
   margin: 0;
   overflow: hidden;
   background: transparent;
+  color: var(--colorNeutralForeground1);
+  font-family: 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 button, input, textarea, select { font: inherit; }
 a { color: inherit; }
-::selection { background: rgba(15, 108, 189, 0.28); }
+::selection { color: inherit; background: var(--colorBrandBackground2); }
 
-/* Fluent scrollbars: thin, token-driven, visible on hover. */
-* { scrollbar-width: thin; scrollbar-color: rgba(120, 120, 120, 0.45) transparent; }
-*::-webkit-scrollbar { width: 10px; height: 10px; }
-*::-webkit-scrollbar-thumb { background: rgba(120, 120, 120, 0.42); border-radius: 8px; border: 2px solid transparent; background-clip: content-box; }
-*::-webkit-scrollbar-thumb:hover { background: rgba(120, 120, 120, 0.62); border: 2px solid transparent; background-clip: content-box; }
-*::-webkit-scrollbar-track { background: transparent; }
+/* Reserve the native scrollbar lane so content does not shift when it appears. */
+.stable-scroll { scrollbar-gutter: stable; }
+
+/* Keep native scrollbars so Windows light/dark mode and high contrast work. */
+
+/* Quiet, consistent focus treatment; hover never shifts or glows. */
+:focus-visible { outline: 2px solid var(--colorBrandStroke1); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
 
 /* xterm and CodeMirror own their canvases; the wrappers only need to fill. */
 .xterm, .cm-editor { height: 100%; }
-.cm-editor { border-radius: 6px; overflow: hidden; }
+.cm-editor { border-radius: 8px; overflow: hidden; }
 /* xterm paints its scroll viewport black independently of the theme; the
    pane already owns the themed background, so let the canvas show through. */
 .xterm .xterm-viewport { background-color: transparent !important; }
 /* Conversation delete is a hover/focus affordance; hiding it keeps the
    sidebar title readable without moving the row on hover. */
-.assistant-conv-delete { opacity: 0; transition: opacity 120ms ease; }
+.assistant-conv-delete { opacity: 0; }
 .assistant-conv-row:hover .assistant-conv-delete,
 .assistant-conv-row:focus-within .assistant-conv-delete { opacity: 1; }
 /* Frameless Wails window: only the header drags; controls stay clickable. */
 .app-header { --wails-draggable: drag; user-select: none; }
 .app-header button, .app-header input, .app-header a { --wails-draggable: no-drag; }
-/* Slightly smaller glyphs in controls; the rail keeps its larger tier. */
-.fui-Button svg { width: 18px; height: 18px; }
-nav[aria-label="主导航"] .fui-Button svg { width: 24px; height: 24px; }
-/* Compact hit targets; downloads stay comfortable without inflating toolbars. */
-.fui-Button { min-height: 32px; min-width: 32px; }
+/* Explorer-style two-pane file workspace. */
+.file-pane { container: filepane / inline-size; }
+.file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr) 132px 100px 86px; }
+.file-pane .file-pane-selector { width: 100%; min-width: 0; min-height: 40px; }
+.file-pane-toolbar-scroll { scrollbar-width: none; -ms-overflow-style: none; }
+.file-pane-toolbar-scroll::-webkit-scrollbar { display: none; }
+.file-path-scroll { scrollbar-width: none; -ms-overflow-style: none; }
+.file-path-scroll::-webkit-scrollbar { display: none; }
+@container filepane (max-width: 520px) {
+  .file-pane .file-column-modified { display: none; }
+  .file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr) 100px 78px; }
+  .file-pane .fui-Input { width: 140px; }
+}
+@container filepane (max-width: 390px) {
+  .file-pane .file-column-type { display: none; }
+  .file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr) 78px; }
+  .file-pane .fui-Input { width: 112px; }
+}

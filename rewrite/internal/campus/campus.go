@@ -301,6 +301,32 @@ func (m *Manager) RemoveSchedule() error {
 	defer m.mu.Unlock()
 	return m.configure(m.data, m.executable, false)
 }
+
+// RelocateScheduledTask updates the per-user Windows task from old data paths
+// to the current path before migration removes the old directories.
+func RelocateScheduledTask(legacyData []string, data, executable string) error {
+	p, err := load(data)
+	if err != nil {
+		return err
+	}
+	if p.Enabled {
+		if err := configureTask(data, executable, true); err != nil {
+			return err
+		}
+	} else if err := configureTask(data, executable, false); err != nil {
+		return err
+	}
+	for _, old := range legacyData {
+		if strings.EqualFold(filepath.Clean(old), filepath.Clean(data)) {
+			continue
+		}
+		if err := configureTask(old, executable, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func taskName(data string) string {
 	s := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(data))))
 	return "LanProjectSync-Network-" + hex.EncodeToString(s[:8])
@@ -374,7 +400,11 @@ func Run(data, mode string) error {
 	defer runtime.UnlockOSThread()
 	manual := mode == "open"
 	if data == "" {
-		data = filepath.Join(os.Getenv("LOCALAPPDATA"), "LanProjectSync-Go")
+		local := os.Getenv("LOCALAPPDATA")
+		if local == "" {
+			local, _ = os.UserHomeDir()
+		}
+		data = filepath.Join(local, "GeneralStore")
 	}
 	data, _ = filepath.Abs(data)
 	unlock, e := lockRun(data)

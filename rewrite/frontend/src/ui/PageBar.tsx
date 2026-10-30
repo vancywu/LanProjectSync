@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
-import { makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
+import { makeStyles, mergeClasses, tokens } from "@/ui/fluent";
 
 const useStyles = makeStyles({
   root: {
-    display: "flex", alignItems: "center", gap: "10px", minHeight: "52px", flexShrink: 0,
-    padding: "8px 14px 8px 16px", flexWrap: "wrap",
+    display: "flex", alignItems: "center", gap: "10px", minHeight: "48px", flexShrink: 0,
+    padding: "6px 12px 6px 14px", flexWrap: "wrap",
     borderBottom: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground1,
   },
@@ -12,7 +12,7 @@ const useStyles = makeStyles({
   copy: { display: "grid", gap: "1px", minWidth: 0 },
   titleRow: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0 },
   title: {
-    margin: 0, fontSize: "18px", lineHeight: "24px",
+    margin: 0, fontSize: tokens.fontSizeBase500, lineHeight: tokens.lineHeightBase500,
     fontWeight: tokens.fontWeightSemibold, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
   },
   meta: {

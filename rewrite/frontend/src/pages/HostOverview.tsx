@@ -2,9 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Badge, Button, Field, Input, Menu, MenuDivider, MenuItem, MenuList, MenuPopover, MenuTrigger,
   Spinner, Tab, TabList, Text, makeStyles, mergeClasses, tokens,
-} from "@fluentui/react-components";
+} from "@/ui/fluent";
 import {
-  Add24Regular, ArrowClockwise24Regular, ArrowSync24Regular, ArrowUpload24Regular,
+  Add24Regular, ArrowClockwise24Regular, ArrowSync24Regular, ArrowUpload24Regular, Search24Regular,
   Copy24Regular, Delete24Regular, DesktopRegular, Folder24Regular, FolderOpen24Regular, MoreHorizontal24Regular,
   PlugConnected24Regular, Star24Filled, Star24Regular, WindowConsoleRegular,
 } from "@fluentui/react-icons";
@@ -18,22 +18,16 @@ import type { HostRef } from "@/types";
 import AppDialog from "@/ui/AppDialog";
 import EmptyState from "@/ui/EmptyState";
 import Panel from "@/ui/Panel";
+import MetricStrip from "@/ui/MetricStrip";
 
 const useStyles = makeStyles({
-  stats: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: "12px" },
-  stat: {
-    display: "grid", gap: "2px", padding: "14px 16px", border: "1px solid " + tokens.colorNeutralStroke2,
-    borderRadius: tokens.borderRadiusLarge, backgroundColor: tokens.colorNeutralBackground1,
-  },
-  statLabel: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200 },
-  statValue: { fontSize: tokens.fontSizeBase600, lineHeight: tokens.lineHeightBase600, fontWeight: tokens.fontWeightSemibold, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
-  toolbar: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", minHeight: "32px" },
-  grid: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: "16px" },
+  toolbar: { display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", minHeight: "40px" },
+  grid: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: "12px" },
   card: { height: "100%" },
   avatar: { color: tokens.colorNeutralForeground2 },
   dot: { width: "8px", height: "8px", borderRadius: "50%", flexShrink: 0 },
   badges: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center", minHeight: "22px" },
-  status: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200 },
+  status: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300 },
   specs: { display: "flex", gap: "10px", flexWrap: "wrap", color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   connect: { flex: 1, minWidth: 0 },
   dialogText: { color: tokens.colorNeutralForeground2 },
@@ -64,6 +58,7 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
   const [manualName, setManualName] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [metricsVersion, setMetricsVersion] = useState(0);
+  const [search, setSearch] = useState("");
   const metrics = useRef(new Map<string, { at: number; data: HostMetrics; latency: number }>());
   const [menuKey, setMenuKey] = useState("");
 
@@ -91,8 +86,9 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
 
   const visibleRows = useMemo(() => rows
     .filter((row) => filter === "all" ? true : filter === "online" ? row.online : row.favorite)
+    .filter((row) => !search.trim() || `${row.name} ${row.address}`.toLowerCase().includes(search.trim().toLowerCase()))
     .sort((a, b) => (Number(b.online) - Number(a.online)) || (Number(b.favorite) - Number(a.favorite)) || a.name.localeCompare(b.name, "zh-CN")),
-  [rows, filter]);
+  [rows, filter, search]);
 
   const onlineCount = rows.filter((row) => row.online).length;
   const pairedCount = rows.filter((row) => row.verified).length;
@@ -172,7 +168,7 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
   return (
     <PageShell
       title="主机总览"
-      subtitle="局域网设备会自动发现；连接后可同步项目、浏览文件或打开终端。"
+      subtitle="局域网设备"
       actions={<>
         <Button icon={<ArrowClockwise24Regular />} onClick={() => void refreshMetrics(true)} disabled={refreshing}>
           {refreshing ? "刷新中" : "刷新"}
@@ -180,13 +176,20 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
         <Button appearance="primary" icon={<Add24Regular />} onClick={() => setManualOpen(true)}>添加设备</Button>
       </>}
     >
-      <div className={styles.stats}>
-        <div className={styles.stat}><Text className={styles.statLabel}>在线设备</Text><Text className={styles.statValue}>{onlineCount}</Text></div>
-        <div className={styles.stat}><Text className={styles.statLabel}>已配对</Text><Text className={styles.statValue}>{pairedCount}</Text></div>
-        <div className={styles.stat}><Text className={styles.statLabel}>当前连接</Text><Text className={styles.statValue}>{state.peer ? state.peer.name : "—"}</Text></div>
-      </div>
+      <MetricStrip items={[
+        { label: "在线设备", value: onlineCount },
+        { label: "已配对", value: pairedCount },
+        { label: "当前连接", value: state.peer?.name || "—" },
+      ]} />
 
       <div className={styles.toolbar}>
+        <Input
+          value={search}
+          placeholder="搜索设备或地址"
+          contentBefore={<Search24Regular />}
+          onChange={(_, data) => setSearch(data.value)}
+          aria-label="搜索设备"
+        />
         <TabList selectedValue={filter} onTabSelect={(_, data) => setFilter(data.value as Filter)}>
           <Tab value="all">全部</Tab>
           <Tab value="online">在线</Tab>
@@ -206,6 +209,7 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
               description={<span className={styles.specs}>{row.address}</span>}
               actions={<>
                 <span className={styles.dot} style={{ backgroundColor: row.online ? tokens.colorPaletteGreenForeground1 : tokens.colorNeutralForeground4 }} title={row.online ? "在线" : "离线"} />
+                <Button appearance="subtle" size="small" icon={row.favorite ? <Star24Filled /> : <Star24Regular />} onClick={() => void favorite(row)} aria-label={row.favorite ? "取消收藏" : "收藏设备"} />
                 <Menu open={menuKey === row.key} onOpenChange={(_, data) => setMenuKey(data.open ? row.key : "")}>
                   <MenuTrigger disableButtonEnhancement>
                     <Button appearance="subtle" size="small" icon={<MoreHorizontal24Regular />} aria-label="更多操作" />
@@ -254,7 +258,7 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
         <EmptyState
           icon={<DesktopRegular />}
           title={filter === "all" ? "还没有发现设备" : filter === "online" ? "没有在线设备" : "还没有收藏设备"}
-          text="同一局域网内打开邻同步的设备会自动出现，也可以手动填写地址。"
+          text="设备会自动发现，也可手动添加地址。"
           action={<Button appearance="primary" icon={<Add24Regular />} onClick={() => setManualOpen(true)}>添加设备</Button>}
         />
       )}

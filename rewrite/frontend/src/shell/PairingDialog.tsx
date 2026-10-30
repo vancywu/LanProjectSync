@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, Field, Input, MessageBar } from "@fluentui/react-components";
+import { Button, Field, Input, MessageBar } from "@/ui/fluent";
 import { useAppState, runCommand } from "@/app/state";
 import AppDialog from "@/ui/AppDialog";
 

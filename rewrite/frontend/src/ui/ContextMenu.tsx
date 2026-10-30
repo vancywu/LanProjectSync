@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Menu, MenuPopover, MenuTrigger } from "@fluentui/react-components";
+import { Menu, MenuPopover, MenuTrigger } from "@/ui/fluent";
 
 interface Props {
   at: { x: number; y: number } | null;

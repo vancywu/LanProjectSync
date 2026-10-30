@@ -12,6 +12,7 @@ func (a *App) Shutdown(ctx context.Context)         { a.shutdown(ctx) }
 func (a *App) BeforeClose(ctx context.Context) bool { return a.beforeClose(ctx) }
 func (a *App) TaskContext() context.Context         { return a.task }
 func (a *App) FrontendAssets() fs.FS                { return a.frontendAssets }
+func (a *App) DataDir() string                      { return a.data }
 func (a *App) ControlURL() string {
 	if a.control == nil {
 		return ""

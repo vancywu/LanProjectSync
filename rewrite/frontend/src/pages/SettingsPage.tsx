@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Badge, Button, Field, Input, MessageBar, Select, Switch, Text, makeStyles, tokens,
-} from "@fluentui/react-components";
+} from "@/ui/fluent";
 import {
   Add24Regular, ArrowDownload24Regular, ArrowSync24Regular, Copy24Regular, Delete24Regular, Desktop24Regular, DocumentText24Regular,
   Eye24Regular, EyeOff24Regular, FolderOpen24Regular, Open24Regular, WindowConsole20Regular,
@@ -19,23 +19,31 @@ import ProjectDialog from "@/pages/settings/ProjectDialog";
 import UpdateChannel from "@/pages/settings/UpdateChannel";
 
 const useStyles = makeStyles({
-  columns: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: "16px", alignItems: "start", "@media (max-width: 1080px)": { gridTemplateColumns: "minmax(0, 1fr)" } },
-  column: { display: "grid", gap: "16px", minWidth: 0 },
-  row: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "12px", "@media (max-width: 640px)": { gridTemplateColumns: "1fr" } },
+  columns: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: "18px", alignItems: "start", "@media (max-width: 1100px)": { gridTemplateColumns: "minmax(0, 1fr)" } },
+  column: { display: "grid", gap: "18px", minWidth: 0 },
+  row: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "14px", "@media (max-width: 640px)": { gridTemplateColumns: "1fr" } },
   fingerprint: { fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200, color: tokens.colorNeutralForeground3, overflowWrap: "anywhere" },
   spacer: { flex: 1 },
   codeActions: { display: "flex", alignItems: "center", gap: "2px" },
   delete: { width: "40px", height: "40px", minWidth: "40px", minHeight: "40px", padding: 0 },
   manage: { minWidth: "56px" },
   logs: {
-    whiteSpace: "pre-wrap", maxHeight: "240px", overflow: "auto", fontFamily: tokens.fontFamilyMonospace,
+    whiteSpace: "pre-wrap", maxHeight: "280px", overflow: "auto", scrollbarGutter: "stable", fontFamily: tokens.fontFamilyMonospace,
     fontSize: tokens.fontSizeBase200, backgroundColor: tokens.colorNeutralBackground3,
-    padding: "12px", borderRadius: tokens.borderRadiusMedium, margin: 0, lineHeight: "18px",
+    padding: "14px", borderRadius: tokens.borderRadiusMedium, margin: 0, lineHeight: "20px",
   },
   switches: { display: "flex", alignItems: "center", gap: "20px", flexWrap: "wrap" },
   hint: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   danger: { color: tokens.colorPaletteRedForeground1 },
   projectRow: { paddingInline: "2px" },
+  logsDetails: { display: "grid", gap: "12px" },
+  logsSummary: {
+    display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", padding: "0 14px",
+    border: "1px solid " + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusMedium,
+    backgroundColor: tokens.colorNeutralBackground1, color: tokens.colorNeutralForeground2,
+    fontWeight: tokens.fontWeightSemibold, cursor: "default", listStylePosition: "inside",
+    ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover },
+  },
 });
 
 export default function SettingsPage() {
@@ -83,7 +91,6 @@ export default function SettingsPage() {
   return (
     <PageShell
       title="设置"
-      subtitle="设备、同步、终端与更新。"
       actions={<Button icon={<Open24Regular />} onClick={() => void runCommand({ action: "open-browser" })}>打开网页版</Button>}
     >
       <div className={styles.columns}>
@@ -254,16 +261,19 @@ export default function SettingsPage() {
         </div>
       </div>
 
-      <Panel
-        title="日志"
-        icon={<DocumentText24Regular />}
-        actions={<>
-          <Button size="small" icon={<DocumentText24Regular />} disabled={busy} onClick={() => void runCommand({ action: "export-diagnostics" })}>导出诊断</Button>
-          <Button size="small" onClick={() => ask("清空日志", "清除已保存的活动日志。", () => { void api.action({ action: "clear-logs" }).then(() => { setLogs([]); notify("日志已清空", "success"); }).catch((error) => notify(String(error), "error")); })}>清空日志</Button>
-        </>}
-      >
-        <pre className={styles.logs}>{logs.length ? logs.join("\n") : "暂无日志"}</pre>
-      </Panel>
+      <details className={styles.logsDetails}>
+        <summary className={styles.logsSummary}>运行日志 <Badge appearance="tint" color="subtle">{logs.length}</Badge></summary>
+        <Panel
+          title="日志"
+          icon={<DocumentText24Regular />}
+          actions={<>
+            <Button size="small" icon={<DocumentText24Regular />} disabled={busy} onClick={() => void runCommand({ action: "export-diagnostics" })}>导出诊断</Button>
+            <Button size="small" onClick={() => ask("清空日志", "清除已保存的活动日志。", () => { void api.action({ action: "clear-logs" }).then(() => { setLogs([]); notify("日志已清空", "success"); }).catch((error) => notify(String(error), "error")); })}>清空日志</Button>
+          </>}
+        >
+          <pre className={styles.logs}>{logs.length ? logs.join("\n") : "暂无日志"}</pre>
+        </Panel>
+      </details>
 
       <ProjectDialog project={project} onClose={() => setProject(null)} />
     </PageShell>

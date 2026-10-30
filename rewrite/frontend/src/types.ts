@@ -4,9 +4,11 @@ export type NavTarget =
   | "files"
   | "receive"
   | "terminal"
+  | "remote"
   | "network"
   | "history"
   | "assistant"
+  | "ayakaleaf"
   | "settings";
 
 export interface HostRef {

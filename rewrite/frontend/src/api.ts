@@ -42,6 +42,27 @@ export type Peer = {
   seen: number;
   verified: boolean;
 };
+export type RemoteDesktopPeer = {
+  id: string;
+  endpoint: string;
+  username: string;
+  hostname: string;
+  platform: string;
+  online: boolean;
+  last_seen: number;
+  fingerprint: string;
+  ip_mac: Record<string, string>;
+};
+export type RemoteDesktopHost = { configured: boolean; enabled: boolean; username: string; port: number };
+export type RemoteDesktopState = {
+  supported: boolean;
+  initialized: boolean;
+  version: string;
+  error: string;
+  host: RemoteDesktopHost;
+  peers: RemoteDesktopPeer[];
+};
+export type RemoteDesktopSession = { id: string; endpoint: string; stream_url: string; token: string };
 export type Metrics = {
   copy: number;
   mkdir: number;
@@ -188,6 +209,7 @@ export type State = {
   frontend_version: string;
   frontend_reload_required: boolean;
   frontend_update: UpdateState;
+  ayakaleaf: AyakaleafState;
 };
 export type NetworkProfile={enabled:boolean;mode?:'wifi'|'wired';ssid:string;url:string;username:string;service:string;user_selector:string;password_selector:string;submit_selector:string;allow_insecure?:boolean};
 export type NetworkAuth=NetworkProfile&{has_password:boolean;result:{state:string;message:string;checked:number};schedule:string};
@@ -330,6 +352,36 @@ export type AssistantState = {
 };
 export type AssistantTestResult = { ok: boolean; model: string; latency_ms: number; reply?: string; web?: AssistantWebStatus };
 
+export type AyakaleafBackup = { id: string };
+export type AyakaleafState = {
+  supported: boolean;
+  checked: boolean;
+  background_check_enabled: boolean;
+  environment_ready: boolean;
+  distro: string;
+  docker_ready: boolean;
+  toolkit_ready: boolean;
+  installed: boolean;
+  running: boolean;
+  busy: boolean;
+  operation: string;
+  status: string;
+  error: string;
+  url: string;
+  lan_urls: string[];
+  lan_enabled: boolean;
+  port: number;
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  release_notes: string;
+  published_at: string;
+  last_checked: number;
+  backups: AyakaleafBackup[];
+  logs: string[];
+};
+
 export type Command = { action: string; [key: string]: unknown };
 declare global {
   interface Window {
@@ -356,6 +408,7 @@ declare global {
 		  HostMetrics(host: string): Promise<HostMetrics>;
 		  PingHost(host: string): Promise<number>;
           FileRoots(): Promise<FileRoot[]>;
+          ShellFileIcon(name: string, isDir: boolean, size: number): Promise<string>;
           LocalFiles(path: string): Promise<FileListing>;
           RemoteFiles(project: string, path: string): Promise<FileListing>;
           LocalMkdir(parent: string, name: string): Promise<string>;
@@ -379,6 +432,16 @@ declare global {
           QuickSync(project: string, localPath: string, remotePath: string, direction: string, mirror: boolean): Promise<void>;
           CancelFileTransfer(): Promise<void>;
           Pick(kind: string): Promise<string>;
+          RemoteDesktopStatus(): Promise<RemoteDesktopState>;
+          RemoteDesktopRefresh(): Promise<RemoteDesktopPeer[]>;
+          RemoteDesktopConfigureHost(username: string, password: string, port: number): Promise<void>;
+          RemoteDesktopSetHostEnabled(enabled: boolean): Promise<void>;
+          RemoteDesktopConnect(endpoint: string, username: string, password: string): Promise<RemoteDesktopSession>;
+          RemoteDesktopCloseSession(sessionID: string): Promise<void>;
+          RemoteDesktopSendMouse(sessionID: string, event: Record<string, string>): Promise<void>;
+          RemoteDesktopSendKey(sessionID: string, key: string, down: boolean, press: boolean, alt: boolean, ctrl: boolean, shift: boolean, command: boolean): Promise<void>;
+          RemoteDesktopSendText(sessionID: string, value: string): Promise<void>;
+          RemoteDesktopSetFocus(sessionID: string, focused: boolean): Promise<void>;
           AssistantState(): Promise<AssistantState>;
           AssistantConversation(id: string): Promise<AssistantConversation>;
           AssistantSend(text: string): Promise<AssistantState>;
@@ -398,7 +461,7 @@ declare global {
       };
     };
     runtime?: {
-      EventsOn(name: string, callback: (state: State) => void): () => void;
+      EventsOn(name: string, callback: (state: any) => void): () => void;
       ClipboardGetText(): Promise<string>;
       ClipboardSetText(text: string): Promise<boolean>;
     };

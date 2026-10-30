@@ -20,11 +20,11 @@ import (
 
 const (
 	ProductID         = "lan-project-sync"
-	AssetName         = "LanProjectSync.exe"
+	AssetName         = "GeneralStore-Setup.exe"
 	FrontendProductID = "lan-project-sync-frontend"
-	FrontendAssetName = "LanProjectSync-frontend.zip"
+	FrontendAssetName = "GeneralStore-frontend.zip"
 	ChunkSize         = int64(1 << 20)
-	MaxAsset          = int64(512 << 20)
+	MaxAsset          = int64(2 << 30)
 	MaxManifest       = 256 << 10
 )
 

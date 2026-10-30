@@ -8,7 +8,12 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   plugins: [react()],
   base: "./",
-  resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
+  resolve: {
+    // Keep resolved source paths stable in restricted Windows workspaces where
+    // Node's native realpath syscall can be denied even when the file is readable.
+    preserveSymlinks: true,
+    alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
+  },
   build: {
     target: "es2022",
     chunkSizeWarningLimit: 900,
