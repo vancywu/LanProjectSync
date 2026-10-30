@@ -29,3 +29,6 @@ a { color: inherit; }
    sidebar title readable without moving the row on hover. */
 .assistant-conv-row:hover .assistant-conv-delete,
 .assistant-conv-row:focus-within .assistant-conv-delete { opacity: 1; }
+/* Frameless Wails window: only the header drags; controls stay clickable. */
+.app-header { --wails-draggable: drag; user-select: none; }
+.app-header button, .app-header input, .app-header a { --wails-draggable: no-drag; }

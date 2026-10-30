@@ -78,7 +78,7 @@ test.beforeEach(async ({ page }) => {
       PingHost: async () => 3,
       HostMetrics: async () => ({ time: Date.now(), host: { name: "书房主机", os: "windows", platform: "Windows 11", version: "26200", kernel: "", arch: "amd64", uptime: 10, boot_time: 0, timezone: "Asia/Shanghai", offset: 8, cpu_model: "", cores: 8, threads: 16, mhz: 3200, memory: 1 }, cpu: { percent: 10, per_core: [], user: 0, system: 0, idle: 0, model: "", cores: 8, threads: 16, mhz: 3200 }, memory: { total: 1, used: 0, free: 0, available: 0, cached: 0, percent: 20, swap_total: 0, swap_used: 0, swap_percent: 0 }, network: { upload_rate: 0, download_rate: 0, sent: 0, recv: 0, interfaces: [] }, disks: [], processes: [] }),
     } } };
-    window.runtime = { EventsOn: () => () => {}, ClipboardGetText: async () => "", ClipboardSetText: async () => true };
+    window.runtime = { EventsOn: () => () => {}, ClipboardGetText: async () => "", ClipboardSetText: async () => true, WindowMinimise: () => { (window as any).__minimised = true; }, WindowToggleMaximise: () => {}, WindowIsMaximised: async () => false, Quit: () => {} };
   }, { fake: state, ass: assistant });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "主机总览" })).toBeVisible();
@@ -135,4 +135,27 @@ test("1024 窗口下侧栏不越界且页面无横向滚动", async ({ page }) =
     return { nav: nav.scrollWidth > nav.clientWidth, page: document.documentElement.scrollWidth > window.innerWidth, inside };
   });
   expect(overflow).toEqual({ nav: false, page: false, inside: true });
+});
+test("设置页在空数组为 null 时仍可渲染", async ({ page }) => {
+  await page.evaluate(async () => {
+    const app = (window as any).go?.main?.App;
+    if (!app) return;
+    const current = await app.State();
+    current.projects = null;
+    current.sync_authorizations = null;
+    current.logs = null;
+    app.State = async () => current;
+  });
+  await page.waitForTimeout(2200);
+  await page.getByRole("button", { name: "设置" }).first().click();
+  await expect(page.getByText("设置", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("设备名称")).toBeVisible();
+  await expect(page.getByText("本机证书指纹")).toBeVisible();
+});
+test("无边框窗口控制按钮可用", async ({ page }) => {
+  await expect(page.getByRole("button", { name: "最小化" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "最大化" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "关闭" })).toBeVisible();
+  await page.getByRole("button", { name: "最小化" }).click();
+  expect(await page.evaluate(() => (window as any).__minimised)).toBe(true);
 });

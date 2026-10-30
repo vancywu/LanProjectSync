@@ -45,10 +45,14 @@ export default function SettingsPage() {
   const state = useAppState();
   const terminalSettings = useTerminalSettings();
   const { notify, ask } = useShell();
+  // Native Go slices that are empty may serialize as null; never assume arrays.
+  const projects = Array.isArray(state.projects) ? state.projects : [];
+  const syncAuthorizations = Array.isArray(state.sync_authorizations) ? state.sync_authorizations : [];
+  const safeLogs = Array.isArray(state.logs) ? state.logs : [];
   const [form, setForm] = useState({ name: state.name, code: state.code, parallel: state.parallel, backup_enabled: state.backup_enabled, full_check: state.full_check, port: state.port });
   const [dirty, setDirty] = useState(false);
   const [showCode, setShowCode] = useState(false);
-  const [logs, setLogs] = useState<string[]>(state.logs);
+  const [logs, setLogs] = useState<string[]>(safeLogs);
   const [backupProject, setBackupProject] = useState("");
   const [project, setProject] = useState<Project | null>(null);
   const [projectName, setProjectName] = useState("");
@@ -61,8 +65,8 @@ export default function SettingsPage() {
     if (!dirty) setForm({ name: state.name, code: state.code, parallel: state.parallel, backup_enabled: state.backup_enabled, full_check: state.full_check, port: state.port });
   }, [state.name, state.code, state.parallel, state.backup_enabled, state.full_check, state.port, dirty]);
 
-  useEffect(() => { void api.logs().then((list) => setLogs(list)).catch(() => {}); }, []);
-  useEffect(() => { if (!dirty) setLogs(state.logs); }, [state.logs, dirty]);
+  useEffect(() => { void api.logs().then((list) => setLogs(Array.isArray(list) ? list : [])).catch(() => {}); }, []);
+  useEffect(() => { if (!dirty) setLogs(safeLogs); }, [safeLogs, dirty]);
 
   const parallelOptions = useMemo(() => Array.from({ length: 32 }, (_, index) => index + 1), []);
   const busy = state.busy || state.receiving;
@@ -164,7 +168,7 @@ export default function SettingsPage() {
         <Card className={styles.card}>
           <div className={styles.cardHead}><Text className={styles.cardTitle}>项目</Text><span className={styles.spacer} /><Button size="small" icon={<Add24Regular />} disabled={busy} onClick={() => void runCommand({ action: "add-project" })}>添加项目</Button></div>
           <div className={styles.list}>
-            {state.projects.length === 0 ? <Text>还没有添加项目。</Text> : state.projects.map((item) => (
+            {projects.length === 0 ? <Text>还没有添加项目。</Text> : projects.map((item) => (
               <div key={item.id} className={styles.listRow}>
                 <div className={styles.copy}>
                   <span className={styles.copyTitle}>{item.name}</span>
@@ -222,11 +226,11 @@ export default function SettingsPage() {
           <Switch checked={terminalSettings.cursorBlink} label="光标闪烁" onChange={(_, data) => saveTerminalSettings({ cursorBlink: data.checked })} />
         </Card>
 
-        {state.sync_authorizations.length ? (
+        {syncAuthorizations.length ? (
           <Card className={styles.card}>
             <div className={styles.cardHead}><Text className={styles.cardTitle}>项目自动批准</Text><Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>仅对已授权设备和项目生效</Text></div>
             <div className={styles.list}>
-              {state.sync_authorizations.map((grant) => (
+              {syncAuthorizations.map((grant) => (
                 <div key={grant.id} className={styles.listRow}>
                   <div className={styles.copy}><span className={styles.copyTitle}>{grant.name}</span><span className={styles.copySub}>{grant.project}</span></div>
                   <Button size="small" onClick={() => ask("撤销自动批准", "该设备后续同步此项目需手动批准。", () => { void runCommand({ action: "revoke-sync-authorization", id: grant.id }); })}>撤销</Button>
@@ -241,14 +245,14 @@ export default function SettingsPage() {
           <Field label="清理范围">
             <Select value={backupProject} onChange={(event) => setBackupProject(event.target.value)}>
               <option value="">所有项目</option>
-              {state.projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              {projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
             </Select>
           </Field>
           <div className={styles.footer}>
             <Button icon={<Delete24Regular />} disabled={busy} onClick={() => ask("清理备份", "清理后无法恢复旧版本。", () => { void runCommand({ action: "clear-backups", project: backupProject }); })}>清理备份</Button>
             <span className={styles.spacer} />
             <Button appearance="outline" disabled={busy}
-              onClick={() => ask("恢复初始状态", state.terminal?.sessions.some((session) => session.state === "running") ? "会结束本机终端并清除设置和历史，保留项目文件。" : "清除设置、终端授权和历史，保留项目文件。", () => { void runCommand({ action: "reset-data" }); })}>恢复初始状态</Button>
+              onClick={() => ask("恢复初始状态", Array.isArray(state.terminal?.sessions) && state.terminal!.sessions.some((session) => session.state === "running") ? "会结束本机终端并清除设置和历史，保留项目文件。" : "清除设置、终端授权和历史，保留项目文件。", () => { void runCommand({ action: "reset-data" }); })}>恢复初始状态</Button>
           </div>
         </Card>
 

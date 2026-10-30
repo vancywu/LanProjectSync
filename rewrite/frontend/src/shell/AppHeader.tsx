@@ -1,18 +1,24 @@
+import { useEffect, useState } from "react";
 import { Badge, Button, Tooltip, makeStyles, tokens, Text } from "@fluentui/react-components";
 import {
   FolderSync24Regular,
   Settings24Regular,
+  Subtract24Regular,
+  Square24Regular,
+  SquareMultiple24Regular,
+  Dismiss24Regular,
   WeatherMoon24Regular,
   WeatherSunny24Regular,
 } from "@fluentui/react-icons";
 import { useAppState } from "@/app/state";
 import { useShell } from "@/app/AppProvider";
 import type { NavTarget } from "@/types";
+import { Quit, WindowIsMaximised, WindowMinimise, WindowToggleMaximise } from "../../wailsjs/runtime/runtime";
 
 const useStyles = makeStyles({
   root: {
     display: "flex", alignItems: "center", gap: "10px", height: "48px", flexShrink: 0,
-    padding: "0 10px 0 14px",
+    padding: "0 0 0 14px",
     borderBottom: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground1,
   },
@@ -23,6 +29,9 @@ const useStyles = makeStyles({
   spacer: { flex: 1 },
   actions: { display: "flex", alignItems: "center", gap: "4px" },
   badge: { marginInlineStart: "4px" },
+  windowControls: { display: "flex", alignSelf: "stretch", marginInlineStart: "4px", borderLeft: "1px solid " + tokens.colorNeutralStroke2 },
+  winButton: { width: "46px", height: "100%", minWidth: 0, minHeight: 0, padding: 0, border: 0, borderRadius: 0, backgroundColor: "transparent", color: tokens.colorNeutralForeground3, display: "grid", placeItems: "center", cursor: "default", ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover, color: tokens.colorNeutralForeground1 } },
+  winClose: { ":hover": { backgroundColor: "#C42B1C", color: "#FFFFFF" } },
 });
 
 interface Props {
@@ -37,9 +46,30 @@ export default function AppHeader({ onNavigate, queueCount, onQueue }: Props) {
   const { mode, toggleMode } = useShell();
   const peer = state.peer;
   const subtitle = peer ? "已连接 " + peer.name : state.name + " · 等待连接局域网设备";
+  const desktop = typeof window !== "undefined" && !!(window as Window & { runtime?: { WindowMinimise?: () => void } }).runtime?.WindowMinimise;
+  const [maximised, setMaximised] = useState(false);
+
+  useEffect(() => {
+    if (!desktop) return;
+    const sync = () => { void WindowIsMaximised().then(setMaximised).catch(() => undefined); };
+    sync();
+    window.addEventListener("resize", sync);
+    return () => window.removeEventListener("resize", sync);
+  }, [desktop]);
+
+  function toggleMaximise() {
+    if (!desktop) return;
+    WindowToggleMaximise();
+    window.setTimeout(() => { void WindowIsMaximised().then(setMaximised).catch(() => undefined); }, 80);
+  }
+
+  function onDoubleClick(event: React.MouseEvent<HTMLElement>) {
+    if ((event.target as HTMLElement | null)?.closest("button, input, a")) return;
+    toggleMaximise();
+  }
 
   return (
-    <header className={styles.root}>
+    <header className={styles.root + " app-header"} onDoubleClick={onDoubleClick}>
       <div className={styles.mark}><FolderSync24Regular /></div>
       <div className={styles.titles}>
         <span className={styles.name}>邻同步</span>
@@ -57,6 +87,13 @@ export default function AppHeader({ onNavigate, queueCount, onQueue }: Props) {
           <Button appearance="subtle" icon={<Settings24Regular />} onClick={() => onNavigate("settings")} aria-label="设置" />
         </Tooltip>
       </div>
+      {desktop ? (
+        <div className={styles.windowControls}>
+          <button type="button" className={styles.winButton} title="最小化" aria-label="最小化" onClick={() => WindowMinimise()}><Subtract24Regular style={{ fontSize: 12 }} /></button>
+          <button type="button" className={styles.winButton} title={maximised ? "还原" : "最大化"} aria-label={maximised ? "还原" : "最大化"} onClick={toggleMaximise}>{maximised ? <SquareMultiple24Regular style={{ fontSize: 12 }} /> : <Square24Regular style={{ fontSize: 12 }} />}</button>
+          <button type="button" className={styles.winButton + " " + styles.winClose} title="关闭" aria-label="关闭" onClick={() => Quit()}><Dismiss24Regular style={{ fontSize: 14 }} /></button>
+        </div>
+      ) : null}
     </header>
   );
 }

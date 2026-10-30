@@ -97,7 +97,7 @@ function emit(): void {
 }
 
 function applySnapshot(next: State): void {
-  for (const key of ["projects", "devices", "jobs", "backups", "conflicts", "auto_sync", "connections"] as const) {
+  for (const key of ["projects", "devices", "jobs", "backups", "conflicts", "auto_sync", "connections", "retries", "resumes", "snapshot", "logs", "sync_authorizations"] as const) {
     if (!next[key]) (next as unknown as Record<string, unknown>)[key] = [];
   }
   if (next.id) next.devices = next.devices.filter((device) => device.id !== next.id);
