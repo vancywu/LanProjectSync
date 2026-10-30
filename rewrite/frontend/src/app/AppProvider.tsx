@@ -1,18 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import {
-  Button,
-  Dialog,
-  DialogActions,
-  DialogBody,
-  DialogContent,
-  DialogSurface,
-  DialogTitle,
-  FluentProvider,
-  Toaster,
-  useToastController,
-} from "@fluentui/react-components";
+import { Button, FluentProvider, Toaster, useToastController } from "@fluentui/react-components";
 import { darkTheme, lightTheme } from "@/theme";
+import AppDialog from "@/ui/AppDialog";
 import { setNotifier, startAppState, type NoticeIntent } from "./state";
 
 type ColorMode = "light" | "dark";
@@ -65,18 +55,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       <ShellContext.Provider value={value}>
         {children}
         <Toaster toasterId={toasterId} position="bottom-end" />
-        <Dialog open={!!confirm} onOpenChange={(_, data) => { if (!data.open) setConfirm(null); }}>
-          <DialogSurface>
-            <DialogBody>
-              <DialogTitle>{confirm?.title}</DialogTitle>
-              <DialogContent>{confirm?.text}</DialogContent>
-              <DialogActions>
-                <Button appearance="secondary" onClick={() => setConfirm(null)}>取消</Button>
-                <Button appearance="primary" onClick={() => { const action = confirm?.action; setConfirm(null); action?.(); }}>确认</Button>
-              </DialogActions>
-            </DialogBody>
-          </DialogSurface>
-        </Dialog>
+        <AppDialog
+          open={!!confirm}
+          onClose={() => setConfirm(null)}
+          title={confirm?.title || ""}
+          size="small"
+          closable={false}
+          footer={<>
+            <Button appearance="secondary" onClick={() => setConfirm(null)}>取消</Button>
+            <Button appearance="primary" onClick={() => { const action = confirm?.action; setConfirm(null); action?.(); }}>确认</Button>
+          </>}
+        >
+          {confirm?.text}
+        </AppDialog>
       </ShellContext.Provider>
     </FluentProvider>
   );

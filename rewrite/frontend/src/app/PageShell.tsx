@@ -7,20 +7,23 @@ import { makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
 const useStyles = makeStyles({
   root: { height: "100%", overflow: "auto", backgroundColor: tokens.colorNeutralBackground1 },
   inner: {
-    width: "100%", maxWidth: "1180px", margin: "0 auto", minHeight: "100%",
-    padding: "28px 34px 42px", display: "flex", flexDirection: "column", gap: "22px",
-    "@media (max-width: 900px)": { padding: "20px 22px 30px" },
+    width: "100%", maxWidth: "1160px", margin: "0 auto", minHeight: "100%",
+    padding: "24px 30px 36px", display: "flex", flexDirection: "column", gap: "18px",
+    "@media (max-width: 900px)": { padding: "18px 20px 28px" },
   },
-  header: { display: "flex", alignItems: "flex-start", gap: "12px", flexWrap: "wrap" },
-  titles: { flex: 1, minWidth: "240px", display: "grid", gap: "2px" },
+  header: { display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", minHeight: "38px" },
+  titles: { flex: 1, minWidth: "220px", display: "grid", gap: "2px" },
   titleRow: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" },
   title: {
-    margin: 0, fontSize: tokens.fontSizeBase600, lineHeight: tokens.lineHeightBase600,
+    margin: 0, fontSize: "24px", lineHeight: "30px",
     fontWeight: tokens.fontWeightSemibold, letterSpacing: "-0.01em",
   },
-  subtitle: { margin: 0, color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300 },
-  actions: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", paddingTop: "2px" },
-  body: { display: "grid", gap: "18px", alignItems: "start", minWidth: 0 },
+  subtitle: {
+    margin: 0, color: tokens.colorNeutralForeground3,
+    fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200,
+  },
+  actions: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" },
+  body: { display: "grid", gap: "16px", alignItems: "start", minWidth: 0 },
 });
 
 interface Props {

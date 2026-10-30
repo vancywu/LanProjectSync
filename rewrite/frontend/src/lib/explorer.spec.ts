@@ -85,7 +85,7 @@ describe("sortEntries", () => {
       path: "",
       entries: [entry("第10章.md"), entry("src", true), entry("第2章.md"), entry("assets", true)],
     } as never;
-    expect(sortEntries(listing, "").map((item) => item.name)).toEqual([
+    expect(sortEntries(listing).map((item) => item.name)).toEqual([
       "assets",
       "src",
       "第2章.md",
@@ -93,12 +93,7 @@ describe("sortEntries", () => {
     ]);
   });
 
-  it("搜索词按名称过滤且不区分大小写", () => {
-    const listing = { path: "", entries: [entry("Main.go"), entry("readme.md")] } as never;
-    expect(sortEntries(listing, "MAIN").map((item) => item.name)).toEqual(["Main.go"]);
-  });
-
   it("空清单返回空数组", () => {
-    expect(sortEntries(null, "")).toEqual([]);
+    expect(sortEntries(null)).toEqual([]);
   });
 });

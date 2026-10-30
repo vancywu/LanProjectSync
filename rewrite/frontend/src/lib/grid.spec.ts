@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GRID_GAP, GRID_PAD, TILE_HEIGHT, gridWindow, marqueeHits, rangeSelection } from "./grid";
+import { GRID_GAP, TILE_HEIGHT, gridWindow, marqueeHits, rangeSelection } from "./grid";
 
 describe("gridWindow", () => {
   it("视口宽度决定列数，至少一列", () => {

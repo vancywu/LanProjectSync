@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { makeStyles, tokens } from "@fluentui/react-components";
 import type { Job, Preview } from "@/api";
 import { useAppState, runCommand } from "@/app/state";
-import { jobInFlight } from "@/lib/jobs";
+import { jobRunning, jobWaiting } from "@/lib/jobs";
+import { useFileQueue } from "@/files/queue";
 import type { HostRef, NavTarget } from "@/types";
 import AppHeader from "@/shell/AppHeader";
 import SideRail from "@/shell/SideRail";
 import StatusBar from "@/shell/StatusBar";
 import PairingDialog from "@/shell/PairingDialog";
-import TransferQueueDialog from "@/shell/TransferQueueDialog";
+import TransferQueueDialog, { type QueueTab } from "@/shell/TransferQueueDialog";
 import HostedTerminalsDialog from "@/shell/HostedTerminalsDialog";
 import HostOverview from "@/pages/HostOverview";
 import SettingsPage from "@/pages/SettingsPage";
@@ -33,16 +34,19 @@ type ReviewTarget = { preview: Preview; incoming: false } | { preview: Job; inco
 export default function App() {
   const styles = useStyles();
   const state = useAppState();
+  const fileQueue = useFileQueue();
   const [target, setTarget] = useState<NavTarget>("center");
-  const [queueOpen, setQueueOpen] = useState(false);
+  const [queue, setQueue] = useState<{ open: boolean; tab: QueueTab }>({ open: false, tab: "network" });
   const [review, setReview] = useState<ReviewTarget>(null);
   const [hostedOpen, setHostedOpen] = useState(false);
   const previewSeen = useRef("");
   const pendingSend = useRef<{ key: string; kind: "file" | "directory" } | null>(null);
 
   const online = state.devices.filter((device) => device.connected || Date.now() / 1000 - device.seen < 14).length;
-  const pending = state.jobs.filter((job) => !job.outgoing && ["waiting", "resume-waiting"].includes(job.state) && !job.auto_approved).length;
-  const queueCount = (state.file_transfer.active ? 1 : 0) + state.jobs.filter(jobInFlight).length;
+  const pending = state.jobs.filter((job) => !job.outgoing && jobWaiting(job) && !job.auto_approved).length;
+  const networkQueue = state.jobs.filter(jobRunning).length + (state.file_transfer.active ? 1 : 0);
+  const fileQueueCount = fileQueue.tasks.filter((task) => task.status === "pending" || task.status === "running").length;
+  const queueCount = networkQueue + fileQueueCount;
   const hosted = (state.terminal?.sessions || []).filter((session) => session.state === "running").length;
 
   useEffect(() => {
@@ -70,18 +74,27 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  async function openSync(host: HostRef) {
+  function openQueue(tab: QueueTab) {
+    setQueue({ open: true, tab });
+  }
+
+  /** Every host action needs the same "connect first" step. */
+  async function ensurePeer(host: HostRef) {
     if (state.peer?.id !== host.key) await runCommand({ action: "connect", address: host.address });
+  }
+
+  async function openSync(host: HostRef) {
+    await ensurePeer(host);
     setTarget("sync");
   }
 
   async function openFiles(host: HostRef) {
-    if (state.peer?.id !== host.key) await runCommand({ action: "connect", address: host.address });
+    await ensurePeer(host);
     setTarget("files");
   }
 
   async function openTerminal(host: HostRef) {
-    if (state.peer?.id !== host.key) await runCommand({ action: "connect", address: host.address });
+    await ensurePeer(host);
     setTarget("terminal");
     await openTerminalSession({ hostKey: host.key, hostName: host.name, address: host.address });
   }
@@ -107,15 +120,15 @@ export default function App() {
 
   return (
     <div className={styles.root}>
-      <AppHeader onNavigate={setTarget} queueCount={queueCount} onQueue={() => setQueueOpen(true)} />
+      <AppHeader queueCount={queueCount} onQueue={() => openQueue("network")} />
       <div className={styles.body}>
-        <SideRail active={target} pending={pending} onSelect={setTarget} onSettings={() => setTarget("settings")} />
+        <SideRail active={target} pending={pending} onSelect={setTarget} />
         <main className={styles.main}>
           {target === "center" ? <HostOverview onOpenSync={openSync} onOpenFiles={openFiles} onOpenTerminal={openTerminal} onSend={sendToHost} /> : null}
-          {target === "sync" ? <SyncPage onOpenTerminal={openTerminal} /> : null}
-          {target === "files" ? <FilesPage onOpenTerminal={(hostKey, project, dir) => void openTerminalAt(hostKey, project, dir)} /> : null}
+          {target === "sync" ? <SyncPage /> : null}
+          {target === "files" ? <FilesPage onOpenTerminal={(hostKey, project, dir) => void openTerminalAt(hostKey, project, dir)} onOpenQueue={() => openQueue("files")} /> : null}
           {target === "receive" ? <ReceivePage onReview={(job) => setReview({ preview: job, incoming: true })} /> : null}
-          {target === "terminal" ? <TerminalPage onOpenHost={(host) => void openTerminal(host)} onHosted={() => setHostedOpen(true)} /> : null}
+          {target === "terminal" ? <TerminalPage /> : null}
           {target === "network" ? <NetworkPage /> : null}
           {target === "history" ? <HistoryPage /> : null}
           {target === "assistant" ? <AssistantPage /> : null}
@@ -124,7 +137,7 @@ export default function App() {
       </div>
       <StatusBar online={online} hosted={hosted} onHosted={() => setHostedOpen(true)} />
       <PairingDialog />
-      <TransferQueueDialog open={queueOpen} onClose={() => setQueueOpen(false)} />
+      <TransferQueueDialog open={queue.open} onClose={() => setQueue((current) => ({ ...current, open: false }))} tab={queue.tab} onTab={(tab) => setQueue((current) => ({ ...current, tab }))} />
       <ReviewDialog target={review} onClose={() => setReview(null)} />
       <HostedTerminalsDialog open={hostedOpen} onClose={() => setHostedOpen(false)} />
     </div>

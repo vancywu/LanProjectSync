@@ -50,12 +50,8 @@ export function fileIcon(entry: FileEntry): string {
 }
 
 /** 目录在前、同类按名称自然序（让 "第2章" 排在 "第10章" 前面）。 */
-export function sortEntries(listing: FileListing | null, search: string): FileEntry[] {
-  const keyword = search.trim().toLowerCase();
-  const entries = (listing?.entries || []).filter(
-    (entry) => !keyword || entry.name.toLowerCase().includes(keyword),
-  );
-  return [...entries].sort((a, b) => {
+export function sortEntries(listing: FileListing | null): FileEntry[] {
+  return [...(listing?.entries || [])].sort((a, b) => {
     if (a.dir !== b.dir) return a.dir ? -1 : 1;
     return a.name.localeCompare(b.name, "zh-CN", { numeric: true });
   });

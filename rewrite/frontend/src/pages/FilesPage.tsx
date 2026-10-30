@@ -1,55 +1,56 @@
+import PageBar from "@/ui/PageBar";
+import ContextMenu from "@/ui/ContextMenu";
+import AppDialog from "@/ui/AppDialog";
+import EmptyState from "@/ui/EmptyState";
+import PromptDialog from "@/ui/PromptDialog";
 import { useEffect, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent } from "react";
 import {
-  Badge, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle,
-  Dropdown, Field, Input, Menu, MenuDivider, MenuItem, MenuList, MenuPopover, MenuTrigger,
-  MessageBar, Option, OverlayDrawer, DrawerBody, DrawerHeader, DrawerHeaderTitle, ProgressBar,
-  Select, Spinner, Switch, Tab, TabList, Text, Tooltip, makeStyles, tokens,
+  Badge, Button, Field, MenuDivider, MenuItem, MenuList, MessageBar, Select, Spinner,
+  Switch, Tab, TabList, Text, makeStyles, tokens,
 } from "@fluentui/react-components";
 import {
-  ArrowSync24Regular, ClipboardPaste24Regular, Copy24Regular, Delete24Regular, Dismiss24Regular,
-  DocumentText24Regular, Folder24Regular, FolderAdd24Regular, Pause24Regular, Play24Regular,
-  Rename24Regular, Save24Regular, ArrowUpload24Regular, ArrowDownload24Regular, ArrowClockwise24Regular,
+  ArrowClockwise24Regular, ArrowDownload24Regular, ArrowSync24Regular, ArrowUpload24Regular,
+  ClipboardPaste24Regular, Copy24Regular, Delete24Regular, DocumentText24Regular, FolderAdd24Regular,
+  FolderOpen24Regular, Rename24Regular, Save24Regular,
 } from "@fluentui/react-icons";
 import * as api from "@/api";
 import type { FileEntry, FileListing, FileRoot } from "@/api";
 import { runCommand, useAppState } from "@/app/state";
+import { fileQueue, useFileQueue } from "@/files/queue";
 import { useShell } from "@/app/AppProvider";
-import { formatBytes, formatDateTime } from "@/lib/format";
-import { isTextFile, parentLocalPath, parentRemotePath, sortEntries } from "@/lib/explorer";
+import { formatBytes } from "@/lib/format";
+import { isTextFile, parentRemotePath, sortEntries } from "@/lib/explorer";
 import FilePane from "@/files/FilePane";
 import type { Crumb } from "@/files/FilePane";
 import CodeEditor from "@/files/CodeEditor";
-import { fileQueue, useFileQueue, type QueueTask } from "@/files/queue";
 
 const useStyles = makeStyles({
   root: { display: "flex", flexDirection: "column", height: "100%", minHeight: 0 },
-  bar: { display: "flex", alignItems: "center", gap: "8px", padding: "10px 14px", minHeight: "56px", borderBottom: "1px solid " + tokens.colorNeutralStroke2, flexWrap: "wrap" },
-  title: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase400 },
-  grow: { flex: 1 },
   panes: { flex: 1, display: "flex", minHeight: 0 },
   paneWrap: { minWidth: 0, display: "flex", flexDirection: "column", height: "100%" },
-  splitter: { width: "5px", cursor: "col-resize", backgroundColor: tokens.colorNeutralBackground3, borderLeft: "1px solid " + tokens.colorNeutralStroke3, borderRight: "1px solid " + tokens.colorNeutralStroke3, ":hover": { backgroundColor: tokens.colorBrandBackground2 } },
-  editor: { height: "62vh", minHeight: "320px" },
-  queueList: { display: "grid", gap: "8px" },
-  queueRow: { display: "grid", gap: "4px", padding: "10px", border: "1px solid " + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusMedium },
-  queueHead: { display: "flex", alignItems: "center", gap: "8px" },
-  queueName: { flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", fontWeight: tokens.fontWeightSemibold },
-  queueMeta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
-  syncGrid: { display: "grid", gap: "10px" },
-  plan: { padding: "10px", borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground3, display: "grid", gap: "4px" },
+  splitter: {
+    width: "5px", cursor: "col-resize", backgroundColor: tokens.colorNeutralBackground3,
+    borderLeft: "1px solid " + tokens.colorNeutralStroke3, borderRight: "1px solid " + tokens.colorNeutralStroke3,
+    ":hover": { backgroundColor: tokens.colorBrandBackground2 },
+  },
+  editor: { height: "58vh", minHeight: "300px" },
+  syncGrid: { display: "grid", gap: "12px" },
+  plan: { padding: "10px 12px", borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground2, border: "1px solid " + tokens.colorNeutralStroke3, display: "grid", gap: "4px" },
+  meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
+  queueBadge: { marginInlineStart: "4px" },
 });
 
 type Side = "local" | "remote";
 type Clip = { side: Side; entries: FileEntry[]; mode: "copy" | "cut"; project?: string };
 type MenuState = { x: number; y: number; side: Side; entry: FileEntry | null } | null;
-type RenameState = { side: Side; path: string; name: string; original: string } | null;
+type Prompt = { side: Side; kind: "folder" | "rename"; path?: string; name?: string } | null;
 type EditorState = {
   open: boolean; side: Side; entry: FileEntry | null; content: string; hash: string; size: number;
   loading: boolean; saving: boolean; error: string;
 };
 
-const SAFE = (name: string) => !!name && name !== "." && name !== ".." && !/[\\/:\0]/.test(name) && !/[ .]$/.test(name);
+const SAFE = (name: string) => !!name && name !== "." && name !== ".." && !/[\\/:*?"<>|]/.test(name) && !/[ .]$/.test(name);
 
 function joinPath(side: Side, dir: string, name: string): string {
   if (!SAFE(name)) throw new Error("文件名无法安全保存：" + name);
@@ -89,7 +90,12 @@ function relativeTo(root: string, target: string): string | null {
   return path.slice(base.length + 1);
 }
 
-export default function FilesPage({ onOpenTerminal }: { onOpenTerminal?: (hostKey: string, project: string, dir: string) => void }) {
+interface Props {
+  onOpenTerminal?: (hostKey: string, project: string, dir: string) => void;
+  onOpenQueue?: () => void;
+}
+
+export default function FilesPage({ onOpenTerminal, onOpenQueue }: Props) {
   const styles = useStyles();
   const state = useAppState();
   const { notify, ask } = useShell();
@@ -99,21 +105,18 @@ export default function FilesPage({ onOpenTerminal }: { onOpenTerminal?: (hostKe
   const [localPath, setLocalPath] = useState("");
   const [localListing, setLocalListing] = useState<FileListing | null>(null);
   const [loadingLocal, setLoadingLocal] = useState(false);
-  const [localSearch, setLocalSearch] = useState("");
   const [remotePath, setRemotePath] = useState("");
   const [remoteListing, setRemoteListing] = useState<FileListing | null>(null);
   const [loadingRemote, setLoadingRemote] = useState(false);
-  const [remoteSearch, setRemoteSearch] = useState("");
   const [remoteProject, setRemoteProject] = useState("");
   const [remoteHost, setRemoteHost] = useState("");
   const [selection, setSelection] = useState<Record<Side, string[]>>({ local: [], remote: [] });
   const [history, setHistory] = useState<Record<Side, { items: string[]; index: number }>>({ local: { items: [], index: -1 }, remote: { items: [], index: -1 } });
   const [split, setSplit] = useState(() => { const saved = Number(localStorage.getItem("lps.files.split")); return saved >= 0.2 && saved <= 0.8 ? saved : 0.5; });
   const [menu, setMenu] = useState<MenuState>(null);
-  const [rename, setRename] = useState<RenameState>(null);
+  const [prompt, setPrompt] = useState<Prompt>(null);
   const [clip, setClip] = useState<Clip | null>(null);
   const [dropTarget, setDropTarget] = useState("");
-  const [queueOpen, setQueueOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
   const [syncMode, setSyncMode] = useState<"quick" | "transaction">("quick");
   const [syncDirection, setSyncDirection] = useState<"push" | "pull">("push");
@@ -130,12 +133,11 @@ export default function FilesPage({ onOpenTerminal }: { onOpenTerminal?: (hostKe
   const seqLocal = useRef(0);
   const seqRemote = useRef(0);
 
-  const localEntries = sortEntries(localListing, localSearch);
-  const remoteEntries = sortEntries(remoteListing, remoteSearch);
+  const localEntries = sortEntries(localListing);
+  const remoteEntries = sortEntries(remoteListing);
   const peerProjects = state.peer?.projects || [];
   const activeRemoteProject = peerProjects.find((project) => project.id === remoteProject);
   const remoteWritable = !!activeRemoteProject?.file_write;
-  const busy = state.busy || state.receiving;
 
   useEffect(() => {
     void api.fileRoots().then((list) => {
@@ -168,8 +170,6 @@ export default function FilesPage({ onOpenTerminal }: { onOpenTerminal?: (hostKe
     setSelection((current) => ({ ...current, [side]: [] }));
     last.current[side] = -1;
     anchor.current[side] = -1;
-    if (side === "local") setLocalSearch("");
-    else setRemoteSearch("");
   }
 
   async function loadLocal(path: string, record = true) {
@@ -275,43 +275,36 @@ export default function FilesPage({ onOpenTerminal }: { onOpenTerminal?: (hostKe
 
   function canWrite(side: Side) { return side === "local" || remoteWritable; }
 
+  async function submitPrompt(value: string) {
+    const current = prompt;
+    setPrompt(null);
+    if (!current) return;
+    const side = current.side;
+    try {
+      if (current.kind === "rename" && current.path) {
+        if (current.side === "local") await api.localRename(current.path, value);
+        else await api.remoteFileOp(remoteProject, "rename", current.path, value);
+      } else {
+        const base = side === "local" ? localPath : remotePath;
+        if (side === "local") await api.localMkdir(base, value);
+        else await api.remoteFileOp(remoteProject, "mkdir", base ? base + "/" + value : value);
+      }
+      if (side === "local") void loadLocal(localPath, false); else void loadRemote(remoteProject, remotePath, false);
+    } catch (error) {
+      notify(String(error).includes("Access is denied") ? "操作失败：文件被占用或没有权限" : String(error), "error");
+    }
+  }
+
   function startRename(side: Side, entry: FileEntry) {
     if (!canWrite(side)) { notify("该共享目录不可写，不能写入"); return; }
     setMenu(null);
-    setRename({ side, path: entry.path, name: entry.name, original: entry.name });
+    setPrompt({ side, kind: "rename", path: entry.path, name: entry.name });
   }
 
-  async function commitRename() {
-    const current = rename;
-    if (!current) return;
-    setRename(null);
-    const name = current.name.trim();
-    if (!name || name === current.original) return;
-    try {
-      if (current.side === "local") await api.localRename(current.path, name);
-      else await api.remoteFileOp(remoteProject, "rename", current.path, name);
-      if (current.side === "local") void loadLocal(localPath, false); else void loadRemote(remoteProject, remotePath, false);
-    } catch (error) {
-      notify(String(error).includes("Access is denied") ? "无法重命名：文件被占用或没有权限" : String(error), "error");
-    }
-  }
-
-  async function createFolder(side: Side) {
+  function createFolder(side: Side) {
     if (!canWrite(side)) { notify("该共享目录不可写，不能写入"); return; }
-    const listing = side === "local" ? localListing : remoteListing;
-    const taken = new Set((listing?.entries || []).map((entry) => entry.name.toLowerCase()));
-    let name = "新建文件夹";
-    for (let index = 2; taken.has(name.toLowerCase()); index += 1) name = "新建文件夹 (" + index + ")";
-    const base = side === "local" ? localPath : remotePath;
-    try {
-      if (side === "local") await api.localMkdir(base, name);
-      else await api.remoteFileOp(remoteProject, "mkdir", base ? base + "/" + name : name);
-      if (side === "local") await loadLocal(base, false); else await loadRemote(remoteProject, base, false);
-      const path = side === "remote" ? (base ? base + "/" + name : name) : base.replace(/[\\/]+$/, "") + "\\" + name;
-      setRename({ side, path, name, original: name });
-    } catch (error) {
-      notify(String(error), "error");
-    }
+    setMenu(null);
+    setPrompt({ side, kind: "folder" });
   }
 
   function deleteSelected(side: Side) {
@@ -373,6 +366,7 @@ export default function FilesPage({ onOpenTerminal }: { onOpenTerminal?: (hostKe
         if (sourceSide === "remote" || targetSide === "remote") void loadRemote(remoteProject, remotePath, false);
       });
     }
+    if (entries.length) notify("已加入文件任务", "success");
   }
 
   function pasteClipboard(side: Side) {
@@ -496,7 +490,7 @@ export default function FilesPage({ onOpenTerminal }: { onOpenTerminal?: (hostKe
         {entry ? <MenuItem onClick={() => copySelection(side, "cut")}>剪切</MenuItem> : null}
         <MenuItem icon={<ClipboardPaste24Regular />} disabled={!clip || !writable} onClick={() => pasteClipboard(side)}>粘贴</MenuItem>
         <MenuDivider />
-        <MenuItem icon={<FolderAdd24Regular />} disabled={!writable} onClick={() => { setMenu(null); void createFolder(side); }}>新建文件夹</MenuItem>
+        <MenuItem icon={<FolderAdd24Regular />} disabled={!writable} onClick={() => createFolder(side)}>新建文件夹</MenuItem>
         {entry ? <MenuItem icon={<Rename24Regular />} disabled={!writable} onClick={() => startRename(side, entry)}>重命名</MenuItem> : null}
         {entry ? <MenuItem icon={<Delete24Regular />} disabled={!writable} onClick={() => { setMenu(null); deleteSelected(side); }}>删除</MenuItem> : null}
         {entry && onOpenTerminal ? <MenuItem icon={<DocumentText24Regular />} onClick={() => { setMenu(null); onOpenTerminal(state.peer?.id || remoteHost, remoteProject, entry.dir ? entry.path : parentRemotePath(entry.path)); }}>在终端中打开</MenuItem> : null}
@@ -515,22 +509,21 @@ export default function FilesPage({ onOpenTerminal }: { onOpenTerminal?: (hostKe
 
   return (
     <div className={styles.root}>
-      <div className={styles.bar}>
-        <Text className={styles.title}>文件</Text>
-        <Badge appearance="tint" color={state.peer ? "success" : "subtle"}>{state.peer ? state.peer.name : "未连接"}</Badge>
-        <span className={styles.grow} />
-        <Button icon={<ArrowSync24Regular />} onClick={openSyncDialog} disabled={!remoteReady}>快速同步</Button>
-        <Button icon={<ArrowClockwise24Regular />} onClick={() => { if (remoteReady) { void loadLocal(localPath, false); void loadRemote(remoteProject, remotePath, false); } else void loadLocal(localPath, false); }}>刷新</Button>
-        <Button size="small" onClick={() => setQueueOpen(true)}>
-          队列{pendingQueue ? <Badge size="small" appearance="filled" color="brand" style={{ marginInlineStart: 6 }}>{pendingQueue}</Badge> : null}
-        </Button>
-      </div>
+      <PageBar
+        title="文件"
+        badge={<Badge appearance="tint" color={state.peer ? "success" : "subtle"}>{state.peer ? state.peer.name : "未连接"}</Badge>}
+        meta={state.peer ? "本机 ↔ " + (activeRemoteProject?.name || "对端") : "连接设备后可浏览对端"}
+        actions={<>
+          <Button icon={<ArrowSync24Regular />} onClick={openSyncDialog} disabled={!remoteReady}>快速同步</Button>
+          <Button icon={<FolderOpen24Regular />} onClick={onOpenQueue}>队列{pendingQueue ? <Badge className={styles.queueBadge} size="small" appearance="filled" color="brand">{pendingQueue}</Badge> : null}</Button>
+        </>}
+      />
 
       <div className={styles.panes}>
         <div className={styles.paneWrap} style={{ flex: "0 0 " + (split * 100).toFixed(3) + "%" }}>
           <FilePane
             side="local" label="本机" listing={localListing} entries={localEntries} selection={selection.local}
-            loading={loadingLocal} search={localSearch} onSearch={setLocalSearch}
+            loading={loadingLocal}
             crumbs={localCrumbs(localPath)} onCrumb={(path) => navigate("local", path)}
             onBack={() => { const target = history.local.items[history.local.index - 1]; if (target !== undefined) { setHistory((current) => ({ ...current, local: { ...current.local, index: current.local.index - 1 } })); navigate("local", target, false); } }}
             onForward={() => { const target = history.local.items[history.local.index + 1]; if (target !== undefined) { setHistory((current) => ({ ...current, local: { ...current.local, index: current.local.index + 1 } })); navigate("local", target, false); } }}
@@ -538,7 +531,7 @@ export default function FilesPage({ onOpenTerminal }: { onOpenTerminal?: (hostKe
             canBack={localCanBack} canForward={localCanForward}
             onRefresh={() => void loadLocal(localPath, false)}
             canWrite canPaste={!!clip}
-            onNewFolder={() => void createFolder("local")}
+            onNewFolder={() => createFolder("local")}
             onPaste={() => pasteClipboard("local")}
             onUpload={uploadSelection} transferCount={selectedEntries("local").length}
             onSelect={(index, event) => selectEntry("local", index, event)}
@@ -549,7 +542,7 @@ export default function FilesPage({ onOpenTerminal }: { onOpenTerminal?: (hostKe
             onDrop={(entry) => dropOn("local", entry)}
             onFolderHover={(path) => setDropTarget(path)}
             dropTarget={dropTarget}
-            emptyHint="选择左侧目录，或把文件拖到对端"
+            emptyHint="双击进入目录，或把文件拖到对端"
             headerExtra={
               roots.length ? (
                 <Select size="small" value={localPath} onChange={(event) => navigate("local", event.target.value)} aria-label="本机根目录">
@@ -578,7 +571,7 @@ export default function FilesPage({ onOpenTerminal }: { onOpenTerminal?: (hostKe
           {remoteReady ? (
             <FilePane
               side="remote" label="对端" listing={remoteListing} entries={remoteEntries} selection={selection.remote}
-              loading={loadingRemote} search={remoteSearch} onSearch={setRemoteSearch}
+              loading={loadingRemote}
               crumbs={remoteCrumbs(remotePath)} onCrumb={(path) => navigate("remote", path)}
               onBack={() => { const target = history.remote.items[history.remote.index - 1]; if (target !== undefined) { setHistory((current) => ({ ...current, remote: { ...current.remote, index: current.remote.index - 1 } })); navigate("remote", target, false); } }}
               onForward={() => { const target = history.remote.items[history.remote.index + 1]; if (target !== undefined) { setHistory((current) => ({ ...current, remote: { ...current.remote, index: current.remote.index + 1 } })); navigate("remote", target, false); } }}
@@ -586,7 +579,7 @@ export default function FilesPage({ onOpenTerminal }: { onOpenTerminal?: (hostKe
               canBack={remoteCanBack} canForward={remoteCanForward}
               onRefresh={() => void loadRemote(remoteProject, remotePath, false)}
               canWrite={remoteWritable} canPaste={!!clip}
-              onNewFolder={() => void createFolder("remote")}
+              onNewFolder={() => createFolder("remote")}
               onPaste={() => pasteClipboard("remote")}
               onDownload={downloadSelection} transferCount={selectedEntries("remote").length}
               onSelect={(index, event) => selectEntry("remote", index, event)}
@@ -605,123 +598,80 @@ export default function FilesPage({ onOpenTerminal }: { onOpenTerminal?: (hostKe
               }
             />
           ) : (
-            <div style={{ display: "grid", placeItems: "center", height: "100%", color: tokens.colorNeutralForeground3, textAlign: "center", gap: 6 }}>
-              <Text weight="semibold">未连接对端</Text>
-              <Text size={200}>先在主机总览连接设备，再回来浏览对端文件。</Text>
-            </div>
+            <EmptyState icon={<FolderOpen24Regular />} title="未连接对端" text="先在主机总览连接设备，再回来浏览对端文件。" />
           )}
         </div>
       </div>
 
-      <Menu open={!!menu} onOpenChange={(_, data) => { if (!data.open) setMenu(null); }}>
-        <MenuTrigger disableButtonEnhancement>
-          <span style={{ position: "fixed", left: menu?.x || 0, top: menu?.y || 0, width: 1, height: 1 }} />
-        </MenuTrigger>
-        <MenuPopover>{contextItems()}</MenuPopover>
-      </Menu>
+      <ContextMenu at={menu} onClose={() => setMenu(null)}>{contextItems()}</ContextMenu>
 
-      {rename ? (
-        <Dialog open onOpenChange={(_, data) => { if (!data.open) setRename(null); }}>
-          <DialogSurface style={{ maxWidth: 420 }}>
-            <DialogBody>
-              <DialogTitle>重命名</DialogTitle>
-              <DialogContent>
-                <Input value={rename.name} autoFocus onChange={(_, data) => setRename({ ...rename, name: data.value })}
-                  onKeyDown={(event) => { if (event.key === "Enter") void commitRename(); if (event.key === "Escape") setRename(null); }} />
-              </DialogContent>
-              <DialogActions>
-                <Button appearance="secondary" onClick={() => setRename(null)}>取消</Button>
-                <Button appearance="primary" onClick={() => void commitRename()}>保存</Button>
-              </DialogActions>
-            </DialogBody>
-          </DialogSurface>
-        </Dialog>
-      ) : null}
+      <PromptDialog
+        open={!!prompt}
+        title={prompt?.kind === "rename" ? "重命名" : "新建文件夹"}
+        label="名称"
+        initialValue={prompt?.name || "新建文件夹"}
+        submitLabel={prompt?.kind === "rename" ? "保存" : "创建"}
+        onClose={() => setPrompt(null)}
+        onSubmit={(value) => void submitPrompt(value)}
+      />
 
-      <Dialog open={editor.open} onOpenChange={(_, data) => { if (!data.open) setEditor({ ...editor, open: false }); }}>
-        <DialogSurface style={{ maxWidth: 980, width: "92vw" }}>
-          <DialogBody>
-            <DialogTitle>{editor.entry?.name || "编辑文件"} <Badge size="small" appearance="outline">{editor.side === "local" ? "本机" : "对端"}</Badge></DialogTitle>
-            <DialogContent>
-              {editor.loading ? <Spinner label="正在读取文件" /> : (
-                <div className={styles.editor}>
-                  <CodeEditor value={editor.content} readOnly={editor.side === "remote" && !remoteWritable} dark={document.documentElement.dataset.theme === "dark"}
-                    onChange={(value) => setEditor((current) => ({ ...current, content: value }))} onSave={() => void saveEditor()} />
-                </div>
-              )}
-              {editor.error ? <MessageBar intent="error" style={{ marginTop: 8 }}>{editor.error}</MessageBar> : null}
-              <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{formatBytes(editor.size)} · Ctrl+S 保存</Text>
-            </DialogContent>
-            <DialogActions>
-              <Button appearance="secondary" onClick={() => setEditor({ ...editor, open: false })}>关闭</Button>
-              <Button appearance="primary" icon={<Save24Regular />} disabled={editor.loading || editor.saving || (editor.side === "remote" && !remoteWritable)} onClick={() => void saveEditor()}>保存</Button>
-            </DialogActions>
-          </DialogBody>
-        </DialogSurface>
-      </Dialog>
-
-      <OverlayDrawer open={queueOpen} onOpenChange={(_, data) => setQueueOpen(data.open)} position="end">
-        <DrawerHeader><DrawerHeaderTitle>文件传输 <Button appearance="subtle" icon={<Dismiss24Regular />} onClick={() => setQueueOpen(false)} aria-label="关闭" /></DrawerHeaderTitle></DrawerHeader>
-        <DrawerBody>
-          <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
-            <Button size="small" icon={<Pause24Regular />} disabled={queue.paused} onClick={() => fileQueue.pause()}>暂停</Button>
-            <Button size="small" icon={<Play24Regular />} disabled={!queue.paused} onClick={() => fileQueue.resume()}>继续</Button>
-            <Button size="small" onClick={() => void fileQueue.cancelCurrent()}>取消当前</Button>
-            <Button size="small" onClick={() => void fileQueue.cancelAll()}>全部取消</Button>
-            <Button size="small" onClick={() => fileQueue.clear()}>清理已完成</Button>
+      <AppDialog
+        open={editor.open}
+        onClose={() => setEditor({ ...editor, open: false })}
+        title={<>
+          <span>{editor.entry?.name || "编辑文件"}</span>
+          <Badge size="small" appearance="outline" style={{ marginInlineStart: 8 }}>{editor.side === "local" ? "本机" : "对端"}</Badge>
+        </>}
+        size="xlarge"
+        footer={<>
+          <Text className={styles.meta}>{formatBytes(editor.size)} · Ctrl+S 保存</Text>
+          <span style={{ flex: 1 }} />
+          <Button appearance="secondary" onClick={() => setEditor({ ...editor, open: false })}>关闭</Button>
+          <Button appearance="primary" icon={<Save24Regular />} disabled={editor.loading || editor.saving || (editor.side === "remote" && !remoteWritable)} onClick={() => void saveEditor()}>保存</Button>
+        </>}
+      >
+        {editor.loading ? <Spinner label="正在读取文件" /> : (
+          <div className={styles.editor}>
+            <CodeEditor value={editor.content} readOnly={editor.side === "remote" && !remoteWritable} dark={document.documentElement.dataset.theme === "dark"}
+              onChange={(value) => setEditor((current) => ({ ...current, content: value }))} onSave={() => void saveEditor()} />
           </div>
-          <div className={styles.queueList}>
-            {queue.tasks.length === 0 ? <Text>当前没有文件任务。</Text> : queue.tasks.map((task: QueueTask) => (
-              <div key={task.id} className={styles.queueRow}>
-                <div className={styles.queueHead}>
-                  <Text className={styles.queueName}>{task.label}</Text>
-                  <Badge size="small" appearance="tint" color={task.status === "running" ? "brand" : task.status === "failed" ? "danger" : task.status === "done" ? "success" : "subtle"}>{task.status}</Badge>
-                  {task.status === "failed" ? <Button size="small" onClick={() => fileQueue.retry(task)}>重试</Button> : null}
-                </div>
-                {task.error ? <Text className={styles.queueMeta}>{task.error}</Text> : null}
-              </div>
-            ))}
-          </div>
-          {queue.paused ? <MessageBar intent="warning" style={{ marginTop: 10 }}>队列已暂停</MessageBar> : null}
-        </DrawerBody>
-      </OverlayDrawer>
+        )}
+        {editor.error ? <MessageBar intent="error">{editor.error}</MessageBar> : null}
+      </AppDialog>
 
-      <Dialog open={syncOpen} onOpenChange={(_, data) => setSyncOpen(data.open)}>
-        <DialogSurface style={{ maxWidth: 620 }}>
-          <DialogBody>
-            <DialogTitle>同步当前目录</DialogTitle>
-            <DialogContent>
-              <div className={styles.syncGrid}>
-                <TabList selectedValue={syncMode} onTabSelect={(_, data) => setSyncMode(data.value as "quick" | "transaction")}>
-                  <Tab value="quick">快速同步</Tab>
-                  <Tab value="transaction">事务同步</Tab>
-                </TabList>
-                <Field label="方向">
-                  <Select value={syncDirection} onChange={(event) => { setSyncDirection(event.target.value as "push" | "pull"); setSyncPlan(null); }}>
-                    <option value="push">本机 → 对端</option><option value="pull">对端 → 本机</option>
-                  </Select>
-                </Field>
-                <Switch checked={syncMirror} onChange={(_, data) => { setSyncMirror(data.checked); setSyncPlan(null); }} label="镜像（删除目标端多余内容）" />
-                {syncMode === "transaction" ? <Switch checked={syncSnapshot} onChange={(_, data) => setSyncSnapshot(data.checked)} label="使用一致性快照" /> : null}
-                {syncMode === "quick" ? <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>快速同步直接覆盖当前目录，不生成事务与备份；适合同目录的小批量整理。</Text> : <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>事务同步会生成变更清单、备份与可回滚记录。</Text>}
-                {syncPlan ? (
-                  <div className={styles.plan}>
-                    <Text weight="semibold">计划：{syncPlan.copy_files} 个文件，{formatBytes(syncPlan.copy_bytes)}</Text>
-                    {syncPlan.deletes.length ? <Text size={200}>删除 {syncPlan.deletes.length} 项：{syncPlan.deletes.slice(0, 5).join("、")}{syncPlan.deletes.length > 5 ? "…" : ""}</Text> : <Text size={200}>没有需要删除的项。</Text>}
-                  </div>
-                ) : null}
-                {syncError ? <MessageBar intent="error">{syncError}</MessageBar> : null}
-              </div>
-            </DialogContent>
-            <DialogActions>
-              <Button appearance="secondary" onClick={() => setSyncOpen(false)}>取消</Button>
-              {syncMode === "quick" && !syncPlan ? <Button appearance="primary" disabled={syncBusy || !localPath} onClick={() => void runQuickSync()}>{syncBusy ? "正在计算" : "预览"}</Button> : null}
-              {syncMode === "quick" && syncPlan ? <Button appearance="primary" disabled={syncBusy} onClick={() => void confirmQuickSync()}>{syncBusy ? "同步中" : "确认同步"}</Button> : null}
-              {syncMode === "transaction" ? <Button appearance="primary" onClick={runTransactionalSync}>继续到清单</Button> : null}
-            </DialogActions>
-          </DialogBody>
-        </DialogSurface>
-      </Dialog>
+      <AppDialog
+        open={syncOpen}
+        onClose={() => setSyncOpen(false)}
+        title="同步当前目录"
+        footer={<>
+          <Button appearance="secondary" onClick={() => setSyncOpen(false)}>取消</Button>
+          {syncMode === "quick" && !syncPlan ? <Button appearance="primary" disabled={syncBusy || !localPath} onClick={() => void runQuickSync()}>{syncBusy ? "正在计算" : "预览"}</Button> : null}
+          {syncMode === "quick" && syncPlan ? <Button appearance="primary" disabled={syncBusy} onClick={() => void confirmQuickSync()}>{syncBusy ? "同步中" : "确认同步"}</Button> : null}
+          {syncMode === "transaction" ? <Button appearance="primary" onClick={runTransactionalSync}>继续到清单</Button> : null}
+        </>}
+      >
+        <div className={styles.syncGrid}>
+          <TabList selectedValue={syncMode} onTabSelect={(_, data) => setSyncMode(data.value as "quick" | "transaction")}>
+            <Tab value="quick">快速同步</Tab>
+            <Tab value="transaction">事务同步</Tab>
+          </TabList>
+          <Field label="方向">
+            <Select value={syncDirection} onChange={(event) => { setSyncDirection(event.target.value as "push" | "pull"); setSyncPlan(null); }}>
+              <option value="push">本机 → 对端</option><option value="pull">对端 → 本机</option>
+            </Select>
+          </Field>
+          <Switch checked={syncMirror} onChange={(_, data) => { setSyncMirror(data.checked); setSyncPlan(null); }} label="镜像：删除目标端多余内容" />
+          {syncMode === "transaction" ? <Switch checked={syncSnapshot} onChange={(_, data) => setSyncSnapshot(data.checked)} label="使用一致性快照" /> : null}
+          <Text className={styles.meta}>{syncMode === "quick" ? "直接覆盖当前目录，不生成事务与备份。" : "生成变更清单、备份与可回滚记录。"}</Text>
+          {syncPlan ? (
+            <div className={styles.plan}>
+              <Text weight="semibold">计划：{syncPlan.copy_files} 个文件，{formatBytes(syncPlan.copy_bytes)}</Text>
+              {syncPlan.deletes.length ? <Text size={200}>删除 {syncPlan.deletes.length} 项：{syncPlan.deletes.slice(0, 5).join("、")}{syncPlan.deletes.length > 5 ? "…" : ""}</Text> : <Text size={200}>没有需要删除的项。</Text>}
+            </div>
+          ) : null}
+          {syncError ? <MessageBar intent="error">{syncError}</MessageBar> : null}
+        </div>
+      </AppDialog>
     </div>
   );
 }

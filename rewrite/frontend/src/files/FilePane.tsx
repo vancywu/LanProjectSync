@@ -1,44 +1,43 @@
 import { useEffect, useRef, useState } from "react";
 import type { DragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import {
-  Breadcrumb, BreadcrumbButton, BreadcrumbDivider, BreadcrumbItem, Button, Input, Spinner,
+  Breadcrumb, BreadcrumbButton, BreadcrumbDivider, BreadcrumbItem, Button, Spinner,
   Text, Tooltip, makeStyles, mergeClasses, tokens,
 } from "@fluentui/react-components";
 import {
   ArrowClockwise24Regular, ArrowDownload24Regular, ArrowLeft24Regular, ArrowRight24Regular,
-  ArrowUp24Regular, ArrowUpload24Regular, ClipboardPaste24Regular, FolderAdd24Regular, Search24Regular,
+  ArrowUp24Regular, ArrowUpload24Regular, ClipboardPaste24Regular, FolderAdd24Regular, FolderOpen24Regular,
 } from "@fluentui/react-icons";
 import type { FileEntry, FileListing } from "@/api";
-import { formatBytes, formatShortDateTime } from "@/lib/format";
+import { formatBytes } from "@/lib/format";
+import EmptyState from "@/ui/EmptyState";
 import { EntryIcon } from "./EntryIcon";
 
 const useStyles = makeStyles({
   pane: { display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, height: "100%", backgroundColor: tokens.colorNeutralBackground1 },
-  head: { display: "flex", alignItems: "center", gap: "10px", padding: "10px 12px 8px", flexWrap: "wrap" },
-  label: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase400, marginInlineEnd: "4px" },
-  grow: { flex: 1 },
-  toolbar: { display: "flex", alignItems: "center", gap: "3px", padding: "2px 10px 6px", flexWrap: "wrap", minHeight: "32px" },
-  search: { width: "190px", minWidth: "120px" },
-  crumbs: { display: "flex", alignItems: "center", gap: "2px", padding: "0 12px 10px", overflow: "hidden", flexWrap: "nowrap" },
-  crumbScroll: { overflowX: "auto", whiteSpace: "nowrap", minWidth: 0, flex: 1 },
-  grid: { position: "relative", flex: 1, minHeight: 0, overflow: "auto", padding: "10px", outlineStyle: "none" },
-  tiles: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(118px, 1fr))", gap: "10px", alignContent: "start" },
+  head: { display: "flex", alignItems: "center", gap: "8px", padding: "8px 12px 6px", flexWrap: "wrap", minHeight: "44px" },
+  label: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300, marginInlineEnd: "2px" },
+  grow: { flex: 1, minWidth: "4px" },
+  nav: { display: "flex", alignItems: "center", gap: "2px", padding: "0 8px 6px 8px", minHeight: "30px" },
+  crumbScroll: { overflowX: "auto", whiteSpace: "nowrap", minWidth: 0, flex: 1, paddingInlineStart: "6px" },
+  grid: { position: "relative", flex: 1, minHeight: 0, overflow: "auto", padding: "8px 10px", outlineStyle: "none" },
+  tiles: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(116px, 1fr))", gap: "8px", alignContent: "start" },
   tile: {
-    position: "relative", display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "4px",
-    minHeight: "100px", padding: "12px", borderRadius: tokens.borderRadiusMedium, border: "1px solid transparent",
-    cursor: "default", userSelect: "none", contentVisibility: "auto", containIntrinsicSize: "92px",
+    position: "relative", display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "3px",
+    minHeight: "94px", padding: "10px", borderRadius: tokens.borderRadiusMedium, border: "1px solid transparent",
+    cursor: "default", userSelect: "none", contentVisibility: "auto", containIntrinsicSize: "90px",
     ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover, border: "1px solid " + tokens.colorNeutralStroke3 },
     ":focus-visible": { outline: "2px solid " + tokens.colorStrokeFocus2, outlineOffset: "-2px" },
   },
   tileSelected: { backgroundColor: tokens.colorBrandBackground2, border: "1px solid " + tokens.colorBrandStroke2, ":hover": { backgroundColor: tokens.colorBrandBackground2Hover, border: "1px solid " + tokens.colorBrandStroke2 } },
   tileDrop: { border: "1px dashed " + tokens.colorBrandStroke2, backgroundColor: tokens.colorBrandBackground2 },
-  tileIcon: { color: tokens.colorNeutralForeground3, display: "grid", placeItems: "center", width: "36px", height: "36px", borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground2 },
+  tileIcon: { color: tokens.colorNeutralForeground3, display: "grid", placeItems: "center", width: "32px", height: "32px", borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground2 },
   tileIconSelected: { color: tokens.colorBrandForeground2, backgroundColor: tokens.colorBrandBackground2 },
-  tileName: { fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300, width: "100%", overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflowWrap: "anywhere" },
+  tileName: { fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300, width: "100%", minHeight: "40px", overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflowWrap: "anywhere" },
   tileMeta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", width: "100%" },
-  empty: { display: "grid", placeItems: "center", gap: "4px", minHeight: "180px", color: tokens.colorNeutralForeground3, textAlign: "center", padding: "24px" },
+  empty: { display: "grid", placeItems: "center", minHeight: "200px" },
   marquee: { position: "fixed", border: "1px solid " + tokens.colorBrandStroke2, backgroundColor: tokens.colorBrandBackground2, opacity: 0.5, pointerEvents: "none", zIndex: 50 },
-  status: { display: "flex", alignItems: "center", gap: "10px", padding: "6px 12px", borderTop: "1px solid " + tokens.colorNeutralStroke3, color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, minHeight: "26px" },
+  status: { display: "flex", alignItems: "center", gap: "10px", padding: "5px 12px", borderTop: "1px solid " + tokens.colorNeutralStroke3, color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, minHeight: "26px" },
 });
 
 export interface Crumb { label: string; path: string }
@@ -50,8 +49,6 @@ interface Props {
   entries: FileEntry[];
   selection: string[];
   loading: boolean;
-  search: string;
-  onSearch: (value: string) => void;
   crumbs: Crumb[];
   onCrumb: (path: string) => void;
   onBack: () => void;
@@ -88,7 +85,7 @@ export default function FilePane(props: Props) {
   useEffect(() => {
     const element = gridRef.current;
     if (element) element.scrollTop = 0;
-  }, [props.listing?.path, props.search]);
+  }, [props.listing?.path]);
 
   function startMarquee(event: ReactPointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
@@ -140,15 +137,6 @@ export default function FilePane(props: Props) {
         <Text className={styles.label}>{props.label}</Text>
         {props.headerExtra}
         <span className={styles.grow} />
-        <Input size="small" className={styles.search} contentBefore={<Search24Regular />} placeholder="筛选当前目录"
-          value={props.search} onChange={(_, data) => props.onSearch(data.value)} aria-label={props.label + "搜索"} />
-      </div>
-      <div className={styles.toolbar}>
-        <Tooltip content="后退" relationship="label"><Button size="small" appearance="subtle" icon={<ArrowLeft24Regular />} disabled={!props.canBack} onClick={props.onBack} aria-label="后退" /></Tooltip>
-        <Tooltip content="前进" relationship="label"><Button size="small" appearance="subtle" icon={<ArrowRight24Regular />} disabled={!props.canForward} onClick={props.onForward} aria-label="前进" /></Tooltip>
-        <Tooltip content="上一级" relationship="label"><Button size="small" appearance="subtle" icon={<ArrowUp24Regular />} onClick={props.onUp} aria-label="上一级" /></Tooltip>
-        <Tooltip content="刷新" relationship="label"><Button size="small" appearance="subtle" icon={<ArrowClockwise24Regular />} onClick={props.onRefresh} aria-label="刷新" /></Tooltip>
-        <span className={styles.grow} />
         {props.onUpload ? (
           <Tooltip content={"上传选中 " + (props.transferCount || "") + " 项"} relationship="label">
             <Button size="small" appearance="subtle" icon={<ArrowUpload24Regular />} disabled={!props.canWrite} onClick={props.onUpload}>上传</Button>
@@ -162,7 +150,11 @@ export default function FilePane(props: Props) {
         <Tooltip content="新建文件夹" relationship="label"><Button size="small" appearance="subtle" icon={<FolderAdd24Regular />} disabled={!props.canWrite} onClick={props.onNewFolder} aria-label="新建文件夹" /></Tooltip>
         <Tooltip content="粘贴" relationship="label"><Button size="small" appearance="subtle" icon={<ClipboardPaste24Regular />} disabled={!props.canPaste || !props.canWrite} onClick={props.onPaste} aria-label="粘贴" /></Tooltip>
       </div>
-      <div className={styles.crumbs}>
+      <div className={styles.nav}>
+        <Tooltip content="后退" relationship="label"><Button size="small" appearance="subtle" icon={<ArrowLeft24Regular />} disabled={!props.canBack} onClick={props.onBack} aria-label="后退" /></Tooltip>
+        <Tooltip content="前进" relationship="label"><Button size="small" appearance="subtle" icon={<ArrowRight24Regular />} disabled={!props.canForward} onClick={props.onForward} aria-label="前进" /></Tooltip>
+        <Tooltip content="上一级" relationship="label"><Button size="small" appearance="subtle" icon={<ArrowUp24Regular />} onClick={props.onUp} aria-label="上一级" /></Tooltip>
+        <Tooltip content="刷新" relationship="label"><Button size="small" appearance="subtle" icon={<ArrowClockwise24Regular />} onClick={props.onRefresh} aria-label="刷新" /></Tooltip>
         <div className={styles.crumbScroll}>
           <Breadcrumb aria-label={props.label + "路径"}>
             <BreadcrumbItem><BreadcrumbButton onClick={() => props.onCrumb("")}>{props.side === "local" ? "此电脑" : "共享根"}</BreadcrumbButton></BreadcrumbItem>
@@ -193,8 +185,12 @@ export default function FilePane(props: Props) {
           <div className={styles.empty}><Spinner size="small" label="正在读取目录" /></div>
         ) : props.entries.length === 0 ? (
           <div className={styles.empty}>
-            <Text weight="semibold">{props.listing ? "此目录为空" : "选择目录开始浏览"}</Text>
-            <Text size={200}>{props.emptyHint}</Text>
+            <EmptyState
+              compact
+              icon={<FolderOpen24Regular />}
+              title={props.listing ? "此目录为空" : "选择目录开始浏览"}
+              text={props.listing ? props.emptyHint : undefined}
+            />
           </div>
         ) : (
           <div className={styles.tiles}>
@@ -217,7 +213,7 @@ export default function FilePane(props: Props) {
               >
                 <span className={selected.has(entry.path) ? styles.tileIcon + " " + styles.tileIconSelected : styles.tileIcon}><EntryIcon entry={entry} size={24} /></span>
                 <span className={styles.tileName}>{entry.name}</span>
-                <span className={styles.tileMeta}>{entry.dir ? "文件夹" : formatBytes(entry.size)}{entry.modified ? " · " + formatShortDateTime(entry.modified) : ""}</span>
+                <span className={styles.tileMeta}>{entry.dir ? "文件夹" : formatBytes(entry.size)}</span>
               </div>
             ))}
           </div>

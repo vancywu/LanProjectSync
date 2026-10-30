@@ -27,6 +27,7 @@ a { color: inherit; }
 .xterm .xterm-viewport { background-color: transparent !important; }
 /* Conversation delete is a hover/focus affordance; hiding it keeps the
    sidebar title readable without moving the row on hover. */
+.assistant-conv-delete { opacity: 0; transition: opacity 120ms ease; }
 .assistant-conv-row:hover .assistant-conv-delete,
 .assistant-conv-row:focus-within .assistant-conv-delete { opacity: 1; }
 /* Frameless Wails window: only the header drags; controls stay clickable. */
@@ -34,6 +35,6 @@ a { color: inherit; }
 .app-header button, .app-header input, .app-header a { --wails-draggable: no-drag; }
 /* Slightly smaller glyphs in controls; the rail keeps its larger tier. */
 .fui-Button svg { width: 18px; height: 18px; }
-nav[aria-label="主导航"] .fui-Button svg { width: 22px; height: 22px; }
-/* Larger click targets without changing label or glyph size. */
-.fui-Button { min-height: 36px; min-width: 36px; }
+nav[aria-label="主导航"] .fui-Button svg { width: 24px; height: 24px; }
+/* Compact hit targets; downloads stay comfortable without inflating toolbars. */
+.fui-Button { min-height: 32px; min-width: 32px; }

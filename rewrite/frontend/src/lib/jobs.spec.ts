@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Job } from "../api";
-import { jobFinished, jobInFlight } from "./jobs";
+import { jobFinished, jobInFlight, jobPausable, jobResumable, jobRunning, jobWaiting } from "./jobs";
 
 function makeJob(over: Partial<Job> = {}): Job {
   return {
@@ -50,5 +50,34 @@ describe("jobFinished", () => {
       expect(jobFinished(makeJob({ state }))).toBe(true);
     }
     expect(jobFinished(makeJob({ state: "paused" }))).toBe(false);
+  });
+});
+
+describe("job state helpers", () => {
+  it("等待批准与等待续传都算等待", () => {
+    expect(jobWaiting(makeJob({ state: "waiting" }))).toBe(true);
+    expect(jobWaiting(makeJob({ state: "resume-waiting" }))).toBe(true);
+    expect(jobWaiting(makeJob({ state: "transferring" }))).toBe(false);
+  });
+
+  it("只有进行中的阶段可以暂停", () => {
+    expect(jobPausable(makeJob({ state: "approved" }))).toBe(true);
+    expect(jobPausable(makeJob({ state: "transferring" }))).toBe(true);
+    expect(jobPausable(makeJob({ state: "paused" }))).toBe(false);
+    expect(jobPausable(makeJob({ state: "waiting" }))).toBe(false);
+  });
+
+  it("续传需要后端确认 can_resume", () => {
+    expect(jobResumable(makeJob({ state: "paused", can_resume: true }))).toBe(true);
+    expect(jobResumable(makeJob({ state: "paused", can_resume: false }))).toBe(false);
+    expect(jobResumable(makeJob({ state: "transferring", can_resume: true }))).toBe(false);
+  });
+
+  it("运行中阶段覆盖检查、批准、传输与应用", () => {
+    for (const state of ["checking", "approved", "transferring", "applying"]) {
+      expect(jobRunning(makeJob({ state }))).toBe(true);
+    }
+    expect(jobRunning(makeJob({ state: "paused" }))).toBe(false);
+    expect(jobRunning(makeJob({ state: "complete" }))).toBe(false);
   });
 });

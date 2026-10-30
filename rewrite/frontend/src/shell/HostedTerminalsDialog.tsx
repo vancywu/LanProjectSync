@@ -1,19 +1,17 @@
 import { useEffect, useState } from "react";
-import {
-  Badge, Button, Card, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle,
-  MessageBar, Text, makeStyles, tokens,
-} from "@fluentui/react-components";
+import { Badge, Button, MessageBar, Text, makeStyles, tokens } from "@fluentui/react-components";
 import * as api from "@/api";
 import { useAppState } from "@/app/state";
 import { formatDateTime } from "@/lib/format";
+import AppDialog from "@/ui/AppDialog";
+import { List, ListRow } from "@/ui/List";
+import EmptyState from "@/ui/EmptyState";
 
 const useStyles = makeStyles({
-  content: { display: "grid", gap: "16px", maxHeight: "62vh", overflow: "auto", paddingRight: "2px" },
-  card: { padding: "12px 14px", display: "grid", gap: "8px" },
-  row: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
-  meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   section: { display: "grid", gap: "8px" },
-  title: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase400, lineHeight: tokens.lineHeightBase400 },
+  title: { display: "flex", alignItems: "center", gap: "6px", fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300 },
+  count: { color: tokens.colorNeutralForeground3, fontWeight: tokens.fontWeightRegular, fontSize: tokens.fontSizeBase200 },
+  meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
 });
 
 export default function HostedTerminalsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -37,54 +35,64 @@ export default function HostedTerminalsDialog({ open, onClose }: { open: boolean
   const requests = (terminal?.requests || []).filter((request) => request.state === "waiting");
 
   return (
-    <Dialog open={open} onOpenChange={(_, data) => { if (!data.open) onClose(); }}>
-      <DialogSurface style={{ maxWidth: 640 }}>
-        <DialogBody>
-          <DialogTitle>托管终端</DialogTitle>
-          <DialogContent>
-            <div className={styles.content}>
-              {error ? <MessageBar intent="error">{error}</MessageBar> : null}
-              <Text className={styles.meta}>其他设备连接本机终端时的申请、授权和正在运行的会话。批准后对方可在本机执行命令。</Text>
+    <AppDialog
+      open={open}
+      onClose={onClose}
+      title="本机托管终端"
+      size="large"
+      footer={<Button appearance="secondary" onClick={onClose}>关闭</Button>}
+    >
+      <Text className={styles.meta}>其他设备连接本机终端时的申请、授权与运行中的会话。</Text>
+      {error ? <MessageBar intent="error">{error}</MessageBar> : null}
 
-              <div className={styles.section}>
-                <Text className={styles.title}>访问申请 {requests.length ? "· " + requests.length : ""}</Text>
-                {requests.length === 0 ? <Text className={styles.meta}>没有待处理的申请</Text> : requests.map((request) => (
-                  <Card key={request.id} className={styles.card}>
-                    <div className={styles.row}>
-                      <Badge appearance="tint" color="warning">{request.name || "终端请求"}</Badge>
-                      <Text weight="semibold">{request.device}</Text>
-                      <Text className={styles.meta}>{formatDateTime(request.created)}</Text>
-                      <span style={{ flex: 1 }} />
-                      <Button size="small" appearance="outline" onClick={() => void act("reject", request.id)}>拒绝</Button>
-                      <Button size="small" appearance="primary" onClick={() => void act("approve", request.id)}>允许</Button>
-                    </div>
-                  </Card>
-                ))}
-              </div>
+      <div className={styles.section}>
+        <div className={styles.title}>访问申请{requests.length ? <span className={styles.count}>{requests.length}</span> : null}</div>
+        {requests.length === 0 ? <EmptyState compact title="没有待处理的申请" /> : (
+          <List>
+            {requests.map((request) => (
+              <ListRow
+                key={request.id}
+                title={request.name || "终端请求"}
+                subtitle={(request.device || "未知设备") + " · " + formatDateTime(request.created)}
+                badge={<Badge appearance="tint" color="warning">等待批准</Badge>}
+                actions={<>
+                  <Button size="small" appearance="outline" onClick={() => void act("reject", request.id)}>拒绝</Button>
+                  <Button size="small" appearance="primary" onClick={() => void act("approve", request.id)}>允许</Button>
+                </>}
+              />
+            ))}
+          </List>
+        )}
+      </div>
 
-              <div className={styles.section}>
-                <Text className={styles.title}>已授权设备</Text>
-                {grants.length === 0 ? <Text className={styles.meta}>尚未授权任何设备</Text> : grants.map((grant) => (
-                  <Card key={grant.id} className={styles.card}>
-                    <div className={styles.row}><Text weight="semibold">{grant.device}</Text><Text className={styles.meta}>{formatDateTime(grant.created)}</Text><span style={{ flex: 1 }} /><Button size="small" appearance="outline" onClick={() => void act("revoke", grant.id)}>撤销</Button></div>
-                  </Card>
-                ))}
-              </div>
+      <div className={styles.section}>
+        <div className={styles.title}>已授权设备</div>
+        {grants.length === 0 ? <EmptyState compact title="尚未授权任何设备" /> : (
+          <List>
+            {grants.map((grant) => (
+              <ListRow key={grant.id} title={grant.device} subtitle={formatDateTime(grant.created)}
+                actions={<Button size="small" appearance="outline" onClick={() => void act("revoke", grant.id)}>撤销</Button>} />
+            ))}
+          </List>
+        )}
+      </div>
 
-              <div className={styles.section}>
-                <Text className={styles.title}>运行中的会话</Text>
-                {running.length === 0 ? <Text className={styles.meta}>当前没有托管会话</Text> : running.map((session) => (
-                  <Card key={session.id} className={styles.card}>
-                    <div className={styles.row}><Badge appearance="tint" color="success">运行中</Badge><Text weight="semibold">{session.name}</Text><Text className={styles.meta}>{session.shell} · {session.cols}×{session.rows}</Text></div>
-                    <div className={styles.row}><Text className={styles.meta}>{session.project || "默认目录"}{session.dir ? " / " + session.dir : ""}</Text><span style={{ flex: 1 }} /><Button size="small" appearance="outline" onClick={() => void act("end-local", session.id)}>结束</Button></div>
-                  </Card>
-                ))}
-              </div>
-            </div>
-          </DialogContent>
-          <DialogActions><Button appearance="secondary" onClick={onClose}>关闭</Button></DialogActions>
-        </DialogBody>
-      </DialogSurface>
-    </Dialog>
+      <div className={styles.section}>
+        <div className={styles.title}>运行中的会话</div>
+        {running.length === 0 ? <EmptyState compact title="当前没有托管会话" /> : (
+          <List>
+            {running.map((session) => (
+              <ListRow
+                key={session.id}
+                title={session.name}
+                subtitle={(session.project || "默认目录") + (session.dir ? " / " + session.dir : "") + " · " + session.shell + " · " + session.cols + "×" + session.rows}
+                badge={<Badge appearance="tint" color="success">运行中</Badge>}
+                actions={<Button size="small" appearance="outline" onClick={() => void act("end-local", session.id)}>结束</Button>}
+              />
+            ))}
+          </List>
+        )}
+      </div>
+    </AppDialog>
   );
 }

@@ -1,4 +1,4 @@
-import { Badge, Button, Tooltip, makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
+import { Badge, Button, makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
 import {
   ArrowDownload24Regular,
   ArrowSync24Regular,
@@ -15,20 +15,21 @@ import type { NavTarget } from "@/types";
 
 const useStyles = makeStyles({
   root: {
-    width: "80px", flexShrink: 0, height: "100%", padding: "8px 4px",
+    width: "84px", flexShrink: 0, height: "100%", padding: "10px 5px",
     borderRight: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground2,
-    display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "10px", overflow: "hidden",
+    display: "flex", flexDirection: "column", justifyContent: "space-between", overflow: "hidden",
   },
-  group: { display: "flex", flexDirection: "column", gap: "12px" },
+  group: { display: "flex", flexDirection: "column", gap: "4px" },
   item: {
     position: "relative", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
-    gap: "4px", height: "46px", width: "100%", minWidth: 0, minHeight: 0, padding: "0 4px", boxSizing: "border-box",
-    borderRadius: tokens.borderRadiusMedium,
-    color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200, whiteSpace: "nowrap",
+    gap: "6px", height: "62px", width: "100%", minWidth: 0, minHeight: 0, padding: "8px 4px",
+    boxSizing: "border-box", borderRadius: tokens.borderRadiusMedium,
+    color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200, whiteSpace: "nowrap", cursor: "default",
   },
   itemActive: { color: tokens.colorNeutralForeground1, backgroundColor: tokens.colorBrandBackground2 },
-  badge: { position: "absolute", top: "2px", insetInlineEnd: "4px" },
+  badge: { position: "absolute", top: "6px", insetInlineEnd: "8px" },
 });
 
 const ITEMS: { value: NavTarget; label: string; icon: ReactElement }[] = [
@@ -46,33 +47,36 @@ interface Props {
   active: NavTarget;
   pending: number;
   onSelect: (target: NavTarget) => void;
-  onSettings: () => void;
 }
 
-export default function SideRail({ active, pending, onSelect, onSettings }: Props) {
+export default function SideRail({ active, pending, onSelect }: Props) {
   const styles = useStyles();
+
+  function item(value: NavTarget, label: string, icon: ReactElement, badge?: number) {
+    const selected = active === value;
+    return (
+      <Button
+        key={value}
+          appearance="subtle"
+          className={mergeClasses(styles.item, selected && styles.itemActive)}
+          onClick={() => onSelect(value)}
+          aria-label={label}
+          aria-current={selected ? "page" : undefined}
+        >
+          {icon}
+          <span>{label}</span>
+          {badge ? <Badge size="small" appearance="filled" color="important" className={styles.badge}>{badge}</Badge> : null}
+      </Button>
+    );
+  }
+
   return (
     <nav className={styles.root} aria-label="主导航">
       <div className={styles.group}>
-        {ITEMS.map((item) => (
-          <Tooltip key={item.value} content={item.label} relationship="label" positioning="after">
-            <Button appearance="subtle" className={mergeClasses(styles.item, active === item.value && styles.itemActive)}
-              style={{ color: active === item.value ? tokens.colorNeutralForeground1 : tokens.colorNeutralForeground3 }}
-              onClick={() => onSelect(item.value)} aria-current={active === item.value ? "page" : undefined}>
-              {item.icon}
-              <span>{item.label}</span>
-              {item.value === "receive" && pending > 0 ? <Badge size="small" appearance="filled" color="important" className={styles.badge}>{pending}</Badge> : null}
-            </Button>
-          </Tooltip>
-        ))}
+        {ITEMS.map((entry) => item(entry.value, entry.label, entry.icon, entry.value === "receive" && pending > 0 ? pending : undefined))}
       </div>
       <div className={styles.group}>
-        <Tooltip content="设置" relationship="label" positioning="after">
-          <Button appearance="subtle" className={mergeClasses(styles.item, active === "settings" && styles.itemActive)} style={{ color: active === "settings" ? tokens.colorNeutralForeground1 : tokens.colorNeutralForeground3 }} onClick={onSettings} aria-current={active === "settings" ? "page" : undefined}>
-            <Settings24Regular />
-            <span>设置</span>
-          </Button>
-        </Tooltip>
+        {item("settings", "设置", <Settings24Regular />)}
       </div>
     </nav>
   );

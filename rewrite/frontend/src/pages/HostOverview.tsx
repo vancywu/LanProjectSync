@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Badge, Button, Card, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle,
-  Field, Input, Menu, MenuDivider, MenuItem, MenuList, MenuPopover, MenuTrigger, Spinner, Tab, TabList,
-  Text, Tooltip, makeStyles, tokens,
+  Badge, Button, Field, Input, Menu, MenuDivider, MenuItem, MenuList, MenuPopover, MenuTrigger,
+  Spinner, Tab, TabList, Text, makeStyles, mergeClasses, tokens,
 } from "@fluentui/react-components";
 import {
-  Add24Regular, ArrowClockwise24Regular, ArrowDownload24Regular, ArrowSync24Regular, ArrowUpload24Regular,
+  Add24Regular, ArrowClockwise24Regular, ArrowSync24Regular, ArrowUpload24Regular,
   Copy24Regular, Delete24Regular, DesktopRegular, Folder24Regular, FolderOpen24Regular, MoreHorizontal24Regular,
-  PlugConnected24Regular, Search24Regular, Star24Filled, Star24Regular, WindowConsoleRegular,
+  PlugConnected24Regular, Star24Filled, Star24Regular, WindowConsoleRegular,
 } from "@fluentui/react-icons";
 import * as api from "@/api";
 import type { Peer, HostMetrics } from "@/api";
@@ -16,27 +15,28 @@ import PageShell from "@/app/PageShell";
 import { useShell } from "@/app/AppProvider";
 import { formatBytes, formatRelativeTime } from "@/lib/format";
 import type { HostRef } from "@/types";
+import AppDialog from "@/ui/AppDialog";
+import EmptyState from "@/ui/EmptyState";
+import Panel from "@/ui/Panel";
 
 const useStyles = makeStyles({
-  stats: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: "18px" },
-  stat: { padding: "14px 18px", gap: "0" },
+  stats: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: "12px" },
+  stat: {
+    display: "grid", gap: "2px", padding: "14px 16px", border: "1px solid " + tokens.colorNeutralStroke2,
+    borderRadius: tokens.borderRadiusLarge, backgroundColor: tokens.colorNeutralBackground1,
+  },
   statLabel: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200 },
-  statValue: { fontSize: tokens.fontSizeBase600, lineHeight: tokens.lineHeightBase600, fontWeight: tokens.fontWeightSemibold, fontVariantNumeric: "tabular-nums" },
-  toolbar: { display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", minHeight: "32px" },
-  search: { width: "300px", maxWidth: "100%" },
-  grid: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: "18px" },
-  hostCard: { padding: "18px", gap: "14px", display: "flex", flexDirection: "column", border: "1px solid " + tokens.colorNeutralStroke2 },
-  hostHead: { display: "flex", alignItems: "center", gap: "10px" },
-  avatar: { width: "36px", height: "36px", borderRadius: "8px", display: "grid", placeItems: "center", backgroundColor: tokens.colorNeutralBackground3, color: tokens.colorNeutralForeground2, flexShrink: 0 },
-  hostName: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase400, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
-  hostAddr: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, fontFamily: tokens.fontFamilyMonospace },
+  statValue: { fontSize: tokens.fontSizeBase600, lineHeight: tokens.lineHeightBase600, fontWeight: tokens.fontWeightSemibold, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
+  toolbar: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", minHeight: "32px" },
+  grid: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: "16px" },
+  card: { height: "100%" },
+  avatar: { color: tokens.colorNeutralForeground2 },
   dot: { width: "8px", height: "8px", borderRadius: "50%", flexShrink: 0 },
   badges: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center", minHeight: "22px" },
-  status: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, whiteSpace: "nowrap" },
+  status: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200 },
   specs: { display: "flex", gap: "10px", flexWrap: "wrap", color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
-  hostActions: { display: "flex", gap: "8px", marginTop: "auto", paddingTop: "12px", borderTop: "1px solid " + tokens.colorNeutralStroke3 },
-  grow: { flex: 1 },
-  empty: { display: "grid", placeItems: "center", gap: "6px", padding: "48px 0", color: tokens.colorNeutralForeground3, textAlign: "center" },
+  connect: { flex: 1, minWidth: 0 },
+  dialogText: { color: tokens.colorNeutralForeground2 },
 });
 
 type Row = {
@@ -58,7 +58,6 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
   const styles = useStyles();
   const state = useAppState();
   const { notify, ask } = useShell();
-  const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [manualOpen, setManualOpen] = useState(false);
   const [manualAddress, setManualAddress] = useState("");
@@ -90,17 +89,13 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
     };
   }), [state.devices, state.peer?.id, metricsVersion]);
 
-  const visibleRows = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return rows
-      .filter((row) => filter === "all" ? true : filter === "online" ? row.online : row.favorite)
-      .filter((row) => !needle || row.name.toLowerCase().includes(needle) || row.address.toLowerCase().includes(needle))
-      .sort((a, b) => (Number(b.online) - Number(a.online)) || (Number(b.favorite) - Number(a.favorite)) || a.name.localeCompare(b.name, "zh-CN"));
-  }, [rows, filter, query]);
+  const visibleRows = useMemo(() => rows
+    .filter((row) => filter === "all" ? true : filter === "online" ? row.online : row.favorite)
+    .sort((a, b) => (Number(b.online) - Number(a.online)) || (Number(b.favorite) - Number(a.favorite)) || a.name.localeCompare(b.name, "zh-CN")),
+  [rows, filter]);
 
   const onlineCount = rows.filter((row) => row.online).length;
   const pairedCount = rows.filter((row) => row.verified).length;
-  const favoriteCount = rows.filter((row) => row.favorite).length;
 
   async function refreshMetrics(force = false) {
     if (refreshing) return;
@@ -177,7 +172,7 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
   return (
     <PageShell
       title="主机总览"
-      subtitle="同一局域网内的设备会自动出现。连接后可同步项目、浏览文件或打开终端。"
+      subtitle="局域网设备会自动发现；连接后可同步项目、浏览文件或打开终端。"
       actions={<>
         <Button icon={<ArrowClockwise24Regular />} onClick={() => void refreshMetrics(true)} disabled={refreshing}>
           {refreshing ? "刷新中" : "刷新"}
@@ -186,33 +181,30 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
       </>}
     >
       <div className={styles.stats}>
-        <Card className={styles.stat}><Text className={styles.statLabel}>在线设备</Text><Text className={styles.statValue}>{onlineCount}</Text></Card>
-        <Card className={styles.stat}><Text className={styles.statLabel}>已配对</Text><Text className={styles.statValue}>{pairedCount}</Text></Card>
-        <Card className={styles.stat}><Text className={styles.statLabel}>收藏</Text><Text className={styles.statValue}>{favoriteCount}</Text></Card>
-        <Card className={styles.stat}><Text className={styles.statLabel}>当前连接</Text><Text className={styles.statValue}>{state.peer ? state.peer.name : "—"}</Text></Card>
+        <div className={styles.stat}><Text className={styles.statLabel}>在线设备</Text><Text className={styles.statValue}>{onlineCount}</Text></div>
+        <div className={styles.stat}><Text className={styles.statLabel}>已配对</Text><Text className={styles.statValue}>{pairedCount}</Text></div>
+        <div className={styles.stat}><Text className={styles.statLabel}>当前连接</Text><Text className={styles.statValue}>{state.peer ? state.peer.name : "—"}</Text></div>
       </div>
 
       <div className={styles.toolbar}>
-        <Input className={styles.search} contentBefore={<Search24Regular />} placeholder="搜索名称或地址" value={query}
-          onChange={(_, data) => setQuery(data.value)} aria-label="搜索设备" />
         <TabList selectedValue={filter} onTabSelect={(_, data) => setFilter(data.value as Filter)}>
           <Tab value="all">全部</Tab>
           <Tab value="online">在线</Tab>
           <Tab value="favorite">收藏</Tab>
         </TabList>
-        {refreshing ? <Spinner size="tiny" label="正在读取主机信息" /> : null}
+        {refreshing ? <Spinner size="tiny" label="读取主机信息" /> : null}
       </div>
 
       {visibleRows.length ? (
         <div className={styles.grid}>
           {visibleRows.map((row) => (
-            <Card key={row.key} className={styles.hostCard} onContextMenu={(event) => { event.preventDefault(); setMenuKey(row.key); }}>
-              <div className={styles.hostHead}>
-                <div className={styles.avatar}><DesktopRegular style={{ fontSize: 18 }} /></div>
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div className={styles.hostName} title={row.name}>{row.name}</div>
-                  <div className={styles.hostAddr}>{row.address}</div>
-                </div>
+            <Panel
+              key={row.key}
+              className={styles.card}
+              icon={<DesktopRegular className={styles.avatar} />}
+              title={row.name}
+              description={<span className={styles.specs}>{row.address}</span>}
+              actions={<>
                 <span className={styles.dot} style={{ backgroundColor: row.online ? tokens.colorPaletteGreenForeground1 : tokens.colorNeutralForeground4 }} title={row.online ? "在线" : "离线"} />
                 <Menu open={menuKey === row.key} onOpenChange={(_, data) => setMenuKey(data.open ? row.key : "")}>
                   <MenuTrigger disableButtonEnhancement>
@@ -233,75 +225,74 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
                     </MenuList>
                   </MenuPopover>
                 </Menu>
-              </div>
-
+              </>}
+              footer={
+                <Button
+                  className={styles.connect}
+                  appearance={row.connected ? "secondary" : "primary"}
+                  disabled={!row.online}
+                  icon={<PlugConnected24Regular />}
+                  onClick={() => void connect(row)}
+                >
+                  {row.connected ? "断开" : "连接"}
+                </Button>
+              }
+            >
               <div className={styles.badges}>
                 {row.verified ? <Badge appearance="tint" color="success">已配对</Badge> : <Badge appearance="tint" color="warning">未配对</Badge>}
                 {row.connected ? <Badge appearance="tint" color="brand">已连接</Badge> : null}
                 {row.favorite ? <Badge appearance="tint" color="informative">收藏</Badge> : null}
               </div>
-              <Text className={styles.status}>{statusText(row)}</Text>
-
-              {row.infoState === "ready" && row.cores ? (
-                <div className={styles.specs}>
-                  <span>{row.platform} {row.version}</span><span>{row.cores} 核</span><span>{formatBytes(row.memory)} 内存</span>
-                </div>
-              ) : null}
-
-              <div className={styles.hostActions}>
-                <Button className={styles.grow} appearance={row.connected ? "secondary" : "primary"} disabled={!row.online}
-                  icon={<PlugConnected24Regular />} onClick={() => void connect(row)}>{row.connected ? "断开" : "连接"}</Button>
-                <Tooltip content="打开终端" relationship="label">
-                  <Button disabled={!row.online} icon={<WindowConsoleRegular />} onClick={() => onOpenTerminal(hostRef(row))} aria-label="终端" />
-                </Tooltip>
-                <Tooltip content="文件工作区" relationship="label">
-                  <Button disabled={!row.online} icon={<FolderOpen24Regular />} onClick={() => onOpenFiles(hostRef(row))} aria-label="文件" />
-                </Tooltip>
+              <div className={styles.specs}>
+                <span>{statusText(row)}</span>
+                {row.infoState === "ready" && row.cores ? <span>{row.platform} {row.version} · {row.cores} 核 · {formatBytes(row.memory)} 内存</span> : null}
               </div>
-            </Card>
+            </Panel>
           ))}
         </div>
       ) : (
-        <div className={styles.empty}>
-          <ArrowDownload24Regular style={{ fontSize: 28 }} />
-          <Text weight="semibold">正在寻找局域网设备</Text>
-          <Text>连接同一局域网即可自动发现，也可以手动添加 IP 地址。</Text>
-          <Button appearance="primary" icon={<Add24Regular />} onClick={() => setManualOpen(true)} style={{ marginTop: 8 }}>手动添加</Button>
-        </div>
+        <EmptyState
+          icon={<DesktopRegular />}
+          title={filter === "all" ? "还没有发现设备" : filter === "online" ? "没有在线设备" : "还没有收藏设备"}
+          text="同一局域网内打开邻同步的设备会自动出现，也可以手动填写地址。"
+          action={<Button appearance="primary" icon={<Add24Regular />} onClick={() => setManualOpen(true)}>添加设备</Button>}
+        />
       )}
 
-      <Dialog open={manualOpen} onOpenChange={(_, data) => setManualOpen(data.open)}>
-        <DialogSurface>
-          <DialogBody>
-            <DialogTitle>添加设备</DialogTitle>
-            <DialogContent style={{ display: "grid", gap: "12px" }}>
-              <Field label="对端地址" hint="例如 192.168.1.20:47831；VPN 或跨网段时填写虚拟 IP">
-                <Input value={manualAddress} placeholder="192.168.1.20:47831" onChange={(_, data) => setManualAddress(data.value)}
-                  onKeyDown={(event) => { if (event.key === "Enter") submitManual(); }} />
-              </Field>
-              <Field label="备注名称（可选）">
-                <Input value={manualName} onChange={(_, data) => setManualName(data.value)} />
-              </Field>
-              {state.devices.length ? (
-                <div style={{ marginTop: 12 }}>
-                  <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>最近设备</Text>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
-                    {state.devices.slice(0, 6).map((device) => (
-                      <Button key={device.id || device.address} size="small" appearance="outline" onClick={() => setManualAddress(device.address)}>
-                        {device.name || device.address}
-                      </Button>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-            </DialogContent>
-            <DialogActions>
-              <Button appearance="secondary" onClick={() => setManualOpen(false)}>取消</Button>
-              <Button appearance="primary" disabled={!manualAddress.trim()} onClick={submitManual}>连接</Button>
-            </DialogActions>
-          </DialogBody>
-        </DialogSurface>
-      </Dialog>
+      <AppDialog
+        open={manualOpen}
+        onClose={() => setManualOpen(false)}
+        title="添加设备"
+        size="small"
+        footer={<>
+          <Button appearance="secondary" onClick={() => setManualOpen(false)}>取消</Button>
+          <Button appearance="primary" disabled={!manualAddress.trim()} onClick={submitManual}>连接</Button>
+        </>}
+      >
+        <Field label="对端地址">
+          <Input
+            autoFocus
+            value={manualAddress}
+            placeholder="192.168.1.20:47831"
+            onChange={(_, data) => setManualAddress(data.value)}
+            onKeyDown={(event) => { if (event.key === "Enter") submitManual(); }}
+          />
+        </Field>
+        <Field label="备注名称（可选）">
+          <Input value={manualName} onChange={(_, data) => setManualName(data.value)} />
+        </Field>
+        {state.devices.length ? (
+          <div className={mergeClasses(styles.badges, styles.dialogText)}>
+            <Text size={200}>最近设备</Text>
+            {state.devices.slice(0, 4).map((device) => (
+              <Button key={device.id || device.address} size="small" appearance="outline" onClick={() => {
+                setManualAddress(device.address);
+                setManualName(device.name || "");
+              }}>{device.name || device.address}</Button>
+            ))}
+          </div>
+        ) : null}
+      </AppDialog>
     </PageShell>
   );
 }

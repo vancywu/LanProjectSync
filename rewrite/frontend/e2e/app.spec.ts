@@ -100,7 +100,7 @@ test("终端页空状态可打开新建终端对话框", async ({ page }) => {
   await page.getByRole("button", { name: "终端" }).first().click();
   await expect(page.getByText("终端工作区")).toBeVisible();
   await expect(page.getByLabel("终端列表")).toBeVisible();
-  await expect(page.getByText("本机托管终端", { exact: false })).toBeVisible();
+  await expect(page.getByText("暂无终端")).toBeVisible();
   await page.getByRole("button", { name: "新建终端" }).last().click();
   await expect(page.getByRole("dialog").getByText("设备")).toBeVisible();
 });

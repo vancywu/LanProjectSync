@@ -3,8 +3,27 @@ import type { Job } from "../api";
 /** 与 engine.Terminal 保持一致：这些状态的任务已经结束。 */
 export const TERMINAL_JOB_STATES = ["complete", "failed", "cancelled", "rejected", "expired"] as const;
 
+/** 任务仍在运行、可以暂停/取消的阶段。 */
+const RUNNING_JOB_STATES = ["checking", "approved", "transferring", "applying"];
+
 export function jobFinished(job: Pick<Job, "state">): boolean {
   return (TERMINAL_JOB_STATES as readonly string[]).includes(job.state);
+}
+
+export function jobWaiting(job: Pick<Job, "state">): boolean {
+  return job.state === "waiting" || job.state === "resume-waiting";
+}
+
+export function jobRunning(job: Pick<Job, "state">): boolean {
+  return RUNNING_JOB_STATES.includes(job.state);
+}
+
+export function jobPausable(job: Pick<Job, "state">): boolean {
+  return job.state === "approved" || job.state === "transferring";
+}
+
+export function jobResumable(job: Pick<Job, "state" | "can_resume">): boolean {
+  return job.state === "paused" && !!job.can_resume;
 }
 
 /**
