@@ -178,6 +178,9 @@ try {
         $checkExe = Join-Path $checkDir 'GeneralStore.exe'
         New-Item -ItemType Directory -Path $checkDir -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $rewriteRoot 'build\bin\GeneralStore.exe') -Destination $checkExe -Force
+        $checkFrontend = Join-Path $checkDir 'frontend\dist'
+        New-Item -ItemType Directory -Path $checkFrontend -Force | Out-Null
+        Copy-Item -Path (Join-Path $rewriteRoot 'frontend\dist\*') -Destination $checkFrontend -Recurse -Force
         try {
             $checkProcess = Start-Process -FilePath $checkExe -ArgumentList @('--self-test',('"'+$checkReport+'"')) -WindowStyle Hidden -PassThru
             if (-not $checkProcess.WaitForExit(180000)) {

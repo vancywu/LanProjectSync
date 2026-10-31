@@ -16,10 +16,10 @@ func TestValidateInstallConfigConstrainsPaths(t *testing.T) {
 	install := filepath.Join(root, "install")
 	configPath := filepath.Join(data, "update-install.json")
 	helperPath := filepath.Join(data, "update-helper.exe")
-	target := filepath.Join(install, AssetName)
+	target := filepath.Join(install, "GeneralStore.exe")
 	cfg := installConfig{
 		Target: target,
-		Staged: filepath.Join(install, ".LanProjectSync-update.tmp.exe"),
+		Staged: filepath.Join(data, "updates", ".generalstore-installer.tmp.exe"),
 		SHA256: strings.Repeat("a", 64),
 		Parent: 1,
 		Health: filepath.Join(data, "update-started-test.marker"),
@@ -54,8 +54,8 @@ func TestValidateInstallConfigRejectsInvalidDigestAndParent(t *testing.T) {
 	data := filepath.Join(root, "data")
 	install := filepath.Join(root, "install")
 	cfg := installConfig{
-		Target: filepath.Join(install, AssetName),
-		Staged: filepath.Join(install, ".LanProjectSync-update.tmp.exe"),
+		Target: filepath.Join(install, "GeneralStore.exe"),
+		Staged: filepath.Join(data, "updates", ".generalstore-installer.tmp.exe"),
 		SHA256: "not-a-digest",
 		Parent: 1,
 		Health: filepath.Join(data, "update-started-test.marker"),
