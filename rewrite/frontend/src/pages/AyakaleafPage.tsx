@@ -78,7 +78,7 @@ export default function AyakaleafPage() {
       {!state.checked ? (
         <MessageBar className={styles.message} intent="info">后台检查已关闭，点击“刷新状态”检查环境</MessageBar>
       ) : null}
-      {state.checked && !state.environment_ready && !state.installed ? (
+      {state.checked && !state.environment_ready ? (
         <MessageBar className={styles.message} intent="warning">{cleanPrompt(state.status)}</MessageBar>
       ) : null}
 
@@ -91,8 +91,12 @@ export default function AyakaleafPage() {
             badge={state.current_version ? <Badge appearance="tint" color="brand">v{state.current_version}</Badge> : undefined}
             actions={
               <div className={styles.row}>
-                {!state.installed ? (
-                <Button appearance="primary" disabled={busy || !state.supported} onClick={() => ask("初始化 Ayakaleaf Pro", "将安装独立运行环境并下载所需组件，首次初始化会占用较多磁盘空间", () => action("ayakaleaf-install"))}>初始化并启动</Button>
+                {!state.distro_installed ? (
+                  <Button appearance="primary" disabled={busy || !state.supported} onClick={() => ask("初始化 Ayakaleaf Pro", "将安装独立运行环境并下载所需组件，首次初始化会占用较多磁盘空间", () => action("ayakaleaf-install"))}>初始化并启动</Button>
+                ) : !state.docker_installed ? (
+                  <Button appearance="primary" disabled={busy} onClick={() => ask("安装独立 Docker", "只在 GeneralStore-Ayakaleaf 中安装 Docker Engine 和 Compose，不会修改你已有的 Ubuntu 或 Windows Docker 环境", () => action("ayakaleaf-install-docker"))}>安装 Docker</Button>
+                ) : !state.installed ? (
+                  <Button appearance="primary" disabled={busy} onClick={() => ask("初始化 Ayakaleaf Pro", "将下载官方 Toolkit、创建配置并启动论文服务", () => action("ayakaleaf-install"))}>初始化并启动</Button>
                 ) : state.running ? (
                   <Button appearance="secondary" disabled={busy} onClick={() => ask("停止 Ayakaleaf Pro", "服务将停止，项目数据会保留", () => action("ayakaleaf-stop"))}>停止服务</Button>
                 ) : (
@@ -106,10 +110,11 @@ export default function AyakaleafPage() {
               <Text className={styles.label}>部署发行版</Text><Text className={styles.value}>{state.distro || "未检测到"}</Text>
               <Text className={styles.label}>本机地址</Text><Text className={styles.value}>{state.url || `http://127.0.0.1:${state.port}/`}</Text>
               <Text className={styles.label}>Toolkit</Text><Text>{!state.checked ? "尚未检查" : state.toolkit_ready ? "已下载" : "尚未初始化"}</Text>
-              <Text className={styles.label}>Docker 服务</Text><Text>{!state.checked ? "尚未检查" : state.docker_ready ? "已连接" : "已停止，启动操作时开启"}</Text>
+              <Text className={styles.label}>Docker 服务</Text><Text>{!state.checked ? "尚未检查" : !state.docker_installed ? "未安装" : state.docker_ready ? "已连接" : "已停止，启动操作时开启"}</Text>
             </div>
             {state.busy ? <MessageBar className={styles.message} intent="info">{cleanPrompt(state.operation || "正在处理…")}</MessageBar> : null}
-            {!state.installed ? <Text className={styles.note}>首次初始化需下载 Toolkit、数据库和编译镜像</Text> : null}
+            {!state.installed ? <Text className={styles.note}>首次初始化需下载 Toolkit、论文服务和数据库；沙箱编译镜像可在服务启动后按需下载</Text> : null}
+            <Text className={styles.note}>启动论文服务后，会在后台保持它的专属 WSL 在线；停止服务会一并关闭。不会自动启动个人 Ubuntu 或修改全局 WSL 设置。</Text>
           </Panel>
 
           <Panel title="后台检查" icon={<ArrowSync24Regular />} description="默认关闭，可手动开启定时检查">
@@ -171,6 +176,11 @@ export default function AyakaleafPage() {
 
           <Panel title="缓存、依赖和镜像" icon={<FolderOpen24Regular />} description="管理构建缓存、Toolkit 和专用镜像">
             <div className={styles.row}>
+              <Button disabled={busy || !state.installed || !state.docker_installed} onClick={() => ask(
+                "下载 TeX Live 编译镜像",
+                "将启动论文服务并下载配置中的 TeX Live 镜像，可能需要较多磁盘空间和下载时间",
+                () => action("ayakaleaf-pull-tex-images"),
+              )}>下载编译镜像</Button>
               <Button disabled={busy || !state.installed} onClick={() => ask(
                 "清理 Docker 构建缓存",
                 "清理 24 小时前的构建缓存，不影响容器、镜像、数据卷和论文文件",
@@ -187,7 +197,7 @@ export default function AyakaleafPage() {
                 () => action("ayakaleaf-clear-images"),
               )}>清空镜像</Button>
             </div>
-            <Text className={styles.note}>清空依赖或镜像前会停止服务</Text>
+            <Text className={styles.note}>启动服务时会跳过可选编译镜像预下载；需要本地沙箱编译时可在这里下载。清空依赖或镜像前会停止服务</Text>
           </Panel>
 
           <Panel
@@ -196,6 +206,27 @@ export default function AyakaleafPage() {
             actions={<Button size="small" disabled={busy || !state.installed} onClick={() => action("ayakaleaf-logs")}>读取最新日志</Button>}
           >
             {state.logs.length ? <pre className={styles.logs}>{state.logs.join("\n")}</pre> : <Text className={styles.note}>暂无日志</Text>}
+          </Panel>
+
+          <Panel title="卸载" icon={<FolderOpen24Regular />} description="卸载范围只针对论文写作面板创建的独立环境">
+            <div className={styles.row}>
+              <Button disabled={busy || !state.distro_installed || !state.docker_installed} onClick={() => ask(
+                "卸载独立 Docker",
+                "只从 GeneralStore-Ayakaleaf 中卸载 Docker Engine 和 Compose，并清除其中的容器、镜像及 Docker 数据卷。Ayakaleaf 项目、数据库、配置和备份会保留在独立数据目录中；本机 Ubuntu 和 Windows Docker 环境不受影响。",
+                () => action("ayakaleaf-uninstall-docker"),
+              )}>卸载 Docker</Button>
+              <Button appearance="secondary" disabled={busy || !state.distro_installed} onClick={() => ask(
+                "卸载独立 WSL",
+                "将注销 GeneralStore-Ayakaleaf，并永久删除其中的 Docker、论文项目、数据库、配置和全部备份。不会卸载 Windows 的 WSL 功能，也不会删除你自己的 Ubuntu。",
+                () => action("ayakaleaf-uninstall-wsl"),
+              )}>卸载独立 WSL</Button>
+              <Button appearance="secondary" onClick={() => ask(
+                "完全卸载 Ayakaleaf Pro",
+                "将先把论文项目文件、数据库和 Git Bridge 数据导出到 GeneralStore\\Ayakaleaf-Projects-Preserved，再注销面板专属 Ubuntu，删除 Docker、镜像、缓存、备份及面板管理文件。论文数据包会保留，供以后手动恢复；不会卸载 Windows 的 WSL 功能，也不会删除你自己的 Ubuntu。",
+                () => action("ayakaleaf-uninstall-complete"),
+              )} disabled={busy || !state.checked || !state.supported}>完全卸载</Button>
+            </div>
+            <Text className={styles.note}>“卸载独立 WSL”会删除独立环境中的论文数据；“完全卸载”会保留项目数据包，并清理面板专属 Ubuntu 和本机管理文件。个人 Ubuntu 与 Windows 的 WSL 功能不受影响。</Text>
           </Panel>
         </PageStack>
       </PageColumns>

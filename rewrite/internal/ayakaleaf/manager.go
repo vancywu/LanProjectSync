@@ -47,6 +47,8 @@ type View struct {
 	BackgroundCheckEnabled bool     `json:"background_check_enabled"`
 	EnvironmentReady       bool     `json:"environment_ready"`
 	Distro                 string   `json:"distro"`
+	DistroInstalled        bool     `json:"distro_installed"`
+	DockerInstalled        bool     `json:"docker_installed"`
 	DockerReady            bool     `json:"docker_ready"`
 	ToolkitReady           bool     `json:"toolkit_ready"`
 	Installed              bool     `json:"installed"`
@@ -88,15 +90,21 @@ type release struct {
 }
 
 type Manager struct {
-	mu        sync.Mutex
-	refreshMu sync.Mutex
-	actionMu  sync.Mutex
-	dataDir   string
-	statePath string
-	saved     savedState
-	view      View
-	changed   func()
-	client    *http.Client
+	mu          sync.Mutex
+	refreshMu   sync.Mutex
+	actionMu    sync.Mutex
+	keepAliveMu sync.Mutex
+	dataDir     string
+	statePath   string
+	saved       savedState
+	view        View
+	changed     func()
+	client      *http.Client
+	keepAlive   *distroKeepAlive
+}
+
+type distroKeepAlive struct {
+	done <-chan struct{}
 }
 
 func New(dataDir string, changed func()) *Manager {
@@ -210,6 +218,8 @@ func (m *Manager) Refresh(ctx context.Context) error {
 		m.view.Supported = false
 		m.view.Checked = true
 		m.view.EnvironmentReady = false
+		m.view.DistroInstalled = false
+		m.view.DockerInstalled = false
 		m.view.DockerReady = false
 		m.view.Running = false
 		m.view.Status = "需要 Windows 10/11 和 WSL2"
@@ -226,6 +236,8 @@ func (m *Manager) Refresh(ctx context.Context) error {
 		m.view.Supported = true
 		m.view.Checked = true
 		m.view.EnvironmentReady = false
+		m.view.DistroInstalled = false
+		m.view.DockerInstalled = false
 		m.view.DockerReady = false
 		m.view.Running = false
 		m.view.Distro = distro
@@ -241,6 +253,8 @@ func (m *Manager) Refresh(ctx context.Context) error {
 		m.view.Supported = true
 		m.view.Checked = true
 		m.view.EnvironmentReady = false
+		m.view.DistroInstalled = false
+		m.view.DockerInstalled = false
 		m.view.DockerReady = false
 		m.view.ToolkitReady = false
 		m.view.Installed = false
@@ -252,6 +266,10 @@ func (m *Manager) Refresh(ctx context.Context) error {
 		m.signal()
 		return nil
 	}
+	m.mu.Lock()
+	m.view.DistroInstalled = true
+	m.view.Distro = appDistroName
+	m.mu.Unlock()
 	m.mu.Lock()
 	m.saved.Distro = distro
 	m.view.Distro = distro
@@ -276,7 +294,9 @@ func (m *Manager) Refresh(ctx context.Context) error {
 
 	fields := parseFields(probe)
 	gitReady := fields["git"] == "1"
-	dockerReady := fields["docker"] == "1" && fields["compose"] == "1" && fields["daemon"] == "1"
+	dockerInstalled := fields["docker_installed"] == "1"
+	composeInstalled := fields["compose"] == "1"
+	dockerReady := dockerInstalled && composeInstalled && fields["daemon"] == "1"
 	toolkitReady := fields["toolkit"] == "1"
 	installed := fields["installed"] == "1"
 	port := parsePort(fields["port"], m.saved.Port)
@@ -294,7 +314,9 @@ func (m *Manager) Refresh(ctx context.Context) error {
 	m.view.Supported = true
 	m.view.Checked = true
 	m.view.Distro = distro
-	m.view.EnvironmentReady = gitReady && dockerReady
+	m.view.DistroInstalled = true
+	m.view.EnvironmentReady = gitReady && dockerInstalled && composeInstalled
+	m.view.DockerInstalled = dockerInstalled
 	m.view.DockerReady = dockerReady
 	m.view.ToolkitReady = toolkitReady
 	m.view.Installed = installed
@@ -310,14 +332,16 @@ func (m *Manager) Refresh(ctx context.Context) error {
 	switch {
 	case !gitReady:
 		m.view.Status = "独立环境中缺少 Git；请重新初始化运行环境"
-	case !dockerReady:
-		m.view.Status = "独立 Docker 服务尚未就绪；请重新初始化运行环境"
+	case !dockerInstalled || !composeInstalled:
+		m.view.Status = "Docker 尚未安装；可以在此页面重新安装"
 	case !toolkitReady:
 		m.view.Status = "运行环境已就绪，可以初始化 Ayakaleaf Pro"
 	case !installed:
 		m.view.Status = "Toolkit 已下载，配置尚未完成"
 	case running:
 		m.view.Status = "服务正在运行"
+	case !dockerReady:
+		m.view.Status = "Docker 已安装，服务当前已停止"
 	default:
 		m.view.Status = "服务已安装，当前已停止"
 	}
@@ -361,6 +385,8 @@ func (m *Manager) Install(ctx context.Context) error {
 		m.mu.Lock()
 		m.saved.Distro = distro
 		m.view.Distro = distro
+		m.view.DistroInstalled = true
+		m.view.DockerInstalled = true
 		m.view.EnvironmentReady = true
 		m.view.DockerReady = true
 		m.mu.Unlock()
@@ -375,8 +401,8 @@ func (m *Manager) Install(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		m.setOperation("正在下载服务镜像并启动", "首次安装会下载服务器、数据库、Git Bridge 和 TeX Live 编译镜像")
-		out, err = m.runWSLTimeout(ctx, distro, startScript(), 90*time.Minute)
+		m.setOperation("正在下载服务镜像并启动", "下载服务器、数据库和 Git Bridge 镜像；TeX Live 编译镜像可在服务启动后按需下载")
+		out, err = m.runStartScript(ctx, distro, 90*time.Minute)
 		m.captureOutput(out)
 		if err != nil {
 			return err
@@ -398,15 +424,139 @@ func (m *Manager) StartService(ctx context.Context) error {
 		if !installed {
 			return errors.New("尚未安装 Ayakaleaf Pro")
 		}
-		if err := m.startDocker(ctx, distro); err != nil {
-			return err
-		}
-		out, err := m.runWSLTimeout(ctx, distro, startScript(), 45*time.Minute)
+		out, err := m.runStartScript(ctx, distro, 45*time.Minute)
 		m.captureOutput(out)
 		if err != nil {
 			return err
 		}
 		return m.waitForReady(ctx, port, 10*time.Minute)
+	})
+}
+
+func (m *Manager) runStartScript(ctx context.Context, distro string, timeout time.Duration) (string, error) {
+	if err := m.ensureDistroKeepAlive(ctx, distro); err != nil {
+		return "", err
+	}
+	return m.runWSLTimeout(ctx, distro, startScript(), timeout)
+}
+
+func (m *Manager) ensureDistroKeepAlive(ctx context.Context, distro string) error {
+	if !strings.EqualFold(distro, appDistroName) {
+		return errors.New("Ayakaleaf 保持进程仅允许用于 GeneralStore-Ayakaleaf")
+	}
+	m.keepAliveMu.Lock()
+	defer m.keepAliveMu.Unlock()
+	if m.keepAlive != nil {
+		select {
+		case <-m.keepAlive.done:
+			m.keepAlive = nil
+		default:
+			return nil
+		}
+	}
+	keepAlive, err := startDistroKeepAlive(ctx, distro)
+	if err != nil {
+		return err
+	}
+	m.keepAlive = keepAlive
+	return nil
+}
+
+func (m *Manager) stopOwnedDistroRuntime(ctx context.Context, distro string) error {
+	if !strings.EqualFold(distro, appDistroName) {
+		return errors.New("Ayakaleaf 停止操作仅允许用于 GeneralStore-Ayakaleaf")
+	}
+	if err := terminateDistroRuntime(ctx, distro); err != nil {
+		return err
+	}
+	m.clearDistroKeepAlive()
+	return nil
+}
+
+func (m *Manager) clearDistroKeepAlive() {
+	m.keepAliveMu.Lock()
+	m.keepAlive = nil
+	m.keepAliveMu.Unlock()
+}
+
+func (m *Manager) InstallDocker(ctx context.Context) error {
+	return m.launchWithDetail(ctx, "正在安装独立 Docker", "只在 GeneralStore-Ayakaleaf 中安装 Docker Engine 和 Compose", func(ctx context.Context) error {
+		present, err := appDistroPresent(ctx, m.dataDir)
+		if err != nil {
+			return err
+		}
+		if !present {
+			return errors.New("没有找到经过校验的 GeneralStore-Ayakaleaf 环境")
+		}
+		workCtx, cancel := context.WithTimeout(ctx, 45*time.Minute)
+		defer cancel()
+		if err := provisionDocker(workCtx, appDistroName); err != nil {
+			return err
+		}
+		m.addLog("已在 GeneralStore-Ayakaleaf 中安装 Docker Engine 和 Compose")
+		return nil
+	})
+}
+
+func (m *Manager) UninstallDocker(ctx context.Context) error {
+	return m.launchWithDetail(ctx, "正在卸载独立 Docker", "只移除 GeneralStore-Ayakaleaf 内的 Docker、容器和镜像；Ayakaleaf 项目、配置与备份保留", func(ctx context.Context) error {
+		present, err := appDistroPresent(ctx, m.dataDir)
+		if err != nil {
+			return err
+		}
+		if !present {
+			return errors.New("没有找到经过校验的 GeneralStore-Ayakaleaf 环境")
+		}
+		out, err := m.runWSLTimeout(ctx, appDistroName, uninstallDockerScript(), 20*time.Minute)
+		m.captureOutput(out)
+		if err == nil {
+			err = m.stopOwnedDistroRuntime(ctx, appDistroName)
+		}
+		return err
+	})
+}
+
+func (m *Manager) UninstallWSL(ctx context.Context) error {
+	return m.uninstallOwnedWSL(ctx, false)
+}
+
+func (m *Manager) UninstallComplete(ctx context.Context) error {
+	return m.uninstallOwnedWSL(ctx, true)
+}
+
+func (m *Manager) uninstallOwnedWSL(ctx context.Context, removeManagerData bool) error {
+	operation := "正在卸载 Ayakaleaf 独立 WSL"
+	detail := "仅注销并删除 GeneralStore-Ayakaleaf，不更改 Windows WSL 功能或其他发行版"
+	if removeManagerData {
+		operation = "正在完全卸载 Ayakaleaf Pro"
+		detail = "先保留论文项目数据，再注销面板专属 Ubuntu 并清理 Docker、镜像、缓存和面板管理文件"
+	}
+	return m.launchWithDetail(ctx, operation, detail, func(ctx context.Context) error {
+		preservedProjects := ""
+		if removeManagerData {
+			var err error
+			preservedProjects, err = m.exportAyakaleafProjects(ctx)
+			if err != nil {
+				return fmt.Errorf("论文项目数据导出失败，尚未继续卸载：%w", err)
+			}
+		}
+		// Stop the keep-alive handle before unregistering, otherwise WSL may keep
+		// the distro busy and leave its virtual disk behind.
+		m.clearDistroKeepAlive()
+		if err := uninstallOwnedDistro(ctx, m.dataDir, removeManagerData); err != nil {
+			return err
+		}
+		if preservedProjects != "" {
+			m.addLog("论文项目数据已导出并保留：" + preservedProjects)
+		} else if removeManagerData {
+			m.addLog("没有发现可保留的论文项目数据")
+		}
+		if removeManagerData {
+			m.addLog("已注销 GeneralStore-Ayakaleaf，并清理 Ayakaleaf 管理目录")
+		} else {
+			m.addLog("已移除 GeneralStore-Ayakaleaf 独立环境")
+		}
+		return nil
 	})
 }
 
@@ -420,6 +570,9 @@ func (m *Manager) StopService(ctx context.Context) error {
 		}
 		out, err := m.runWSLTimeout(ctx, distro, stopScript(), 3*time.Minute)
 		m.captureOutput(out)
+		if err == nil {
+			err = m.stopOwnedDistroRuntime(ctx, distro)
+		}
 		return err
 	})
 }
@@ -445,7 +598,7 @@ func (m *Manager) SetLAN(ctx context.Context, enabled bool) error {
 			m.addLog("局域网访问设置已保存；服务启动时生效")
 			return nil
 		}
-		out, err = m.runWSLTimeout(ctx, distro, startScript(), 30*time.Minute)
+		out, err = m.runStartScript(ctx, distro, 30*time.Minute)
 		m.captureOutput(out)
 		if err != nil {
 			return err
@@ -493,10 +646,6 @@ func (m *Manager) Update(ctx context.Context) error {
 		if !isNewer(latest, current) {
 			return errors.New("当前已经是上游最新版本")
 		}
-		if err := m.startDocker(ctx, distro); err != nil {
-			return err
-		}
-
 		m.setOperation("正在下载 Ayakaleaf Pro 镜像", "服务保持运行，先准备更新镜像")
 		out, err := m.runWSLTimeout(ctx, distro, pullScript(latest), 90*time.Minute)
 		m.captureOutput(out)
@@ -513,7 +662,7 @@ func (m *Manager) Update(ctx context.Context) error {
 		out, err = m.runWSLTimeout(ctx, distro, backupStoppedScript(backupID), 30*time.Minute)
 		m.captureOutput(out)
 		if err != nil {
-			restartOut, restartErr := m.runWSLTimeout(context.Background(), distro, startScript(), 45*time.Minute)
+			restartOut, restartErr := m.runStartScript(context.Background(), distro, 45*time.Minute)
 			m.captureOutput(restartOut)
 			if restartErr != nil {
 				return fmt.Errorf("更新前备份失败，原服务也未能重新启动：备份错误：%v；启动错误：%w", err, restartErr)
@@ -524,7 +673,7 @@ func (m *Manager) Update(ctx context.Context) error {
 		out, err = m.runWSLTimeout(ctx, distro, setVersionScript(latest), 2*time.Minute)
 		m.captureOutput(out)
 		if err == nil {
-			out, err = m.runWSLTimeout(ctx, distro, startScript(), 45*time.Minute)
+			out, err = m.runStartScript(ctx, distro, 45*time.Minute)
 			m.captureOutput(out)
 		}
 		if err == nil {
@@ -533,7 +682,7 @@ func (m *Manager) Update(ctx context.Context) error {
 		if err != nil {
 			m.setOperation("正在恢复旧镜像版本", "已保留更新前备份；若新版已执行数据库迁移，恢复备份可回到更新前数据")
 			_, revertErr := m.runWSLTimeout(context.Background(), distro, setVersionScript(current), 2*time.Minute)
-			startOut, startErr := m.runWSLTimeout(context.Background(), distro, startScript(), 45*time.Minute)
+			startOut, startErr := m.runStartScript(context.Background(), distro, 45*time.Minute)
 			m.captureOutput(startOut)
 			if revertErr == nil && startErr == nil {
 				startErr = m.waitForReady(context.Background(), port, 10*time.Minute)
@@ -557,9 +706,6 @@ func (m *Manager) CreateBackup(ctx context.Context) error {
 		if !installed {
 			return errors.New("尚未安装 Ayakaleaf Pro")
 		}
-		if err := m.startDocker(ctx, distro); err != nil {
-			return err
-		}
 		if wasRunning {
 			m.setOperation("正在停止服务", "为创建一致性备份，数据库服务会短暂停止")
 		}
@@ -572,7 +718,7 @@ func (m *Manager) CreateBackup(ctx context.Context) error {
 		out, err := m.runWSLTimeout(ctx, distro, backupStoppedScript(id), 30*time.Minute)
 		m.captureOutput(out)
 		if wasRunning {
-			startOut, startErr := m.runWSLTimeout(context.Background(), distro, startScript(), 30*time.Minute)
+			startOut, startErr := m.runStartScript(context.Background(), distro, 30*time.Minute)
 			m.captureOutput(startOut)
 			if err != nil && startErr != nil {
 				return fmt.Errorf("创建备份和重新启动服务均失败：备份错误：%v；启动错误：%w", err, startErr)
@@ -599,9 +745,6 @@ func (m *Manager) Restore(ctx context.Context, id string) error {
 		if !installed {
 			return errors.New("尚未安装 Ayakaleaf Pro")
 		}
-		if err := m.startDocker(ctx, distro); err != nil {
-			return err
-		}
 		out, err := m.runWSLTimeout(ctx, distro, stopScript(), 3*time.Minute)
 		m.captureOutput(out)
 		if err != nil {
@@ -612,7 +755,7 @@ func (m *Manager) Restore(ctx context.Context, id string) error {
 		m.captureOutput(out)
 		if err != nil {
 			if wasRunning {
-				restartOut, restartErr := m.runWSLTimeout(context.Background(), distro, startScript(), 45*time.Minute)
+				restartOut, restartErr := m.runStartScript(context.Background(), distro, 45*time.Minute)
 				m.captureOutput(restartOut)
 				if restartErr != nil {
 					return fmt.Errorf("恢复前安全备份失败，原服务也未能重新启动：备份错误：%v；启动错误：%w", err, restartErr)
@@ -626,7 +769,7 @@ func (m *Manager) Restore(ctx context.Context, id string) error {
 		if err != nil {
 			_, rollbackErr := m.runWSLTimeout(context.Background(), distro, restoreScript(beforeID), 30*time.Minute)
 			if rollbackErr == nil && wasRunning {
-				_, rollbackErr = m.runWSLTimeout(context.Background(), distro, startScript(), 45*time.Minute)
+				_, rollbackErr = m.runStartScript(context.Background(), distro, 45*time.Minute)
 			}
 			if rollbackErr != nil {
 				return fmt.Errorf("恢复失败，且回到原状态未完成；安全备份 %s 已保留：%w", beforeID, err)
@@ -634,7 +777,7 @@ func (m *Manager) Restore(ctx context.Context, id string) error {
 			return fmt.Errorf("恢复失败，已回到原状态；安全备份 %s 仍保留：%w", beforeID, err)
 		}
 		if wasRunning {
-			out, err = m.runWSLTimeout(ctx, distro, startScript(), 45*time.Minute)
+			out, err = m.runStartScript(ctx, distro, 45*time.Minute)
 			m.captureOutput(out)
 			if err != nil {
 				return fmt.Errorf("数据已还原，但服务启动失败；恢复前备份 %s 已保留：%w", beforeID, err)
@@ -656,9 +799,6 @@ func (m *Manager) CleanCache(ctx context.Context) error {
 		if !installed {
 			return errors.New("请先初始化 Ayakaleaf Pro 环境")
 		}
-		if err := m.startDocker(ctx, distro); err != nil {
-			return err
-		}
 		out, err := m.runWSLTimeout(ctx, distro, cleanCacheScript(), 10*time.Minute)
 		m.captureOutput(out)
 		return err
@@ -673,11 +813,11 @@ func (m *Manager) ClearDependencies(ctx context.Context) error {
 		if !toolkitReady {
 			return errors.New("未发现可清理的 Ayakaleaf Toolkit")
 		}
-		if err := m.startDocker(ctx, distro); err != nil {
-			return err
-		}
 		out, err := m.runWSLTimeout(ctx, distro, clearDependenciesScript(), 10*time.Minute)
 		m.captureOutput(out)
+		if err == nil {
+			err = m.stopOwnedDistroRuntime(ctx, distro)
+		}
 		return err
 	})
 }
@@ -690,10 +830,27 @@ func (m *Manager) ClearImages(ctx context.Context) error {
 		if !installed {
 			return errors.New("请先初始化 Ayakaleaf Pro 环境")
 		}
-		if err := m.startDocker(ctx, distro); err != nil {
+		out, err := m.runWSLTimeout(ctx, distro, clearImagesScript(), 20*time.Minute)
+		m.captureOutput(out)
+		if err == nil {
+			err = m.stopOwnedDistroRuntime(ctx, distro)
+		}
+		return err
+	})
+}
+
+func (m *Manager) PullCompileImages(ctx context.Context) error {
+	return m.launchWithDetail(ctx, "正在下载 TeX Live 编译镜像", "启动论文服务并下载 Toolkit 配置的 TeX Live 镜像；首次下载可能较大", func(ctx context.Context) error {
+		m.mu.Lock()
+		distro, installed := m.view.Distro, m.view.Installed
+		m.mu.Unlock()
+		if !installed {
+			return errors.New("请先初始化 Ayakaleaf Pro")
+		}
+		if err := m.ensureDistroKeepAlive(ctx, distro); err != nil {
 			return err
 		}
-		out, err := m.runWSLTimeout(ctx, distro, clearImagesScript(), 20*time.Minute)
+		out, err := m.runWSLTimeout(ctx, distro, pullCompileImagesScript(), 90*time.Minute)
 		m.captureOutput(out)
 		return err
 	})
@@ -707,9 +864,6 @@ func (m *Manager) LoadLogs(ctx context.Context) error {
 		if !installed {
 			return errors.New("尚未安装 Ayakaleaf Pro")
 		}
-		if err := m.startDocker(ctx, distro); err != nil {
-			return err
-		}
 		out, err := m.runWSLTimeout(ctx, distro, logsScript(), 2*time.Minute)
 		m.mu.Lock()
 		m.view.Logs = tailLines(out, 200)
@@ -717,15 +871,6 @@ func (m *Manager) LoadLogs(ctx context.Context) error {
 		m.signal()
 		return err
 	})
-}
-
-func (m *Manager) startDocker(ctx context.Context, distro string) error {
-	out, err := m.runWSLTimeout(ctx, distro, startDockerScript(), 3*time.Minute)
-	m.captureOutput(out)
-	if err != nil {
-		return fmt.Errorf("启动 GeneralStore 独立 Docker 服务失败：%w", err)
-	}
-	return nil
 }
 
 func (m *Manager) launch(ctx context.Context, operation string, work func(context.Context) error) error {
@@ -1032,7 +1177,7 @@ func probeScript() string {
 BASE="$GENERALSTORE_AYAKALEAF_BASE"
 ROOT="$GENERALSTORE_AYAKALEAF_TOOLKIT"
 command -v git >/dev/null 2>&1 && echo git=1 || echo git=0
-command -v docker >/dev/null 2>&1 && echo docker=1 || echo docker=0
+command -v docker >/dev/null 2>&1 && echo docker_installed=1 || echo docker_installed=0
 docker compose version >/dev/null 2>&1 && echo compose=1 || echo compose=0
 docker info >/dev/null 2>&1 && echo daemon=1 || echo daemon=0
 [ -d "$ROOT/.git" ] && echo toolkit=1 || echo toolkit=0
@@ -1136,19 +1281,27 @@ fi
 
 func cleanCacheScript() string {
 	return `set -euo pipefail
+systemctl enable --now docker.service docker.socket
 docker info >/dev/null
 docker builder prune --all --force --filter 'until=24h'`
 }
 
-func startDockerScript() string {
+func uninstallDockerScript() string {
 	return `set -euo pipefail
-systemctl start docker
-for attempt in $(seq 1 60); do
-  if docker info >/dev/null 2>&1; then exit 0; fi
-  sleep 0.5
+ROOT="$GENERALSTORE_AYAKALEAF_TOOLKIT"
+for path in /var/lib/docker /var/lib/containerd /etc/docker; do
+  [ ! -L "$path" ] || { echo "Docker data path is a symlink; refusing to remove it: $path" >&2; exit 1; }
 done
-echo 'Docker did not become ready.' >&2
-exit 1`
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && [ -f "$ROOT/bin/docker-compose" ]; then
+  (cd "$ROOT" && bash ./bin/docker-compose down --remove-orphans)
+fi
+systemctl disable docker.socket docker.service containerd.service >/dev/null 2>&1 || true
+systemctl stop docker.socket docker.service containerd.service >/dev/null 2>&1 || true
+export DEBIAN_FRONTEND=noninteractive
+apt-get purge -y docker.io docker-compose-v2 containerd runc
+rm -rf -- /var/lib/docker /var/lib/containerd /etc/docker
+rm -f -- /run/docker.sock
+echo 'Docker Engine, Compose, containers, images, and Docker-managed volumes removed; Ayakaleaf project data, configuration, and backups were preserved.'`
 }
 
 func clearDependenciesScript() string {
@@ -1157,6 +1310,7 @@ BASE="$GENERALSTORE_AYAKALEAF_BASE"
 ROOT="$GENERALSTORE_AYAKALEAF_TOOLKIT"
 PERSISTENT="$BASE/toolkit"
 RETAINED="$BASE/retained"
+systemctl enable --now docker.service docker.socket
 [ "$PERSISTENT" = "$BASE/toolkit" ] || { echo 'Unexpected Toolkit path.' >&2; exit 1; }
 [ ! -L "$BASE" ] && [ ! -L "$ROOT" ] && [ ! -L "$RETAINED" ] || { echo 'A managed directory is a symlink; refusing to continue.' >&2; exit 1; }
 [ -d "$PERSISTENT/.git" ] || { echo 'Ayakaleaf Toolkit checkout was not found.' >&2; exit 1; }
@@ -1188,6 +1342,7 @@ fi
 set -f
 BASE="$GENERALSTORE_AYAKALEAF_BASE"
 ROOT="$GENERALSTORE_AYAKALEAF_TOOLKIT"
+systemctl enable --now docker.service docker.socket
 [ ! -L "$BASE" ] || { echo 'Ayakaleaf data directory is a symlink; refusing to continue.' >&2; exit 1; }
 docker info >/dev/null
 ` + stop + `images=$(docker image ls --format '{{.Repository}}:{{.Tag}}' | while IFS= read -r ref; do
@@ -1226,16 +1381,26 @@ echo 'Ayakaleaf Pro, Git Bridge, and Ayakaleaf TeX Live images cleared; shared M
 func startScript() string {
 	return `set -euo pipefail
 ROOT="$GENERALSTORE_AYAKALEAF_TOOLKIT"
-systemctl start docker
+systemctl enable --now docker.service docker.socket
 cd "$ROOT"
-bash ./bin/up -d`
+SIBLING_CONTAINERS_PULL=false bash ./bin/up -d`
+}
+
+func pullCompileImagesScript() string {
+	return `set -euo pipefail
+ROOT="$GENERALSTORE_AYAKALEAF_TOOLKIT"
+systemctl enable --now docker.service docker.socket
+cd "$ROOT"
+SIBLING_CONTAINERS_PULL=true bash ./bin/up -d`
 }
 
 func stopScript() string {
 	return `set -euo pipefail
 ROOT="$GENERALSTORE_AYAKALEAF_TOOLKIT"
+systemctl enable --now docker.service docker.socket
 cd "$ROOT"
-bash ./bin/stop`
+bash ./bin/stop
+systemctl disable --now docker.service docker.socket`
 }
 
 func setLANScript(listen string) string {
@@ -1249,6 +1414,7 @@ if grep -q "^${key}=" "$file"; then sed -i "s|^${key}=.*|${key}=` + listen + `|"
 
 func pullScript(version string) string {
 	return `set -euo pipefail
+systemctl enable --now docker.service docker.socket
 docker pull ` + ImageName + `:` + version + `
 docker pull ` + GitBridgeImage + `:` + version
 }
@@ -1291,6 +1457,7 @@ tar -xzf "$ARCHIVE" -C "$ROOT"
 func logsScript() string {
 	return `set -euo pipefail
 ROOT="$GENERALSTORE_AYAKALEAF_TOOLKIT"
+systemctl enable --now docker.service docker.socket
 cd "$ROOT"
 bash ./bin/docker-compose logs --tail=200`
 }

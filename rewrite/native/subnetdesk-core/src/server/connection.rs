@@ -270,6 +270,7 @@ impl AuthConnType {
 enum ConnAuditPrimaryAuth {
     None = 0,
     LanCredential = 5,
+    LanApproval = 6,
 }
 
 impl ConnAuditPrimaryAuth {
@@ -1861,6 +1862,50 @@ impl Connection {
                 .await;
             return false;
         }
+        let approval_mode = Config::get_option("generalstore-remote-approval") == "Y";
+        if approval_mode && lr.union.is_some() {
+            self.send_login_error("This host accepts approved remote-desktop sessions only")
+                .await;
+            return false;
+        }
+        let approval_login = login.access_username == "__generalstore_approval__";
+        let mut approved_by_prompt = false;
+        if approval_mode {
+            #[cfg(all(windows, feature = "flutter"))]
+            {
+                let request_id = if approval_login {
+                    let Ok(value) = String::from_utf8(login.access_password.to_vec()) else {
+                        self.send_login_error("Invalid remote-control request").await;
+                        return false;
+                    };
+                    if uuid::Uuid::parse_str(&value).is_err() {
+                        self.send_login_error("Invalid remote-control request").await;
+                        return false;
+                    }
+                    value
+                } else {
+                    uuid::Uuid::new_v4().to_string()
+                };
+                approved_by_prompt = crate::generalstore_bridge::request_control_approval(
+                    request_id,
+                    lr.my_id.clone(),
+                    lr.my_name.clone(),
+                    self.ip.to_string(),
+                )
+                .await;
+                if !approved_by_prompt {
+                    self.send_login_error("Remote-control request was denied or expired")
+                        .await;
+                    return false;
+                }
+            }
+            #[cfg(not(all(windows, feature = "flutter")))]
+            {
+                self.send_login_error("Per-session LAN authorization is unavailable")
+                    .await;
+                return false;
+            }
+        }
         let failure_keys = self.lan_auth_failure_keys();
         let retry_after = lan_auth_retry_after(&failure_keys);
         if retry_after > 0 {
@@ -1881,18 +1926,23 @@ impl Connection {
         };
         let username = login.access_username.clone();
         let mut password = login.access_password.to_vec();
-        let verified = match tokio::task::spawn_blocking(move || {
+        let verified = if approved_by_prompt && approval_login {
+            password.zeroize();
+            true
+        } else {
+            match tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let result = Config::verify_lan_credentials(&username, &password).unwrap_or(false);
             password.zeroize();
             result
-        })
-        .await
-        {
-            Ok(value) => value,
-            Err(err) => {
-                log::error!("LAN credential verification task failed: {err}");
-                false
+            })
+            .await
+            {
+                Ok(value) => value,
+                Err(err) => {
+                    log::error!("LAN credential verification task failed: {err}");
+                    false
+                }
             }
         };
         if !verified {
@@ -1906,7 +1956,11 @@ impl Connection {
         }
         clear_lan_auth_source(&self.ip);
         self.credential_revision_at_auth = Config::get_credential_revision();
-        self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::LanCredential);
+        self.set_conn_audit_primary_auth(if approved_by_prompt {
+            ConnAuditPrimaryAuth::LanApproval
+        } else {
+            ConnAuditPrimaryAuth::LanCredential
+        });
         if let Some(permissions) = web_permission_set_for_transport(
             is_web_client,
             &Config::get_option("web-permission-profile"),

@@ -45,21 +45,23 @@ type nativeRemoteSession struct {
 }
 
 type windowsRemoteDesktop struct {
-	mu       sync.Mutex
-	dataDir  string
-	core     *subnetDeskDLL
-	initErr  error
-	initDone bool
-	closed   bool
-	sessions map[string]*nativeRemoteSession
-	listener net.Listener
-	http     *http.Server
-	token    string
-	emit     func(map[string]any)
+	mu              sync.Mutex
+	dataDir         string
+	core            *subnetDeskDLL
+	initErr         error
+	initDone        bool
+	closed          bool
+	sessions        map[string]*nativeRemoteSession
+	listener        net.Listener
+	http            *http.Server
+	token           string
+	emit            func(map[string]any)
+	approvalStop    chan struct{}
+	approvalStarted bool
 }
 
 func newRemoteDesktopRuntime(dataDir string, emit func(map[string]any)) remoteDesktopRuntime {
-	return &windowsRemoteDesktop{dataDir: dataDir, sessions: make(map[string]*nativeRemoteSession), emit: emit}
+	return &windowsRemoteDesktop{dataDir: dataDir, sessions: make(map[string]*nativeRemoteSession), emit: emit, approvalStop: make(chan struct{})}
 }
 
 func (r *windowsRemoteDesktop) loadCoreLocked() error {
@@ -110,6 +112,10 @@ func (r *windowsRemoteDesktop) loadCoreLocked() error {
 	if err := r.core.callJSON(map[string]any{"action": "init", "data_dir": r.dataDir}, nil); err != nil {
 		r.initErr = err
 		return err
+	}
+	if !r.approvalStarted {
+		r.approvalStarted = true
+		go r.pollAuthorizationRequests(r.approvalStop)
 	}
 	return nil
 }
@@ -184,7 +190,7 @@ func (r *windowsRemoteDesktop) call(request any, output any) error {
 }
 
 func (r *windowsRemoteDesktop) Status() (RemoteDesktopState, error) {
-	state := RemoteDesktopState{Supported: true, Peers: []RemoteDesktopPeer{}}
+	state := RemoteDesktopState{Supported: true}
 	if err := r.ensureCore(); err != nil {
 		state.Error = err.Error()
 		return state, err
@@ -196,37 +202,16 @@ func (r *windowsRemoteDesktop) Status() (RemoteDesktopState, error) {
 		return state, err
 	}
 	state.Host = host
-	peers, err := r.Refresh()
-	if err != nil {
-		state.Error = err.Error()
-		return state, err
-	}
-	state.Peers = peers
 	state.Version = "SubnetDesk LAN core"
 	return state, nil
 }
 
-func (r *windowsRemoteDesktop) Refresh() ([]RemoteDesktopPeer, error) {
-	_ = r.ensureCore()
-	var peers []RemoteDesktopPeer
-	if err := r.call(map[string]any{"action": "peers"}, &peers); err != nil {
-		return nil, err
-	}
-	if peers == nil {
-		peers = []RemoteDesktopPeer{}
-	}
-	return peers, nil
-}
-
-func (r *windowsRemoteDesktop) ConfigureHost(username, password string, port int) error {
-	if len(password) > 256 {
-		return errors.New("密码长度超过限制")
-	}
-	return r.call(map[string]any{"action": "configure_host", "username": username, "password": password, "port": port}, nil)
-}
-
 func (r *windowsRemoteDesktop) SetHostEnabled(enabled bool) error {
 	return r.call(map[string]any{"action": "set_host_enabled", "enabled": enabled}, nil)
+}
+
+func (r *windowsRemoteDesktop) DecideAuthorization(requestID string, approved bool) error {
+	return r.call(map[string]any{"action": "decide_approval", "approval_id": requestID, "approved": approved}, nil)
 }
 
 func (r *windowsRemoteDesktop) startStreamServerLocked() error {
@@ -251,9 +236,12 @@ func (r *windowsRemoteDesktop) startStreamServerLocked() error {
 	return nil
 }
 
-func (r *windowsRemoteDesktop) Connect(endpoint, username, password string) (RemoteDesktopSession, error) {
+func (r *windowsRemoteDesktop) ConnectApproved(endpoint, requestID string) (RemoteDesktopSession, error) {
 	if strings.TrimSpace(endpoint) == "" || len(endpoint) > 512 {
 		return RemoteDesktopSession{}, errors.New("设备地址无效")
+	}
+	if _, err := uuid.Parse(requestID); err != nil {
+		return RemoteDesktopSession{}, errors.New("授权请求标识无效")
 	}
 	if _, _, err := net.SplitHostPort(endpoint); err != nil {
 		return RemoteDesktopSession{}, fmt.Errorf("设备地址应包含端口：%w", err)
@@ -264,7 +252,7 @@ func (r *windowsRemoteDesktop) Connect(endpoint, username, password string) (Rem
 	id := uuid.NewString()
 	if err := r.call(map[string]any{
 		"action": "connect", "session_id": id, "endpoint": endpoint,
-		"username": username, "password": password,
+		"username": "__generalstore_approval__", "password": requestID,
 	}, nil); err != nil {
 		return RemoteDesktopSession{}, err
 	}
@@ -286,6 +274,32 @@ func (r *windowsRemoteDesktop) Connect(endpoint, username, password string) (Rem
 	r.mu.Unlock()
 	go r.pollSessionEvents(session)
 	return RemoteDesktopSession{ID: id, Endpoint: endpoint, StreamURL: url, Token: r.token}, nil
+}
+
+func (r *windowsRemoteDesktop) pollAuthorizationRequests(stop <-chan struct{}) {
+	ticker := time.NewTicker(400 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+		}
+		var request *RemoteDesktopAuthorizationRequest
+		if err := r.call(map[string]any{"action": "next_approval"}, &request); err != nil || request == nil || request.ID == "" {
+			continue
+		}
+		if r.emit != nil {
+			r.emit(map[string]any{
+				"type":            "authorization_request",
+				"request_id":      request.ID,
+				"peer_id":         request.PeerID,
+				"peer_name":       request.PeerName,
+				"address":         request.Address,
+				"expires_in_secs": request.ExpiresInSec,
+			})
+		}
+	}
 }
 
 func (r *windowsRemoteDesktop) pollSessionEvents(session *nativeRemoteSession) {
@@ -378,6 +392,7 @@ func (r *windowsRemoteDesktop) Close() {
 		return
 	}
 	r.closed = true
+	close(r.approvalStop)
 	sessions := make([]string, 0, len(r.sessions))
 	for id, session := range r.sessions {
 		sessions = append(sessions, id)

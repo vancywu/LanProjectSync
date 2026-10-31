@@ -2,8 +2,13 @@ package app
 
 import (
 	"fmt"
+	"net"
+	"strings"
 
+	"github.com/google/uuid"
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"lanprojectsync/internal/engine"
 )
 
 func (a *App) emitRemoteDesktopEvent(event map[string]any) {
@@ -12,25 +17,20 @@ func (a *App) emitRemoteDesktopEvent(event map[string]any) {
 	}
 }
 
-type RemoteDesktopPeer struct {
-	ID          string            `json:"id"`
-	Endpoint    string            `json:"endpoint"`
-	Username    string            `json:"username"`
-	Hostname    string            `json:"hostname"`
-	Platform    string            `json:"platform"`
-	Online      bool              `json:"online"`
-	LastSeen    int64             `json:"last_seen"`
-	Fingerprint string            `json:"fingerprint"`
-	IPMAC       map[string]string `json:"ip_mac"`
-}
-
 type RemoteDesktopState struct {
 	Supported   bool                `json:"supported"`
 	Initialized bool                `json:"initialized"`
 	Version     string              `json:"version"`
 	Error       string              `json:"error"`
 	Host        RemoteDesktopHost   `json:"host"`
-	Peers       []RemoteDesktopPeer `json:"peers"`
+}
+
+type RemoteDesktopAuthorizationRequest struct {
+	ID           string `json:"id"`
+	PeerID       string `json:"peer_id"`
+	PeerName     string `json:"peer_name"`
+	Address      string `json:"address"`
+	ExpiresInSec uint64 `json:"expires_in_secs"`
 }
 
 type RemoteDesktopHost struct {
@@ -49,10 +49,9 @@ type RemoteDesktopSession struct {
 
 type remoteDesktopRuntime interface {
 	Status() (RemoteDesktopState, error)
-	Refresh() ([]RemoteDesktopPeer, error)
-	ConfigureHost(username, password string, port int) error
 	SetHostEnabled(enabled bool) error
-	Connect(endpoint, username, password string) (RemoteDesktopSession, error)
+	ConnectApproved(endpoint, requestID string) (RemoteDesktopSession, error)
+	DecideAuthorization(requestID string, approved bool) error
 	CloseSession(sessionID string) error
 	SendMouse(sessionID string, event map[string]string) error
 	SendKey(sessionID, key string, down, press, alt, ctrl, shift, command bool) error
@@ -73,20 +72,6 @@ func (a *App) RemoteDesktopStatus() RemoteDesktopState {
 	return state
 }
 
-func (a *App) RemoteDesktopRefresh() ([]RemoteDesktopPeer, error) {
-	if a.remoteDesktop == nil {
-		return nil, fmt.Errorf("Windows 原生桌面引擎不可用")
-	}
-	return a.remoteDesktop.Refresh()
-}
-
-func (a *App) RemoteDesktopConfigureHost(username, password string, port int) error {
-	if a.remoteDesktop == nil {
-		return fmt.Errorf("Windows 原生桌面引擎不可用")
-	}
-	return a.remoteDesktop.ConfigureHost(username, password, port)
-}
-
 func (a *App) RemoteDesktopSetHostEnabled(enabled bool) error {
 	if a.remoteDesktop == nil {
 		return fmt.Errorf("Windows 原生桌面引擎不可用")
@@ -94,11 +79,42 @@ func (a *App) RemoteDesktopSetHostEnabled(enabled bool) error {
 	return a.remoteDesktop.SetHostEnabled(enabled)
 }
 
-func (a *App) RemoteDesktopConnect(endpoint, username, password string) (RemoteDesktopSession, error) {
+func (a *App) RemoteDesktopConnectPeer(peerID string) (RemoteDesktopSession, error) {
 	if a.remoteDesktop == nil {
 		return RemoteDesktopSession{}, fmt.Errorf("Windows 原生桌面引擎不可用")
 	}
-	return a.remoteDesktop.Connect(endpoint, username, password)
+	peerID = strings.TrimSpace(peerID)
+	if peerID == "" || a.service == nil {
+		return RemoteDesktopSession{}, fmt.Errorf("请从设备总览选择一台在线设备")
+	}
+	a.mu.Lock()
+	selfID := a.cfg.ID
+	a.mu.Unlock()
+	a.service.Mu.Lock()
+	peer, ok := a.service.Peers[peerID]
+	a.service.Mu.Unlock()
+	if !ok || peer.ID != peerID || peer.ID == selfID {
+		return RemoteDesktopSession{}, fmt.Errorf("设备已不在局域网设备列表中，请刷新后重试")
+	}
+	if peer.Seen <= 0 || engine.Now()-peer.Seen > 20 {
+		return RemoteDesktopSession{}, fmt.Errorf("设备发现信息已过期，请刷新设备总览后重试")
+	}
+	host := net.ParseIP(strings.TrimSpace(peer.Host))
+	if host == nil {
+		return RemoteDesktopSession{}, fmt.Errorf("设备没有有效的局域网地址")
+	}
+	endpoint := net.JoinHostPort(host.String(), "21118")
+	return a.remoteDesktop.ConnectApproved(endpoint, uuid.NewString())
+}
+
+func (a *App) RemoteDesktopDecideAuthorization(requestID string, approved bool) error {
+	if a.remoteDesktop == nil {
+		return fmt.Errorf("Windows 原生桌面引擎不可用")
+	}
+	if strings.TrimSpace(requestID) == "" || len(requestID) > 64 {
+		return fmt.Errorf("授权请求无效或已过期")
+	}
+	return a.remoteDesktop.DecideAuthorization(requestID, approved)
 }
 
 func (a *App) RemoteDesktopCloseSession(sessionID string) error {

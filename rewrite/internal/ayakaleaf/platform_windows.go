@@ -3,10 +3,12 @@
 package ayakaleaf
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -94,6 +96,79 @@ func runWSL(ctx context.Context, distro, script string) (string, error) {
 		return text, fmt.Errorf("WSL 命令失败：%s", message)
 	}
 	return text, nil
+}
+
+func startDistroKeepAlive(ctx context.Context, distro string) (*distroKeepAlive, error) {
+	if !strings.EqualFold(distro, appDistroName) {
+		return nil, errors.New("保持进程仅允许用于 GeneralStore-Ayakaleaf")
+	}
+	cmd := exec.Command("wsl.exe", "-d", distro, "--exec", "bash", "-lc", `printf '%s\n' 'GENERALSTORE_AYAKALEAF_READY'; exec sleep infinity`)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.Stderr = io.Discard
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("启动 Ayakaleaf WSL 保持进程失败：%w", err)
+	}
+	ready := make(chan error, 1)
+	go func() {
+		line, readErr := bufio.NewReader(stdout).ReadString('\n')
+		if readErr == nil && strings.TrimSpace(line) != "GENERALSTORE_AYAKALEAF_READY" {
+			readErr = fmt.Errorf("WSL 返回了无法识别的保持进程响应：%s", strings.TrimSpace(line))
+		}
+		ready <- readErr
+	}()
+	stopBeforeWait := func() {
+		_ = cmd.Process.Kill()
+		<-ready
+		_ = cmd.Wait()
+	}
+	timer := time.NewTimer(45 * time.Second)
+	defer timer.Stop()
+	select {
+	case err := <-ready:
+		if err != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return nil, fmt.Errorf("启动 Ayakaleaf WSL 保持进程失败：%w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return nil, err
+		}
+		done := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(done)
+		}()
+		return &distroKeepAlive{done: done}, nil
+	case <-ctx.Done():
+		stopBeforeWait()
+		return nil, ctx.Err()
+	case <-timer.C:
+		stopBeforeWait()
+		return nil, errors.New("等待 Ayakaleaf WSL 保持进程超时")
+	}
+}
+
+func terminateDistroRuntime(ctx context.Context, distro string) error {
+	if !strings.EqualFold(distro, appDistroName) {
+		return errors.New("停止操作仅允许用于 GeneralStore-Ayakaleaf")
+	}
+	cmd := exec.CommandContext(ctx, "wsl.exe", "--terminate", distro)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		message := strings.TrimSpace(decodeWindowsOutput(output))
+		if message == "" {
+			message = err.Error()
+		}
+		return fmt.Errorf("停止 GeneralStore-Ayakaleaf WSL 失败：%s", message)
+	}
+	return nil
 }
 
 func decodeWindowsOutput(raw []byte) string {

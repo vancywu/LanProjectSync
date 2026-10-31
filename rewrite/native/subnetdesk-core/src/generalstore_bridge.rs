@@ -8,15 +8,104 @@ use crate::{
     lan_server::LanServer,
 };
 use hbb_common::{config::{self, Config, LocalConfig}, lan::PROTOCOL_VERSION, log, tokio};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
+    collections::{HashMap, VecDeque},
     ffi::{CStr, CString},
     os::raw::{c_char, c_int},
     str::FromStr,
-    sync::Once,
+    sync::{Mutex, Once, OnceLock},
+    time::Duration,
 };
 use zeroize::Zeroize;
+
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_PENDING_APPROVALS: usize = 16;
+
+#[derive(Clone, Debug, Serialize)]
+struct ControlApprovalRequest {
+    id: String,
+    peer_id: String,
+    peer_name: String,
+    address: String,
+    expires_in_secs: u64,
+}
+
+#[derive(Default)]
+struct ApprovalBroker {
+    waiting: HashMap<String, tokio::sync::oneshot::Sender<bool>>,
+    queue: VecDeque<ControlApprovalRequest>,
+}
+
+static APPROVAL_BROKER: OnceLock<Mutex<ApprovalBroker>> = OnceLock::new();
+
+fn approval_broker() -> &'static Mutex<ApprovalBroker> {
+    APPROVAL_BROKER.get_or_init(|| Mutex::new(ApprovalBroker::default()))
+}
+
+pub(crate) async fn request_control_approval(
+    id: String,
+    peer_id: String,
+    peer_name: String,
+    address: String,
+) -> bool {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    {
+        let Ok(mut broker) = approval_broker().lock() else {
+            return false;
+        };
+        if broker.waiting.len() >= MAX_PENDING_APPROVALS || broker.waiting.contains_key(&id) {
+            return false;
+        }
+        broker.waiting.insert(id.clone(), sender);
+        broker.queue.push_back(ControlApprovalRequest {
+            id: id.clone(),
+            peer_id,
+            peer_name,
+            address,
+            expires_in_secs: APPROVAL_TIMEOUT.as_secs(),
+        });
+    }
+    let approved = matches!(
+        tokio::time::timeout(APPROVAL_TIMEOUT, receiver).await,
+        Ok(Ok(true))
+    );
+    if let Ok(mut broker) = approval_broker().lock() {
+        broker.waiting.remove(&id);
+        broker.queue.retain(|request| request.id != id);
+    }
+    approved
+}
+
+fn take_control_approval() -> Option<ControlApprovalRequest> {
+    let mut broker = approval_broker().lock().ok()?;
+    while let Some(request) = broker.queue.pop_front() {
+        if broker.waiting.contains_key(&request.id) {
+            return Some(request);
+        }
+    }
+    None
+}
+
+fn decide_control_approval(id: &str, approved: bool) -> bool {
+    let Some(sender) = approval_broker().lock().ok().and_then(|mut broker| broker.waiting.remove(id)) else {
+        return false;
+    };
+    sender.send(approved).is_ok()
+}
+
+fn deny_pending_control_approvals() {
+    let senders = if let Ok(mut broker) = approval_broker().lock() {
+        broker.queue.clear();
+        broker.waiting.drain().map(|(_, sender)| sender).collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    for sender in senders {
+        let _ = sender.send(false);
+    }
+}
 
 static INIT: Once = Once::new();
 static SERVER: Once = Once::new();
@@ -30,8 +119,10 @@ struct Request {
     endpoint: String,
     username: String,
     password: String,
+    approval_id: String,
     port: u16,
     enabled: bool,
+    approved: bool,
     display: usize,
     name: String,
     down: bool,
@@ -132,7 +223,7 @@ fn call(request: &mut Request) -> String {
             ok(json!({
                 "configured": configured,
                 "enabled": configured && !paused,
-                "username": if configured { Config::get_lan_access_username() } else { String::new() },
+                "username": "",
                 "port": Config::get_option("lan-listen-port").parse::<u16>().unwrap_or(21118),
             }))
         }
@@ -156,20 +247,52 @@ fn call(request: &mut Request) -> String {
             Config::set_option("lan-allowed-networks".to_owned(), String::new());
             Config::set_option("lan-discovery-enabled".to_owned(), "Y".to_owned());
             Config::set_option("web-access-enabled".to_owned(), "N".to_owned());
+            Config::set_option("generalstore-remote-approval".to_owned(), "Y".to_owned());
             Config::set_option("stop-service".to_owned(), String::new());
             LanServer::restart();
             ok(json!({ "enabled": true, "port": port }))
         }
         "set_host_enabled" => {
-            if !Config::lan_credentials_configured() && request.enabled {
-                return error("configure an incoming LAN account first");
+            if request.enabled && !Config::lan_credentials_configured() {
+                let username = "GeneralStore";
+                let mut password = uuid::Uuid::new_v4().to_string().into_bytes();
+                let result = Config::set_lan_credentials(username, &password);
+                password.zeroize();
+                if let Err(err) = result {
+                    return error(err);
+                }
+            }
+            Config::set_option("generalstore-remote-approval".to_owned(), "Y".to_owned());
+            Config::set_option("lan-listen-addresses".to_owned(), String::new());
+            Config::set_option("lan-allowed-networks".to_owned(), String::new());
+            Config::set_option("lan-discovery-enabled".to_owned(), "Y".to_owned());
+            Config::set_option("web-access-enabled".to_owned(), "N".to_owned());
+            if request.enabled {
+                Config::set_option("lan-listen-port".to_owned(), "21118".to_owned());
             }
             Config::set_option(
                 "stop-service".to_owned(),
                 if request.enabled { String::new() } else { "Y".to_owned() },
             );
+            if !request.enabled {
+                deny_pending_control_approvals();
+            }
             LanServer::restart();
             ok(json!({ "enabled": request.enabled }))
+        }
+        "next_approval" => match take_control_approval() {
+            Some(request) => ok(serde_json::to_value(request).unwrap_or_default()),
+            None => "null".to_owned(),
+        },
+        "decide_approval" => {
+            if request.approval_id.is_empty() || request.approval_id.len() > 64 {
+                return error("invalid approval request");
+            }
+            if decide_control_approval(&request.approval_id, request.approved) {
+                ok(json!({ "decided": true }))
+            } else {
+                error("approval request expired or is no longer pending")
+            }
         }
         "connect" => {
             let session_id = match parse_session(&request.session_id) {

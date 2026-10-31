@@ -42,17 +42,6 @@ export type Peer = {
   seen: number;
   verified: boolean;
 };
-export type RemoteDesktopPeer = {
-  id: string;
-  endpoint: string;
-  username: string;
-  hostname: string;
-  platform: string;
-  online: boolean;
-  last_seen: number;
-  fingerprint: string;
-  ip_mac: Record<string, string>;
-};
 export type RemoteDesktopHost = { configured: boolean; enabled: boolean; username: string; port: number };
 export type RemoteDesktopState = {
   supported: boolean;
@@ -60,7 +49,6 @@ export type RemoteDesktopState = {
   version: string;
   error: string;
   host: RemoteDesktopHost;
-  peers: RemoteDesktopPeer[];
 };
 export type RemoteDesktopSession = { id: string; endpoint: string; stream_url: string; token: string };
 export type Metrics = {
@@ -375,6 +363,8 @@ export type AyakaleafState = {
   background_check_enabled: boolean;
   environment_ready: boolean;
   distro: string;
+  distro_installed: boolean;
+  docker_installed: boolean;
   docker_ready: boolean;
   toolkit_ready: boolean;
   installed: boolean;
@@ -449,10 +439,9 @@ declare global {
           CancelFileTransfer(): Promise<void>;
           Pick(kind: string): Promise<string>;
           RemoteDesktopStatus(): Promise<RemoteDesktopState>;
-          RemoteDesktopRefresh(): Promise<RemoteDesktopPeer[]>;
-          RemoteDesktopConfigureHost(username: string, password: string, port: number): Promise<void>;
           RemoteDesktopSetHostEnabled(enabled: boolean): Promise<void>;
-          RemoteDesktopConnect(endpoint: string, username: string, password: string): Promise<RemoteDesktopSession>;
+          RemoteDesktopConnectPeer(peerID: string): Promise<RemoteDesktopSession>;
+          RemoteDesktopDecideAuthorization(requestID: string, approved: boolean): Promise<void>;
           RemoteDesktopCloseSession(sessionID: string): Promise<void>;
           RemoteDesktopSendMouse(sessionID: string, event: Record<string, string>): Promise<void>;
           RemoteDesktopSendKey(sessionID: string, key: string, down: boolean, press: boolean, alt: boolean, ctrl: boolean, shift: boolean, command: boolean): Promise<void>;

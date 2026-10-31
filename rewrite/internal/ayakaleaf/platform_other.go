@@ -19,6 +19,18 @@ func ensureAppDistro(context.Context, string, func(string)) (string, error) {
 	return "", ErrUnsupported
 }
 
+func uninstallOwnedDistro(context.Context, string, bool) error { return ErrUnsupported }
+
+func (*Manager) exportAyakaleafProjects(context.Context) (string, error) {
+	return "", ErrUnsupported
+}
+
+func startDistroKeepAlive(context.Context, string) (*distroKeepAlive, error) {
+	return nil, ErrUnsupported
+}
+
+func terminateDistroRuntime(context.Context, string) error { return ErrUnsupported }
+
 func runWSL(context.Context, string, string) (string, error) {
 	return "", errors.New("Ayakaleaf Toolkit WSL 集成目前仅支持 Windows")
 }

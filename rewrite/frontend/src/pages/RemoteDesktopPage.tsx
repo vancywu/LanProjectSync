@@ -1,27 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
-import { Badge, Button, Checkbox, Field, Input, MessageBar, Text, makeStyles, tokens } from "@/ui/fluent";
+import { Badge, Button, Checkbox, MessageBar, Text, makeStyles, tokens } from "@/ui/fluent";
 import {
   ArrowClockwise24Regular, Desktop24Regular, PlugConnected24Regular,
   Stop24Regular, VideoClip24Regular,
 } from "@fluentui/react-icons";
 import { useShell } from "@/app/AppProvider";
+import { useAppState } from "@/app/state";
 import PageShell from "@/app/PageShell";
 import { PageColumns, PageStack } from "@/app/PageLayout";
 import Panel from "@/ui/Panel";
 import EmptyState from "@/ui/EmptyState";
-import type { RemoteDesktopPeer, RemoteDesktopSession, RemoteDesktopState } from "@/api";
+import type { Peer, RemoteDesktopSession, RemoteDesktopState } from "@/api";
 
 const useStyles = makeStyles({
-  connectRow: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", gap: "8px", alignItems: "end", minWidth: 0, "@media (max-width: 520px)": { gridTemplateColumns: "minmax(0, 1fr)" } },
-  full: { gridColumn: "1 / -1" },
   row: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flexWrap: "wrap" },
   peer: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", alignItems: "center", gap: "8px", padding: "10px 0", borderBottom: "1px solid " + tokens.colorNeutralStroke2, "&:last-child": { borderBottom: 0 } },
   peerText: { display: "grid", gap: "3px", minWidth: 0 },
   address: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: tokens.colorNeutralForeground3, fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200 },
-  credentials: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "8px", minWidth: 0, "& > *": { minWidth: 0, width: "100%" }, "@media (max-width: 480px)": { gridTemplateColumns: "minmax(0, 1fr)" } },
-  field: { minWidth: 0, width: "100%" },
-  input: { minWidth: 0, width: "100%" },
   viewer: { minWidth: 0 },
   canvasWrap: { display: "grid", width: "100%", minWidth: 0, height: "min(62vh, 700px)", minHeight: "280px", maxHeight: "calc(100vh - 220px)", boxSizing: "border-box", padding: "8px", placeItems: "center", overflow: "hidden", borderRadius: tokens.borderRadiusLarge, backgroundColor: tokens.colorNeutralBackgroundInverted },
   canvas: { display: "block", width: "auto", height: "auto", maxWidth: "100%", maxHeight: "100%", objectFit: "contain", outline: "none", "&:focus-visible": { boxShadow: "0 0 0 2px " + tokens.colorStrokeFocus2 } },
@@ -34,37 +30,26 @@ const useStyles = makeStyles({
 
 type ActiveSession = RemoteDesktopSession & { label: string; connected: boolean };
 
-function normalizeEndpoint(value: string, port: number) {
-  const address = value.trim();
-  if (!address) return "";
-  if (/^\[[^\]]+\]:\d+$/.test(address) || /^[^:]+:\d+$/.test(address)) return address;
-  if (address.startsWith("[") && address.endsWith("]")) return `${address}:${port}`;
-  if (address.includes(":")) return `[${address}]:${port}`;
-  return `${address}:${port}`;
-}
-
 export default function RemoteDesktopPage() {
   const styles = useStyles();
   const { notify } = useShell();
+  const appState = useAppState();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const sessionsRef = useRef<ActiveSession[]>([]);
   const dimensionsRef = useRef({ width: 0, height: 0 });
   const lastMouseRef = useRef(0);
   const [state, setState] = useState<RemoteDesktopState | null>(null);
-  const [peers, setPeers] = useState<RemoteDesktopPeer[]>([]);
   const [busy, setBusy] = useState(false);
-  const [endpoint, setEndpoint] = useState("");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [hostUsername, setHostUsername] = useState("");
-  const [hostPassword, setHostPassword] = useState("");
-  const [port, setPort] = useState("21118");
   const [sessions, setSessions] = useState<ActiveSession[]>([]);
   const [activeID, setActiveID] = useState("");
   const [streamState, setStreamState] = useState("未连接桌面");
   const [error, setError] = useState("");
   const active = useMemo(() => sessions.find((item) => item.id === activeID) ?? null, [sessions, activeID]);
+  const devices = useMemo(() => {
+    const now = Date.now() / 1000;
+    return appState.devices.filter((device) => device.id && device.address && device.seen > 0 && now - device.seen < 14);
+  }, [appState.devices]);
 
   useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
 
@@ -76,9 +61,6 @@ export default function RemoteDesktopPage() {
     try {
       const next = await api.RemoteDesktopStatus();
       setState(next);
-      setPeers(next.peers ?? []);
-      if (next.host?.username) setHostUsername(next.host.username);
-      if (next.host?.port) setPort(String(next.host.port));
       if (next.error) setError(next.error);
     } catch (cause) {
       setError(String(cause));
@@ -150,20 +132,6 @@ export default function RemoteDesktopPage() {
     return () => { socket.close(); if (socketRef.current === socket) socketRef.current = null; };
   }, [activeID, active?.id, active?.stream_url]);
 
-  async function saveHost() {
-    const api = window.go?.main?.App;
-    if (!api) return;
-    setBusy(true);
-    setError("");
-    try {
-      await api.RemoteDesktopConfigureHost(hostUsername, hostPassword, Number(port) || 21118);
-      setHostPassword("");
-      await refresh();
-      notify("本机远程桌面已配置", "success");
-    } catch (cause) { setError(String(cause)); }
-    finally { setBusy(false); }
-  }
-
   async function toggleHost(checked: boolean) {
     const api = window.go?.main?.App;
     if (!api) return;
@@ -172,33 +140,23 @@ export default function RemoteDesktopPage() {
     try {
       await api.RemoteDesktopSetHostEnabled(checked);
       await refresh();
+      notify(checked ? "本机已开启远程控制申请，每次连接都需要你批准" : "本机远程控制接入已关闭", "success");
     } catch (cause) { setError(String(cause)); }
     finally { setBusy(false); }
   }
 
-  async function refreshPeers() {
+  async function connect(peer: Peer) {
     const api = window.go?.main?.App;
-    if (!api) return;
-    setBusy(true);
-    try { setPeers(await api.RemoteDesktopRefresh()); }
-    catch (cause) { setError(String(cause)); }
-    finally { setBusy(false); }
-  }
-
-  async function connect(target: string, label: string) {
-    const api = window.go?.main?.App;
-    const targetPort = Number(port) || 21118;
-    const remote = normalizeEndpoint(target, targetPort);
-    if (!api || !remote) { setError("请输入有效的设备地址"); return; }
+    if (!api || !peer.id) { setError("请从设备总览中选择一台在线设备"); return; }
     setBusy(true);
     setError("");
     try {
-      const created = await api.RemoteDesktopConnect(remote, username.trim(), password);
-      const item: ActiveSession = { ...created, label, connected: false };
+      const created = await api.RemoteDesktopConnectPeer(peer.id);
+      const item: ActiveSession = { ...created, label: peer.name || peer.address, connected: false };
       setSessions((current) => [...current, item]);
       setActiveID(item.id);
       setStreamState("正在建立连接");
-      notify(`正在连接 ${label}`, "success");
+      notify(`已向 ${peer.name || peer.address} 发起远程控制申请，请等待对端授权`, "info");
     } catch (cause) { setError(String(cause)); }
     finally { setBusy(false); }
   }
@@ -250,40 +208,24 @@ export default function RemoteDesktopPage() {
       {error ? <div className={styles.errorMessage}><MessageBar intent="error">{error}</MessageBar></div> : null}
       <PageColumns variant="remote">
         <PageStack>
-          <Panel title="本机接入" icon={<Desktop24Regular />}>
+          <Panel title="本机授权" icon={<Desktop24Regular />}>
             <PageStack>
-              {state?.host?.configured ? <Checkbox disabled={busy} checked={state.host.enabled} onChange={(_, data) => void toggleHost(!!data.checked)} label="允许其他局域网设备控制本机" /> : null}
-              <div className={styles.credentials}>
-                <Field className={styles.field} label="本机账号"><Input className={styles.input} value={hostUsername} onChange={(_, data) => setHostUsername(data.value)} /></Field>
-                <Field className={styles.field} label="监听端口"><Input className={styles.input} value={port} inputMode="numeric" onChange={(_, data) => setPort(data.value.replace(/\D/g, "").slice(0, 5))} /></Field>
-                <Field className={styles.full + " " + styles.field} label={state?.host?.configured ? "更新本机密码" : "本机密码"}><Input className={styles.input} type="password" value={hostPassword} onChange={(_, data) => setHostPassword(data.value)} /></Field>
-              </div>
-              <div className={styles.row}>
-                <Button appearance="primary" disabled={busy || !hostUsername.trim() || !hostPassword} onClick={() => void saveHost()}>保存本机接入</Button>
-                {state?.host?.configured ? <Badge appearance="tint" color={state.host.enabled ? "success" : "warning"}>{state.host.enabled ? "已开启" : "已关闭"}</Badge> : null}
-              </div>
+              <Checkbox disabled={busy || !state?.supported || !state.initialized} checked={!!state?.host?.enabled} onChange={(_, data) => void toggleHost(!!data.checked)} label="允许其他局域网设备申请控制本机" />
+              <Text className={styles.note}>每次连接都需要本机确认；同意只对这次会话有效。关闭后，本机不会接受远程控制申请。</Text>
             </PageStack>
           </Panel>
 
-          <Panel title="附近设备" icon={<PlugConnected24Regular />} actions={<Button size="small" appearance="subtle" icon={<ArrowClockwise24Regular />} disabled={busy} onClick={() => void refreshPeers()} aria-label="刷新附近设备" />}>
+          <Panel title="设备总览中的局域网设备" icon={<PlugConnected24Regular />} actions={<Button size="small" appearance="subtle" icon={<ArrowClockwise24Regular />} disabled={busy} onClick={() => void refresh()} aria-label="刷新设备" />}>
             <PageStack>
-              <div className={styles.credentials}>
-                <Field className={styles.field} label="远程账号"><Input className={styles.input} value={username} onChange={(_, data) => setUsername(data.value)} /></Field>
-                <Field className={styles.field} label="远程密码"><Input className={styles.input} type="password" value={password} onChange={(_, data) => setPassword(data.value)} /></Field>
-              </div>
-              {peers.length ? peers.map((peer) => (
-                <div key={peer.id || peer.endpoint} className={styles.peer}>
+              {devices.length ? devices.map((peer) => (
+                <div key={peer.id} className={styles.peer}>
                   <div className={styles.peerText}>
-                    <Text>{peer.hostname || peer.username || peer.endpoint}</Text>
-                    <Text className={styles.address}>{peer.endpoint}</Text>
+                    <Text>{peer.name || "局域网设备"}</Text>
+                    <Text className={styles.address}>{peer.address}</Text>
                   </div>
-                  <Button size="small" appearance="primary" disabled={busy || !username || !password} onClick={() => void connect(peer.endpoint, peer.hostname || peer.endpoint)}>连接</Button>
+                  <Button size="small" appearance="primary" disabled={busy || !state?.supported || !state.initialized} onClick={() => void connect(peer)}>申请控制</Button>
                 </div>
-              )) : <EmptyState className={styles.empty} icon={<Desktop24Regular />} title={busy ? "正在搜索" : "未发现附近设备"} text="也可以通过地址直接连接" />}
-              <div className={styles.connectRow}>
-                <Field className={styles.field} label="设备地址"><Input className={styles.input} value={endpoint} placeholder="192.168.1.20 或主机名" onChange={(_, data) => setEndpoint(data.value)} onKeyDown={(event) => { if (event.key === "Enter") void connect(endpoint, endpoint); }} /></Field>
-                <Button appearance="secondary" disabled={busy || !endpoint.trim() || !username || !password} onClick={() => void connect(endpoint, endpoint)}>连接地址</Button>
-              </div>
+              )) : <EmptyState className={styles.empty} icon={<Desktop24Regular />} title="暂无在线局域网设备" text="先在设备总览中确认对端已出现；对端也需开启远程控制申请。" />}
             </PageStack>
           </Panel>
         </PageStack>

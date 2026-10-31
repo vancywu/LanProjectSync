@@ -8,7 +8,7 @@ type Notifier = (text: string, intent?: NoticeIntent) => void;
 
 /** Defaults mirror the Go snapshot so every render has a complete shape. */
 const EMPTY_AYAKALEAF: AyakaleafState = {
-  supported: false, checked: false, background_check_enabled: false, environment_ready: false, distro: "", docker_ready: false,
+  supported: false, checked: false, background_check_enabled: false, environment_ready: false, distro: "", distro_installed: false, docker_installed: false, docker_ready: false,
   toolkit_ready: false, installed: false, running: false, busy: false, operation: "",
   status: "尚未检查运行环境", error: "", url: "", lan_urls: [], lan_enabled: false,
   port: 18080, current_version: "", latest_version: "", update_available: false,

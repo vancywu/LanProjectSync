@@ -71,6 +71,26 @@ func (a *App) actionAyakaleafCleanCache(Command) error {
 	return a.ayakaleaf.CleanCache(a.task)
 }
 
+func (a *App) actionAyakaleafInstallDocker(Command) error {
+	return a.ayakaleaf.InstallDocker(a.task)
+}
+
+func (a *App) actionAyakaleafUninstallDocker(Command) error {
+	return a.ayakaleaf.UninstallDocker(a.task)
+}
+
+func (a *App) actionAyakaleafUninstallWSL(Command) error {
+	return a.ayakaleaf.UninstallWSL(a.task)
+}
+
+func (a *App) actionAyakaleafUninstallComplete(Command) error {
+	return a.ayakaleaf.UninstallComplete(a.task)
+}
+
+func (a *App) actionAyakaleafPullTexImages(Command) error {
+	return a.ayakaleaf.PullCompileImages(a.task)
+}
+
 func (a *App) actionAyakaleafClearDependencies(Command) error {
 	return a.ayakaleaf.ClearDependencies(a.task)
 }
