@@ -29,7 +29,7 @@ const useStyles = makeStyles({
   name: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase400, whiteSpace: "nowrap" },
   status: {
     display: "flex", alignItems: "center", gap: "8px", minHeight: "34px", maxWidth: "280px",
-    padding: "5px 14px", border: "1px solid " + tokens.colorBrandStroke2, borderRadius: tokens.borderRadiusCircular,
+    padding: "5px 16px", border: "1px solid " + tokens.colorBrandStroke2, borderRadius: tokens.borderRadiusCircular,
     backgroundColor: tokens.colorBrandBackground2, color: tokens.colorBrandForeground1,
     fontSize: tokens.fontSizeBase200, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
   },
@@ -95,7 +95,7 @@ export default function AppHeader({ queueCount, onQueue }: Props) {
           <Button
             className={styles.queueButton}
             appearance="subtle"
-            icon={<span className={styles.queueIcon}><DocumentQueue24Regular />{queueCount > 0 ? <Badge className={styles.badge} appearance="filled" color="danger" size="small">{queueCount}</Badge> : null}</span>}
+            icon={<span className={styles.queueIcon}><DocumentQueue24Regular />{queueCount > 0 ? <Badge density="compact" className={styles.badge} appearance="filled" color="danger" size="small">{queueCount}</Badge> : null}</span>}
             onClick={onQueue}
             aria-label="传输队列"
           />

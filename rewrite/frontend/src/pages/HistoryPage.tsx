@@ -61,9 +61,9 @@ function directionLabel(job: Job) {
   return job.direction === "push" ? "从另一台接收" : "发送到另一台";
 }
 function hint(job: Job) {
-  if (job.state === "failed") return "检查网络、权限或文件占用；可导出诊断。";
-  if (job.state === "cancelled") return "可续传时，在上方继续。";
-  if (job.state === "rejected") return "接收端拒绝了本次传输。";
+  if (job.state === "failed") return "检查网络、权限或文件占用；可导出诊断";
+  if (job.state === "cancelled") return "可续传时，在上方继续";
+  if (job.state === "rejected") return "接收端拒绝了本次传输";
   return "";
 }
 
@@ -99,7 +99,7 @@ export default function HistoryPage() {
                 <Text className={styles.meta}>{retry.count} 个文件 · {formatDateTime(retry.updated)}</Text>
                 <span className={styles.grow} />
                 <Button size="small" disabled={state.busy} onClick={() => runCommand({ action: "retry-failed", id: retry.id })}>重试</Button>
-                <Button size="small" appearance="outline" disabled={state.busy} onClick={() => ask("放弃未应用文件", "将删除这些文件的暂存副本，不再重试；已经应用的文件保持不变。", () => runCommand({ action: "discard-failed", id: retry.id }))}>放弃</Button>
+                <Button size="small" appearance="outline" disabled={state.busy} onClick={() => ask("放弃未应用文件", "删除暂存副本并停止重试，已应用文件保持不变", () => runCommand({ action: "discard-failed", id: retry.id }))}>放弃</Button>
               </div>
               {retry.failures?.slice(0, 5).map((failure) => (
                 <div key={failure.path} className={styles.failure}>
@@ -126,7 +126,7 @@ export default function HistoryPage() {
                 <Text className={styles.strong}>{resume.project} → {resume.remote}</Text>
                 <span className={styles.grow} />
                 <Button size="small" disabled={state.busy} onClick={() => runCommand({ action: "resume-transfer-session", id: resume.id })}>继续传输</Button>
-                <Button size="small" appearance="outline" disabled={state.busy} onClick={() => ask("删除续传会话", "将放弃未完成传输，并删除暂存区和一致性快照。", () => runCommand({ action: "discard-transfer-session", id: resume.id }))}>删除</Button>
+                <Button size="small" appearance="outline" disabled={state.busy} onClick={() => ask("删除续传会话", "放弃未完成传输并删除暂存文件和快照", () => runCommand({ action: "discard-transfer-session", id: resume.id }))}>删除</Button>
               </div>
               <Text className={styles.meta}>{formatBytes(resume.bytes)} · {resume.files} 个动作 · {formatDateTime(resume.created)}</Text>
             </div>
@@ -194,7 +194,7 @@ export default function HistoryPage() {
                 <Text className={styles.strong}>{conflict.project_name} · {conflict.path}</Text>
                 <span className={styles.grow} />
                 <Button size="small" appearance="outline" disabled={state.busy || conflict.restored}
-                  onClick={() => ask("恢复冲突版本", "将用这份副本覆盖当前项目文件；若自动同步已开启，可能再次被对端覆盖。建议先关闭自动同步。", () => runCommand({ action: "conflict-restore", id: conflict.id }))}>恢复</Button>
+                  onClick={() => ask("恢复冲突版本", "将覆盖当前项目文件；若自动同步已开启，对端可能再次覆盖", () => runCommand({ action: "conflict-restore", id: conflict.id }))}>恢复</Button>
               </div>
               <Text className={styles.meta}>{formatDateTime(conflict.time)} · {formatBytes(conflict.size)} · {conflict.restored ? "已恢复" : "保留中"}</Text>
               <Text className={styles.meta + " " + styles.path} title={conflict.copy}>{conflict.copy}</Text>
@@ -206,7 +206,7 @@ export default function HistoryPage() {
       <Panel
         title="可恢复备份"
         icon={<ArrowClockwise24Regular />}
-        description="覆盖前保留的版本，可恢复到当时状态。"
+        description="恢复覆盖前保留的版本"
         badge={<Badge appearance="tint" color="subtle">{state.backups.length}</Badge>}
       >
         {state.backups.length === 0 ? (

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/tls"
 	"net"
 	"net/http"
 	"sync"
@@ -106,6 +107,7 @@ type Service struct {
 	Fingerprint    string
 	Listener       net.Listener
 	Server         *http.Server
+	TLSConfig      *tls.Config
 	Notify         func(string, any)
 	Progress       Progress
 	UDP            *net.UDPConn

@@ -5,11 +5,11 @@ import { makeStyles, mergeClasses, tokens } from "@/ui/fluent";
 // history, network, settings). Keeping the max width, padding and title scale
 // in one place is what makes the left edge line up when switching pages.
 const useStyles = makeStyles({
-  root: { height: "100%", overflow: "auto", scrollbarGutter: "stable", backgroundColor: tokens.colorNeutralBackground2 },
+  root: { width: "100%", height: "100%", minWidth: 0, overflowY: "auto", overflowX: "hidden", scrollbarGutter: "stable", backgroundColor: tokens.colorNeutralBackground2 },
   inner: {
-    width: "100%", maxWidth: "1680px", margin: "0 auto", minHeight: "100%",
-    padding: "24px 28px 28px", display: "flex", flexDirection: "column", gap: "18px",
-    "@media (max-width: 1100px)": { padding: "20px 22px 24px" },
+    width: "100%", maxWidth: "1520px", margin: "0 auto", minHeight: "100%", minWidth: 0, boxSizing: "border-box",
+    padding: "22px 24px 26px", display: "flex", flexDirection: "column", gap: "16px",
+    "@media (max-width: 1100px)": { padding: "20px 20px 24px" },
     "@media (max-width: 700px)": { padding: "16px 14px 20px", gap: "14px" },
   },
   header: { display: "flex", alignItems: "center", gap: "14px", flexWrap: "wrap", minHeight: "48px" },
@@ -24,7 +24,7 @@ const useStyles = makeStyles({
     fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300,
   },
   actions: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" },
-  body: { display: "grid", gap: "16px", alignItems: "start", minWidth: 0 },
+  body: { display: "grid", gridTemplateColumns: "minmax(0, 1fr)", width: "100%", gap: "16px", alignItems: "start", minWidth: 0 },
 });
 
 interface Props {

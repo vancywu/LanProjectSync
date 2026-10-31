@@ -56,6 +56,7 @@ const TOOL_ITEMS: { value: NavTarget; label: string; icon: ReactElement }[] = [
   { value: "remote", label: "远程桌面", icon: <DeviceMeetingRoomRemote24Regular /> },
   { value: "history", label: "传输历史", icon: <History24Regular /> },
   { value: "network", label: "网络认证", icon: <Globe24Regular /> },
+  { value: "netbird", label: "异地组网", icon: <Globe24Regular /> },
   { value: "assistant", label: "智能助手", icon: <Bot24Regular /> },
   { value: "ayakaleaf", label: "论文写作", icon: <BookOpen24Regular /> },
 ];
@@ -83,7 +84,7 @@ export default function SideRail({ active, pending, onSelect }: Props) {
         title={label}
       >
         <span className={styles.itemText}>{label}</span>
-        {badge ? <Badge className={styles.pendingBadge} size="small" appearance="filled" color="danger">{badge}</Badge> : null}
+        {badge ? <Badge density="compact" className={styles.pendingBadge} size="small" appearance="filled" color="danger">{badge}</Badge> : null}
       </Button>
     );
   }

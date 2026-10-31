@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	"golang.org/x/sys/windows"
 )
 
 const maxRemoteDesktopFrame = 512 << 20
@@ -113,12 +114,19 @@ func (r *windowsRemoteDesktop) loadCoreLocked() error {
 	return nil
 }
 
-func readRustString(pointer, length uintptr) string {
+func readRustString(pointer, length uintptr) (string, error) {
 	if pointer == 0 || length == 0 || length > 8<<20 {
-		return ""
+		return "", nil
 	}
-	data := unsafe.Slice((*byte)(unsafe.Pointer(pointer)), int(length))
-	return string(data)
+	data := make([]byte, int(length))
+	var read uintptr
+	if err := windows.ReadProcessMemory(windows.CurrentProcess(), pointer, &data[0], length, &read); err != nil {
+		return "", fmt.Errorf("读取原生桌面引擎结果失败：%w", err)
+	}
+	if read != length {
+		return "", fmt.Errorf("读取原生桌面引擎结果不完整：%d/%d 字节", read, length)
+	}
+	return string(data), nil
 }
 
 func (c *subnetDeskDLL) callJSON(request any, output any) error {
@@ -133,8 +141,11 @@ func (c *subnetDeskDLL) callJSON(request any, output any) error {
 		return errors.New("原生引擎没有返回结果")
 	}
 	length, _, _ := c.stringLen.Call(value)
-	result := readRustString(value, length)
+	result, readErr := readRustString(value, length)
 	_, _, _ = c.free.Call(value)
+	if readErr != nil {
+		return readErr
+	}
 	if result == "" {
 		return nil
 	}

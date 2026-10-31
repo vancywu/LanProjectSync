@@ -188,9 +188,11 @@ func (m *Manager) View() View {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	v := m.view
-	v.LANURLs = append([]string(nil), m.view.LANURLs...)
-	v.Backups = append([]Backup(nil), m.view.Backups...)
-	v.Logs = append([]string(nil), m.view.Logs...)
+	// Keep empty collections as JSON arrays. The web UI maps over these fields
+	// on first render, before Ayakaleaf has been checked or installed.
+	v.LANURLs = append([]string{}, m.view.LANURLs...)
+	v.Backups = append([]Backup{}, m.view.Backups...)
+	v.Logs = append([]string{}, m.view.Logs...)
 	return v
 }
 
@@ -537,9 +539,9 @@ func (m *Manager) Update(ctx context.Context) error {
 				startErr = m.waitForReady(context.Background(), port, 10*time.Minute)
 			}
 			if revertErr != nil || startErr != nil {
-				return fmt.Errorf("更新后服务未就绪；备份 %s 已保留。旧版本自动恢复未完成（恢复错误：%v；启动错误：%v）：%w", backupID, revertErr, startErr, err)
+				return fmt.Errorf("更新后服务未就绪；备份 %s 已保留，旧版本自动恢复未完成（恢复错误：%v；启动错误：%v）：%w", backupID, revertErr, startErr, err)
 			}
-			return fmt.Errorf("新版服务未就绪，已切回 v%s；更新前备份为 %s。若数据库迁移已执行，请从该备份恢复：%w", current, backupID, err)
+			return fmt.Errorf("新版服务未就绪，已切回 v%s；更新前备份为 %s，若数据库迁移已执行请从该备份恢复：%w", current, backupID, err)
 		}
 		m.addLog(fmt.Sprintf("Ayakaleaf Pro 已更新：v%s → v%s；备份 %s", current, latest, backupID))
 		return nil
@@ -1020,7 +1022,7 @@ func shellQuote(value string) string {
 func friendlyWSLError(err error) string {
 	text := err.Error()
 	if strings.Contains(strings.ToLower(text), "access denied") || strings.Contains(text, "E_ACCESSDENIED") {
-		return "Windows 当前环境无法访问 WSL2。请在桌面 Windows 会话中运行邻同步，并确认 WSL2 已安装。"
+		return "Windows 当前环境无法访问 WSL2，请在桌面会话中运行杂货铺并确认已安装 WSL2"
 	}
 	return text
 }

@@ -100,7 +100,8 @@ func NewService(data string, cfg *Config, cache *Cache, port int, discovery bool
 	s.loadSnapshots()
 	s.cleanupUnreferencedSnapshots()
 	limited := &connectionLimitListener{Listener: listener, slots: make(chan struct{}, maxActiveConnections)}
-	s.Listener = tls.NewListener(limited, &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12})
+	s.TLSConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+	s.Listener = tls.NewListener(limited, s.TLSConfig.Clone())
 	s.Server = &http.Server{Handler: http.HandlerFunc(s.handle), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 * 1024}
 	go s.Server.Serve(s.Listener)
 	go s.maintain()
@@ -110,6 +111,25 @@ func NewService(data string, cfg *Config, cache *Cache, port int, discovery bool
 	return s, nil
 }
 func (s *Service) Port() int { return s.Listener.Addr().(*net.TCPAddr).Port }
+
+// ServeOverlay exposes the same encrypted sync service on a listener owned by
+// an embedded userspace network. Closing that listener stops only the overlay
+// accept loop; the LAN listener and HTTP server remain available.
+func (s *Service) ServeOverlay(listener net.Listener) error {
+	if listener == nil {
+		return fmt.Errorf("异地组网监听器无效")
+	}
+	if s == nil || s.Server == nil || s.TLSConfig == nil {
+		_ = listener.Close()
+		return fmt.Errorf("同步服务尚未就绪")
+	}
+	limited := &connectionLimitListener{Listener: listener, slots: make(chan struct{}, maxActiveConnections)}
+	go func() {
+		_ = s.Server.Serve(tls.NewListener(limited, s.TLSConfig.Clone()))
+	}()
+	return nil
+}
+
 func (s *Service) Close() {
 	s.cancel()
 	s.Mu.Lock()

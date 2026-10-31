@@ -19,6 +19,7 @@ import (
 	"lanprojectsync/internal/ayakaleaf"
 	"lanprojectsync/internal/campus"
 	"lanprojectsync/internal/engine"
+	netbirdclient "lanprojectsync/internal/netbird"
 	"lanprojectsync/internal/terminal"
 	"lanprojectsync/internal/updater"
 )
@@ -173,6 +174,7 @@ type App struct {
 	resumeFile         string
 	assistant          *assistant.Manager
 	ayakaleaf          *ayakaleaf.Manager
+	netbird            *netbirdclient.Manager
 	remoteDesktop      remoteDesktopRuntime
 }
 
@@ -312,6 +314,7 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	}
 	s.Legacy = legacy
 	a.service = s
+	a.netbird = netbirdclient.New(data, a.changed)
 	if e = a.initTerminals(); e != nil {
 		s.Close()
 		cache.Close()
@@ -406,7 +409,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		state := a.ayakaleaf.View()
 		_, _ = wr.MessageDialog(ctx, wr.MessageDialogOptions{
 			Type: wr.InfoDialog, Title: "Ayakaleaf Pro 正在处理",
-			Message: state.Operation + "。请等待当前操作完成后再退出。",
+			Message: state.Operation + "，请等待当前操作完成后再退出",
 			Buttons: []string{"OK"}, DefaultButton: "OK",
 		})
 		return true
@@ -453,7 +456,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	if transfers > 0 {
 		parts = append(parts, fmt.Sprintf("%d 个传输任务", transfers))
 	}
-	message := fmt.Sprintf("本机有 %s 正在运行。\n\n选择“是”：全部终止并退出（未完成的传输会取消）\n选择“否”：返回程序", strings.Join(parts, "、"))
+	message := fmt.Sprintf("本机有 %s 正在运行\n\n选择“是”：全部终止并退出（未完成的传输会取消）\n选择“否”：返回程序", strings.Join(parts, "、"))
 	choice, err := wr.MessageDialog(ctx, wr.MessageDialogOptions{Type: wr.QuestionDialog, Title: "退出 GeneralStore", Message: message, Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No"})
 	if err != nil || choice != "Yes" {
 		return true
@@ -500,6 +503,9 @@ func (a *App) shutdown(ctx context.Context) {
 	a.closeTerminalConnection()
 	a.terminals.Close()
 	a.disconnectAll(true)
+	if a.netbird != nil {
+		a.netbird.Close()
+	}
 	a.stop()
 	if a.control != nil {
 		a.control.Close()

@@ -31,6 +31,10 @@ const useStyles = makeStyles({
   specs: { display: "flex", gap: "10px", flexWrap: "wrap", color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   connect: { flex: 1, minWidth: 0 },
   dialogText: { color: tokens.colorNeutralForeground2 },
+  emptyState: {
+    "& > span:first-child": { width: "44px", height: "44px", fontSize: "36px" },
+    "& > span:first-child svg": { width: "34px", height: "34px" },
+  },
 });
 
 type Row = {
@@ -144,7 +148,7 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
 
   async function forget(row: Row) {
     setMenuKey("");
-    ask("移除设备", "移除该设备并清除已保存的证书信任？下次连接需要重新配对。", () => {
+    ask("移除设备", "移除设备并清除证书信任，下次连接需要重新配对", () => {
       void runCommand({ action: "forget-peer", address: row.address });
     });
   }
@@ -256,9 +260,10 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
         </div>
       ) : (
         <EmptyState
+          className={styles.emptyState}
           icon={<DesktopRegular />}
           title={filter === "all" ? "还没有发现设备" : filter === "online" ? "没有在线设备" : "还没有收藏设备"}
-          text="设备会自动发现，也可手动添加地址。"
+          text="设备会自动发现，也可手动添加地址"
           action={<Button appearance="primary" icon={<Add24Regular />} onClick={() => setManualOpen(true)}>添加设备</Button>}
         />
       )}

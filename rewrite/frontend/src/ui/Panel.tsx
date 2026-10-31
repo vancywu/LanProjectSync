@@ -6,12 +6,12 @@ import { makeStyles, mergeClasses, tokens } from "@/ui/fluent";
 // receive look like one product instead of four.
 const useStyles = makeStyles({
   root: {
-    display: "flex", flexDirection: "column", minWidth: 0, flexShrink: 0,
+    display: "flex", flexDirection: "column", width: "100%", minWidth: 0, boxSizing: "border-box",
     border: "1px solid " + tokens.colorNeutralStroke2,
     borderRadius: "14px",
     backgroundColor: tokens.colorNeutralBackground1,
   },
-  head: { display: "flex", alignItems: "center", gap: "12px", padding: "12px 16px", minHeight: "54px", flexWrap: "wrap" },
+  head: { display: "flex", alignItems: "center", gap: "12px", padding: "12px 16px", minHeight: "54px", minWidth: 0, flexWrap: "wrap" },
   icon: {
     display: "grid", placeItems: "center", width: "36px", height: "36px", flexShrink: 0,
     borderRadius: "11px", backgroundColor: tokens.colorBrandBackground2,
@@ -27,7 +27,7 @@ const useStyles = makeStyles({
     whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
   },
   actions: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", justifyContent: "flex-end" },
-  body: { display: "grid", gap: "14px", padding: "0 16px 16px", minWidth: 0 },
+  body: { display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "14px", padding: "0 16px 16px", minWidth: 0, boxSizing: "border-box" },
   bodyAlone: { paddingTop: "14px" },
   bodyTight: { gap: "8px" },
   footer: {

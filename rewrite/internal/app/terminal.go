@@ -169,7 +169,7 @@ func (a *App) terminalPeerFor(ctx context.Context, host string) (*terminalPeer, 
 		pin = a.cfg.PeerPins["id:"+id]
 	}
 	a.service.Mu.Unlock()
-	client := engine.NewClient(address, code)
+	client := a.newEngineClient(address, code)
 	// Terminal connections must honor the same certificate pin as the main
 	// connection; otherwise a changed peer certificate would be accepted here.
 	client.Fingerprint = pin

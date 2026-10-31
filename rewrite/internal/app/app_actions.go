@@ -16,38 +16,41 @@ import (
 )
 
 type Command struct {
-	Campus           *campus.Command `json:"campus,omitempty"`
-	AuthorizeSync    bool            `json:"authorize_sync"`
-	Action           string          `json:"action"`
-	Address          string          `json:"address"`
-	ID               string          `json:"id"`
-	Kind             string          `json:"kind"`
-	Project          string          `json:"project"`
-	Remote           string          `json:"remote"`
-	Direction        string          `json:"direction"`
-	Mirror           bool            `json:"mirror"`
-	Snapshot         bool            `json:"snapshot"`
-	Selections       []string        `json:"selections"`
-	Reuse            bool            `json:"reuse"`
-	Path             string          `json:"path"`
-	Name             string          `json:"name"`
-	Code             string          `json:"code"`
-	Parallel         int             `json:"parallel"`
-	BackupEnabled    bool            `json:"backup_enabled"`
-	FullCheck        bool            `json:"full_check"`
-	Port             int             `json:"port"`
-	LANEnabled                       bool            `json:"lan_enabled"`
-	AyakaleafBackgroundCheckEnabled  bool            `json:"background_check_enabled"`
-	Rules            []string        `json:"rules"`
-	FileWrite        *bool           `json:"file_write,omitempty"`
-	AutoCheck        bool            `json:"auto_check"`
-	AutoDownload     bool            `json:"auto_download"`
-	AutoEnabled      bool            `json:"auto_enabled"`
-	AutoWatch        bool            `json:"auto_watch"`
-	AutoSchedule     string          `json:"auto_schedule"`
-	AutoTime         string          `json:"auto_time"`
-	AutoDirection    string          `json:"auto_direction"`
-	AutoConflictKeep bool            `json:"auto_conflict_keep"`
+	Campus                          *campus.Command `json:"campus,omitempty"`
+	AuthorizeSync                   bool            `json:"authorize_sync"`
+	Action                          string          `json:"action"`
+	Address                         string          `json:"address"`
+	ID                              string          `json:"id"`
+	Kind                            string          `json:"kind"`
+	Project                         string          `json:"project"`
+	Remote                          string          `json:"remote"`
+	Direction                       string          `json:"direction"`
+	Mirror                          bool            `json:"mirror"`
+	Snapshot                        bool            `json:"snapshot"`
+	Selections                      []string        `json:"selections"`
+	Reuse                           bool            `json:"reuse"`
+	Path                            string          `json:"path"`
+	Name                            string          `json:"name"`
+	Code                            string          `json:"code"`
+	Parallel                        int             `json:"parallel"`
+	BackupEnabled                   bool            `json:"backup_enabled"`
+	FullCheck                       bool            `json:"full_check"`
+	Port                            int             `json:"port"`
+	LANEnabled                      bool            `json:"lan_enabled"`
+	AyakaleafBackgroundCheckEnabled bool            `json:"background_check_enabled"`
+	NetBirdManagementURL            string          `json:"netbird_management_url"`
+	NetBirdDeviceName               string          `json:"netbird_device_name"`
+	NetBirdSetupKey                 string          `json:"netbird_setup_key"`
+	Rules                           []string        `json:"rules"`
+	FileWrite                       *bool           `json:"file_write,omitempty"`
+	AutoCheck                       bool            `json:"auto_check"`
+	AutoDownload                    bool            `json:"auto_download"`
+	AutoEnabled                     bool            `json:"auto_enabled"`
+	AutoWatch                       bool            `json:"auto_watch"`
+	AutoSchedule                    string          `json:"auto_schedule"`
+	AutoTime                        string          `json:"auto_time"`
+	AutoDirection                   string          `json:"auto_direction"`
+	AutoConflictKeep                bool            `json:"auto_conflict_keep"`
 }
 
 func (a *App) Action(cmd Command) error {
@@ -62,7 +65,11 @@ func (a *App) Action(cmd Command) error {
 // 的行为悄悄分叉。表外的命令一律按无效处理。
 func (a *App) actions() map[string]func(Command) error {
 	return map[string]func(Command) error{
-		"network":                     a.actionNetwork,
+		"network":                      a.actionNetwork,
+		"netbird-start":                a.actionNetBirdStart,
+		"netbird-stop":                 a.actionNetBirdStop,
+		"netbird-refresh":              a.actionNetBirdRefresh,
+		"netbird-clear-identity":       a.actionNetBirdClearIdentity,
 		"ayakaleaf-refresh":            a.actionAyakaleafRefresh,
 		"ayakaleaf-background-check":   a.actionAyakaleafBackgroundCheck,
 		"ayakaleaf-clean-cache":        a.actionAyakaleafCleanCache,
@@ -77,61 +84,113 @@ func (a *App) actions() map[string]func(Command) error {
 		"ayakaleaf-restore":            a.actionAyakaleafRestore,
 		"ayakaleaf-logs":               a.actionAyakaleafLogs,
 		"ayakaleaf-clear-dependencies": a.actionAyakaleafClearDependencies,
-		"ayakaleaf-clear-images":        a.actionAyakaleafClearImages,
-		"revoke-sync-authorization":   a.actionRevokeSyncAuthorization,
-		"check-updates":               a.actionCheckUpdates,
-		"check-frontend-updates":      a.actionCheckFrontendUpdates,
-		"download-update":             a.actionDownloadUpdate,
-		"use-gitee-update":            a.actionUseGiteeUpdate,
-		"cancel-update":               a.actionCancelUpdate,
-		"download-frontend-update":    a.actionDownloadFrontendUpdate,
-		"use-gitee-frontend-update":   a.actionUseGiteeFrontendUpdate,
-		"cancel-frontend-update":      a.actionCancelFrontendUpdate,
-		"frontend-update-preferences": a.actionFrontendUpdatePreferences,
-		"apply-frontend-update":       a.actionApplyFrontendUpdate,
-		"frontend-reloaded":           a.actionFrontendReloaded,
-		"update-preferences":          a.actionUpdatePreferences,
-		"install-update":              a.actionInstallUpdate,
-		"cancel":                      a.actionCancel,
-		"reject":                      a.actionRejectJob,
-		"cancel-job":                  a.actionRejectJob,
-		"pause-job":                   a.actionPauseResumeJob,
-		"resume-job":                  a.actionPauseResumeJob,
-		"pause-transfer":              a.actionPauseResumeTransfer,
-		"resume-transfer":             a.actionPauseResumeTransfer,
-		"cancel-transfer":             a.actionCancelTransfer,
-		"cancel-pairing":              a.actionCancelPairing,
-		"pair-connect":                a.actionPairConnect,
-		"connect":                     a.actionConnect,
-		"disconnect":                  a.actionDisconnect,
-		"forget-peer":                 a.actionForgetPeer,
-		"prepare":                     a.actionPrepare,
-		"auto-sync-settings":          a.actionAutoSyncSettings,
-		"auto-sync-remove":            a.actionAutoSyncRemove,
-		"auto-sync-run":               a.actionAutoSyncRun,
-		"conflict-restore":            a.actionConflictRestore,
-		"conflict-clear":              a.actionConflictClear,
-		"discard-snapshot":            a.actionDiscardSnapshot,
-		"discard-stale-snapshots":     a.actionDiscardStaleSnapshots,
-		"resume-transfer-session":     a.actionResumeTransferSession,
-		"discard-transfer-session":    a.actionDiscardTransferSession,
-		"retry-failed":                a.actionRetryFailed,
-		"discard-failed":              a.actionDiscardFailed,
-		"send":                        a.actionSend,
-		"approve":                     a.actionApprove,
-		"add-project":                 a.actionAddProject,
-		"favorite":                    a.actionFavorite,
-		"clear-logs":                  a.actionClearLogs,
-		"clear-history":               a.actionClearHistory,
-		"settings":                    a.actionManageProject,
-		"remove-project":              a.actionManageProject,
-		"project-settings":            a.actionManageProject,
-		"clear-backups":               a.actionManageProject,
-		"restore":                     a.actionManageProject,
-		"reset-data":                  a.actionManageProject,
-		"quit":                        a.actionQuit,
-		"copy-code":                   a.actionCopyCode,
-		"open-browser":                a.actionOpenBrowser,
+		"ayakaleaf-clear-images":       a.actionAyakaleafClearImages,
+		"revoke-sync-authorization":    a.actionRevokeSyncAuthorization,
+		"check-updates":                a.actionCheckUpdates,
+		"check-frontend-updates":       a.actionCheckFrontendUpdates,
+		"download-update":              a.actionDownloadUpdate,
+		"use-gitee-update":             a.actionUseGiteeUpdate,
+		"cancel-update":                a.actionCancelUpdate,
+		"download-frontend-update":     a.actionDownloadFrontendUpdate,
+		"use-gitee-frontend-update":    a.actionUseGiteeFrontendUpdate,
+		"cancel-frontend-update":       a.actionCancelFrontendUpdate,
+		"frontend-update-preferences":  a.actionFrontendUpdatePreferences,
+		"apply-frontend-update":        a.actionApplyFrontendUpdate,
+		"frontend-reloaded":            a.actionFrontendReloaded,
+		"update-preferences":           a.actionUpdatePreferences,
+		"install-update":               a.actionInstallUpdate,
+		"cancel":                       a.actionCancel,
+		"reject":                       a.actionRejectJob,
+		"cancel-job":                   a.actionRejectJob,
+		"pause-job":                    a.actionPauseResumeJob,
+		"resume-job":                   a.actionPauseResumeJob,
+		"pause-transfer":               a.actionPauseResumeTransfer,
+		"resume-transfer":              a.actionPauseResumeTransfer,
+		"cancel-transfer":              a.actionCancelTransfer,
+		"cancel-pairing":               a.actionCancelPairing,
+		"pair-connect":                 a.actionPairConnect,
+		"connect":                      a.actionConnect,
+		"disconnect":                   a.actionDisconnect,
+		"forget-peer":                  a.actionForgetPeer,
+		"prepare":                      a.actionPrepare,
+		"auto-sync-settings":           a.actionAutoSyncSettings,
+		"auto-sync-remove":             a.actionAutoSyncRemove,
+		"auto-sync-run":                a.actionAutoSyncRun,
+		"conflict-restore":             a.actionConflictRestore,
+		"conflict-clear":               a.actionConflictClear,
+		"discard-snapshot":             a.actionDiscardSnapshot,
+		"discard-stale-snapshots":      a.actionDiscardStaleSnapshots,
+		"resume-transfer-session":      a.actionResumeTransferSession,
+		"discard-transfer-session":     a.actionDiscardTransferSession,
+		"retry-failed":                 a.actionRetryFailed,
+		"discard-failed":               a.actionDiscardFailed,
+		"send":                         a.actionSend,
+		"approve":                      a.actionApprove,
+		"add-project":                  a.actionAddProject,
+		"favorite":                     a.actionFavorite,
+		"clear-logs":                   a.actionClearLogs,
+		"clear-history":                a.actionClearHistory,
+		"settings":                     a.actionManageProject,
+		"remove-project":               a.actionManageProject,
+		"project-settings":             a.actionManageProject,
+		"clear-backups":                a.actionManageProject,
+		"restore":                      a.actionManageProject,
+		"reset-data":                   a.actionManageProject,
+		"quit":                         a.actionQuit,
+		"copy-code":                    a.actionCopyCode,
+		"open-browser":                 a.actionOpenBrowser,
+	}
+}
+
+func (a *App) actionNetBirdStart(cmd Command) error {
+	if a.netbird == nil {
+		return fmt.Errorf("异地组网模块尚未初始化")
+	}
+	return a.background("正在连接异地组网", func(ctx context.Context) error {
+		a.mu.Lock()
+		service := a.service
+		a.mu.Unlock()
+		if service == nil {
+			return fmt.Errorf("同步服务尚未就绪")
+		}
+		return a.netbird.Start(ctx, cmd.NetBirdManagementURL, cmd.NetBirdDeviceName, cmd.NetBirdSetupKey, service.Port(), service.ServeOverlay)
+	})
+}
+
+func (a *App) actionNetBirdStop(Command) error {
+	if a.netbird == nil {
+		return nil
+	}
+	a.disconnectOverlayPeers()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return a.netbird.Stop(ctx)
+}
+
+func (a *App) actionNetBirdClearIdentity(Command) error {
+	if a.netbird == nil {
+		return nil
+	}
+	if err := a.netbird.ClearIdentity(); err != nil {
+		return err
+	}
+	a.changed()
+	return nil
+}
+
+func (a *App) actionNetBirdRefresh(Command) error {
+	if a.netbird == nil {
+		return fmt.Errorf("异地组网模块尚未初始化")
+	}
+	return a.netbird.Refresh()
+}
+
+func (a *App) rebindNetBird(service *engine.Service) {
+	if a.netbird == nil || service == nil {
+		return
+	}
+	if err := a.netbird.Rebind(service.Port(), service.ServeOverlay); err != nil {
+		a.Log("异地组网同步入口重建失败：" + err.Error())
 	}
 }
 
@@ -827,6 +886,7 @@ func (a *App) manageSettings(ctx context.Context, cmd Command) error {
 			a.mu.Lock()
 			a.service = restored
 			a.mu.Unlock()
+			a.rebindNetBird(restored)
 			return fmt.Errorf("端口不可用，已保留原设置：%w", err)
 		}
 		replacement.Legacy = a.legacy
@@ -834,6 +894,7 @@ func (a *App) manageSettings(ctx context.Context, cmd Command) error {
 		a.mu.Lock()
 		a.service = replacement
 		a.mu.Unlock()
+		a.rebindNetBird(replacement)
 	}
 	a.mu.Lock()
 	a.preview = nil
@@ -1050,6 +1111,17 @@ func (a *App) manageResetData(ctx context.Context, cmd Command) error {
 	if e := validDataRoot(a.data); e != nil {
 		return e
 	}
+	if a.netbird != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		stopCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		err := a.netbird.Stop(stopCtx)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("清理数据前无法停止异地组网：%w", err)
+		}
+	}
 	a.terminals.Close()
 	a.disconnectAll(true)
 	a.service.Close()
@@ -1094,6 +1166,11 @@ func (a *App) manageResetData(ctx context.Context, cmd Command) error {
 	a.mu.Unlock()
 	if e := a.initTerminals(); e != nil {
 		return e
+	}
+	if a.netbird != nil {
+		if e := a.netbird.Reload(); e != nil {
+			return e
+		}
 	}
 	a.networkAuth.Reload()
 	a.refreshAutoWatchers()

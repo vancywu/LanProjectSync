@@ -113,7 +113,7 @@ export default function TerminalPage() {
   }
 
   function requestClose(id: string) {
-    ask("结束终端", "对端进程也会被终止。", () => { void closeTab(id); });
+    ask("结束终端", "对端进程也会被终止", () => { void closeTab(id); });
   }
 
   const runningCount = tab?.panes.filter((pane) => pane.state === "running").length || 0;
@@ -145,7 +145,7 @@ export default function TerminalPage() {
                 <EmptyState
                   icon={<WindowConsole20Regular />}
                   title="终端工作区"
-                  text="新建一个远程终端，首次连接需要对方批准。"
+                  text="新建远程终端，首次连接需要对方批准"
                   action={<Button appearance="primary" icon={<Add24Regular />} onClick={openPicker}>新建终端</Button>}
                 />
               </div>

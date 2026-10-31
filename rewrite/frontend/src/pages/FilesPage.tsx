@@ -323,7 +323,7 @@ export default function FilesPage({ onOpenTerminal }: Props) {
     const entries = selectedEntries(side);
     if (!entries.length) return;
     if (!canWrite(side)) { notify("该共享目录不可写，不能写入"); return; }
-    const message = side === "local" ? "将 " + entries.length + " 项移到回收站？" : "永久删除对端的 " + entries.length + " 项？此操作不可撤销。";
+    const message = side === "local" ? "将 " + entries.length + " 项移到回收站？" : "永久删除对端的 " + entries.length + " 项？此操作不可撤销";
     ask("删除", message, () => {
       void (async () => {
         try {
@@ -386,7 +386,7 @@ export default function FilesPage({ onOpenTerminal }: Props) {
     setMenu(null);
     if (!current || !current.entries.length) return;
     const targetDir = side === "local" ? localPath : remotePath;
-    ask(current.mode === "cut" ? "移动" : "复制", (current.mode === "cut" ? "移动 " : "复制 ") + current.entries.length + " 项到当前目录？同名项会报错。", () => {
+    ask(current.mode === "cut" ? "移动" : "复制", (current.mode === "cut" ? "移动 " : "复制 ") + current.entries.length + " 项到当前目录？同名项会报错", () => {
       if (current.side === "remote" && side === "remote" && current.project && current.project !== remoteProject) {
         if (!remoteWritable) { notify("该共享目录不可写，不能写入"); return; }
         for (const entry of current.entries) {
@@ -586,7 +586,7 @@ export default function FilesPage({ onOpenTerminal }: Props) {
               }
             />
           ) : (
-            <EmptyState icon={<FolderOpen24Regular />} title="未连接对端" text="先在主机总览连接设备，再回来浏览对端文件。" />
+            <EmptyState icon={<FolderOpen24Regular />} title="未连接对端" text="先在主机总览连接设备，再回来浏览对端文件" />
           )}
         </div>
       </div>

@@ -272,7 +272,7 @@ export default function AssistantPage() {
 
   function removeConversation(id: string) {
     if (running) return;
-    ask("删除对话", "删除后无法恢复。", () => {
+    ask("删除对话", "删除后无法恢复", () => {
       void (async () => {
         try {
           const next = await api.assistantDelete(id);
@@ -521,7 +521,7 @@ export default function AssistantPage() {
             {config.mode === "web" ? (
               <div className={styles.web}>
                 <div style={{ display: "flex", alignItems: "center", gap: 6 }}><Badge appearance="tint" color={state?.web.ready ? "success" : "warning"}>{state?.web.ready ? "网页版已登录" : "等待登录"}</Badge>{state?.web.browser ? <Text size={200}>{state.web.browser}</Text> : null}</div>
-                <Text size={200}>{state?.web.message || "打开登录窗口并登录 DeepSeek，然后检查状态。"}</Text>
+                <Text size={200}>{(state?.web.message || "打开登录窗口并登录 DeepSeek，再检查状态").replace(/[。]+$/u, "")}</Text>
                 {state?.web.thread_title || state?.web.thread_id ? <Text size={200}>当前网页对话：{state.web.thread_title || ("#" + (state.web.thread_id || "").slice(0, 8))}{state.web.page_state ? " · " + state.web.page_state : ""}</Text> : null}
                 <div style={{ display: "flex", gap: 6 }}><Button size="small" appearance="outline" disabled={webBusy} onClick={() => void openWeb()}>{webBusy ? "处理中…" : "打开登录窗口"}</Button><Button size="small" appearance="subtle" disabled={webBusy} onClick={() => void checkWeb()}>检查状态</Button></div>
                 {testText ? <Text size={200}>{testText}</Text> : null}

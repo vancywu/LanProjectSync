@@ -481,7 +481,7 @@ func (r *toolRuntime) listSkills() (string, bool) {
 	}
 	sort.Strings(names)
 	if len(names) == 0 {
-		return "没有安装技能。可以把技能目录放到助手数据目录的 skills 下。", false
+		return "没有安装技能，可以把技能目录放到助手数据目录的 skills 下", false
 	}
 	var b strings.Builder
 	for _, name := range names {

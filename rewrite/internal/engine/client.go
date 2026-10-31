@@ -31,10 +31,25 @@ type Client struct {
 	ifIndex     int
 	bindErr     error
 	paths       *TransferPaths
+	dialContext func(context.Context, string, string) (net.Conn, error)
+	overlay     bool
 }
 
 func NewClient(address, code string) *Client {
 	return newClient(address, Key(code), nil)
+}
+
+// NewClientWithDialContext creates a client whose connections use a supplied
+// application-owned network path. It is used for the embedded overlay, so only
+// this client's traffic uses that path.
+func NewClientWithDialContext(address, code string, dial func(context.Context, string, string) (net.Conn, error)) *Client {
+	client := newClient(address, Key(code), nil)
+	if dial != nil {
+		client.dialContext = dial
+		client.overlay = true
+		client.Transport.DialContext = dial
+	}
+	return client
 }
 
 func newClient(address string, key []byte, localIP net.IP) *Client {
@@ -96,12 +111,19 @@ func newClient(address string, key []byte, localIP net.IP) *Client {
 }
 func (c *Client) Pin() string { c.mu.Lock(); defer c.mu.Unlock(); return c.Fingerprint }
 
+func (c *Client) UsesOverlay() bool { return c != nil && c.overlay }
+
 // ControlClient has an independent transport and no transfer-path retries.
 // Non-idempotent terminal input must never be replayed after an ambiguous failure.
 func (c *Client) ControlClient() *Client {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	control := newClient(c.Address, c.Key, nil)
+	if c.dialContext != nil {
+		control.dialContext = c.dialContext
+		control.overlay = c.overlay
+		control.Transport.DialContext = c.dialContext
+	}
 	control.Fingerprint = c.Fingerprint
 	return control
 }

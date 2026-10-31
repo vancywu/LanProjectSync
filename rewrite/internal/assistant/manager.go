@@ -546,7 +546,7 @@ func (m *Manager) loop(ctx context.Context, run *runState) {
 				run.lastCount = 1
 			}
 			if run.lastCount > 2 {
-				m.appendTool(run.convID, call, "检测到同一工具和参数已连续调用两次；为避免死循环，本次没有执行。请换一种做法或先总结当前结果。", true)
+				m.appendTool(run.convID, call, "检测到同一工具和参数已连续调用两次；为避免死循环，本次没有执行，请换一种做法或先总结当前结果", true)
 				continue
 			}
 			risk := m.tools().riskOf(call.Name)

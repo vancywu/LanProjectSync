@@ -38,26 +38,25 @@ const useStyles = makeStyles({
     "&:hover": { backgroundColor: tokens.colorPaletteRedBackground3, color: tokens.colorNeutralForegroundOnBrand },
   },
   input: {
-    minHeight: "40px", borderRadius: "10px",
+    minHeight: "40px", borderRadius: 0,
     fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300,
     lineHeight: tokens.lineHeightBase300,
   },
   select: {
-    minHeight: "40px", borderRadius: "10px",
+    minHeight: "40px", borderRadius: 0,
     fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300,
     lineHeight: tokens.lineHeightBase300,
   },
   dropdown: {
-    minHeight: "40px", borderRadius: "10px",
+    minHeight: "40px", borderRadius: 0,
     fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300,
     lineHeight: tokens.lineHeightBase300,
   },
   textarea: {
-    borderRadius: tokens.borderRadiusMedium, fontFamily: tokens.fontFamilyBase,
+    borderRadius: 0, fontFamily: tokens.fontFamilyBase,
     fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase400,
   },
   badge: {
-    minHeight: "28px", paddingInline: "16px", paddingBlock: "4px",
     borderRadius: tokens.borderRadiusCircular, fontFamily: tokens.fontFamilyBase,
     fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200,
     fontWeight: tokens.fontWeightSemibold, whiteSpace: "nowrap",
@@ -114,8 +113,17 @@ export function Textarea(props: ComponentProps<typeof FluentTextarea>) {
   return <FluentTextarea {...props} className={mergeClasses(styles.textarea, props.className)} />;
 }
 
-export function Badge(props: ComponentProps<typeof FluentBadge>) {
+type AppBadgeProps = ComponentProps<typeof FluentBadge> & { density?: "roomy" | "compact" };
+
+export function Badge({ density = "roomy", style, ...props }: AppBadgeProps) {
   const styles = useStyles();
+  // Fluent's size class sets padding with the `padding` shorthand, which wins
+  // over the logical padding rules from className in some render orders. Keep
+  // capsule geometry on the root element so every shared Badge has the same
+  // spacing; only the two numeric notification markers opt into compact mode.
+  const geometry = density === "compact"
+    ? { minHeight: "20px", padding: "1px 5px" }
+    : { minHeight: "34px", padding: "5px 16px" };
   return (
     <FluentBadge
       {...props}
@@ -124,6 +132,7 @@ export function Badge(props: ComponentProps<typeof FluentBadge>) {
       shape={props.shape ?? "rounded"}
       size={props.size ?? "small"}
       className={mergeClasses(styles.badge, props.className)}
+      style={{ ...style, ...geometry, boxSizing: "border-box" }}
     />
   );
 }

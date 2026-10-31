@@ -4,8 +4,7 @@ import {
   Text, makeStyles, tokens,
 } from "@/ui/fluent";
 import {
-  ArrowDownload24Regular, ArrowSync24Regular, ArrowUpload24Regular, ChevronRight16Regular, Folder24Regular, FolderOpen24Regular,
-  Send24Regular, Settings24Regular,
+  ArrowDownload24Regular, ArrowSync24Regular, ArrowUpload24Regular, Folder24Regular, FolderOpen24Regular, Send24Regular,
 } from "@fluentui/react-icons";
 import type { AutoSyncProfile } from "@/api";
 import { runCommand, useAppState } from "@/app/state";
@@ -19,13 +18,15 @@ const useStyles = makeStyles({
   pair: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", alignItems: "start", gap: "16px" },
   projectField: { minWidth: 0 },
   projectSelect: { width: "100%" },
-  pathSlot: { display: "flex", alignItems: "center", minWidth: 0, minHeight: tokens.lineHeightBase200, overflow: "hidden" },
+  pathSlot: { display: "flex", alignItems: "center", minWidth: 0, minHeight: 0, overflow: "hidden" },
   path: { flex: 1, minWidth: 0, color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
   direction: {
-    display: "flex", alignItems: "center", gap: "16px",
-    flexWrap: "wrap", paddingTop: "2px",
+    display: "flex", alignItems: "center", gap: "12px", minWidth: 0,
+    flexWrap: "wrap",
   },
-  options: { display: "grid", gap: "10px" },
+  inlineOptions: { display: "flex", alignItems: "center", gap: "16px", flexWrap: "wrap", minWidth: 0, marginInlineStart: "auto" },
+  optionDetails: { display: "grid", gap: "8px", minWidth: 0 },
+  syncPanelBody: { gap: "10px" },
   snapshot: {
     display: "grid", gap: "6px", padding: "10px 12px", border: "1px solid " + tokens.colorNeutralStroke3,
     borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground2,
@@ -37,23 +38,15 @@ const useStyles = makeStyles({
   error: { color: tokens.colorPaletteRedForeground1, fontSize: tokens.fontSizeBase200 },
   noticeRow: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
   notice: { flex: 1, minWidth: "220px" },
-  advanced: { "&[open] .sync-advanced-chevron": { transform: "rotate(90deg)" } },
-  advancedSummary: {
-    display: "flex", alignItems: "center", gap: "6px", minHeight: "24px",
-    listStyleType: "none", cursor: "pointer", color: tokens.colorNeutralForeground2, fontWeight: tokens.fontWeightSemibold,
-    "&::-webkit-details-marker": { display: "none" },
-  },
-  advancedChevron: { display: "flex", alignItems: "center", justifyContent: "center", width: "16px", height: "16px", flexShrink: 0, transition: "transform 120ms ease" },
-  advancedIcon: { display: "flex", alignItems: "center", justifyContent: "center", width: "18px", height: "18px", flexShrink: 0 },
 });
 
 function autoErrorHint(message: string): string {
   const text = (message || "").toLowerCase();
-  if (text.includes("管理员") || text.includes("权限") || text.includes("access is denied")) return "检查目标目录权限，或以管理员身份运行。";
-  if (text.includes("连接") || text.includes("network") || text.includes("timeout") || text.includes("i/o")) return "检查网络与防火墙，必要时重新连接设备。";
-  if (text.includes("版本") || text.includes("不支持")) return "两端升级到同一版本后重试。";
-  if (text.includes("占用") || text.includes("使用中")) return "关闭占用文件的程序，再到历史页重试。";
-  return "可在历史页重试失败文件。";
+  if (text.includes("管理员") || text.includes("权限") || text.includes("access is denied")) return "检查目标目录权限，或以管理员身份运行";
+  if (text.includes("连接") || text.includes("network") || text.includes("timeout") || text.includes("i/o")) return "检查网络与防火墙，必要时重新连接设备";
+  if (text.includes("版本") || text.includes("不支持")) return "两端升级到同一版本后重试";
+  if (text.includes("占用") || text.includes("使用中")) return "关闭占用文件的程序，再到历史页重试";
+  return "可在历史页重试失败文件";
 }
 
 export default function SyncPage() {
@@ -139,11 +132,11 @@ export default function SyncPage() {
         <Button appearance="primary" icon={<ArrowSync24Regular />} disabled={!ready} onClick={prepare}>检查并同步</Button>
       </>}
     >
-      <Panel title="同步项目" icon={<FolderOpen24Regular />}>
+      <Panel title="同步项目" icon={<FolderOpen24Regular />} bodyClassName={styles.syncPanelBody}>
         {!state.projects.length || !state.peer ? (
           <div className={styles.noticeRow}>
             <MessageBar className={styles.notice} intent="info">
-              {!state.projects.length ? "先添加本机项目，再选择对端项目。" : "连接一台设备后即可选择对端项目。"}
+              {!state.projects.length ? "先添加本机项目，再选择对端项目" : "连接一台设备后即可选择对端项目"}
             </MessageBar>
             <Button size="small" appearance="outline" onClick={() => void runCommand({ action: "add-project" })} disabled={active}>添加项目</Button>
           </div>
@@ -156,7 +149,7 @@ export default function SyncPage() {
               {localOptions.map((item) => <Option key={item.value} value={item.value}>{item.label}</Option>)}
             </Dropdown>
             <div className={styles.pathSlot}>
-              <Text className={styles.path} title={localProject?.path}>{localProject?.path || "\u00a0"}</Text>
+              {localProject?.path ? <Text className={styles.path} title={localProject.path}>{localProject.path}</Text> : null}
             </div>
           </Field>
           <Field className={styles.projectField} label="对端项目">
@@ -165,9 +158,7 @@ export default function SyncPage() {
               {remoteOptions.map((item) => <Option key={item.value} value={item.value}>{item.label}</Option>)}
             </Dropdown>
             <div className={styles.pathSlot}>
-              <Text className={styles.path} style={{ visibility: showPeerProjectEmpty ? "visible" : "hidden" }} aria-hidden={!showPeerProjectEmpty}>
-                对方没有可同步项目
-              </Text>
+              {showPeerProjectEmpty ? <Text className={styles.path}>对方没有可同步项目</Text> : localProject?.path ? <span className={styles.path} aria-hidden="true">&nbsp;</span> : null}
             </div>
           </Field>
         </div>
@@ -178,39 +169,34 @@ export default function SyncPage() {
             <Tab value="push" icon={<ArrowUpload24Regular />} disabled={active}>发送到对端</Tab>
             <Tab value="pull" icon={<ArrowDownload24Regular />} disabled={active}>从对端取回</Tab>
           </TabList>
-        </div>
-
-        <details className={styles.advanced}>
-          <summary className={styles.advancedSummary}>
-            <span className={styles.advancedChevron + " sync-advanced-chevron"}><ChevronRight16Regular /></span>
-            <span className={styles.advancedIcon}><Settings24Regular /></span>
-            <span>高级选项</span>
-          </summary>
-          <div className={styles.options} style={{ marginTop: 10 }}>
+          <div className={styles.inlineOptions}>
             <Switch checked={mirror} disabled={active} onChange={(_, data) => setMirror(data.checked)} label="镜像同步：删除目标端多余内容" />
             <Switch checked={snapshotSync} disabled={active || (direction === "push" && !state.snapshot_available)} onChange={(_, data) => setSnapshotSync(data.checked)}
               label="一致性快照：项目仍在写入时使用" />
-            {snapshotSync && direction === "push" && !state.snapshot_available ? <Text className={styles.hint}>创建快照需要以管理员身份运行</Text> : null}
-            {snapshotSync && direction === "pull" ? <Text className={styles.hint}>对端需要以管理员身份运行</Text> : null}
-
-            {state.snapshot?.length ? (
-              <div className={styles.snapshot}>
-                <div className={styles.snapshotRow}>
-                  <Text weight="semibold">待处理快照 {state.snapshot.length}</Text>
-                  {state.snapshot_storage?.used ? <Text className={styles.hint}>占用 {formatBytes(state.snapshot_storage.used)}{state.snapshot_storage.max ? " / " + formatBytes(state.snapshot_storage.max) : ""}</Text> : null}
-                  <span className={styles.grow} />
-                  <Button size="small" disabled={active} onClick={() => runCommand({ action: "discard-stale-snapshots" })}>清理过期</Button>
-                </div>
-                {state.snapshot.map((snap) => (
-                  <div key={snap.id} className={styles.snapshotRow}>
-                    <div className={styles.grow}><Text>{snap.project}</Text> <Text className={styles.hint}>{formatDateTime(snap.created)}</Text></div>
-                    <Button size="small" disabled={active} onClick={() => runCommand({ action: "discard-snapshot", id: snap.id })}>删除</Button>
-                  </div>
-                ))}
-              </div>
-            ) : null}
           </div>
-        </details>
+        </div>
+
+        {snapshotSync && direction === "push" && !state.snapshot_available ? <Text className={styles.hint}>创建快照需要以管理员身份运行</Text> : null}
+        {snapshotSync && direction === "pull" ? <Text className={styles.hint}>对端需要以管理员身份运行</Text> : null}
+
+        {state.snapshot?.length ? (
+          <div className={styles.optionDetails}>
+            <div className={styles.snapshot}>
+              <div className={styles.snapshotRow}>
+                <Text weight="semibold">待处理快照 {state.snapshot.length}</Text>
+                {state.snapshot_storage?.used ? <Text className={styles.hint}>占用 {formatBytes(state.snapshot_storage.used)}{state.snapshot_storage.max ? " / " + formatBytes(state.snapshot_storage.max) : ""}</Text> : null}
+                <span className={styles.grow} />
+                <Button size="small" disabled={active} onClick={() => runCommand({ action: "discard-stale-snapshots" })}>清理过期</Button>
+              </div>
+              {state.snapshot.map((snap) => (
+                <div key={snap.id} className={styles.snapshotRow}>
+                  <div className={styles.grow}><Text>{snap.project}</Text> <Text className={styles.hint}>{formatDateTime(snap.created)}</Text></div>
+                  <Button size="small" disabled={active} onClick={() => runCommand({ action: "discard-snapshot", id: snap.id })}>删除</Button>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </Panel>
 
       <Panel

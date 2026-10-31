@@ -23,6 +23,29 @@ type peerLink struct {
 	seen    time.Time
 }
 
+func (a *App) newEngineClient(address, code string) *engine.Client {
+	if a.netbird != nil {
+		if dial, ok := a.netbird.DialerForAddress(address); ok {
+			return engine.NewClientWithDialContext(address, code, dial)
+		}
+	}
+	return engine.NewClient(address, code)
+}
+
+func (a *App) disconnectOverlayPeers() {
+	var ids []string
+	a.mu.Lock()
+	for id, link := range a.links {
+		if link != nil && link.client != nil && link.client.UsesOverlay() {
+			ids = append(ids, id)
+		}
+	}
+	a.mu.Unlock()
+	for _, id := range ids {
+		a.disconnectHost(id)
+	}
+}
+
 func (a *App) identity(session string, announce, active bool) map[string]any {
 	a.service.Mu.Lock()
 	defer a.service.Mu.Unlock()
@@ -42,7 +65,7 @@ func (a *App) connect(ctx context.Context, address string, announce bool, sessio
 	}
 	code, self := a.cfg.Code, a.cfg.ID
 	a.service.Mu.Unlock()
-	client := engine.NewClient(address, code)
+	client := a.newEngineClient(address, code)
 	if pin != "" {
 		client.Fingerprint = pin
 	}
@@ -310,7 +333,7 @@ func (a *App) relay(ctx context.Context, client *engine.Client, phase string, sh
 	a.service.Mu.Unlock()
 	go func() {
 		defer close(done)
-		peer := engine.NewClient(client.Address, pairingCode)
+		peer := a.newEngineClient(client.Address, pairingCode)
 		peer.Fingerprint = client.Pin()
 		defer peer.Close()
 		lastRemote := float64(0)
@@ -430,7 +453,7 @@ func (a *App) pairConnect(ctx context.Context, cmd Command) error {
 	self := a.cfg.ID
 	a.service.Mu.Unlock()
 	// Verify possession of the entered key before changing anything on this machine.
-	probe := engine.NewClient(pending.Address, code)
+	probe := a.newEngineClient(pending.Address, code)
 	defer probe.Close()
 	q, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

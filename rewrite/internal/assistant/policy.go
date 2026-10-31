@@ -73,15 +73,15 @@ func (m *Manager) approvalFor(run *runState, call ToolCall, risk string) (bool, 
 func (m *Manager) approvalReason(risk string, critical bool) string {
 	switch {
 	case risk == RiskCommand && critical:
-		return "该命令包含高风险操作，执行前需要你明确确认。"
+		return "该命令包含高风险操作，执行前需要你明确确认"
 	case risk == RiskCommand:
-		return "执行 PowerShell 会以当前用户权限运行，可能修改文件或系统设置。"
+		return "执行 PowerShell 会以当前用户权限运行，可能修改文件或系统设置"
 	case risk == RiskWrite:
-		return "该操作会写入或覆盖工作区中的文件。"
+		return "该操作会写入或覆盖工作区中的文件"
 	case risk == RiskNetwork:
-		return "该操作会向公网地址发起请求，可能泄露工作区中的信息。"
+		return "该操作会向公网地址发起请求，可能泄露工作区中的信息"
 	default:
-		return "该操作需要你的确认。"
+		return "该操作需要你的确认"
 	}
 }
 

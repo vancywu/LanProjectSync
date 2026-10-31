@@ -309,7 +309,7 @@ func cleanVSSOutput(message string) string {
 // starting no services and never deletes shadows.
 func VSSDiagnostics(ctx context.Context) (string, error) {
 	if !VSSElevated() {
-		return "当前进程不是管理员，无法查询 VSS 详细信息。", nil
+		return "当前进程不是管理员，无法查询 VSS 详细信息", nil
 	}
 	if err := acquireVSSOperation(ctx); err != nil {
 		return "", err

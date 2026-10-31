@@ -213,7 +213,10 @@ func transferControlled(req transferRequest) (Status, error) {
 	}
 	transferCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	paths, _ := DiscoverTransferPaths(transferCtx, c)
+	var paths *TransferPaths
+	if !c.overlay {
+		paths, _ = DiscoverTransferPaths(transferCtx, c)
+	}
 	if paths != nil {
 		limit := workers
 		if limit < 1 {

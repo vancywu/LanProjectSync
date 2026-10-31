@@ -37,9 +37,7 @@ func MaybeElevate() {
 	if os.Getenv("LPS_NO_ELEVATE") == "1" {
 		return
 	}
-	text := "杂货铺可以以管理员身份启动，以启用一致性快照。\n\n" +
-		"是否现在通过 Windows UAC 以管理员身份重新启动？\n" +
-		"选择“否”将继续以普通权限运行，快照功能不可用。"
+	text := "是否以“管理员”身份启动，以支持快照功能"
 	if messageBox(text, "杂货铺", mbYesNo|mbIconQuestion) != idYes {
 		return
 	}
@@ -69,7 +67,7 @@ func MaybeElevate() {
 		swShowNormal,
 	)
 	if result <= 32 {
-		messageBox("未能以管理员身份启动（UAC 被取消或系统拒绝）。\r\n\r\n将继续以普通权限运行，快照功能不可用。", "杂货铺", mbOK)
+		messageBox("未能以管理员身份启动（UAC 被取消或系统拒绝）\r\n\r\n将继续以普通权限运行，快照功能不可用", "杂货铺", mbOK)
 		return
 	}
 	os.Exit(0)

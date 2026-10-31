@@ -7,27 +7,29 @@ import {
 } from "@fluentui/react-icons";
 import { useShell } from "@/app/AppProvider";
 import PageShell from "@/app/PageShell";
+import { PageColumns, PageStack } from "@/app/PageLayout";
 import Panel from "@/ui/Panel";
 import EmptyState from "@/ui/EmptyState";
 import type { RemoteDesktopPeer, RemoteDesktopSession, RemoteDesktopState } from "@/api";
 
 const useStyles = makeStyles({
-  columns: { display: "grid", gridTemplateColumns: "minmax(280px, 360px) minmax(0, 1fr)", gap: "14px", alignItems: "start", "@media (max-width: 980px)": { gridTemplateColumns: "minmax(0, 1fr)" } },
-  stack: { display: "grid", gap: "12px", minWidth: 0 },
-  form: { display: "grid", gap: "10px", gridTemplateColumns: "minmax(0, 1fr) 110px", alignItems: "end" },
+  connectRow: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", gap: "8px", alignItems: "end", minWidth: 0, "@media (max-width: 520px)": { gridTemplateColumns: "minmax(0, 1fr)" } },
   full: { gridColumn: "1 / -1" },
   row: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flexWrap: "wrap" },
   peer: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", alignItems: "center", gap: "8px", padding: "10px 0", borderBottom: "1px solid " + tokens.colorNeutralStroke2, "&:last-child": { borderBottom: 0 } },
   peerText: { display: "grid", gap: "3px", minWidth: 0 },
   address: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: tokens.colorNeutralForeground3, fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200 },
-  credentials: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: "8px", "@media (max-width: 480px)": { gridTemplateColumns: "minmax(0, 1fr)" } },
-  viewer: { minWidth: 0, display: "grid", gap: "10px" },
-  canvasWrap: { display: "grid", placeItems: "center", minHeight: "360px", maxHeight: "calc(100vh - 190px)", overflow: "auto", borderRadius: tokens.borderRadiusLarge, backgroundColor: "#101719" },
-  canvas: { display: "block", maxWidth: "100%", maxHeight: "calc(100vh - 190px)", objectFit: "contain", outline: "none", "&:focus-visible": { boxShadow: "0 0 0 2px " + tokens.colorStrokeFocus2 } },
+  credentials: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "8px", minWidth: 0, "& > *": { minWidth: 0, width: "100%" }, "@media (max-width: 480px)": { gridTemplateColumns: "minmax(0, 1fr)" } },
+  field: { minWidth: 0, width: "100%" },
+  input: { minWidth: 0, width: "100%" },
+  viewer: { minWidth: 0 },
+  canvasWrap: { display: "grid", width: "100%", minWidth: 0, height: "min(62vh, 700px)", minHeight: "280px", maxHeight: "calc(100vh - 220px)", boxSizing: "border-box", padding: "8px", placeItems: "center", overflow: "hidden", borderRadius: tokens.borderRadiusLarge, backgroundColor: tokens.colorNeutralBackgroundInverted },
+  canvas: { display: "block", width: "auto", height: "auto", maxWidth: "100%", maxHeight: "100%", objectFit: "contain", outline: "none", "&:focus-visible": { boxShadow: "0 0 0 2px " + tokens.colorStrokeFocus2 } },
   empty: { minHeight: "220px" },
   sessions: { display: "flex", gap: "6px", flexWrap: "wrap" },
-  sessionButton: { maxWidth: "240px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-  note: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
+  sessionButton: { maxWidth: "100%", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  note: { minWidth: 0, color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, overflowWrap: "anywhere" },
+  errorMessage: { minWidth: 0, overflowWrap: "anywhere", "& *": { overflowWrap: "anywhere", minWidth: 0 } },
 });
 
 type ActiveSession = RemoteDesktopSession & { label: string; connected: boolean };
@@ -84,6 +86,8 @@ export default function RemoteDesktopPage() {
       setBusy(false);
     }
   }, []);
+
+  useEffect(() => { void refresh(); }, [refresh]);
 
   useEffect(() => {
     const off = window.runtime?.EventsOn("remote-desktop", (event: any) => {
@@ -149,21 +153,27 @@ export default function RemoteDesktopPage() {
   async function saveHost() {
     const api = window.go?.main?.App;
     if (!api) return;
+    setBusy(true);
+    setError("");
     try {
       await api.RemoteDesktopConfigureHost(hostUsername, hostPassword, Number(port) || 21118);
       setHostPassword("");
       await refresh();
       notify("本机远程桌面已配置", "success");
     } catch (cause) { setError(String(cause)); }
+    finally { setBusy(false); }
   }
 
   async function toggleHost(checked: boolean) {
     const api = window.go?.main?.App;
     if (!api) return;
+    setBusy(true);
+    setError("");
     try {
       await api.RemoteDesktopSetHostEnabled(checked);
       await refresh();
     } catch (cause) { setError(String(cause)); }
+    finally { setBusy(false); }
   }
 
   async function refreshPeers() {
@@ -235,30 +245,31 @@ export default function RemoteDesktopPage() {
   }
 
   return (
-    <PageShell title="远程桌面" subtitle="局域网内直接查看和控制另一台 Windows 设备">
-      {!state ? <MessageBar intent="info">远程桌面默认未初始化，本机接入默认关闭。点击刷新状态、配置本机接入或连接设备后才会启动引擎。</MessageBar> : null}
-      <div className={styles.columns}>
-        <div className={styles.stack}>
-          <Panel title="本机接入" icon={<Desktop24Regular />} actions={<Button size="small" appearance="subtle" icon={<ArrowClockwise24Regular />} disabled={busy} onClick={() => void refresh()} aria-label="刷新状态" />}>
-            <div className={styles.stack}>
-              {state?.host?.configured ? <Checkbox checked={state.host.enabled} onChange={(_, data) => void toggleHost(!!data.checked)} label="允许其他局域网设备控制本机" /> : null}
+    <PageShell title="远程桌面" subtitle="局域网内直接查看和控制另一台 Windows 设备" actions={<Button size="small" icon={<ArrowClockwise24Regular />} disabled={busy} onClick={() => void refresh()}>刷新状态</Button>}>
+      {!state ? <MessageBar className={styles.errorMessage} intent="info">正在读取远程桌面状态…</MessageBar> : null}
+      {error ? <div className={styles.errorMessage}><MessageBar intent="error">{error}</MessageBar></div> : null}
+      <PageColumns variant="remote">
+        <PageStack>
+          <Panel title="本机接入" icon={<Desktop24Regular />}>
+            <PageStack>
+              {state?.host?.configured ? <Checkbox disabled={busy} checked={state.host.enabled} onChange={(_, data) => void toggleHost(!!data.checked)} label="允许其他局域网设备控制本机" /> : null}
               <div className={styles.credentials}>
-                <Field label="本机账号"><Input value={hostUsername} onChange={(_, data) => setHostUsername(data.value)} /></Field>
-                <Field label="监听端口"><Input value={port} inputMode="numeric" onChange={(_, data) => setPort(data.value.replace(/\D/g, "").slice(0, 5))} /></Field>
-                <Field className={styles.full} label={state?.host?.configured ? "更新本机密码" : "本机密码"}><Input type="password" value={hostPassword} onChange={(_, data) => setHostPassword(data.value)} /></Field>
+                <Field className={styles.field} label="本机账号"><Input className={styles.input} value={hostUsername} onChange={(_, data) => setHostUsername(data.value)} /></Field>
+                <Field className={styles.field} label="监听端口"><Input className={styles.input} value={port} inputMode="numeric" onChange={(_, data) => setPort(data.value.replace(/\D/g, "").slice(0, 5))} /></Field>
+                <Field className={styles.full + " " + styles.field} label={state?.host?.configured ? "更新本机密码" : "本机密码"}><Input className={styles.input} type="password" value={hostPassword} onChange={(_, data) => setHostPassword(data.value)} /></Field>
               </div>
               <div className={styles.row}>
-                <Button appearance="primary" disabled={!hostUsername.trim() || !hostPassword} onClick={() => void saveHost()}>保存本机接入</Button>
+                <Button appearance="primary" disabled={busy || !hostUsername.trim() || !hostPassword} onClick={() => void saveHost()}>保存本机接入</Button>
                 {state?.host?.configured ? <Badge appearance="tint" color={state.host.enabled ? "success" : "warning"}>{state.host.enabled ? "已开启" : "已关闭"}</Badge> : null}
               </div>
-            </div>
+            </PageStack>
           </Panel>
 
           <Panel title="附近设备" icon={<PlugConnected24Regular />} actions={<Button size="small" appearance="subtle" icon={<ArrowClockwise24Regular />} disabled={busy} onClick={() => void refreshPeers()} aria-label="刷新附近设备" />}>
-            <div className={styles.stack}>
+            <PageStack>
               <div className={styles.credentials}>
-                <Field label="远程账号"><Input value={username} onChange={(_, data) => setUsername(data.value)} /></Field>
-                <Field label="远程密码"><Input type="password" value={password} onChange={(_, data) => setPassword(data.value)} /></Field>
+                <Field className={styles.field} label="远程账号"><Input className={styles.input} value={username} onChange={(_, data) => setUsername(data.value)} /></Field>
+                <Field className={styles.field} label="远程密码"><Input className={styles.input} type="password" value={password} onChange={(_, data) => setPassword(data.value)} /></Field>
               </div>
               {peers.length ? peers.map((peer) => (
                 <div key={peer.id || peer.endpoint} className={styles.peer}>
@@ -269,25 +280,24 @@ export default function RemoteDesktopPage() {
                   <Button size="small" appearance="primary" disabled={busy || !username || !password} onClick={() => void connect(peer.endpoint, peer.hostname || peer.endpoint)}>连接</Button>
                 </div>
               )) : <EmptyState className={styles.empty} icon={<Desktop24Regular />} title={busy ? "正在搜索" : "未发现附近设备"} text="也可以通过地址直接连接" />}
-              <div className={styles.stack}>
-                <Field label="设备地址"><Input value={endpoint} placeholder="192.168.1.20 或主机名" onChange={(_, data) => setEndpoint(data.value)} onKeyDown={(event) => { if (event.key === "Enter") void connect(endpoint, endpoint); }} /></Field>
+              <div className={styles.connectRow}>
+                <Field className={styles.field} label="设备地址"><Input className={styles.input} value={endpoint} placeholder="192.168.1.20 或主机名" onChange={(_, data) => setEndpoint(data.value)} onKeyDown={(event) => { if (event.key === "Enter") void connect(endpoint, endpoint); }} /></Field>
                 <Button appearance="secondary" disabled={busy || !endpoint.trim() || !username || !password} onClick={() => void connect(endpoint, endpoint)}>连接地址</Button>
               </div>
-              {error ? <Text role="alert" style={{ color: tokens.colorPaletteRedForeground1 }}>{error}</Text> : null}
-            </div>
+            </PageStack>
           </Panel>
-        </div>
+        </PageStack>
 
         <Panel title="远程画面" icon={<VideoClip24Regular />} actions={active ? <Button size="small" appearance="subtle" icon={<Stop24Regular />} onClick={() => void closeSession(active.id)}>断开</Button> : null}>
-          <div className={styles.viewer}>
+          <PageStack className={styles.viewer}>
             {sessions.length ? <div className={styles.sessions}>{sessions.map((item) => <Button key={item.id} size="small" className={styles.sessionButton} appearance={item.id === activeID ? "primary" : "subtle"} onClick={() => setActiveID(item.id)}>{item.label}{item.connected ? " · 已连接" : " · 连接中"}</Button>)}</div> : null}
             <div className={styles.row}><Badge appearance="tint" color={active?.connected ? "success" : "subtle"}>{active ? streamState : "未连接"}</Badge><Text className={styles.note}>{active ? "点击画面后可使用键盘和鼠标" : "在左侧选择设备开始连接"}</Text></div>
             {active ? <div className={styles.canvasWrap}>
               <canvas ref={canvasRef} className={styles.canvas} tabIndex={0} aria-label="远程桌面画面" onFocus={() => void window.go?.main?.App.RemoteDesktopSetFocus(active.id, true)} onBlur={() => void window.go?.main?.App.RemoteDesktopSetFocus(active.id, false)} onKeyDown={onKeyDown} onContextMenu={(event) => event.preventDefault()} onMouseMove={(event) => sendMouse(event, "move")} onMouseDown={(event) => { event.currentTarget.focus(); sendMouse(event, "down", event.button === 2 ? "right" : event.button === 1 ? "wheel" : "left"); }} onMouseUp={(event) => sendMouse(event, "up", event.button === 2 ? "right" : event.button === 1 ? "wheel" : "left")} onWheel={(event) => { const point = canvasPoint(event); void window.go?.main?.App.RemoteDesktopSendMouse(active.id, { type: "wheel", x: String(point.x), y: String(Math.sign(event.deltaY) * 120) }); }} />
             </div> : <EmptyState className={styles.empty} icon={<Desktop24Regular />} title="暂无远程会话" text="在左侧选择设备开始连接" />}
-          </div>
+          </PageStack>
         </Panel>
-      </div>
+      </PageColumns>
     </PageShell>
   );
 }

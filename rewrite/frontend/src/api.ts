@@ -210,9 +210,25 @@ export type State = {
   frontend_reload_required: boolean;
   frontend_update: UpdateState;
   ayakaleaf: AyakaleafState;
+  netbird: NetBirdState;
 };
 export type NetworkProfile={enabled:boolean;mode?:'wifi'|'wired';ssid:string;url:string;username:string;service:string;user_selector:string;password_selector:string;submit_selector:string;allow_insecure?:boolean};
 export type NetworkAuth=NetworkProfile&{has_password:boolean;result:{state:string;message:string;checked:number};schedule:string};
+export type NetBirdPeer = { name: string; ip: string; connected: boolean; relayed: boolean };
+export type NetBirdState = {
+  management_url: string;
+  device_name: string;
+  has_identity: boolean;
+  active: boolean;
+  busy: boolean;
+  management_connected: boolean;
+  signal_connected: boolean;
+  ip: string;
+  status: string;
+  error: string;
+  peers: NetBirdPeer[];
+  updated: number;
+};
 export type FileRow = {
   path: string;
   op: string;

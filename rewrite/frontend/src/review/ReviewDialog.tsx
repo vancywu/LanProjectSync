@@ -131,7 +131,7 @@ export default function ReviewDialog({ target, onClose }: Props) {
         <Button appearance="primary" disabled={!canSubmit} onClick={submit}>{incoming ? "批准并接收" : "申请对端批准"}</Button>
       </>}
     >
-      {incoming ? <Text className={styles.meta}>{`${(preview as Job).requester || "对端"} 请求同步到本机，批准后才会写入。`}</Text> : null}
+      {incoming ? <Text className={styles.meta}>{`${(preview as Job).requester || "对端"} 请求同步到本机，批准后才会写入`}</Text> : null}
       <div className={styles.summary}>
         <Badge appearance="tint" color="informative">{summary.copy} 个文件</Badge>
         {summary.mkdir ? <Badge appearance="tint" color="subtle">{summary.mkdir} 个文件夹</Badge> : null}
@@ -200,7 +200,7 @@ export default function ReviewDialog({ target, onClose }: Props) {
       ) : null}
 
       {incoming && (preview as Job)?.state && !["waiting", "resume-waiting"].includes((preview as Job).state) && !(preview as Job)?.auto_approved ? (
-        <Text className={styles.meta}>该请求当前状态：{String((preview as Job).state)}，无需再次批准。</Text>
+        <Text className={styles.meta}>该请求当前状态：{String((preview as Job).state)}，无需再次批准</Text>
       ) : null}
     </AppDialog>
   );

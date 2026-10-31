@@ -1,12 +1,25 @@
 import { useSyncExternalStore } from "react";
 import * as api from "@/api";
-import type { State } from "@/api";
+import type { AyakaleafState, NetBirdState, State } from "@/api";
 import { stabilizeSnapshot } from "@/lib/state";
 
 export type NoticeIntent = "info" | "success" | "warning" | "error";
 type Notifier = (text: string, intent?: NoticeIntent) => void;
 
 /** Defaults mirror the Go snapshot so every render has a complete shape. */
+const EMPTY_AYAKALEAF: AyakaleafState = {
+  supported: false, checked: false, background_check_enabled: false, environment_ready: false, distro: "", docker_ready: false,
+  toolkit_ready: false, installed: false, running: false, busy: false, operation: "",
+  status: "尚未检查运行环境", error: "", url: "", lan_urls: [], lan_enabled: false,
+  port: 18080, current_version: "", latest_version: "", update_available: false,
+  release_url: "", release_notes: "", published_at: "", last_checked: 0, backups: [], logs: [],
+};
+
+const EMPTY_NETBIRD: NetBirdState = {
+  management_url: "", device_name: "", has_identity: false, active: false, busy: false,
+  management_connected: false, signal_connected: false, ip: "", status: "未启动", error: "", peers: [], updated: 0,
+};
+
 const INITIAL: State = {
   sync_authorizations: [],
   terminal: { supported: false, requests: [], grants: [], sessions: [] },
@@ -59,13 +72,8 @@ const INITIAL: State = {
     downloaded: false, can_install: false, has_key: false, last_checked: 0,
     preferences: { auto_check: true, auto_download: false },
   },
-  ayakaleaf: {
-    supported: false, checked: false, background_check_enabled: false, environment_ready: false, distro: "", docker_ready: false,
-    toolkit_ready: false, installed: false, running: false, busy: false, operation: "",
-    status: "尚未检查运行环境", error: "", url: "", lan_urls: [], lan_enabled: false,
-    port: 18080, current_version: "", latest_version: "", update_available: false,
-    release_url: "", release_notes: "", published_at: "", last_checked: 0, backups: [], logs: [],
-  },
+  ayakaleaf: EMPTY_AYAKALEAF,
+  netbird: EMPTY_NETBIRD,
 };
 
 let current: State = INITIAL;
@@ -107,6 +115,20 @@ function applySnapshot(next: State): void {
   for (const key of ["projects", "devices", "jobs", "backups", "conflicts", "auto_sync", "connections", "retries", "resumes", "snapshot", "logs", "sync_authorizations"] as const) {
     if (!next[key]) (next as unknown as Record<string, unknown>)[key] = [];
   }
+  const ayakaleaf = next.ayakaleaf as Partial<AyakaleafState> | null | undefined;
+  next.ayakaleaf = {
+    ...EMPTY_AYAKALEAF,
+    ...(ayakaleaf && typeof ayakaleaf === "object" ? ayakaleaf : {}),
+    lan_urls: Array.isArray(ayakaleaf?.lan_urls) ? ayakaleaf.lan_urls : [],
+    backups: Array.isArray(ayakaleaf?.backups) ? ayakaleaf.backups : [],
+    logs: Array.isArray(ayakaleaf?.logs) ? ayakaleaf.logs : [],
+  };
+  const netbird = next.netbird as Partial<NetBirdState> | null | undefined;
+  next.netbird = {
+    ...EMPTY_NETBIRD,
+    ...(netbird && typeof netbird === "object" ? netbird : {}),
+    peers: Array.isArray(netbird?.peers) ? netbird.peers : [],
+  };
   if (next.id) next.devices = next.devices.filter((device) => device.id !== next.id);
   stabilizeSnapshot(current, next);
 

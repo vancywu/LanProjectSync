@@ -6,6 +6,7 @@ export type NavTarget =
   | "terminal"
   | "remote"
   | "network"
+  | "netbird"
   | "history"
   | "assistant"
   | "ayakaleaf"

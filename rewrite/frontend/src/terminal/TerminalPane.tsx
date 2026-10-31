@@ -195,7 +195,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
     try {
       const text = await api.readLocalClipboard();
       if (!text) return;
-      if ((text.match(/\n/g) || []).length > 1 && !window.confirm("粘贴内容包含多行，将直接发送到对端终端。继续？")) return;
+      if ((text.match(/\n/g) || []).length > 1 && !window.confirm("粘贴内容包含多行，将直接发送到对端终端，继续？")) return;
       sendInput(new TextEncoder().encode(text));
       termRef.current?.focus();
     } catch (cause) { setError(String(cause).replace(/^Error: /, "")); }

@@ -10,6 +10,7 @@ import * as api from "@/api";
 import type { Project } from "@/api";
 import { runCommand, useAppState } from "@/app/state";
 import PageShell from "@/app/PageShell";
+import { PageColumns, PageStack } from "@/app/PageLayout";
 import { useShell } from "@/app/AppProvider";
 import { monoFontOptions, saveTerminalSettings, useTerminalSettings } from "@/terminal/settings";
 import { terminalThemes } from "@/terminal/themes";
@@ -19,8 +20,6 @@ import ProjectDialog from "@/pages/settings/ProjectDialog";
 import UpdateChannel from "@/pages/settings/UpdateChannel";
 
 const useStyles = makeStyles({
-  columns: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: "18px", alignItems: "start", "@media (max-width: 1100px)": { gridTemplateColumns: "minmax(0, 1fr)" } },
-  column: { display: "grid", gap: "18px", minWidth: 0 },
   row: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "14px", "@media (max-width: 640px)": { gridTemplateColumns: "1fr" } },
   fingerprint: { fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200, color: tokens.colorNeutralForeground3, overflowWrap: "anywhere" },
   spacer: { flex: 1 },
@@ -36,14 +35,6 @@ const useStyles = makeStyles({
   hint: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   danger: { color: tokens.colorPaletteRedForeground1 },
   projectRow: { paddingInline: "2px" },
-  logsDetails: { display: "grid", gap: "12px" },
-  logsSummary: {
-    display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", padding: "0 14px",
-    border: "1px solid " + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusMedium,
-    backgroundColor: tokens.colorNeutralBackground1, color: tokens.colorNeutralForeground2,
-    fontWeight: tokens.fontWeightSemibold, cursor: "default", listStylePosition: "inside",
-    ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover },
-  },
 });
 
 export default function SettingsPage() {
@@ -93,8 +84,8 @@ export default function SettingsPage() {
       title="设置"
       actions={<Button icon={<Open24Regular />} onClick={() => void runCommand({ action: "open-browser" })}>打开网页版</Button>}
     >
-      <div className={styles.columns}>
-        <div className={styles.column}>
+      <PageColumns>
+        <PageStack>
           <Panel title="设备" icon={<Desktop24Regular />} badge={<Badge appearance="tint" color="brand">v{state.version || "—"}</Badge>}>
             <Field label="设备名称">
               <Input value={form.name} onChange={(_, data) => { setForm({ ...form, name: data.value }); setDirty(true); }} />
@@ -154,7 +145,7 @@ export default function SettingsPage() {
             actions={<Button size="small" icon={<Add24Regular />} disabled={busy} onClick={() => void runCommand({ action: "add-project" })}>添加项目</Button>}
           >
             <List>
-              {projects.length === 0 ? <Text className={styles.hint}>还没有添加项目。</Text> : projects.map((item) => (
+              {projects.length === 0 ? <Text className={styles.hint}>还没有添加项目</Text> : projects.map((item) => (
                 <ListRow
                   key={item.id}
                   className={styles.projectRow}
@@ -165,15 +156,15 @@ export default function SettingsPage() {
                   actions={<>
                     <Button size="small" className={styles.manage} disabled={busy} onClick={() => setProject(item)}>管理</Button>
                     <Button size="small" className={styles.delete} icon={<Delete24Regular />} disabled={busy} aria-label="移除项目"
-                      onClick={() => ask("移除项目", "项目文件会保留，只移除同步配置。", () => { void runCommand({ action: "remove-project", id: item.id }); })} />
+                      onClick={() => ask("移除项目", "仅移除同步配置，项目文件保留", () => { void runCommand({ action: "remove-project", id: item.id }); })} />
                   </>}
                 />
               ))}
             </List>
           </Panel>
-        </div>
+        </PageStack>
 
-        <div className={styles.column}>
+        <PageStack>
           <Panel
             title="软件更新"
             icon={<ArrowDownload24Regular />}
@@ -237,7 +228,7 @@ export default function SettingsPage() {
                     key={grant.id}
                     title={grant.name}
                     subtitle={grant.project}
-                    actions={<Button size="small" onClick={() => ask("撤销自动批准", "该设备后续同步此项目需手动批准。", () => { void runCommand({ action: "revoke-sync-authorization", id: grant.id }); })}>撤销</Button>}
+                    actions={<Button size="small" onClick={() => ask("撤销自动批准", "此设备之后需要手动批准", () => { void runCommand({ action: "revoke-sync-authorization", id: grant.id }); })}>撤销</Button>}
                   />
                 ))}
               </List>
@@ -252,28 +243,26 @@ export default function SettingsPage() {
               </Select>
             </Field>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <Button icon={<Delete24Regular />} disabled={busy} onClick={() => ask("清理备份", "清理后无法恢复旧版本。", () => { void runCommand({ action: "clear-backups", project: backupProject }); })}>清理备份</Button>
+              <Button icon={<Delete24Regular />} disabled={busy} onClick={() => ask("清理备份", "清理后无法恢复旧版本", () => { void runCommand({ action: "clear-backups", project: backupProject }); })}>清理备份</Button>
               <span className={styles.spacer} />
               <Button appearance="outline" className={styles.danger} disabled={busy}
-                onClick={() => ask("恢复初始状态", runningTerminals ? "会结束本机终端并清除设置和历史，保留项目文件。" : "清除设置、终端授权和历史，保留项目文件。", () => { void runCommand({ action: "reset-data" }); })}>恢复初始状态</Button>
+                onClick={() => ask("恢复初始状态", runningTerminals ? "结束本机终端并清除设置和历史，保留项目文件" : "清除设置、终端授权和历史，保留项目文件", () => { void runCommand({ action: "reset-data" }); })}>恢复初始状态</Button>
             </div>
           </Panel>
-        </div>
-      </div>
+        </PageStack>
+      </PageColumns>
 
-      <details className={styles.logsDetails}>
-        <summary className={styles.logsSummary}>运行日志 <Badge appearance="tint" color="subtle">{logs.length}</Badge></summary>
-        <Panel
-          title="日志"
-          icon={<DocumentText24Regular />}
-          actions={<>
-            <Button size="small" icon={<DocumentText24Regular />} disabled={busy} onClick={() => void runCommand({ action: "export-diagnostics" })}>导出诊断</Button>
-            <Button size="small" onClick={() => ask("清空日志", "清除已保存的活动日志。", () => { void api.action({ action: "clear-logs" }).then(() => { setLogs([]); notify("日志已清空", "success"); }).catch((error) => notify(String(error), "error")); })}>清空日志</Button>
-          </>}
-        >
-          <pre className={styles.logs}>{logs.length ? logs.join("\n") : "暂无日志"}</pre>
-        </Panel>
-      </details>
+      <Panel
+        title="日志"
+        icon={<DocumentText24Regular />}
+        badge={<Badge appearance="tint" color="subtle">{logs.length}</Badge>}
+        actions={<>
+          <Button size="small" icon={<DocumentText24Regular />} disabled={busy} onClick={() => void runCommand({ action: "export-diagnostics" })}>导出诊断</Button>
+          <Button size="small" onClick={() => ask("清空日志", "清除已保存的活动日志", () => { void api.action({ action: "clear-logs" }).then(() => { setLogs([]); notify("日志已清空", "success"); }).catch((error) => notify(String(error), "error")); })}>清空日志</Button>
+        </>}
+      >
+        <pre className={styles.logs}>{logs.length ? logs.join("\n") : "暂无日志"}</pre>
+      </Panel>
 
       <ProjectDialog project={project} onClose={() => setProject(null)} />
     </PageShell>

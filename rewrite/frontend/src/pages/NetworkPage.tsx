@@ -79,7 +79,7 @@ export default function NetworkPage() {
 
       <Panel
         title="认证设置"
-        description="登录后自动运行，密码由系统加密保存。"
+        description="登录后自动运行，密码由系统加密保存"
         footer={<>
           <span className={styles.spacer} />
           {current ? <Button appearance="subtle" className={styles.danger} disabled={busy} onClick={() => void action("clear")}>清除配置</Button> : null}
@@ -100,7 +100,7 @@ export default function NetworkPage() {
         {form.url.toLowerCase().startsWith("http://") ? (
           <div style={{ display: "grid", gap: 4 }}>
             <Switch checked={!!form.allow_insecure} disabled={busy} onChange={(_, data) => patch({ allow_insecure: data.checked })} label="允许不安全 HTTP" />
-            <Text className={styles.hint}>HTTP 会明文传输密码，仅在认证页不支持 HTTPS 时开启。</Text>
+            <Text className={styles.hint}>HTTP 会明文传输密码，仅在认证页不支持 HTTPS 时开启</Text>
           </div>
         ) : null}
         <details className={styles.advanced}>

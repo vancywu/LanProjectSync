@@ -23,7 +23,7 @@ const dark = createDarkTheme(brand);
 // 3.8:1 against white, so the app steps one stop darker for AA buttons/links.
 Object.assign(light, {
   colorBrandBackground: brand[70], colorBrandBackgroundHover: brand[60], colorBrandBackgroundPressed: brand[50],
-  colorBrandForeground1: brand[70], colorBrandForeground2: brand[60],
+  colorBrandForeground1: brand[60], colorBrandForeground2: brand[50],
   colorNeutralForeground1: "#2B2B2B", colorNeutralForeground2: "#4D4D4D", colorNeutralForeground3: "#6B6B6B",
   colorNeutralStroke1: "#D8D8D8", colorNeutralStroke2: "#E7E7E7", colorNeutralStroke3: "#F1F1F1",
 });

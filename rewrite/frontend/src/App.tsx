@@ -18,6 +18,7 @@ import SyncPage from "@/pages/SyncPage";
 import ReceivePage from "@/pages/ReceivePage";
 import HistoryPage from "@/pages/HistoryPage";
 import NetworkPage from "@/pages/NetworkPage";
+import NetBirdPage from "@/pages/NetBirdPage";
 import TerminalPage from "@/pages/TerminalPage";
 import RemoteDesktopPage from "@/pages/RemoteDesktopPage";
 import AssistantPage from "@/pages/AssistantPage";
@@ -133,6 +134,7 @@ export default function App() {
           {target === "terminal" ? <TerminalPage /> : null}
           {target === "remote" ? <RemoteDesktopPage /> : null}
           {target === "network" ? <NetworkPage /> : null}
+          {target === "netbird" ? <NetBirdPage /> : null}
           {target === "history" ? <HistoryPage /> : null}
           {target === "assistant" ? <AssistantPage /> : null}
           {target === "ayakaleaf" ? <AyakaleafPage /> : null}
