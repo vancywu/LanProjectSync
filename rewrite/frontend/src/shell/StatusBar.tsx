@@ -16,17 +16,17 @@ const useStyles = makeStyles({
   dotError: { backgroundColor: tokens.colorPaletteRedForeground1 },
   dotBusy: { backgroundColor: tokens.colorBrandForeground1 },
   message: { minWidth: 0, maxWidth: "240px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", flexShrink: 1 },
-  progress: { width: "min(190px, 18vw)", minWidth: "90px", flexShrink: 0 },
+  progress: { flexGrow: 4, flexShrink: 0, minWidth: "220px", maxWidth: "560px" },
   stats: { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "230px", fontVariantNumeric: "tabular-nums" },
   grow: { flex: 1 },
   meta: { display: "flex", alignItems: "center", gap: "6px", flexShrink: 0, fontSize: tokens.fontSizeBase200 },
   "@media (max-width: 900px)": {
     message: { maxWidth: "180px" },
-    progress: { width: "120px" },
+    progress: { flexGrow: 4, flexShrink: 0, minWidth: "150px", maxWidth: "380px" },
   },
   "@media (max-width: 650px)": {
     stats: { display: "none" },
-    progress: { width: "90px", minWidth: "70px" },
+    progress: { flexGrow: 4, flexShrink: 0, minWidth: "110px", maxWidth: "260px" },
   },
 });
 

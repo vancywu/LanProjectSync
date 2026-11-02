@@ -9,8 +9,6 @@
 ```ini
 version = 0.10.7
 sequence = 34
-frontend_version = 0.10.7
-frontend_sequence = 34
 ```
 
 | 位置 | 作用 |
@@ -183,8 +181,6 @@ LF 行尾，`sha256sum -c` 与 `certutil` 都能直接校验）：
 release-<version>/
 ├── LanProjectSync.exe
 ├── update-manifest.json
-├── LanProjectSync-frontend.zip
-├── frontend-manifest.json
 ├── RELEASE-NOTES.md
 ├── install.ps1
 ├── uninstall.ps1

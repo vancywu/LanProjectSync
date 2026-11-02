@@ -381,6 +381,7 @@ type Progress struct {
 	Total   int64   `json:"total"`
 	Path    string  `json:"path"`
 	Speed   float64 `json:"speed"`
+	ETA     float64 `json:"eta,omitempty"`
 	Updated float64 `json:"updated,omitempty"`
 	Age     float64 `json:"age,omitempty"`
 	// Scheduling is present only while a multi-path transfer runs. It is

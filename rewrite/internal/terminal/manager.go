@@ -102,6 +102,7 @@ type Manager struct {
 	grants   map[string]Grant
 	requests map[string]*Permission
 	sessions map[string]*session
+	detached []View
 	closed   bool
 	notify   func()
 	start    func(string, string, int, int) (console, error)
@@ -154,6 +155,17 @@ func New(data string, notify func()) (*Manager, error) {
 	if m.grants == nil {
 		m.grants = map[string]Grant{}
 	}
+	if raw, err := os.ReadFile(filepath.Join(data, "terminal-sessions.json")); err == nil {
+		var views []View
+		if json.Unmarshal(raw, &views) == nil {
+			for _, v := range views {
+				if v.State == "running" {
+					m.detached = append(m.detached, v)
+				}
+			}
+		}
+	}
+	m.persistSessionsLocked()
 	return m, nil
 }
 func (m *Manager) changed() {
@@ -190,6 +202,34 @@ func (m *Manager) saveLocked() error {
 	}
 	return err
 }
+// persistSessionsLocked writes the current live session views to disk so that
+// a restart can surface them as detached entries. Callers must hold m.mu.
+func (m *Manager) persistSessionsLocked() {
+	views := make([]View, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		s.mu.Lock()
+		views = append(views, s.view)
+		s.mu.Unlock()
+	}
+	raw, err := json.Marshal(views)
+	if err != nil {
+		return
+	}
+	path := filepath.Join(filepath.Dir(m.path), "terminal-sessions.json")
+	f, err := os.CreateTemp(filepath.Dir(path), ".terminal-sessions-*")
+	if err != nil {
+		return
+	}
+	temp := f.Name()
+	defer os.Remove(temp)
+	if f.Chmod(0600) == nil {
+		_, _ = f.Write(raw)
+	}
+	_ = f.Sync()
+	_ = f.Close()
+	_ = os.Rename(temp, path)
+}
+
 func grantExpired(g Grant, now time.Time) bool {
 	return g.Expires > 0 && now.Unix() >= g.Expires
 }
@@ -298,6 +338,10 @@ func (m *Manager) Local() LocalView {
 		v.Sessions = append(v.Sessions, s.view)
 		s.mu.Unlock()
 	}
+	for _, d := range m.detached {
+		d.State = "detached"
+		v.Sessions = append(v.Sessions, d)
+	}
 	sort.Slice(v.Requests, func(i, j int) bool { return v.Requests[i].Created < v.Requests[j].Created })
 	sort.Slice(v.Sessions, func(i, j int) bool { return v.Sessions[i].Created < v.Sessions[j].Created })
 	sort.Slice(v.Grants, func(i, j int) bool {
@@ -341,6 +385,7 @@ func (m *Manager) Revoke(id string) error {
 			delete(m.requests, id)
 		}
 	}
+	m.persistSessionsLocked()
 	m.mu.Unlock()
 	for _, s := range sessions {
 		s.close()
@@ -385,6 +430,7 @@ func (m *Manager) EndLocal(id string) error {
 	m.mu.Lock()
 	s := m.sessions[id]
 	delete(m.sessions, id)
+	m.persistSessionsLocked()
 	m.mu.Unlock()
 	if s == nil {
 		return errors.New("会话不存在")
@@ -404,6 +450,7 @@ func (m *Manager) EndAllLocal() int {
 		sessions = append(sessions, s)
 		delete(m.sessions, id)
 	}
+	m.persistSessionsLocked()
 	m.mu.Unlock()
 	for _, s := range sessions {
 		s.close()
@@ -418,6 +465,7 @@ func (m *Manager) Close() {
 	m.closed = true
 	sessions := m.sessions
 	m.sessions = map[string]*session{}
+	m.persistSessionsLocked()
 	m.mu.Unlock()
 	for _, s := range sessions {
 		s.close()

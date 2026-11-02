@@ -146,6 +146,7 @@ func RunInstallHelper(configPath string, publicKeyText ...string) error {
 		parent, pathErr := processImage(proc)
 		if pathErr != nil || !samePath(parent, cfg.Target) {
 			_ = windows.CloseHandle(proc)
+			relaunchTarget(cfg.Target)
 			return errors.New("更新目标与启动程序不匹配")
 		}
 		// Never wait forever for the old process. A window that is stuck in a
@@ -156,15 +157,18 @@ func RunInstallHelper(configPath string, publicKeyText ...string) error {
 		if waitErr == nil && event == 258 {
 			if terminateErr := windows.TerminateProcess(proc, 1); terminateErr != nil {
 				_ = windows.CloseHandle(proc)
+				relaunchTarget(cfg.Target)
 				return fmt.Errorf("旧程序未能退出：%w", terminateErr)
 			}
 			_, _ = windows.WaitForSingleObject(proc, 5_000)
 		}
 		_ = windows.CloseHandle(proc)
 		if waitErr != nil {
+			relaunchTarget(cfg.Target)
 			return waitErr
 		}
 	} else if !errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		relaunchTarget(cfg.Target)
 		return fmt.Errorf("等待旧程序退出失败：%w", err)
 	}
 	if !regularNonReparse(cfg.Staged) {
@@ -332,13 +336,10 @@ var managedInstallFiles = []string{
 	"GeneralStore.exe",
 	"app-version.txt",
 	"update-manifest.json",
-	"GeneralStore-frontend.zip",
-	"frontend-manifest.json",
 }
 
 var managedInstallDirs = []string{
 	"engine",
-	filepath.Join("frontend", "dist"),
 }
 
 func backupManagedInstall(root, backup string) error {

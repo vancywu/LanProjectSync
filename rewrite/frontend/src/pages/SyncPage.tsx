@@ -38,6 +38,11 @@ const useStyles = makeStyles({
   error: { color: tokens.colorPaletteRedForeground1, fontSize: tokens.fontSizeBase200 },
   noticeRow: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
   notice: { flex: 1, minWidth: "220px" },
+  autoSection: { display: "grid", gap: "10px", padding: "10px 12px", border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground2 },
+  autoToggle: { display: "flex", alignItems: "center", gap: "8px", background: "none", border: "none", cursor: "pointer", padding: 0, fontSize: tokens.fontSizeBase300, fontWeight: tokens.fontWeightSemibold, color: tokens.colorNeutralForeground1 },
+  autoToggleLabel: { flexShrink: 0 },
+  autoChevron: { marginLeft: "auto", color: tokens.colorNeutralForeground3, fontSize: "12px" },
+  autoBody: { display: "grid", gap: "10px", paddingTop: "4px" },
 });
 
 function autoErrorHint(message: string): string {
@@ -59,6 +64,7 @@ export default function SyncPage() {
   const [mirror, setMirror] = useState(false);
   const [snapshotSync, setSnapshotSync] = useState(true);
   const [auto, setAuto] = useState({ enabled: false, watch: false, schedule: "off", time: "09:00", direction: "push", conflict_keep: true });
+  const [autoOpen, setAutoOpen] = useState(false);
 
   const autoForLocal: AutoSyncProfile | null = (state.auto_sync || []).find((profile) => profile.project === local) || null;
   const active = state.busy || state.receiving;
@@ -88,7 +94,6 @@ export default function SyncPage() {
   const ready = !!state.peer && state.projects.some((project) => project.id === local) && (state.peer?.projects || []).some((project) => project.id === remote) && !active;
   const localProject = state.projects.find((project) => project.id === local);
   const showPeerProjectEmpty = !!state.peer && !(state.peer.projects || []).length;
-  const autoNext = autoForLocal?.next_run ? formatDateTime(autoForLocal.next_run) : "";
 
   const localOptions = useMemo(() => state.projects.map((project) => ({
     value: project.id,
@@ -117,10 +122,12 @@ export default function SyncPage() {
     <PageShell
       title="项目同步"
       subtitle={state.peer ? "已连接 · " + state.peer.name : undefined}
-      actions={<>
+
+    >
+      <Panel title="同步项目" icon={<FolderOpen24Regular />} bodyClassName={styles.syncPanelBody} actions={<>
         <Menu>
           <MenuTrigger disableButtonEnhancement>
-            <Button icon={<Send24Regular />} disabled={!state.peer || active}>发送</Button>
+            <Button size="small" icon={<Send24Regular />} disabled={!state.peer || active}>发送</Button>
           </MenuTrigger>
           <MenuPopover>
             <MenuList>
@@ -129,10 +136,8 @@ export default function SyncPage() {
             </MenuList>
           </MenuPopover>
         </Menu>
-        <Button appearance="primary" icon={<ArrowSync24Regular />} disabled={!ready} onClick={prepare}>检查并同步</Button>
-      </>}
-    >
-      <Panel title="同步项目" icon={<FolderOpen24Regular />} bodyClassName={styles.syncPanelBody}>
+        <Button size="small" appearance="primary" icon={<ArrowSync24Regular />} disabled={!ready} onClick={prepare}>检查并同步</Button>
+      </>}>
         {!state.projects.length || !state.peer ? (
           <div className={styles.noticeRow}>
             <MessageBar className={styles.notice} intent="info">
@@ -197,14 +202,14 @@ export default function SyncPage() {
             </div>
           </div>
         ) : null}
-      </Panel>
-
-      <Panel
-        title="自动同步"
-        icon={<ArrowSync24Regular />}
-        description={autoForLocal?.enabled ? (auto.watch ? "目录变化时自动运行" : "按计划自动运行") + (autoNext ? " · 下次 " + autoNext : "") : "按计划或目录变化自动保持项目一致"}
-        badge={<Badge appearance="tint" color={autoForLocal?.enabled ? "success" : "subtle"}>{autoForLocal?.enabled ? "已启用" : "未启用"}</Badge>}
-      >
+      <div className={styles.autoSection}>
+          <button type="button" className={styles.autoToggle} onClick={() => setAutoOpen(!autoOpen)} aria-expanded={autoOpen}>
+            <span className={styles.autoToggleLabel}>自动同步</span>
+            {autoForLocal?.enabled ? <Badge appearance="tint" color="success">已启用</Badge> : <Badge appearance="tint" color="subtle">未启用</Badge>}
+            <span className={styles.autoChevron} aria-hidden="true">{autoOpen ? "▴" : "▾"}</span>
+          </button>
+          {autoOpen ? (
+            <div className={styles.autoBody}>
         <Switch checked={auto.enabled} disabled={active || !state.peer} onChange={(_, data) => setAuto({ ...auto, enabled: data.checked })} label="启用自动同步" />
         <div className={styles.autoGrid}>
           <Field label="运行频率">
@@ -228,6 +233,10 @@ export default function SyncPage() {
           <Button appearance="primary" disabled={active || !state.peer} onClick={saveAuto}>保存设置</Button>
           <Button disabled={active || !autoForLocal} onClick={() => void runCommand({ action: "auto-sync-run", project: local })}>立即运行一次</Button>
           {autoForLocal ? <Button appearance="subtle" disabled={active} onClick={() => { void runCommand({ action: "auto-sync-remove", project: local }); notify("已关闭自动同步"); }}>关闭自动同步</Button> : null}
+        </div>
+      
+            </div>
+          ) : null}
         </div>
       </Panel>
     </PageShell>

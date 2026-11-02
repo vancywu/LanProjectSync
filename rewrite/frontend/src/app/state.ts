@@ -63,15 +63,6 @@ const INITIAL: State = {
     downloaded: false, can_install: false, has_key: false, last_checked: 0,
     preferences: { auto_check: true, auto_download: false },
   },
-  frontend_version: "",
-  frontend_reload_required: false,
-  frontend_update: {
-    current_version: "", latest_version: "", source: "", source_name: "",
-    gitee_version: "", gitee_sequence: 0, gitee_available: false, downgrade: false,
-    available: false, status: "正在准备", error: "", notes: "", progress: 0, total: 0,
-    downloaded: false, can_install: false, has_key: false, last_checked: 0,
-    preferences: { auto_check: true, auto_download: false },
-  },
   ayakaleaf: EMPTY_AYAKALEAF,
   netbird: EMPTY_NETBIRD,
 };
@@ -192,7 +183,6 @@ export function startAppState(): void {
   api.state()
     .then((initial) => {
       ingest(initial);
-      if (initial.frontend_reload_required) void api.action({ action: "frontend-reloaded" });
       stopStream = api.subscribe(ingest);
     })
     .catch((error) => notify(String(error), "error"));

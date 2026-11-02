@@ -161,6 +161,7 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 		s.screen.SetScrollbackSize(0)
 		s.trackScreen()
 		m.sessions[id] = s
+		m.persistSessionsLocked()
 		m.mu.Unlock()
 		go io.Copy(io.Discard, s.screen) // Drain replies from the shadow emulator; xterm answers live queries.
 		go s.read(m.changed)
@@ -176,6 +177,7 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 	}
 	if c.Op == "end" {
 		delete(m.sessions, c.ID)
+		m.persistSessionsLocked()
 		m.mu.Unlock()
 		s.close()
 		m.changed()

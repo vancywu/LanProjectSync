@@ -19,10 +19,8 @@ var versionFile string
 
 // versionDefaults 是 VERSION 文件解析出的四个字段。
 type versionDefaults struct {
-	AppVersion       string
-	ReleaseSequence  string
-	FrontendVersion  string
-	FrontendSequence string
+	AppVersion      string
+	ReleaseSequence string
 }
 
 // parseVersionFile 解析 VERSION 的 key = value 行。序号必须是正整数，版本号不能为空。
@@ -53,13 +51,6 @@ func parseVersionFile(text string) (versionDefaults, error) {
 				return out, fmt.Errorf("VERSION 的 sequence 无效：%w", e)
 			}
 			out.ReleaseSequence = value
-		case "frontend_version":
-			out.FrontendVersion = value
-		case "frontend_sequence":
-			if e := checkPositiveInteger(value); e != nil {
-				return out, fmt.Errorf("VERSION 的 frontend_sequence 无效：%w", e)
-			}
-			out.FrontendSequence = value
 		default:
 			return out, fmt.Errorf("VERSION 含未知字段：%s", key)
 		}
@@ -70,12 +61,6 @@ func parseVersionFile(text string) (versionDefaults, error) {
 	}
 	if out.ReleaseSequence == "" {
 		missing = append(missing, "sequence")
-	}
-	if out.FrontendVersion == "" {
-		missing = append(missing, "frontend_version")
-	}
-	if out.FrontendSequence == "" {
-		missing = append(missing, "frontend_sequence")
 	}
 	if len(missing) > 0 {
 		return out, fmt.Errorf("VERSION 缺少字段：%s", strings.Join(missing, "、"))
@@ -110,19 +95,8 @@ func applyVersionFile() (bool, error) {
 		releaseSequence = defaults.ReleaseSequence
 		used = true
 	}
-	if frontendVersion == "" {
-		frontendVersion = defaults.FrontendVersion
-		used = true
-	}
-	if frontendSequence == "" {
-		frontendSequence = defaults.FrontendSequence
-		used = true
-	}
 	if e := checkPositiveInteger(releaseSequence); e != nil {
 		return used, fmt.Errorf("releaseSequence 无效：%w", e)
-	}
-	if e := checkPositiveInteger(frontendSequence); e != nil {
-		return used, fmt.Errorf("frontendSequence 无效：%w", e)
 	}
 	if appVersion == "" {
 		return used, fmt.Errorf("appVersion 为空")
@@ -144,7 +118,7 @@ var buildVersionInjected = false
 
 // init 只在未经注入时尝试 VERSION 回退。解析失败不 panic：保持变量为空，由 main 显式报错退出。
 func init() {
-	if appVersion != "" && releaseSequence != "" && frontendVersion != "" && frontendSequence != "" {
+	if appVersion != "" && releaseSequence != "" {
 		buildVersionInjected = true
 	}
 }

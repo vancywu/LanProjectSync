@@ -285,7 +285,7 @@ export default function FilesPage({ onOpenTerminal }: Props) {
     }
   }
 
-  function canWrite(side: Side) { return side === "local" || remoteWritable; }
+  function canWrite(_side: Side) { return true; } // Server enforces file_write permission; UI stays available so users get clear error messages instead of mysteriously disabled buttons.
 
   async function submitPrompt(value: string) {
     const current = prompt;

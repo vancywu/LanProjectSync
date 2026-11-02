@@ -1,8 +1,6 @@
 package updater
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,19 +33,6 @@ func (m *Manager) loadLocalManifest() {
 			candidates = append(candidates, manifestCandidate{path: path, raw: raw})
 		}
 	}
-	if m.product == FrontendProductID {
-		activePath := filepath.Join(filepath.Dir(m.data), "frontend", "current.json")
-		if stored, readErr := os.ReadFile(activePath); readErr == nil && len(stored) <= MaxManifest*2 {
-			var activation struct {
-				Manifest string `json:"manifest"`
-			}
-			if json.Unmarshal(stored, &activation) == nil {
-				if raw, decodeErr := base64.StdEncoding.DecodeString(activation.Manifest); decodeErr == nil {
-					candidates = append(candidates, manifestCandidate{path: activePath, raw: raw})
-				}
-			}
-		}
-	}
 	sidecar := filepath.Join(filepath.Dir(exe), m.manifest)
 	if raw, readErr := os.ReadFile(sidecar); readErr == nil {
 		candidates = append(candidates, manifestCandidate{path: sidecar, raw: raw})
@@ -65,9 +50,6 @@ func (m *Manager) loadLocalManifest() {
 			continue
 		}
 		assetPaths := []string{filepath.Join(m.data, verified.Digest+"-"+m.asset), filepath.Join(filepath.Dir(exe), m.asset)}
-		if m.product == FrontendProductID {
-			assetPaths = append([]string{filepath.Join(filepath.Dir(m.data), "frontend", "bundles", verified.Digest+"-"+m.asset)}, assetPaths...)
-		}
 		if m.product == ProductID {
 			assetPaths = append([]string{exe}, assetPaths...)
 		}

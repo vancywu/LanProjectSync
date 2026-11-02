@@ -194,9 +194,6 @@ export type State = {
   logs: string[];
   version: string;
   update: UpdateState;
-  frontend_version: string;
-  frontend_reload_required: boolean;
-  frontend_update: UpdateState;
   ayakaleaf: AyakaleafState;
   netbird: NetBirdState;
 };

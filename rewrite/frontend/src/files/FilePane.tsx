@@ -371,7 +371,7 @@ export default function FilePane(props: Props) {
                   const next = Math.max(0, Math.min(visibleEntries.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
                   gridRef.current?.querySelectorAll<HTMLElement>("[data-entry]")[next]?.focus();
                 }}
-                onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); props.onSelect(entry, event, visiblePaths); props.onContextMenu(entry, event); }}
+                onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); if (!selected.has(entry.path)) props.onSelect(entry, event, visiblePaths); props.onContextMenu(entry, event); }}
                 onDragStart={(event) => props.onDragStart(entry, event)}
                 onDragOver={(event) => { if (entry.dir) { event.preventDefault(); event.stopPropagation(); props.onFolderHover?.(entry.path); } }}
                 onDrop={(event) => { if (entry.dir) { event.preventDefault(); event.stopPropagation(); props.onDrop(entry, event); } }}

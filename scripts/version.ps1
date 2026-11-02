@@ -1,4 +1,4 @@
-﻿# 版本读取辅助脚本。被 build.ps1 / release.ps1 / release-frontend.ps1 / verify.ps1 点源加载。
+﻿# 版本读取辅助脚本。被 build.ps1 / release.ps1 / verify.ps1 点源加载。
 # 版本与发布序号的单一来源是 rewrite\VERSION；脚本不再各自硬编码默认值。
 
 function Read-VersionFile {
@@ -25,14 +25,12 @@ function Read-VersionFile {
         switch ($key) {
             'version'           { $values.Version = $value }
             'sequence'          { $values.Sequence = $value }
-            'frontend_version'  { $values.FrontendVersion = $value }
-            'frontend_sequence' { $values.FrontendSequence = $value }
             default             { throw "VERSION 含未知字段：$key（第 $lineNumber 行）" }
         }
-    }    foreach ($required in @('Version', 'Sequence', 'FrontendVersion', 'FrontendSequence')) {
+    }    foreach ($required in @('Version', 'Sequence')) {
         if (-not $values.Contains($required)) { throw "VERSION 缺少字段：$required" }
     }
-    foreach ($key in @('Sequence', 'FrontendSequence')) {
+    foreach ($key in @('Sequence')) {
         $parsed = [UInt64]0
         if (-not [UInt64]::TryParse([string]$values[$key], [ref]$parsed) -or $parsed -eq 0) {
             throw "VERSION 的 $key 必须是大于 0 的整数，实际：$($values[$key])"

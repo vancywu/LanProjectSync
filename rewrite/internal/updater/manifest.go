@@ -19,10 +19,8 @@ import (
 )
 
 const (
-	ProductID         = "lan-project-sync"
-	AssetName         = "GeneralStore-Setup.exe"
-	FrontendProductID = "lan-project-sync-frontend"
-	FrontendAssetName = "GeneralStore-frontend.zip"
+	ProductID   = "lan-project-sync"
+	AssetName   = "GeneralStore-Setup.exe"
 	ChunkSize         = int64(1 << 20)
 	MaxAsset          = int64(2 << 30)
 	MaxManifest       = 256 << 10
@@ -128,8 +126,6 @@ func (m Manifest) Validate(now time.Time) error {
 	switch m.Product {
 	case ProductID:
 		assetName = AssetName
-	case FrontendProductID:
-		assetName = FrontendAssetName
 	default:
 		return errors.New("更新产品或发布通道不匹配")
 	}
@@ -187,7 +183,7 @@ func BuildManifest(assetPath, version string, sequence uint64, notes string, iss
 
 func BuildManifestFor(product, assetName, assetPath, version string, sequence uint64, notes string, issuedAt, expiresAt time.Time) (Manifest, error) {
 	var m Manifest
-	if (product != ProductID || assetName != AssetName) && (product != FrontendProductID || assetName != FrontendAssetName) {
+	if product != ProductID || assetName != AssetName {
 		return m, errors.New("更新产品或文件名无效")
 	}
 	if !versionPattern.MatchString(version) || sequence == 0 {

@@ -118,6 +118,10 @@ type App struct {
 	lastSeen           time.Time
 	generation         int
 	progress           engine.Progress
+	progPhase          string
+	progLastDone       int64
+	progLastTime       time.Time
+	progRate           float64
 	preview            *Preview
 	snapshot           *engine.VSSSnapshot
 	snapshots          []engine.VSSSnapshot
@@ -151,11 +155,7 @@ type App struct {
 	args               Args
 	progressSeen       time.Time
 	updates            *updater.Manager
-	frontendUpdates    *updater.Manager
 	frontendAssets     *frontendAssetFS
-	frontendVersion    string
-	frontendSequence   string
-	frontendReload     bool
 	terminals          *terminal.Manager
 	terminalVault      *terminal.Vault
 	networkAuth        *campus.Manager
@@ -184,8 +184,6 @@ type Build struct {
 	Version          string
 	Sequence         string
 	PublicKey        string
-	FrontendVersion  string
-	FrontendSequence string
 }
 
 type Args struct {
@@ -252,7 +250,6 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 			_ = assetFS.SetRoot(installedFrontend)
 		}
 	}
-	activeFrontendVersion, activeFrontendSequence, _ := loadFrontendActivation(data, build.PublicKey, build.FrontendVersion, build.FrontendSequence, assetFS)
 	engine.CleanupStaleStages(data)
 	cfg, e := engine.LoadConfig(data, legacy)
 	if e != nil {
@@ -265,7 +262,7 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	if e != nil {
 		return nil, e
 	}
-	a := &App{outgoing: map[string]engine.JobView{}, data: data, legacy: legacy, cfg: cfg, cache: cache, notify: make(chan struct{}, 1), subscribers: map[chan []byte]bool{}, args: args, retries: []engine.RetryView{}, frontendAssets: assetFS, frontendVersion: activeFrontendVersion, frontendSequence: activeFrontendSequence, links: map[string]*peerLink{},
+	a := &App{outgoing: map[string]engine.JobView{}, data: data, legacy: legacy, cfg: cfg, cache: cache, notify: make(chan struct{}, 1), subscribers: map[chan []byte]bool{}, args: args, build: build, retries: []engine.RetryView{}, frontendAssets: assetFS, links: map[string]*peerLink{},
 		autoWatchers: map[string]context.CancelFunc{}, autoPending: map[string]*time.Timer{}, autoSuppress: map[string]time.Time{}}
 	a.remoteDesktop = newRemoteDesktopRuntime(filepath.Join(data, "remote-desktop"), a.emitRemoteDesktopEvent)
 	asst, e := assistant.New(filepath.Join(data, "assistant"), assistantRoots(cfg), a.changed)
@@ -331,10 +328,8 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 		return updater.Sources(peers, code)
 	}
 	a.updates = updater.NewManager(data, build.Version, build.Sequence, build.PublicKey, peers, a.changed)
-	a.frontendUpdates = updater.NewArtifactManager(data, updater.FrontendProductID, updater.FrontendAssetName, "frontend-manifest.json", a.frontendVersion, a.frontendSequence, build.PublicKey, peers, a.changed)
 	s.Updates = a
 	a.updates.Start(ctx)
-	a.frontendUpdates.Start(ctx)
 	a.history = engine.Backups(data, legacy)
 	a.logs = []string{"Go 同步内核已就绪"}
 	if raw, err := os.ReadFile(filepath.Join(data, "activity.log")); err == nil {

@@ -26,8 +26,6 @@ import (
 // 它们必须留在 main 包：-ldflags -X 只能改写主包变量，换了包注入就会静默失效。
 var appVersion = ""
 var releaseSequence = ""
-var frontendVersion = ""
-var frontendSequence = ""
 var updatePublicKey = ""
 
 func runtimeAssets() (fs.FS, error) {
@@ -135,8 +133,6 @@ func main() {
 		Version:          appVersion,
 		Sequence:         releaseSequence,
 		PublicKey:        updatePublicKey,
-		FrontendVersion:  frontendVersion,
-		FrontendSequence: frontendSequence,
 	}, assets)
 	if e != nil {
 		fmt.Fprintln(os.Stderr, e)

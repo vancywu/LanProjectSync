@@ -19,7 +19,7 @@ const state = {
   auto_sync: [], parallel: 32, backup_enabled: true, full_check: false, code: "ABCD-EFGH", fingerprint: "AA:BB", port: 47831,
   logs: [], version: "0.10.9", sync_authorizations: [],
   terminal: { supported: true, requests: [], grants: [], sessions: [] },
-  update: null, frontend_version: "0.10.9", frontend_reload_required: false, frontend_update: null,
+  update: null,
   network_auth: { enabled: false, mode: "wifi", ssid: "", url: "", username: "", service: "", user_selector: "", password_selector: "", submit_selector: "", has_password: false, result: { state: "", message: "", checked: 0 }, schedule: "off" },
   active_job: null,
 };

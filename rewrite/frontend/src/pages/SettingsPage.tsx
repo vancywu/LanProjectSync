@@ -168,11 +168,11 @@ export default function SettingsPage() {
           <Panel
             title="软件更新"
             icon={<ArrowDownload24Regular />}
-            description={"内核 " + (state.version || "—") + " · 界面 " + (state.frontend_version || state.version || "—")}
+            description={state.version || "—"}
           >
             {state.update ? (
               <UpdateChannel
-                label="内核"
+                label="软件"
                 currentVersion={state.version}
                 channel={state.update}
                 installLabel="安装并重启"
@@ -184,29 +184,11 @@ export default function SettingsPage() {
                 onUseGitee={() => void runCommand({ action: "use-gitee-update" })}
               />
             ) : null}
-            {state.frontend_update ? (
-              <UpdateChannel
-                label="界面资源"
-                currentVersion={state.frontend_version || state.version}
-                channel={state.frontend_update}
-                installLabel="应用界面更新"
-                busy={busy}
-                onCheck={() => void runCommand({ action: "check-frontend-updates" })}
-                onDownload={() => void runCommand({ action: "download-frontend-update" })}
-                onInstall={() => void runCommand({ action: "apply-frontend-update" })}
-                onCancel={() => void runCommand({ action: "cancel-frontend-update" })}
-              />
-            ) : null}
             {state.update ? (
               <div className={styles.switches}>
                 <Switch checked={state.update.preferences.auto_check} label="自动检查" onChange={(_, data) => { void api.action({ action: "update-preferences", auto_check: data.checked, auto_download: state.update!.preferences.auto_download }); }} />
-                <Switch checked={state.update.preferences.auto_download} label="自动下载内核" onChange={(_, data) => { void api.action({ action: "update-preferences", auto_check: state.update!.preferences.auto_check, auto_download: data.checked }); }} />
+                <Switch checked={state.update.preferences.auto_download} label="自动下载" onChange={(_, data) => { void api.action({ action: "update-preferences", auto_check: state.update!.preferences.auto_check, auto_download: data.checked }); }} />
               </div>
-            ) : null}
-            {state.frontend_reload_required ? (
-              <MessageBar intent="warning">
-                界面更新已应用，重新加载后生效 <Button size="small" onClick={() => window.location.reload()}>重新加载</Button>
-              </MessageBar>
             ) : null}
           </Panel>
 

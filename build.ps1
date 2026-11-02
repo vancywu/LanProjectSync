@@ -1,12 +1,10 @@
-﻿param(
+param(
     [string]$Destination = (Join-Path $PSScriptRoot '..'),
     [switch]$SkipChecks,
     [switch]$SkipTests,
     # 这四个参数留空时从 rewrite\VERSION 读取；显式传参仍然优先，用于手工构建旧版本。
     [string]$Version = '',
     [UInt64]$ReleaseSequence = 0,
-    [string]$FrontendVersion = '',
-    [UInt64]$FrontendSequence = 0,
     [string]$UpdatePublicKeyPath = '',
     [string]$CodeSignThumbprint = '',
     [string]$TimestampUrl = 'http://timestamp.digicert.com'
@@ -132,9 +130,7 @@ New-Item -ItemType Directory -Path $env:GOCACHE, $env:GOTMPDIR -Force | Out-Null
 $versionDefaults = Read-VersionFile -RepoRoot $PSScriptRoot
 if (-not $Version) { $Version = $versionDefaults.Version }
 if ($ReleaseSequence -eq 0) { $ReleaseSequence = $versionDefaults.Sequence }
-if (-not $FrontendVersion) { $FrontendVersion = $versionDefaults.FrontendVersion }
-if ($FrontendSequence -eq 0) { $FrontendSequence = $versionDefaults.FrontendSequence }
-Write-Host ("版本 {0} (序号 {1}) · 前端 {2} (序号 {3}) · 来源 rewrite\VERSION" -f $Version, $ReleaseSequence, $FrontendVersion, $FrontendSequence)
+Write-Host ("版本 {0} (序号 {1}) · 来源 rewrite\VERSION" -f $Version, $ReleaseSequence)
 foreach ($command in @('go','npm.cmd')) {
     if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "missing tool $command" }
 }
@@ -153,7 +149,8 @@ $iconImage.Dispose()
 $iconSource.Dispose()
 Push-Location $rewriteRoot
 try {
-	$ldflags = "-X main.appVersion=$Version -X main.releaseSequence=$ReleaseSequence -X main.frontendVersion=$FrontendVersion -X main.frontendSequence=$FrontendSequence"
+	# -s -w 剥离符号表与 DWARF 调试信息，发布 EXE 可减重约三成；版本号注入保持不变。
+	$ldflags = "-s -w -X main.appVersion=$Version -X main.releaseSequence=$ReleaseSequence"
     if ($UpdatePublicKeyPath) {
         if (-not (Test-Path -LiteralPath $UpdatePublicKeyPath -PathType Leaf)) { throw "missing update public key $UpdatePublicKeyPath" }
         $keyBytes = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $UpdatePublicKeyPath).Path)

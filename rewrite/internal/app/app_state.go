@@ -167,7 +167,6 @@ func (a *App) onEngine(kind string, value any) {
 		a.mu.Lock()
 		can := a.client == nil && !a.busy
 		autoCheck := a.updates != nil && a.updates.Preferences().AutoCheck
-		frontendAutoCheck := a.frontendUpdates != nil && a.frontendUpdates.Preferences().AutoCheck
 		a.mu.Unlock()
 		if can {
 			a.background("正在连接设备", func(ctx context.Context) error { return a.connect(ctx, p.Address, false, p.Session) })
@@ -177,9 +176,6 @@ func (a *App) onEngine(kind string, value any) {
 		// release gets a chance without waiting for the next daily timer.
 		if autoCheck && a.updates != nil {
 			go func() { _ = a.updates.Check(a.task) }()
-		}
-		if frontendAutoCheck && a.frontendUpdates != nil {
-			go func() { _ = a.frontendUpdates.Check(a.task) }()
 		}
 	case "peer-disconnected":
 		p := value.(engine.Peer)
@@ -244,6 +240,12 @@ func (a *App) State() map[string]any {
 	ownAddress := fmt.Sprintf("127.0.0.1:%d", ownPort)
 	for _, p := range a.service.Peers {
 		if p.ID == a.cfg.ID || (p.Port == ownPort && p.Name == a.cfg.Name) {
+			continue
+		}
+		// Unverified peers that have not been seen recently are ghosts from
+		// earlier discovery sweeps; hide them so the overview only shows
+		// devices that are actually reachable or already paired.
+		if !p.Verified && engine.Now()-p.Seen > 30 {
 			continue
 		}
 		p.Favorite = a.favorite(p)
@@ -377,7 +379,7 @@ func (a *App) State() map[string]any {
 	if a.ayakaleaf != nil {
 		ayakaleafView = a.ayakaleaf.View()
 	}
-	return map[string]any{"id": a.cfg.ID, "name": a.cfg.Name, "projects": projects, "devices": devices, "connections": connections, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "conflicts": conflicts, "retries": a.retries, "auto_sync": autoSync, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "code": a.cfg.Code, "fingerprint": a.service.Fingerprint, "port": a.service.Port(), "version": a.build.Version, "update": a.updates.View(), "frontend_version": a.frontendVersion, "frontend_reload_required": a.frontendReload, "frontend_update": a.frontendUpdates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "network_auth": networkView, "netbird": netbirdView, "snapshot": a.snapshotView(), "snapshot_available": engine.VSSElevated(), "snapshot_storage": a.snapshotStorageView(), "resumes": a.resumeViews(), "file_transfer": a.fileTransferView(), "ayakaleaf": ayakaleafView}
+	return map[string]any{"id": a.cfg.ID, "name": a.cfg.Name, "projects": projects, "devices": devices, "connections": connections, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "conflicts": conflicts, "retries": a.retries, "auto_sync": autoSync, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "code": a.cfg.Code, "fingerprint": a.service.Fingerprint, "port": a.service.Port(), "version": a.build.Version, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "network_auth": networkView, "netbird": netbirdView, "snapshot": a.snapshotView(), "snapshot_available": engine.VSSElevated(), "snapshot_storage": a.snapshotStorageView(), "resumes": a.resumeViews(), "file_transfer": a.fileTransferView(), "ayakaleaf": ayakaleafView}
 }
 
 func (a *App) favorite(p engine.Peer) bool {
@@ -391,6 +393,42 @@ func (a *App) favorite(p engine.Peer) bool {
 
 func (a *App) report(p engine.Progress) {
 	a.mu.Lock()
+	// ETA is derived from per-phase timing so it works uniformly for check,
+	// transfer and apply, which each use different progress scales. The rate
+	// only advances once at least 100 ms has elapsed since the last sample,
+	// then is exponentially smoothed to avoid jitter on bursty updates.
+	if p.Phase != "" && p.Total > 0 {
+		now := time.Now()
+		if p.Phase == a.progPhase {
+			dt := now.Sub(a.progLastTime).Seconds()
+			if dt >= 0.1 {
+				instRate := float64(p.Done-a.progLastDone) / dt
+				if instRate > 0 {
+					if a.progRate == 0 {
+						a.progRate = instRate
+					} else {
+						a.progRate = 0.7*a.progRate + 0.3*instRate
+					}
+				}
+				a.progLastTime = now
+				a.progLastDone = p.Done
+			}
+		} else {
+			a.progPhase = p.Phase
+			a.progLastDone = p.Done
+			a.progLastTime = now
+			a.progRate = 0
+		}
+		if a.progRate > 0 && p.Total > p.Done {
+			p.ETA = float64(p.Total-p.Done) / a.progRate
+		} else {
+			p.ETA = 0
+		}
+	} else {
+		a.progPhase = ""
+		a.progRate = 0
+		p.ETA = 0
+	}
 	a.progress = p
 	if a.transferID != "" {
 		if job, ok := a.outgoing[a.transferID]; ok {

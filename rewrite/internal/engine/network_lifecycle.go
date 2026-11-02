@@ -27,7 +27,17 @@ func (s *Service) Commit(j *Job) error {
 	j.Applying = false
 	s.Mu.Unlock()
 	if e != nil {
+		// A resumable session must survive an interrupted apply the same way it
+		// survives an interrupted transfer: keep the stage and journal so the
+		// sender's recorded session can actually be resumed instead of falling
+		// through to a terminal state that the history page reports as expired.
+		msg := e.Error()
 		if j.Ctx.Err() != nil {
+			msg = ErrCancelled.Error()
+		}
+		if j.Resumable {
+			s.Interrupt(j, msg)
+		} else if j.Ctx.Err() != nil {
 			s.Finish(j, "cancelled", ErrCancelled.Error())
 		} else {
 			s.Finish(j, "failed", e.Error())

@@ -254,6 +254,10 @@ func transferControlled(req transferRequest) (Status, error) {
 	}
 	total := Summary(p).Bytes
 	done := int64(0)
+	// displayDone is the monotonic high-water mark reported to the UI. The
+	// accounting counter done can dip when a failed batch refunds its bytes,
+	// but the progress bar must never move backward, so we report the peak.
+	displayDone := int64(0)
 	started := time.Now()
 	mu := sync.Mutex{}
 	verified := map[string]string{}
@@ -261,7 +265,10 @@ func transferControlled(req transferRequest) (Status, error) {
 	tick := func(n int64, name string) {
 		mu.Lock()
 		done = max(int64(0), min(total, done+n))
-		value := Progress{Phase: "transfer", Done: done, Total: total, Path: name, Speed: float64(done) / max(.01, time.Since(started).Seconds())}
+		if done > displayDone {
+			displayDone = done
+		}
+		value := Progress{Phase: "transfer", Done: displayDone, Total: total, Path: name, Speed: float64(displayDone) / max(.01, time.Since(started).Seconds())}
 		mu.Unlock()
 		if report != nil && limit.allow(value.Done == total) {
 			if paths != nil {

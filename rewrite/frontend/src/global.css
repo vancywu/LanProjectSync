@@ -57,3 +57,19 @@ a { color: inherit; }
   .file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr) 78px; }
   .file-pane .fui-Input { width: 112px; }
 }
+
+/* FluentUI Toaster renders inside the frameless Wails window whose body is
+   transparent. Without an explicit opaque surface the toast text floats over
+   whatever content sits behind it. Pin a solid background and elevation so the
+   notification is always readable in both light and dark themes. */
+.fui-Toast {
+  background-color: var(--colorNeutralBackground6, #fff) !important;
+  color: var(--colorNeutralForeground1, #202B3A) !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18), 0 1px 4px rgba(0, 0, 0, 0.10) !important;
+  border: 1px solid var(--colorNeutralStroke2, #DCE4ED);
+}
+[data-theme="dark"] .fui-Toast {
+  background-color: var(--colorNeutralBackground6, #2B3A4E) !important;
+  color: var(--colorNeutralForeground1, #F0F4FA) !important;
+  border-color: var(--colorNeutralStroke2, #3D4C5E);
+}
