@@ -40,7 +40,10 @@ if (-not $SkipBuild) {
 if (-not (Test-Path -LiteralPath $exe)) { throw "missing $exe" }
 if (-not (Test-Path -LiteralPath (Join-Path $destinationPath 'engine\librustdesk.dll'))) { throw 'native remote desktop engine is missing' }
 if (-not (Test-Path -LiteralPath (Join-Path $rewrite 'frontend\dist\index.html'))) { throw 'frontend build output is missing' }
-if (-not (Test-Path -LiteralPath $notesPath)) {
+if ($Notes) {
+    # 每次打包都以当前发行说明为准，避免复用目录里的旧说明文件。
+    [IO.File]::WriteAllText($notesPath, "# GeneralStore $Version`n`n$Notes`n", (New-Object Text.UTF8Encoding($false)))
+} elseif (-not (Test-Path -LiteralPath $notesPath)) {
     # LF 行尾、无 BOM：与 .gitattributes 对 *.md 的约定一致。
     [IO.File]::WriteAllText($notesPath, "# GeneralStore $Version`n`n$Notes`n", (New-Object Text.UTF8Encoding($false)))
 }
@@ -57,7 +60,7 @@ try {
 } finally {
     Pop-Location
 }
-Compress-Archive -Path $exe, $installer, (Join-Path $destinationPath 'engine'), (Join-Path $destinationPath 'SubnetDesk-LICENCE.txt'), $manifest, $notesPath, (Join-Path $PSScriptRoot 'install.ps1'), (Join-Path $PSScriptRoot 'uninstall.ps1'), (Join-Path $destinationPath 'app-version.txt') -DestinationPath $zip -CompressionLevel Optimal -Force
+Compress-Archive -Path $exe, $installer, (Join-Path $destinationPath 'engine'), (Join-Path $destinationPath 'frontend'), (Join-Path $destinationPath 'SubnetDesk-LICENCE.txt'), $manifest, $notesPath, (Join-Path $PSScriptRoot 'install.ps1'), (Join-Path $PSScriptRoot 'uninstall.ps1'), (Join-Path $destinationPath 'app-version.txt') -DestinationPath $zip -CompressionLevel Optimal -Force
 # 校验和清单落盘。以前只 Write-Host 打印，SHA256SUMS.txt 是手工生成的，
 # 所以漏掉了 install/uninstall/RELEASE-NOTES，而且行尾是 CRLF，sha256sum -c 会全部失败。
 # 现在：对发布目录里的全部产物求哈希，使用 LF 行尾与小写文件名相对路径，
@@ -75,13 +78,20 @@ $expectedNames = @((
     'GeneralStore-Setup.exe',
     'app-version.txt'
 ))
+$frontendRoot = Join-Path $destinationPath 'frontend'
+if (-not (Test-Path -LiteralPath (Join-Path $frontendRoot 'dist\index.html') -PathType Leaf)) { throw 'frontend files are missing from the release directory' }
+foreach ($frontendFile in (Get-ChildItem -LiteralPath $frontendRoot -File -Recurse)) {
+    $relative = [IO.Path]::GetRelativePath($destinationPath, $frontendFile.FullName).Replace('\', '/')
+    $expectedNames += $relative
+}
 $present = @(
     Get-ChildItem -LiteralPath $destinationPath -File | ForEach-Object { $_.Name }
     )
 $stray = @($present | Where-Object { $_ -notin $expectedNames -and $_ -ne 'SHA256SUMS.txt' })
 if ($stray) { Write-Warning "发布目录含计划外文件（不会写入清单）：$($stray -join ', ')" }
 $lines = foreach ($name in $expectedNames) {
-    $item = Join-Path $destinationPath $name
+    $localName = $name.Replace('/', '\')
+    $item = Join-Path $destinationPath $localName
     if (-not (Test-Path -LiteralPath $item -PathType Leaf)) { throw "发布产物缺失，无法生成校验和：$item" }
     "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 -LiteralPath $item).Hash.ToLowerInvariant(), $name
 }

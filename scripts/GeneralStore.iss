@@ -38,6 +38,7 @@ Source: "{#SourceDir}\app-version.txt"; DestDir: "{app}"; Flags: ignoreversion s
 Source: "{#SourceDir}\SubnetDesk-LICENCE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\install.ps1"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\uninstall.ps1"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#SourceDir}\frontend\dist\*"; DestDir: "{app}\frontend\dist"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceDir}\engine\*"; DestDir: "{app}\engine"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
@@ -53,6 +54,7 @@ Filename: "{app}\GeneralStore.exe"; Description: "启动 GeneralStore"; Flags: p
 [InstallDelete]
 Type: files; Name: "{app}\LanProjectSync.exe"
 Type: filesandordirs; Name: "{app}\engine"
+Type: filesandordirs; Name: "{app}\frontend"
 
 [Code]
 procedure CurStepChanged(CurStep: TSetupStep);

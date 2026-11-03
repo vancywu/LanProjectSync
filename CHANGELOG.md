@@ -21,6 +21,7 @@
 ### 内部
 
 - 清理与重构：移除 app_actions、frontend_assets、network_routes、web_bridge 等冗余实现及 release-frontend 脚本，精简版本字段（VERSION 仅保留 version/sequence）。
+- 修复 Windows 安装程序和便携压缩包遗漏独立前端资源的问题。
 
 ## 0.12.2（序号 43，2026-11-01）
 
