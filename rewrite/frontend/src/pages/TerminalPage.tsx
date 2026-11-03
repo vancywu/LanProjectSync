@@ -169,7 +169,7 @@ export default function TerminalPage() {
                 </div>
                 <div className={styles.paneBody}>
                   {pane.state === "running" ? (
-                    <TerminalPane key={pane.id} ref={(handle) => { panesRef.current.set(pane.id, handle); }} hostKey={tab.hostKey} sessionId={pane.sessionId} settings={settings}
+                    <TerminalPane key={pane.id} ref={(handle) => { panesRef.current.set(pane.id, handle); }} hostKey={tab.hostKey} sessionId={pane.sessionId} settings={settings} readOnly={pane.viewOnly}
                       onExit={(code) => setPaneState(tab.id, pane.id, "exited", code)}
                       onContextMenu={(event) => setMenu(event)} />
                   ) : (

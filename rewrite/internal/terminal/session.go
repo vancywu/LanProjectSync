@@ -111,20 +111,6 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 		return Reply{Sessions: views}, nil
 	}
 	if c.Op == "create" {
-		if len(m.sessions) >= maxSessions {
-			m.mu.Unlock()
-			return Reply{}, errors.New("终端会话已达上限，请结束不用的会话")
-		}
-		owned := 0
-		for _, existing := range m.sessions {
-			if existing.owner == owner {
-				owned++
-			}
-		}
-		if owned >= maxSessionsPerOwner {
-			m.mu.Unlock()
-			return Reply{}, errors.New("本设备的终端会话已达上限")
-		}
 		if !dimensions(c.Cols, c.Rows) || (c.Shell != "powershell" && c.Shell != "cmd") {
 			m.mu.Unlock()
 			return Reply{}, errors.New("终端参数无效")

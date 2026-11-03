@@ -6,6 +6,7 @@ import { formatDateTime } from "@/lib/format";
 import AppDialog from "@/ui/AppDialog";
 import { List, ListRow } from "@/ui/List";
 import EmptyState from "@/ui/EmptyState";
+import { openHostedView } from "@/terminal/store";
 
 const useStyles = makeStyles({
   section: { display: "grid", gap: "8px" },
@@ -85,7 +86,10 @@ export default function HostedTerminalsDialog({ open, onClose }: { open: boolean
                 title={session.name}
                 subtitle={(session.project || "默认目录") + (session.dir ? " / " + session.dir : "") + " · " + session.shell + " · " + session.cols + "×" + session.rows}
                 badge={<Badge appearance="tint" color="success">运行中</Badge>}
-                actions={<Button size="small" appearance="outline" onClick={() => void act("end-local", session.id)}>结束</Button>}
+                actions={<>
+                  <Button size="small" appearance="outline" onClick={() => { void openHostedView(session); onClose(); }}>查看</Button>
+                  <Button size="small" appearance="outline" onClick={() => void act("end-local", session.id)}>结束</Button>
+                </>}
               />
             ))}
           </List>

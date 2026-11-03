@@ -18,8 +18,6 @@ import (
 	"time"
 )
 
-const maxSessions = 8
-const maxSessionsPerOwner = 4
 const grantTTL = 7 * 24 * time.Hour
 const outputLimit = 1 << 20
 
@@ -352,6 +350,21 @@ func (m *Manager) Local() LocalView {
 	})
 	return v
 }
+// PollLocal reads output from a locally hosted session without the owner
+// check, so this machine can view terminals that remote peers are running on it.
+func (m *Manager) PollLocal(id string, offset int64, snapshot bool) (Reply, error) {
+	m.mu.Lock()
+	s := m.sessions[id]
+	if s == nil {
+		m.mu.Unlock()
+		return Reply{}, errors.New("终端会话不存在")
+	}
+	m.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return s.poll(ctx, Command{Op: "poll", ID: id, Offset: offset, Snapshot: snapshot})
+}
+
 func (m *Manager) Revoke(id string) error {
 	m.mu.Lock()
 	var owner string

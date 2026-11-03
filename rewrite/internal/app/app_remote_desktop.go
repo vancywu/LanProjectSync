@@ -15,6 +15,48 @@ func (a *App) emitRemoteDesktopEvent(event map[string]any) {
 	if a.ctx != nil {
 		wr.EventsEmit(a.ctx, "remote-desktop", event)
 	}
+	if event["type"] == "authorization_request" {
+		id, _ := event["request_id"].(string)
+		peerID, _ := event["peer_id"].(string)
+		peerName, _ := event["peer_name"].(string)
+		address, _ := event["address"].(string)
+		expires, _ := event["expires_in_secs"].(float64)
+		a.setRemoteDesktopAuth(RemoteDesktopAuthorizationRequest{ID: id, PeerID: peerID, PeerName: peerName, Address: address, ExpiresInSec: uint64(expires)})
+	}
+}
+
+func (a *App) setRemoteDesktopAuth(req RemoteDesktopAuthorizationRequest) {
+	a.remoteDesktopAuthMu.Lock()
+	for _, existing := range a.remoteDesktopAuth {
+		if existing.ID == req.ID {
+			a.remoteDesktopAuthMu.Unlock()
+			return
+		}
+	}
+	a.remoteDesktopAuth = append(a.remoteDesktopAuth, req)
+	a.remoteDesktopAuthMu.Unlock()
+	a.changed()
+}
+
+func (a *App) clearRemoteDesktopAuth(id string) {
+	a.remoteDesktopAuthMu.Lock()
+	kept := a.remoteDesktopAuth[:0]
+	for _, existing := range a.remoteDesktopAuth {
+		if existing.ID != id {
+			kept = append(kept, existing)
+		}
+	}
+	a.remoteDesktopAuth = kept
+	a.remoteDesktopAuthMu.Unlock()
+	a.changed()
+}
+
+func (a *App) remoteDesktopAuthView() []RemoteDesktopAuthorizationRequest {
+	a.remoteDesktopAuthMu.Lock()
+	defer a.remoteDesktopAuthMu.Unlock()
+	out := make([]RemoteDesktopAuthorizationRequest, len(a.remoteDesktopAuth))
+	copy(out, a.remoteDesktopAuth)
+	return out
 }
 
 type RemoteDesktopState struct {
@@ -114,7 +156,9 @@ func (a *App) RemoteDesktopDecideAuthorization(requestID string, approved bool) 
 	if strings.TrimSpace(requestID) == "" || len(requestID) > 64 {
 		return fmt.Errorf("授权请求无效或已过期")
 	}
-	return a.remoteDesktop.DecideAuthorization(requestID, approved)
+	err := a.remoteDesktop.DecideAuthorization(requestID, approved)
+	a.clearRemoteDesktopAuth(requestID)
+	return err
 }
 
 func (a *App) RemoteDesktopCloseSession(sessionID string) error {

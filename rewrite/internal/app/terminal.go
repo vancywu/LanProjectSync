@@ -66,6 +66,8 @@ func (a *App) Terminal(host string, cmd terminal.Command) (terminal.Reply, error
 		return terminal.Reply{}, manager.EndLocal(cmd.ID)
 	case "end-all":
 		return terminal.Reply{State: strconv.Itoa(manager.EndAllLocal())}, nil
+	case "poll-local":
+		return manager.PollLocal(cmd.ID, cmd.Offset, cmd.Snapshot)
 	}
 	ctx, cancel := context.WithTimeout(a.task, 25*time.Second)
 	defer cancel()

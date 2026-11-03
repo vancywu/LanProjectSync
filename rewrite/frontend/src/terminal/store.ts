@@ -11,6 +11,7 @@ export type TermPane = {
   dir: string;
   state: "running" | "exited";
   exit: number;
+  viewOnly?: boolean;
 };
 export type TermTab = {
   id: string;
@@ -31,14 +32,35 @@ export type TermTab = {
 };
 
 type Snapshot = { tabs: TermTab[]; active: string | null };
-let state: Snapshot = { tabs: [], active: null };
+
+const STORAGE_KEY = "lps.terminals.v1";
+
+function loadPersisted(): Snapshot {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { tabs: [], active: null };
+    const parsed = JSON.parse(raw) as Snapshot;
+    if (!Array.isArray(parsed.tabs)) return { tabs: [], active: null };
+    for (const tab of parsed.tabs) { tab.status = "ready"; tab.message = ""; }
+    const active = parsed.active && parsed.tabs.some((item) => item.id === parsed.active) ? parsed.active : (parsed.tabs[0]?.id || null);
+    return { tabs: parsed.tabs, active };
+  } catch {
+    return { tabs: [], active: null };
+  }
+}
+
+let state: Snapshot = loadPersisted();
 const listeners = new Set<() => void>();
 const approved = new Set<string>();
 const busy = new Set<string>();
 let counter = 0;
 
+function persist() {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch { /* ignore quota */ }
+}
 function emit() {
   state = { ...state, tabs: state.tabs.map((tab) => ({ ...tab, panes: [...tab.panes] })) };
+  persist();
   for (const listener of listeners) listener();
 }
 function uid(prefix: string) { counter += 1; return prefix + "-" + Date.now().toString(36) + "-" + counter; }
@@ -147,7 +169,7 @@ export async function closePane(tabId: string, paneId: string) {
   const tab = state.tabs.find((item) => item.id === tabId);
   const pane = tab?.panes.find((item) => item.id === paneId);
   if (!tab || !pane) return;
-  void api.terminal(tab.hostKey, { op: "end", id: pane.sessionId }).catch(() => undefined);
+  if (!pane.viewOnly) void api.terminal(tab.hostKey, { op: "end", id: pane.sessionId }).catch(() => undefined);
   const panes = tab.panes.filter((item) => item.id !== paneId);
   if (!panes.length) { await closeTab(tabId); return; }
   update(tabId, { panes, activePane: tab.activePane === paneId ? panes[panes.length - 1].id : tab.activePane });
@@ -156,7 +178,7 @@ export async function closePane(tabId: string, paneId: string) {
 export async function closeTab(tabId: string) {
   const tab = state.tabs.find((item) => item.id === tabId);
   if (!tab) return;
-  for (const pane of tab.panes) if (pane.state === "running") void api.terminal(tab.hostKey, { op: "end", id: pane.sessionId }).catch(() => undefined);
+  for (const pane of tab.panes) if (pane.state === "running" && !pane.viewOnly) void api.terminal(tab.hostKey, { op: "end", id: pane.sessionId }).catch(() => undefined);
   const tabs = state.tabs.filter((item) => item.id !== tabId);
   const index = state.tabs.findIndex((item) => item.id === tabId);
   const active = state.active === tabId ? (tabs[Math.max(0, index - 1)]?.id || null) : state.active;
@@ -168,9 +190,37 @@ export async function restartPane(tabId: string, paneId: string) {
   const tab = state.tabs.find((item) => item.id === tabId);
   const pane = tab?.panes.find((item) => item.id === paneId);
   if (!tab || !pane) return;
+  if (pane.viewOnly) {
+    update(tabId, { panes: tab.panes.filter((item) => item.id !== paneId), activePane: tab.panes.find((item) => item.id !== paneId)?.id || "" });
+    return;
+  }
   void api.terminal(tab.hostKey, { op: "end", id: pane.sessionId }).catch(() => undefined);
   update(tabId, { panes: tab.panes.filter((item) => item.id !== paneId), activePane: tab.panes.find((item) => item.id !== paneId)?.id || "" });
   await addPane(tabId);
+}
+
+export async function openHostedView(session: { id: string; name?: string; shell?: string; project?: string; dir?: string }): Promise<string | null> {
+  let tab = state.tabs.find((item) => item.hostKey === "");
+  if (!tab) {
+    const newTab: TermTab = {
+      id: uid("term"), hostKey: "", hostName: "本机", address: "",
+      title: uniqueName("本机托管终端", state.tabs.map((item) => item.title)),
+      project: "", projectName: "", dir: "", panes: [], activePane: "", layout: "row", ratio: 0.5, status: "ready", message: "", createdAt: Date.now(),
+    };
+    tab = newTab;
+    state = { tabs: [...state.tabs, tab], active: tab.id };
+    emit();
+  }
+  const existingPane = tab.panes.find((pane) => pane.sessionId === String(session.id));
+  if (existingPane) {
+    state = { ...state, active: tab.id };
+    update(tab.id, { activePane: existingPane.id });
+    return tab.id;
+  }
+  const used = tab.panes.map((pane) => pane.name);
+  const pane: TermPane = { id: "view-" + session.id, sessionId: String(session.id), name: uniqueName(session.name || "托管终端", used), shell: session.shell || "", project: session.project || "", dir: session.dir || "", state: "running", exit: 0, viewOnly: true };
+  update(tab.id, { panes: [...tab.panes, pane], activePane: pane.id });
+  return tab.id;
 }
 
 export async function sendToActive(text: string): Promise<boolean> {

@@ -4,6 +4,7 @@ import { Button, FluentProvider, Text, Toaster, useToastController } from "@/ui/
 import { darkTheme, lightTheme } from "@/theme";
 import AppDialog from "@/ui/AppDialog";
 import { setNotifier, startAppState, type NoticeIntent } from "./state";
+import { subscribe } from "@/api";
 
 type ColorMode = "light" | "dark";
 type ConfirmRequest = { title: string; text: string; action: () => void };
@@ -41,18 +42,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [notify]);
 
   useEffect(() => {
-    const off = window.runtime?.EventsOn("remote-desktop", (event: any) => {
-      if (event?.type !== "authorization_request" || !event?.request_id) return;
-      const request: RemoteApprovalPrompt = {
-        request_id: String(event.request_id),
-        peer_id: String(event.peer_id ?? ""),
-        peer_name: String(event.peer_name ?? "未知设备"),
-        address: String(event.address ?? "未知地址"),
-        expires_in_secs: Number(event.expires_in_secs) || 60,
-      };
-      setRemoteApprovals((current) => current.some((item) => item.request_id === request.request_id) ? current : [...current, request]);
+    const off = subscribe((state: any) => {
+      const pending: RemoteApprovalPrompt[] = Array.isArray(state?.remote_desktop_auth) ? state.remote_desktop_auth : [];
+      setRemoteApprovals(pending);
     });
-    return () => off?.();
+    return () => off();
   }, []);
 
   useEffect(() => {

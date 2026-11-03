@@ -28,6 +28,7 @@ export interface TerminalPaneHandle {
 interface Props {
   hostKey: string;
   sessionId: string;
+  readOnly?: boolean;
   settings: TerminalSettings;
   onExit: (code: number) => void;
   onContextMenu: (event: { x: number; y: number; hasSelection: boolean }) => void;
@@ -45,7 +46,7 @@ function encode(value: Uint8Array): string {
   return btoa(text);
 }
 
-const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane({ hostKey, sessionId, settings, onExit, onContextMenu }, ref) {
+const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane({ hostKey, sessionId, settings, onExit, onContextMenu, readOnly }, ref) {
   const styles = useStyles();
   const host = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -107,7 +108,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
       if (!dims || !Number.isFinite(dims.cols) || !Number.isFinite(dims.rows)) return;
       const cols = Math.max(20, Math.min(400, dims.cols));
       const rows = Math.max(5, Math.min(200, dims.rows));
-      if (cols !== term.cols || rows !== term.rows) { term.resize(cols, rows); void resizeRemote(); }
+      if (!readOnly && (cols !== term.cols || rows !== term.rows)) { term.resize(cols, rows); void resizeRemote(); }
     } catch { /* hidden pane has no measurable size */ }
   }
 
@@ -126,12 +127,12 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
     term.options.theme = xtermTheme(settings.theme) as never;
     termRef.current = term; fitRef.current = fitAddon; searchRef.current = searchAddon;
     fit();
-    term.focus();
-    const subscription = term.onData((data) => sendInput(new TextEncoder().encode(data)));
+    if (!readOnly) term.focus();
+    const subscription = readOnly ? undefined : term.onData((data) => sendInput(new TextEncoder().encode(data)));
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "c") { void copySelection(); return false; }
-      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "v") { void pasteClipboard(); return false; }
+      if (!readOnly && (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "v") { void pasteClipboard(); return false; }
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "f") { setSearchOpen(true); return false; }
       return true;
     });
@@ -139,7 +140,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
     observer.observe(host.current);
     return () => {
       observer.disconnect();
-      subscription.dispose();
+      subscription?.dispose();
       clearTimeout(timer.current);
       clearTimeout(resizeTimer.current);
       term.dispose();
@@ -158,7 +159,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
       while (!cancelled) {
         if (document.visibilityState === "hidden") { await sleep(500); continue; }
         try {
-          const reply = await api.terminal(hostKey, { op: "poll", id: sessionId, offset, snapshot });
+          const reply = await api.terminal(hostKey, { op: readOnly ? "poll-local" : "poll", id: sessionId, offset, snapshot });
           if (cancelled) return;
           failures = 0;
           setError("");

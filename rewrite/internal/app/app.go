@@ -176,6 +176,8 @@ type App struct {
 	ayakaleaf          *ayakaleaf.Manager
 	netbird            *netbirdclient.Manager
 	remoteDesktop      remoteDesktopRuntime
+	remoteDesktopAuthMu sync.Mutex
+	remoteDesktopAuth   []RemoteDesktopAuthorizationRequest
 }
 
 // Build 是构建期注入的版本信息。留在 main 包里是因为 -ldflags -X 只能改
