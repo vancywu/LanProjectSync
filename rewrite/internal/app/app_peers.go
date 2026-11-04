@@ -477,8 +477,9 @@ func (a *App) pairConnect(ctx context.Context, cmd Command) error {
 	defer oldService.EndReconfigure()
 	a.service.Mu.Lock()
 	name, parallel, port, fullCheck, backup := a.cfg.Name, a.cfg.Parallel, a.cfg.Port, a.cfg.FullCheck, a.cfg.BackupEnabled
+	snapshotEnabled, resumeEnabled := a.cfg.SnapshotEnabled, a.cfg.ResumeEnabled
 	a.service.Mu.Unlock()
-	if err = a.manage(ctx, Command{Action: "settings", Name: name, Code: code, Parallel: parallel, Port: port, FullCheck: fullCheck, BackupEnabled: backup}); err != nil {
+	if err = a.manage(ctx, Command{Action: "settings", Name: name, Code: code, Parallel: parallel, Port: port, FullCheck: fullCheck, BackupEnabled: backup, SnapshotEnabled: snapshotEnabled, ResumeEnabled: resumeEnabled}); err != nil {
 		return err
 	}
 	return a.connect(ctx, pending.Address, true, "")

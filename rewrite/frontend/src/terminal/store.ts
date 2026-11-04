@@ -41,7 +41,13 @@ function loadPersisted(): Snapshot {
     if (!raw) return { tabs: [], active: null };
     const parsed = JSON.parse(raw) as Snapshot;
     if (!Array.isArray(parsed.tabs)) return { tabs: [], active: null };
-    for (const tab of parsed.tabs) { tab.status = "ready"; tab.message = ""; }
+    // Restored tabs keep their layout (host/project/dir/split) but drop
+    // persisted panes: a pane saved as "running" has no live connection after
+    // an app restart, so showing it would look active while typing does nothing.
+    // Clearing panes makes openTerminal → addPane run the full ensureAccess →
+    // create flow, which re-authenticates with the remote peer and starts a
+    // fresh session. The user sees "正在申请终端授权" briefly, then a working terminal.
+    for (const tab of parsed.tabs) { tab.panes = []; tab.activePane = ""; tab.status = "requesting"; tab.message = ""; }
     const active = parsed.active && parsed.tabs.some((item) => item.id === parsed.active) ? parsed.active : (parsed.tabs[0]?.id || null);
     return { tabs: parsed.tabs, active };
   } catch {
@@ -159,7 +165,16 @@ export async function openTerminal(input: OpenTerminalInput): Promise<string | n
   return tab.id;
 }
 
-export function focusTab(id: string) { if (state.tabs.some((tab) => tab.id === id)) { state = { ...state, active: id }; emit(); } }
+export function focusTab(id: string) {
+  if (!state.tabs.some((tab) => tab.id === id)) return;
+  state = { ...state, active: id };
+  emit();
+  // A restored tab has no panes (loadPersisted clears them). Focus is the
+  // moment the user actually wants to use it, so start the ensureAccess →
+  // create flow now. Without this the tab would sit empty with no affordance.
+  const tab = state.tabs.find((item) => item.id === id);
+  if (tab && !tab.panes.length) void addPane(id);
+}
 export function setActivePane(tabId: string, paneId: string) { update(tabId, { activePane: paneId }); }
 export function setPaneState(tabId: string, paneId: string, paneState: "running" | "exited", exit: number) { updatePane(tabId, paneId, { state: paneState, exit }); }
 export function setLayout(tabId: string, layout: "row" | "column") { update(tabId, { layout }); }

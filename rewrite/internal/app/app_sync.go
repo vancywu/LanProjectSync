@@ -289,14 +289,14 @@ func (a *App) prepareProject(ctx context.Context, cmd *Command, direction string
 	p.Project = project
 	p.Name = project.Name
 	scanRoot := project.Path
-	if cmd.Snapshot && direction == "pull" {
+	if cmd.Snapshot && direction == "pull" && a.cfg.SnapshotEnabled {
 		if !client.Info.Capabilities["snapshot_vss"] {
 			return st, fmt.Errorf("对端版本不支持一致性快照")
 		}
 		a.LogEvent("info", "snapshot.create_start", "remote source snapshot requested", map[string]any{"project": cmd.Project, "remote": cmd.Remote})
 		snapshotID, snapshotErr := client.CreateSourceSnapshot(ctx, cmd.Remote)
 		if snapshotErr != nil {
-			if engine.VSSNetworkUnsupported(snapshotErr) {
+			if engine.VSSNetworkUnsupported(snapshotErr) || strings.Contains(snapshotErr.Error(), "快照已禁用") {
 				st.snapshotFallback = true
 				a.LogEvent("warn", "snapshot.fallback", "remote project is on a network share; continuing without VSS", map[string]any{"project": cmd.Project, "remote": cmd.Remote})
 			} else {
@@ -308,6 +308,9 @@ func (a *App) prepareProject(ctx context.Context, cmd *Command, direction string
 			p.RemoteSnapshot = snapshotID
 			a.LogEvent("info", "snapshot.created", "remote source snapshot created", map[string]any{"project": cmd.Project, "snapshot_id": snapshotID})
 		}
+	} else if cmd.Snapshot && !a.cfg.SnapshotEnabled {
+		st.snapshotFallback = true
+		a.LogEvent("warn", "snapshot.disabled", "consistency snapshots are disabled in settings; continuing without VSS", map[string]any{"project": cmd.Project})
 	} else if cmd.Snapshot {
 		a.LogEvent("info", "snapshot.create_start", "local snapshot requested", map[string]any{"project": cmd.Project})
 		snapshot, snapshotErr := engine.CreateVSSSnapshotContext(ctx, project.Path)
@@ -864,7 +867,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 		}
 		a.logJobEvent(level, event, out.Message, out.ID, p.PID, p.Direction, out.State, transferStarted, nil)
 		if failed {
-			if !cancelled && (p.Snapshot != nil || p.RemoteSnapshot != "") {
+			if !cancelled && a.cfg.ResumeEnabled && (p.Snapshot != nil || p.RemoteSnapshot != "") {
 				// Keep the remote stage and grant so an explicit resume can reuse it.
 				a.changed()
 				return
@@ -887,7 +890,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 	transferCtl.Observe(state.PausedBy)
 	a.mu.Unlock()
 	a.changed()
-	if p.Direction == "push" && p.Snapshot != nil || p.Direction == "pull" && p.RemoteSnapshot != "" {
+	if a.cfg.ResumeEnabled && (p.Direction == "push" && p.Snapshot != nil || p.Direction == "pull" && p.RemoteSnapshot != "") {
 		sourceRoot := p.SourceRoot
 		if p.Direction == "pull" {
 			sourceRoot = p.Project.Path

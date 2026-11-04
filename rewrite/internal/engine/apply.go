@@ -216,12 +216,13 @@ func (r *applyRun) executeBulk() (bool, error) {
 }
 
 // persistIntents 把一组的意图先落盘，再返回目标路径。进程若在本组中途
-// 退出，恢复逻辑可以凭这些意图安全回滚尚未执行的动作。
-func (r *applyRun) persistIntents(start, size int, journalWriter *bufio.Writer, safeParent func(string) error) ([]string, int, error) {
+// 退出，恢复逻辑可以凭这些意图安全回滚尚未执行的动作。检查后又被修改的
+// 目标不写入意图（也不会被应用），只记录为未应用，交给完成信息汇报。
+func (r *applyRun) persistIntents(start, size int, journalWriter *bufio.Writer, safeParent func(string) error) (map[int]string, int, error) {
 	var e error
 	end := min(start+size, len(r.plan.Actions))
 	intents := make([]Intent, 0, end-start)
-	toNames := make([]string, 0, end-start)
+	toNames := map[int]string{}
 	parentMissing := map[string]bool{}
 	// Persist all intents before mutating this group. If the process exits
 	// mid-group, recovery can safely restore actions that were not reached.
@@ -243,7 +244,15 @@ func (r *applyRun) persistIntents(start, size int, journalWriter *bufio.Writer, 
 			return nil, 0, currentErr
 		}
 		if !sameForPlan(current, a.Before, r.plan.Quick) {
-			return nil, 0, fmt.Errorf("应用前文件已变化：%s", a.Path)
+			if a.Op == "delete" && current == nil {
+				// 目标已不存在，删除目标已经达成，不属于“应用前变化”。
+				continue
+			}
+			if !r.partial {
+				return nil, 0, fmt.Errorf("应用前文件已变化：%s", a.Path)
+			}
+			r.failures = append(r.failures, ApplyFailure{Path: a.Path, Op: a.Op, Error: "应用前文件已变化，已跳过", Changed: true})
+			continue
 		}
 		to, nameErr := RootName(a.Path)
 		if nameErr != nil {
@@ -274,7 +283,7 @@ func (r *applyRun) persistIntents(start, size int, journalWriter *bufio.Writer, 
 			}
 		}
 		intents = append(intents, Intent{i, parents})
-		toNames = append(toNames, to)
+		toNames[i] = to
 	}
 	for _, intent := range intents {
 		line, marshalErr := json.Marshal(intent)
@@ -326,7 +335,10 @@ func (r *applyRun) execute() error {
 				return e
 			}
 			a := r.plan.Actions[i]
-			to := toNames[i-start]
+			to, ok := toNames[i]
+			if !ok {
+				continue // 文件已变化，已在 persistIntents 中记录为未应用
+			}
 			attempts := 0
 			var opErr error
 			movedOld := false
@@ -756,7 +768,9 @@ func applyWithBackup(opts applyOptions) (string, error) {
 			} else {
 				failures = append(failures, ApplyFailure{Op: "retry", Error: "无法保存失败文件记录：" + saveErr.Error()})
 			}
-		} else {
+		} else if failureCount(failures) > 0 {
+			// Only genuinely blocked files warrant the "cannot build a retry plan"
+			// marker; targets skipped because they changed are reported separately.
 			failures = append(failures, ApplyFailure{Op: "retry", Error: "失败文件无法组成可重试计划，请重新同步"})
 		}
 	}

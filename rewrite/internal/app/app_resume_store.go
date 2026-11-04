@@ -20,6 +20,31 @@ func (a *App) loadResumes() {
 		a.quarantineCorruptStore(a.resumeFile, err.Error())
 		return
 	}
+	if !a.cfg.ResumeEnabled {
+		// 断点续传默认关闭：旧续传会话不再保留，连同本地暂存与快照一起清理。
+		droppedAll := make([]TransferResume, 0, len(resumes))
+		for i := range resumes {
+			if resumes[i].SchemaVersion == 0 {
+				resumes[i].SchemaVersion = 1
+			}
+			droppedAll = append(droppedAll, resumes[i])
+		}
+		a.mu.Lock()
+		a.resumes = []TransferResume{}
+		saveErr := a.saveResumesLocked()
+		a.mu.Unlock()
+		if saveErr != nil {
+			a.Log("保存清理后的续传记录失败：" + saveErr.Error())
+			return
+		}
+		for i := range droppedAll {
+			a.discardResumeArtifacts(droppedAll[i], nil, false)
+		}
+		if len(droppedAll) > 0 {
+			a.Log(fmt.Sprintf("断点续传已关闭，清理了 %d 个旧续传会话", len(droppedAll)))
+		}
+		return
+	}
 	keep := make([]TransferResume, 0, len(resumes))
 	dropped := make([]TransferResume, 0)
 	for _, resume := range resumes {
@@ -157,6 +182,9 @@ func (a *App) dropResumeAndArtifacts(resume TransferResume, client *engine.Clien
 
 func (a *App) resumeViews() any {
 	// Caller holds a.mu.
+	if !a.cfg.ResumeEnabled {
+		return []map[string]any{}
+	}
 	out := make([]map[string]any, 0, len(a.resumes))
 	for _, resume := range a.resumes {
 		out = append(out, map[string]any{

@@ -21,6 +21,10 @@ type ApplyFailure struct {
 	Error     string `json:"error"`
 	Attempts  int    `json:"attempts"`
 	Retryable bool   `json:"retryable"`
+	// Changed marks a target that was modified after the check and therefore
+	// skipped instead of overwritten. It is not retryable: retrying would
+	// overwrite the newer content the guard exists to protect.
+	Changed bool `json:"changed,omitempty"`
 }
 
 // RetryRecord keeps the remaining actions and the staged files needed to retry
@@ -70,6 +74,18 @@ func failureCount(failures []ApplyFailure) int {
 	count := 0
 	for _, failure := range failures {
 		if failure.Op != "retry" && failure.Retryable {
+			count++
+		}
+	}
+	return count
+}
+
+// changedCount counts targets skipped because they changed after the check.
+// They are reported separately: they are not blocked files and cannot be retried.
+func changedCount(failures []ApplyFailure) int {
+	count := 0
+	for _, failure := range failures {
+		if failure.Changed {
 			count++
 		}
 	}

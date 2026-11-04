@@ -46,7 +46,7 @@ export default function SettingsPage() {
   const projects = Array.isArray(state.projects) ? state.projects : [];
   const syncAuthorizations = Array.isArray(state.sync_authorizations) ? state.sync_authorizations : [];
   const safeLogs = Array.isArray(state.logs) ? state.logs : [];
-  const [form, setForm] = useState({ name: state.name, code: state.code, parallel: state.parallel, backup_enabled: state.backup_enabled, full_check: state.full_check, port: state.port });
+  const [form, setForm] = useState({ name: state.name, code: state.code, parallel: state.parallel, backup_enabled: state.backup_enabled, full_check: state.full_check, snapshot_enabled: state.snapshot_enabled, resume_enabled: state.resume_enabled, port: state.port });
   const [dirty, setDirty] = useState(false);
   const [showCode, setShowCode] = useState(false);
   const [logs, setLogs] = useState<string[]>(safeLogs);
@@ -54,8 +54,8 @@ export default function SettingsPage() {
   const [project, setProject] = useState<Project | null>(null);
 
   useEffect(() => {
-    if (!dirty) setForm({ name: state.name, code: state.code, parallel: state.parallel, backup_enabled: state.backup_enabled, full_check: state.full_check, port: state.port });
-  }, [state.name, state.code, state.parallel, state.backup_enabled, state.full_check, state.port, dirty]);
+    if (!dirty) setForm({ name: state.name, code: state.code, parallel: state.parallel, backup_enabled: state.backup_enabled, full_check: state.full_check, snapshot_enabled: state.snapshot_enabled, resume_enabled: state.resume_enabled, port: state.port });
+  }, [state.name, state.code, state.parallel, state.backup_enabled, state.full_check, state.snapshot_enabled, state.resume_enabled, state.port, dirty]);
 
   useEffect(() => { void api.logs().then((list) => setLogs(Array.isArray(list) ? list : [])).catch(() => {}); }, []);
   useEffect(() => { if (!dirty) setLogs(safeLogs); }, [safeLogs, dirty]);
@@ -126,6 +126,16 @@ export default function SettingsPage() {
               <Field label="同步检查">
                 <Select value={String(form.full_check)} onChange={(event) => { setForm({ ...form, full_check: event.target.value === "true" }); setDirty(true); }}>
                   <option value="false">快速检查</option><option value="true">完整校验</option>
+                </Select>
+              </Field>
+              <Field label="一致性快照" hint="关闭后不再调用系统卷影服务；同步一致性改由普通扫描保证">
+                <Select value={String(form.snapshot_enabled)} onChange={(event) => { setForm({ ...form, snapshot_enabled: event.target.value === "true" }); setDirty(true); }}>
+                  <option value="true">开启</option><option value="false">关闭</option>
+                </Select>
+              </Field>
+              <Field label="断点续传" hint="默认关闭；关闭后取消或失败不再保留续传记录">
+                <Select value={String(form.resume_enabled)} onChange={(event) => { setForm({ ...form, resume_enabled: event.target.value === "true" }); setDirty(true); }}>
+                  <option value="false">关闭</option><option value="true">开启</option>
                 </Select>
               </Field>
               <Field label="并行传输">

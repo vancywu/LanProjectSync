@@ -59,6 +59,8 @@ func (a *App) manageSettings(ctx context.Context, cmd Command) error {
 	a.cfg.Parallel = cmd.Parallel
 	a.cfg.FullCheck = cmd.FullCheck
 	a.cfg.BackupEnabled = cmd.BackupEnabled
+	a.cfg.SnapshotEnabled = cmd.SnapshotEnabled
+	a.cfg.ResumeEnabled = cmd.ResumeEnabled
 	a.cfg.Port = port
 	a.cfg.Custom = true
 	if err := a.save(); err != nil {
@@ -239,9 +241,13 @@ func (a *App) manageClearHistory(ctx context.Context, cmd Command) error {
 			}
 		}
 	}
+	// Persist the jobs that survive loop 1 (the active, non-terminal ones).
+	// Loop 1 already removed terminal records from memory; writing them back
+	// would resurrect cleared history. Keep only what is still in flight so an
+	// active transfer survives a restart after clear-history.
 	saved := map[string]engine.JobView{}
 	for id, job := range a.outgoing {
-		if engine.Terminal(job.State) {
+		if !engine.Terminal(job.State) {
 			saved[id] = job
 		}
 	}

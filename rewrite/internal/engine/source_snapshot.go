@@ -94,6 +94,9 @@ func (s *Service) deleteSourceSnapshot(ctx context.Context, id string) error {
 // already authenticated the paired peer; this is read-only project metadata,
 // similar to asking for a manifest.
 func (s *Service) SnapshotProject(ctx context.Context, projectID string) (string, error) {
+	if !s.Config.SnapshotEnabled {
+		return "", fmt.Errorf("一致性快照已禁用")
+	}
 	snapshot, err := s.createProjectSnapshot(ctx, projectID)
 	if err != nil {
 		return "", err

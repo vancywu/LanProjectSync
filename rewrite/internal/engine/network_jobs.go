@@ -156,7 +156,7 @@ func (s *Service) Request(req Request) (string, error) {
 		return "", fmt.Errorf("待处理申请过多")
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	j := &Job{ID: ID(), Req: req, State: "waiting", Message: "等待对端批准", Root: root, SnapshotID: req.SnapshotID, Created: Now(), Touched: time.Now(), Ctx: ctx, Cancel: cancel, Active: map[string]bool{}, RangeStates: map[string]*parallelChunkState{}, RangeActive: map[string]map[int64]bool{}, Cancels: map[string]context.CancelFunc{}, Verified: map[string]string{}, Copy: map[string]*Entry{}, Summary: Summary(req.Plan), Resumable: req.Snapshot}
+	j := &Job{ID: ID(), Req: req, State: "waiting", Message: "等待对端批准", Root: root, SnapshotID: req.SnapshotID, Created: Now(), Touched: time.Now(), Ctx: ctx, Cancel: cancel, Active: map[string]bool{}, RangeStates: map[string]*parallelChunkState{}, RangeActive: map[string]map[int64]bool{}, Cancels: map[string]context.CancelFunc{}, Verified: map[string]string{}, Copy: map[string]*Entry{}, Summary: Summary(req.Plan), Resumable: req.Snapshot && s.Config.ResumeEnabled}
 	for i := range j.Req.Plan.Actions {
 		a := &j.Req.Plan.Actions[i]
 		if a.Op == "copy" {

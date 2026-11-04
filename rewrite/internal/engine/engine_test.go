@@ -19,7 +19,7 @@ func fixture(t *testing.T) (string, string, string, *Service, *Client) {
 	os.MkdirAll(src, 0700)
 	os.MkdirAll(dst, 0700)
 	os.MkdirAll(data, 0700)
-	cfg := &Config{ID: ID(), Name: "Receiver", BackupEnabled: true, Code: "paired-integration-code", Parallel: 16, Projects: map[string]Project{"project": {Name: "Project", Path: dst, Excludes: []string{}, FileWrite: true}}}
+	cfg := &Config{ID: ID(), Name: "Receiver", BackupEnabled: true, ResumeEnabled: true, Code: "paired-integration-code", Parallel: 16, Projects: map[string]Project{"project": {Name: "Project", Path: dst, Excludes: []string{}, FileWrite: true}}}
 	s, e := NewService(data, cfg, nil, 0, false, nil)
 	if e != nil {
 		t.Fatal(e)

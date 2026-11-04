@@ -188,6 +188,8 @@ export type State = {
   parallel: number;
   backup_enabled: boolean;
   full_check: boolean;
+  snapshot_enabled: boolean;
+  resume_enabled: boolean;
   code: string;
   fingerprint: string;
   port: number;

@@ -9,7 +9,7 @@ import (
 )
 
 func TestUserCancelSuspendsSnapshotJob(t *testing.T) {
-	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
+	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", ResumeEnabled: true, Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestUserCancelSuspendsSnapshotJob(t *testing.T) {
 
 func TestInterruptedSnapshotJobSurvivesServiceRestart(t *testing.T) {
 	data := t.TempDir()
-	cfg := &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", Parallel: 32, Projects: map[string]Project{}}
+	cfg := &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", ResumeEnabled: true, Parallel: 32, Projects: map[string]Project{}}
 	service, err := NewService(data, cfg, nil, 0, false, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +89,7 @@ func TestInterruptedSnapshotJobSurvivesServiceRestart(t *testing.T) {
 }
 
 func TestResumeRequestRetryAfterApproval(t *testing.T) {
-	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
+	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", ResumeEnabled: true, Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestResumeRequestRetryAfterApproval(t *testing.T) {
 }
 
 func TestResumeRequestRejectsTerminalJob(t *testing.T) {
-	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
+	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", ResumeEnabled: true, Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestResumeRequestRejectsTerminalJob(t *testing.T) {
 }
 
 func TestFailAuthorizedKeepsResumableJob(t *testing.T) {
-	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
+	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", ResumeEnabled: true, Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestFailAuthorizedKeepsResumableJob(t *testing.T) {
 }
 
 func TestDiscardResumeWaitingWithOldGrant(t *testing.T) {
-	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
+	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", ResumeEnabled: true, Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestDiscardResumeWaitingWithOldGrant(t *testing.T) {
 
 func TestResumeGrantSurvivesReceiverRestart(t *testing.T) {
 	data := t.TempDir()
-	cfg := &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", Parallel: 32, Projects: map[string]Project{}}
+	cfg := &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", ResumeEnabled: true, Parallel: 32, Projects: map[string]Project{}}
 	service, err := NewService(data, cfg, nil, 0, false, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -247,7 +247,7 @@ func TestResumeGrantSurvivesReceiverRestart(t *testing.T) {
 }
 
 func TestSnapshotTransferInterruptCanResume(t *testing.T) {
-	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
+	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", ResumeEnabled: true, Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func TestSnapshotTransferInterruptCanResume(t *testing.T) {
 
 func TestInterruptedJobsUsePerJobStore(t *testing.T) {
 	data := t.TempDir()
-	cfg := &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", Parallel: 32, Projects: map[string]Project{}}
+	cfg := &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", ResumeEnabled: true, Parallel: 32, Projects: map[string]Project{}}
 	service, err := NewService(data, cfg, nil, 0, false, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -333,7 +333,7 @@ func TestInterruptedJobsUsePerJobStore(t *testing.T) {
 
 func TestLegacyInterruptedStoreIsMigrated(t *testing.T) {
 	data := t.TempDir()
-	cfg := &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", Parallel: 32, Projects: map[string]Project{}}
+	cfg := &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", ResumeEnabled: true, Parallel: 32, Projects: map[string]Project{}}
 	id := ID()
 	record := interruptedJob{
 		SchemaVersion: 1, ID: id, Grant: "old-grant", Touched: time.Now(),
@@ -417,7 +417,7 @@ func TestResumableIdleExpiry(t *testing.T) {
 }
 
 func TestPausedResumeIsRetryableAndInspectable(t *testing.T) {
-	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
+	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", ResumeEnabled: true, Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

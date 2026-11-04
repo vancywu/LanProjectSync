@@ -51,6 +51,9 @@ func (s *Service) Commit(j *Job) error {
 	if n := failureCount(failures); n > 0 {
 		message += fmt.Sprintf("，%d 个文件未应用（可能被占用或无权限），可在历史页重试", n)
 	}
+	if n := changedCount(failures); n > 0 {
+		message += fmt.Sprintf("，%d 个文件在应用前已被修改，已跳过（未覆盖你的改动）", n)
+	}
 	if n := len(j.Req.Plan.Skipped); n > 0 {
 		message += fmt.Sprintf("，跳过 %d 项链接/无效名称（未完全一致）", n)
 	}

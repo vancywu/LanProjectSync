@@ -26,7 +26,7 @@ func TestLoadResumesDropsUnavailablePullRoot(t *testing.T) {
 	if err := engine.AtomicJSON(resumeFile, resumes); err != nil {
 		t.Fatal(err)
 	}
-	app := &App{data: data, resumeFile: resumeFile, notify: make(chan struct{}, 1)}
+	app := &App{data: data, resumeFile: resumeFile, notify: make(chan struct{}, 1), cfg: engine.Config{ResumeEnabled: true}}
 	app.loadResumes()
 	if len(app.resumes) != 1 || app.resumes[0].ID != "pull-good" {
 		t.Fatalf("resumes after startup reconciliation = %+v", app.resumes)

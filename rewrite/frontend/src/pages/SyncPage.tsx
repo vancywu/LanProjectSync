@@ -62,7 +62,7 @@ export default function SyncPage() {
   const [remote, setRemote] = useState("");
   const [direction, setDirection] = useState<"push" | "pull">("push");
   const [mirror, setMirror] = useState(false);
-  const [snapshotSync, setSnapshotSync] = useState(true);
+  const [snapshotSync, setSnapshotSync] = useState(state.snapshot_enabled);
   const [auto, setAuto] = useState({ enabled: false, watch: false, schedule: "off", time: "09:00", direction: "push", conflict_keep: true });
   const [autoOpen, setAutoOpen] = useState(false);
 
@@ -105,7 +105,7 @@ export default function SyncPage() {
   }), [state.peer?.projects]);
 
   function prepare() {
-    const snapshot = snapshotSync && (direction === "pull" || state.snapshot_available);
+    const snapshot = state.snapshot_enabled && snapshotSync && (direction === "pull" || state.snapshot_available);
     rememberPrepare({ project: local, remote, direction, mirror, snapshot });
     void runCommand({ action: "prepare", kind: "project", project: local, remote, direction, mirror, snapshot });
   }
@@ -176,13 +176,13 @@ export default function SyncPage() {
           </TabList>
           <div className={styles.inlineOptions}>
             <Switch checked={mirror} disabled={active} onChange={(_, data) => setMirror(data.checked)} label="镜像同步：删除目标端多余内容" />
-            <Switch checked={snapshotSync} disabled={active || (direction === "push" && !state.snapshot_available)} onChange={(_, data) => setSnapshotSync(data.checked)}
-              label="一致性快照：项目仍在写入时使用" />
+            <Switch checked={snapshotSync && state.snapshot_enabled} disabled={active || !state.snapshot_enabled || (direction === "push" && !state.snapshot_available)} onChange={(_, data) => setSnapshotSync(data.checked)}
+              label={state.snapshot_enabled ? "一致性快照：项目仍在写入时使用" : "一致性快照：已在设置中关闭"} />
           </div>
         </div>
 
-        {snapshotSync && direction === "push" && !state.snapshot_available ? <Text className={styles.hint}>创建快照需要以管理员身份运行</Text> : null}
-        {snapshotSync && direction === "pull" ? <Text className={styles.hint}>对端需要以管理员身份运行</Text> : null}
+        {state.snapshot_enabled && snapshotSync && direction === "push" && !state.snapshot_available ? <Text className={styles.hint}>创建快照需要以管理员身份运行</Text> : null}
+        {state.snapshot_enabled && snapshotSync && direction === "pull" ? <Text className={styles.hint}>对端需要以管理员身份运行</Text> : null}
 
         {state.snapshot?.length ? (
           <div className={styles.optionDetails}>

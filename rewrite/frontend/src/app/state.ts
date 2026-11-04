@@ -51,6 +51,8 @@ const INITIAL: State = {
   parallel: 32,
   backup_enabled: false,
   full_check: false,
+  snapshot_enabled: true,
+  resume_enabled: false,
   code: "",
   fingerprint: "",
   port: 47831,

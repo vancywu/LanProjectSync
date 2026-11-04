@@ -145,6 +145,22 @@ func (s *Service) removeLegacyInterruptedLocked(id string) error {
 func (s *Service) loadInterrupted() {
 	perJob := s.readInterruptedFiles()
 	legacy := s.readLegacyInterrupted()
+	if !s.Config.ResumeEnabled {
+		// 断点续传默认关闭：旧版本留下的续传记录不再恢复，连同暂存一起清理。
+		for id, record := range perJob {
+			_ = s.removeInterrupted(id)
+			cleanupStage(s.Data, record.Root, id)
+		}
+		for _, record := range legacy {
+			if record.ID != "" {
+				cleanupStage(s.Data, record.Root, record.ID)
+			}
+		}
+		if len(legacy) > 0 {
+			_ = os.Remove(s.interruptedPath())
+		}
+		return
+	}
 	records := make(map[string]interruptedJob, len(perJob)+len(legacy))
 	for id, record := range perJob {
 		records[id] = record

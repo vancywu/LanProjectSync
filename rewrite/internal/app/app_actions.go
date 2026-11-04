@@ -35,6 +35,8 @@ type Command struct {
 	Parallel                        int             `json:"parallel"`
 	BackupEnabled                   bool            `json:"backup_enabled"`
 	FullCheck                       bool            `json:"full_check"`
+	SnapshotEnabled                 bool            `json:"snapshot_enabled"`
+	ResumeEnabled                   bool            `json:"resume_enabled"`
 	Port                            int             `json:"port"`
 	LANEnabled                      bool            `json:"lan_enabled"`
 	AyakaleafBackgroundCheckEnabled bool            `json:"background_check_enabled"`
@@ -516,6 +518,9 @@ func (a *App) actionDiscardStaleSnapshots(cmd Command) error {
 
 // resume-transfer-session
 func (a *App) actionResumeTransferSession(cmd Command) error {
+	if !a.cfg.ResumeEnabled {
+		return fmt.Errorf("断点续传已在设置中关闭")
+	}
 	if e := a.idle(); e != nil {
 		return e
 	}

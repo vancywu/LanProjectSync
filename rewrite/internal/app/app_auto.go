@@ -390,6 +390,9 @@ func (a *App) startAutoSync(projectID, reason string) {
 	a.autoMu.Lock()
 	if a.autoRunning {
 		a.autoMu.Unlock()
+		// Another project's auto-sync is in flight. Defer this one instead of
+		// dropping the notification, so its change is not lost.
+		a.scheduleAutoRetry(projectID)
 		return
 	}
 	a.autoRunning = true

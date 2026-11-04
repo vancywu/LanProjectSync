@@ -60,9 +60,9 @@ function directionLabel(job: Job) {
   if (job.outgoing) return job.direction === "push" ? "发送到另一台" : "从另一台取回";
   return job.direction === "push" ? "从另一台接收" : "发送到另一台";
 }
-function hint(job: Job) {
+function hint(job: Job, resumeEnabled: boolean) {
   if (job.state === "failed") return "检查网络、权限或文件占用；可导出诊断";
-  if (job.state === "cancelled") return "可续传时，在上方继续";
+  if (job.state === "cancelled") return resumeEnabled ? "可续传时，在上方继续" : "传输已取消，可重新检查并同步";
   if (job.state === "rejected") return "接收端拒绝了本次传输";
   return "";
 }
@@ -170,7 +170,7 @@ export default function HistoryPage() {
                         <div><div className={styles.detailLabel}>文件</div><div className={styles.detailValue}>{job.summary?.copy || 0} 复制 / {job.summary?.mkdir || 0} 目录 / {job.summary?.delete || 0} 删除</div></div>
                         <div><div className={styles.detailLabel}>开始时间</div><div className={styles.detailValue}>{formatDateTime(job.created)}</div></div>
                         <div><div className={styles.detailLabel}>任务 ID</div><div className={styles.detailValue}><code>{job.id.slice(0, 12)}</code></div></div>
-                        {hint(job) ? <div style={{ gridColumn: "1 / -1" }} className={styles.meta}>{hint(job)}</div> : null}
+                        {hint(job, state.resume_enabled) ? <div style={{ gridColumn: "1 / -1" }} className={styles.meta}>{hint(job, state.resume_enabled)}</div> : null}
                       </div>
                     ) : null}
                   </div>
