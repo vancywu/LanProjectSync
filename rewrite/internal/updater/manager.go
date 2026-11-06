@@ -97,6 +97,8 @@ type Manager struct {
 	checkCancel context.CancelFunc
 	checkID     uint64
 	started     bool
+	// OnNewVersion 在自动检查发现新版本（Available 由 false 变 true）时被调用，用于弹窗提示用户。可为 nil。
+	OnNewVersion func(View)
 }
 
 var updateHTTPClient = &http.Client{
@@ -339,6 +341,7 @@ func (m *Manager) Check(parent context.Context) error {
 		m.mu.Unlock()
 		return errors.New("正在检查或下载更新")
 	}
+	wasAvailable := m.view.Available
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	m.checkID++
 	checkID := m.checkID
@@ -375,9 +378,10 @@ func (m *Manager) Check(parent context.Context) error {
 				}
 			}
 		}
+		local := m.local
 		m.mu.Unlock()
-		if m.local != nil {
-			m.persistShareManifest(*m.local)
+		if local != nil {
+			m.persistShareManifest(*local)
 		}
 	}
 	if best == nil {
@@ -461,6 +465,8 @@ func (m *Manager) Check(parent context.Context) error {
 	m.notify()
 	m.mu.Lock()
 	alreadyDownloaded := m.view.Downloaded
+	notifyNew := m.OnNewVersion
+	prompt := !wasAvailable && notifyNew != nil
 	m.mu.Unlock()
 	if autoDownload && !alreadyDownloaded {
 		m.mu.Lock()
@@ -469,7 +475,14 @@ func (m *Manager) Check(parent context.Context) error {
 		}
 		m.mu.Unlock()
 		cancel()
-		return m.Download(parent)
+		downloadErr := m.Download(parent)
+		if prompt {
+			notifyNew(m.View())
+		}
+		return downloadErr
+	}
+	if prompt {
+		notifyNew(m.View())
 	}
 	return nil
 }

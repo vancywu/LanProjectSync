@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory = $true)][string]$PrivateKeyPath,
     [string]$Notes = '',
     [switch]$SkipBuild,
+    [switch]$SkipFrontendBuild,
     # 归档 CHANGELOG 的小节会改动仓库文件；脚本化重建历史版本时可关掉。
     [switch]$SkipChangelog,
     [switch]$SkipChecks,
@@ -34,7 +35,7 @@ $zip = Join-Path $destinationPath ("GeneralStore-$Version-win64.zip")
 $installer = Join-Path $destinationPath 'GeneralStore-Setup.exe'
 
 if (-not $SkipBuild) {
-    & (Join-Path $repo 'build.ps1') -Version $Version -ReleaseSequence $Sequence -UpdatePublicKeyPath $PublicKeyPath -Destination $destinationPath -SkipChecks:$SkipChecks -SkipTests:$SkipTests -CodeSignThumbprint $CodeSignThumbprint -TimestampUrl $TimestampUrl
+    & (Join-Path $repo 'build.ps1') -Version $Version -ReleaseSequence $Sequence -UpdatePublicKeyPath $PublicKeyPath -Destination $destinationPath -SkipChecks:$SkipChecks -SkipTests:$SkipTests -SkipFrontendBuild:$SkipFrontendBuild -CodeSignThumbprint $CodeSignThumbprint -TimestampUrl $TimestampUrl
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 }
 if (-not (Test-Path -LiteralPath $exe)) { throw "missing $exe" }

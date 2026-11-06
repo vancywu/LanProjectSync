@@ -14,7 +14,7 @@
 
 | 形态 | 入口 | 说明 |
 |---|---|---|
-| 桌面客户端 | 无参数启动 | Wails + WebView2，加载嵌入的 Vue 界面 |
+| 桌面客户端 | 无参数启动 | Wails + WebView2，加载嵌入的 React 界面 |
 | 浏览器模式 | `--web` | 仍启动 Wails（隐藏窗口），自动打开环回控制服务 |
 | 控制服务 | `--serve` | 只启动 `127.0.0.1` 上的本地 HTTP 控制服务 |
 | 自检 | `--self-test <report>` | 隔离环境启动双端内核并执行完整传输 |
@@ -23,12 +23,12 @@
 
 桌面与浏览器模式共用 [internal/app/app.go](../rewrite/internal/app/app.go) 的状态和命令分发；浏览器模式通过 [internal/app/control.go](../rewrite/internal/app/control.go) 暴露只读状态、动作、文件列表和终端接口。`main` 包只留进程入口、版本注入和一层嵌入了 `*app.App` 的绑定外壳 [bind.go](../rewrite/bind.go)。
 
-前端以 [App.vue](../rewrite/frontend/src/App.vue) 为外壳（导航、设备列表、进度与模态框），`composables/useApp.ts` 保存 UI 状态/逻辑，`pages/` 下的五个页面通过 `provide/inject` 共享同一份上下文；页面切换仍使用原来的 `v-show` 行为。
+前端以 [App.tsx](../rewrite/frontend/src/App.tsx) 为外壳（顶部栏、左侧导航、单一状态栏），[app/state.ts](../rewrite/frontend/src/app/state.ts) 用单个模块仓库 + `useSyncExternalStore` 保存 UI 状态/逻辑，`pages/` 下的页面通过路由状态切换并共享同一份上下文；切换时保留终端会话。
 
 ## 分层
 
 ```text
-Vue 3 (App.vue / TerminalPanel / NetworkPanel)
+React 19 + Fluent UI 2 (App.tsx / shell / pages)
         │ Wails bindings                 │ 浏览器: fetch + SSE
         ▼                                ▼
 App 编排层 internal/app (app.go, app_state.go, app_peers.go, app_sync.go, app_actions.go, control.go, terminal.go)
@@ -79,7 +79,7 @@ App 编排层 internal/app (app.go, app_state.go, app_peers.go, app_sync.go, app
 
 ### 实验快照与续传
 
-- 管理员运行时，push 在扫描前创建源卷 VSS 快照，pull 由对端通过 `POST /snapshot/<project>` 创建；清单、文件和批次都从只读快照读取。UNC 路径或映射的网络驱动器无法做 VSS：本机 push 和远端 pull 都会记录 `snapshot.fallback` 警告，提示使用普通扫描继续，绝不假装有快照保护。
+- push 在扫描前把源目录复制到暂存目录，pull 由对端通过 `POST /snapshot/<project>` 创建同样的复制；清单、文件和批次都从暂存副本读取，不依赖 Windows VSS 或管理员权限。每个文件在复制前后检查大小、修改时间和文件身份；整个目录不是原子时间点视图。复制失败会中止操作，不会退回实时扫描。
 - 快照记录持久化到 `pending-snapshots.json` / `source-snapshots.json`，支持管理员删除。
 - 快照传输失败进入 `interrupted`：保留计划、暂存区、已完成文件和分块标记；每个任务单独写入 `data/interrupted/<任务摘要>.json`，不再因一个任务的状态变化重写全部计划。旧版 `interrupted-jobs.json` 在启动时读取并迁移，迁移成功后才删除。发送端续传会话写入 `transfer-resumes.json`，历史页可继续或删除；重启后服务端重建 interrupted 任务。
 - 续传请求是幂等的：`resume-waiting`、已批准、已开始传输、已暂停四个阶段重复请求都不会被误报“已失效”；接收端批准时会保留上一份 grant，并把新旧两份 grant 一起持久化，发送端在批准响应丢失、闪退或接收端重启后仍能用旧记录重试并读取新 grant。暂停不是终态：发送端保留本地记录并明确提示“对端已暂停，请在接收端恢复后重试”，不会把它当成已删除会话清理。单任务落盘失败时批准/请求接口返回错误并回滚状态，不再假装成功；发送端记录启动时对账本地项目/快照，失效记录连同本地暂存、本地快照和已连接对端快照一起清理。resumable 任务有状态心跳，普通任务 10 分钟空闲回收，续传任务连续 7 天无活动则自动结束并清理，避免对端消失后永久占用计划、暂存区和快照。
@@ -229,7 +229,7 @@ App 编排层 internal/app (app.go, app_state.go, app_peers.go, app_sync.go, app
 - **新路由**：在 [network_routes.go](../rewrite/internal/engine/network_routes.go) 的 `handle` 中增加鉴权后的路由；客户端在 [client.go](../rewrite/internal/engine/client.go) 中封装调用。
 - **终端**：`terminal.Manager` 通过 `SetTerminal` 注入到 engine；`remote_terminal` 能力按平台是否支持动态给出。
 - **更新**：`engine.UpdateProvider` 只暴露清单和分块读取；实际下载/安装由 `updater.Manager` 负责。
-- **界面**：页面在 [App.vue](../rewrite/frontend/src/App.vue) 中按 `page` 切换；终端与网络面板为异步组件。
+- **界面**：页面在 [App.tsx](../rewrite/frontend/src/App.tsx) 中按路由状态切换；终端工作区与网络设置页为独立页面。
 
 ## 非目标
 

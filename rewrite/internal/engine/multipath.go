@@ -53,10 +53,10 @@ type TransferPaths struct {
 	known       map[string]bool
 	slots       chan struct{}
 	bufferSlots chan struct{}
-	// Wireless preference follows the multi-homed side. For a local pull that
+	// The link-type check follows the multi-homed side. For a local pull that
 	// is the local endpoint; for a remote push the sender only has Wi-Fi while
-	// the receiver advertises both Wi-Fi and Ethernet, so the receiver's
-	// wireless route should get the preference.
+	// the receiver advertises both Wi-Fi and Ethernet, so classify by the
+	// receiver's interfaces. Wired routes are preferred during exploration.
 	preferRemoteWireless bool
 	next                 int
 	closed               bool

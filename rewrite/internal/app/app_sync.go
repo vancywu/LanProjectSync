@@ -59,7 +59,7 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 		return fmt.Errorf("同步方向无效")
 	}
 	if cmd.Snapshot && kind != "project" {
-		return fmt.Errorf("一致性快照仅支持项目同步")
+		return fmt.Errorf("传输前暂存副本仅支持项目同步")
 	}
 	if err := a.discardSnapshot(); err != nil {
 		return err
@@ -68,7 +68,7 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 	defer func() {
 		// If scanning or planning failed, do not leave an unreferenced shadow.
 		if state.pendingSnapshot != nil {
-			_ = engine.DeleteVSSSnapshot(state.pendingSnapshot.ID)
+			_ = engine.DeleteSnapshot(context.Background(), state.pendingSnapshot, filepath.Join(a.data, "staged-snapshots"))
 		}
 		if state.pendingRemoteSnapshot != "" {
 			q, cn := context.WithTimeout(context.Background(), 8*time.Second)
@@ -88,7 +88,7 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 	}
 	fullCheck, _ := a.syncOptions()
 	quickPlan := p.Kind != "file" && p.Kind != "directory" && !fullCheck && client.Info.Capabilities["quick_sync"]
-	plan, e := engine.BuildPlanModeSkipped(state.source, state.target, cmd.Selections, cmd.Mirror, quickPlan, state.sourceSkipped, state.targetSkipped)
+	plan, e := engine.BuildPlanModeSkippedExcluded(state.source, state.target, cmd.Selections, cmd.Exclusions, cmd.Mirror, quickPlan, state.sourceSkipped, state.targetSkipped)
 	if e != nil {
 		return e
 	}
@@ -100,9 +100,6 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 	}
 	p.Plan = plan
 	p.Metrics = engine.Summary(plan)
-	p.Rows = previewRows(plan.Actions)
-	p.RowCounts = countFileRows(p.Rows)
-	p.Dirs = previewDirs(p.Rows)
 	var unusedSnapshot *engine.VSSSnapshot
 	var unusedRemoteSnapshot string
 	if len(plan.Actions) == 0 && state.pendingSnapshot != nil {
@@ -130,9 +127,6 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 	} else if len(plan.Skipped) > 0 {
 		a.message = fmt.Sprintf("请确认传输内容（已跳过 %d 项链接、保留名称或无效路径）", len(plan.Skipped))
 	}
-	if state.snapshotFallback {
-		a.message += "（网络共享项目未使用一致性快照）"
-	}
 	a.mu.Unlock()
 	if state.pendingSnapshot != nil {
 		if err := a.addSnapshot(state.pendingSnapshot); err != nil {
@@ -141,7 +135,7 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 		state.pendingSnapshot = nil
 	}
 	if unusedSnapshot != nil {
-		if err := engine.DeleteVSSSnapshot(unusedSnapshot.ID); err != nil {
+		if err := engine.DeleteSnapshot(context.Background(), unusedSnapshot, filepath.Join(a.data, "staged-snapshots")); err != nil {
 			a.Log("删除空快照失败：" + err.Error())
 		}
 	}
@@ -175,7 +169,6 @@ type prepareState struct {
 	sourceSkipped         []string
 	targetSkipped         []string
 	warnings              []string
-	snapshotFallback      bool
 	pendingSnapshot       *engine.VSSSnapshot
 	pendingRemoteSnapshot string
 }
@@ -193,7 +186,7 @@ func (a *App) prepareStandalone(ctx context.Context, cmd *Command, kind string, 
 		}
 	}
 	if selected == "" {
-		return st, nil
+		return st, fmt.Errorf("请选择要同步的内容")
 	}
 	selected, e = filepath.Abs(selected)
 	if e != nil {
@@ -255,7 +248,7 @@ func (a *App) prepareProject(ctx context.Context, cmd *Command, direction string
 	var st prepareState
 	a.service.Mu.Lock()
 	project, ok := a.cfg.Projects[cmd.Project]
-	fullCheck, parallel := a.cfg.FullCheck, a.cfg.Parallel
+	fullCheck, parallel, snapshotEnabled := a.cfg.FullCheck, a.cfg.Parallel, a.cfg.SnapshotEnabled
 	a.service.Mu.Unlock()
 	if !ok {
 		return st, fmt.Errorf("请选择本机项目")
@@ -289,46 +282,37 @@ func (a *App) prepareProject(ctx context.Context, cmd *Command, direction string
 	p.Project = project
 	p.Name = project.Name
 	scanRoot := project.Path
-	if cmd.Snapshot && direction == "pull" && a.cfg.SnapshotEnabled {
+	// A pull requests a remote staged copy whenever the operation asks for one;
+	// the peer's preference controls whether it can create that copy.
+	if cmd.Snapshot && direction == "pull" {
 		if !client.Info.Capabilities["snapshot_vss"] {
-			return st, fmt.Errorf("对端版本不支持一致性快照")
+			return st, fmt.Errorf("对端版本不支持传输前暂存副本")
 		}
 		a.LogEvent("info", "snapshot.create_start", "remote source snapshot requested", map[string]any{"project": cmd.Project, "remote": cmd.Remote})
 		snapshotID, snapshotErr := client.CreateSourceSnapshot(ctx, cmd.Remote)
 		if snapshotErr != nil {
-			if engine.VSSNetworkUnsupported(snapshotErr) || strings.Contains(snapshotErr.Error(), "快照已禁用") {
-				st.snapshotFallback = true
-				a.LogEvent("warn", "snapshot.fallback", "remote project is on a network share; continuing without VSS", map[string]any{"project": cmd.Project, "remote": cmd.Remote})
-			} else {
-				a.LogEvent("error", "snapshot.create_failed", snapshotErr.Error(), map[string]any{"project": cmd.Project, "remote": cmd.Remote})
-				return st, snapshotErr
-			}
+			a.LogEvent("error", "snapshot.create_failed", snapshotErr.Error(), map[string]any{"project": cmd.Project, "remote": cmd.Remote})
+			return st, snapshotErr
 		} else {
 			st.pendingRemoteSnapshot = snapshotID
 			p.RemoteSnapshot = snapshotID
 			a.LogEvent("info", "snapshot.created", "remote source snapshot created", map[string]any{"project": cmd.Project, "snapshot_id": snapshotID})
 		}
-	} else if cmd.Snapshot && !a.cfg.SnapshotEnabled {
-		st.snapshotFallback = true
-		a.LogEvent("warn", "snapshot.disabled", "consistency snapshots are disabled in settings; continuing without VSS", map[string]any{"project": cmd.Project})
+	} else if cmd.Snapshot && !snapshotEnabled {
+		return st, fmt.Errorf("请先在设置中开启传输前暂存副本")
 	} else if cmd.Snapshot {
-		a.LogEvent("info", "snapshot.create_start", "local snapshot requested", map[string]any{"project": cmd.Project})
-		snapshot, snapshotErr := engine.CreateVSSSnapshotContext(ctx, project.Path)
+		a.LogEvent("info", "snapshot.create_start", "local staged source copy requested", map[string]any{"project": cmd.Project})
+		// Build a private staged copy without requiring an elevated process.
+		snapshot, snapshotErr := engine.CreateConsistentSource(ctx, project.Path, filepath.Join(a.data, "staged-snapshots"))
 		if snapshotErr != nil {
-			if engine.VSSNetworkUnsupported(snapshotErr) {
-				st.snapshotFallback = true
-				a.LogEvent("warn", "snapshot.fallback", "local project is on a network share; continuing without VSS", map[string]any{"project": cmd.Project})
-			} else {
-				a.LogEvent("error", "snapshot.create_failed", snapshotErr.Error(), map[string]any{"project": cmd.Project})
-				return st, snapshotErr
-			}
-		} else {
-			st.pendingSnapshot = snapshot
-			p.Snapshot = snapshot
-			p.SourceRoot = snapshot.Root
-			scanRoot = snapshot.Root
-			a.LogEvent("info", "snapshot.created", "local snapshot created", map[string]any{"project": cmd.Project, "snapshot_id": snapshot.ID})
+			a.LogEvent("error", "snapshot.create_failed", snapshotErr.Error(), map[string]any{"project": cmd.Project})
+			return st, snapshotErr
 		}
+		st.pendingSnapshot = snapshot
+		p.Snapshot = snapshot
+		p.SourceRoot = snapshot.Root
+		scanRoot = snapshot.Root
+		a.LogEvent("info", "snapshot.created", "local staged copy ready", map[string]any{"project": cmd.Project, "snapshot_id": snapshot.ID, "kind": snapshot.Kind})
 	}
 	quick := !fullCheck && client.Info.Capabilities["quick_sync"]
 	snapshotKey := p.RemoteSnapshot
@@ -458,18 +442,18 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	if !found || client == nil {
 		return fmt.Errorf("续传会话不存在或设备未连接")
 	}
+	if !a.validResumeSource(resume) {
+		return fmt.Errorf("续传记录的本地路径无效，请删除该记录后重新同步")
+	}
 	if !resumePeerMatches(client, resume) {
 		return resumePeerMismatch(resume)
 	}
 	if !client.Info.Capabilities["snapshot_vss"] {
-		return fmt.Errorf("对端版本不支持一致性快照续传，请先把两台设备升级到同一版本")
+		return fmt.Errorf("对端版本不支持暂存副本续传，请先把两台设备升级到同一版本")
 	}
 	a.LogEvent("info", "transfer.resume_start", "resume requested", map[string]any{"job_id": id, "direction": resume.Direction, "project": resume.Project})
 	if resume.Direction == "push" {
-		if resume.Snapshot == nil {
-			return fmt.Errorf("快照续传记录无效")
-		}
-		if info, err := os.Stat(resume.Snapshot.Root); err != nil || !info.IsDir() {
+		if _, err := os.Stat(resume.Snapshot.Root); err != nil {
 			if removeErr := a.dropResumeAndArtifacts(resume, client, true); removeErr != nil {
 				a.Log("清理源快照失效的续传记录失败：" + removeErr.Error())
 			}

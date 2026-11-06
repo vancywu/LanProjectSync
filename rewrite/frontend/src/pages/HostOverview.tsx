@@ -18,6 +18,7 @@ import type { HostRef } from "@/types";
 import AppDialog from "@/ui/AppDialog";
 import EmptyState from "@/ui/EmptyState";
 import Panel from "@/ui/Panel";
+import { DEVICE_ONLINE_SECONDS, MAX_METRIC_HOSTS, METRICS_CACHE_MS, METRICS_POLL_MS, DEVICE_PLACEHOLDER_ADDRESS, DEFAULT_PORT } from "@/lib/constants";
 import MetricStrip from "@/ui/MetricStrip";
 
 const useStyles = makeStyles({
@@ -74,7 +75,7 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
       id: device.id,
       name: device.name || device.address,
       address: device.address,
-      online: Date.now() / 1000 - (device.seen || 0) < 14,
+      online: Date.now() / 1000 - (device.seen || 0) < DEVICE_ONLINE_SECONDS,
       verified: device.verified,
       favorite: device.favorite,
       connected: device.connected || key === state.peer?.id,
@@ -100,10 +101,10 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
   async function refreshMetrics(force = false) {
     if (refreshing) return;
     setRefreshing(true);
-    const targets = visibleRows.filter((row) => row.online && row.verified).slice(0, 12);
+    const targets = visibleRows.filter((row) => row.online && row.verified).slice(0, MAX_METRIC_HOSTS);
     await Promise.all(targets.map(async (row) => {
       const cached = metrics.current.get(row.key);
-      const needs = force || !cached || Date.now() - cached.at > 60_000;
+      const needs = force || !cached || Date.now() - cached.at > METRICS_CACHE_MS;
       const [ping, data] = await Promise.allSettled([
         api.pingHost(row.key),
         needs ? api.hostMetrics(row.key) : Promise.resolve(cached?.data),
@@ -118,7 +119,7 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
 
   useEffect(() => {
     void refreshMetrics(false);
-    const timer = window.setInterval(() => { void refreshMetrics(false); }, 30_000);
+    const timer = window.setInterval(() => { void refreshMetrics(false); }, METRICS_POLL_MS);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.devices.length, state.peer?.id]);
@@ -155,8 +156,7 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
 
   function copyAddress(row: Row) {
     setMenuKey("");
-    navigator.clipboard?.writeText(row.address).catch(() => notify("无法写入剪贴板", "error"));
-    notify("地址已复制", "success");
+    navigator.clipboard?.writeText(row.address).then(() => notify("地址已复制", "success")).catch(() => notify("无法写入剪贴板", "error"));
   }
 
   function submitManual() {
@@ -282,7 +282,7 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
           <Input
             autoFocus
             value={manualAddress}
-            placeholder="192.168.1.20:47831"
+            placeholder={DEVICE_PLACEHOLDER_ADDRESS + ":" + DEFAULT_PORT}
             onChange={(_, data) => setManualAddress(data.value)}
             onKeyDown={(event) => { if (event.key === "Enter") submitManual(); }}
           />

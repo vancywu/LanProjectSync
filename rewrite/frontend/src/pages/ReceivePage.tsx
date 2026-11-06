@@ -5,7 +5,7 @@ import { runCommand, useAppState } from "@/app/state";
 import PageShell from "@/app/PageShell";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { jobFinished, jobPausable, jobResumable, jobWaiting } from "@/lib/jobs";
-import { jobStateLabel, percentOf, phaseLabel } from "@/lib/progress";
+import { jobStateLabel, percentOf, phaseLabel, remainingText } from "@/lib/progress";
 import EmptyState from "@/ui/EmptyState";
 import Panel from "@/ui/Panel";
 import MetricStrip from "@/ui/MetricStrip";
@@ -73,7 +73,7 @@ export default function ReceivePage({ onReview }: { onReview: (job: Job) => void
             {progress && !waiting && job.state !== "paused" ? (
               <div className={styles.progress}>
                 <ProgressBar value={percent / 100} />
-                <Text className={styles.meta}>{phaseLabel(progress, jobStateLabel(job.state))}{progress.phase === "transfer" ? " · " + formatBytes(progress.done) + " / " + formatBytes(progress.total) + (progress.speed ? " · " + formatBytes(progress.speed) + "/s" : "") : ""}</Text>
+                <Text className={styles.meta}>{phaseLabel(progress, jobStateLabel(job.state))}{progress.phase === "transfer" ? " · " + formatBytes(progress.done) + " / " + formatBytes(progress.total) + (progress.speed ? " · " + formatBytes(progress.speed) + "/s" : "") : ""}{remainingText(progress) ? " · 剩余 " + remainingText(progress) : ""}</Text>
               </div>
             ) : null}
           </Panel>

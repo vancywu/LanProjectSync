@@ -10,8 +10,9 @@ import PageShell from "@/app/PageShell";
 import { useShell } from "@/app/AppProvider";
 import { formatDateTime } from "@/lib/format";
 import Panel from "@/ui/Panel";
+import { DEFAULT_NETWORK_SSID, DEFAULT_NETWORK_URL } from "@/lib/constants";
 
-const EMPTY: NetworkProfile = { enabled: false, mode: "wifi", ssid: "HNPI-STU", url: "http://192.168.0.123", username: "", service: "", user_selector: "", password_selector: "", submit_selector: "", allow_insecure: false };
+const EMPTY: NetworkProfile = { enabled: false, mode: "wifi", ssid: DEFAULT_NETWORK_SSID, url: DEFAULT_NETWORK_URL, username: "", service: "", user_selector: "", password_selector: "", submit_selector: "", allow_insecure: false };
 
 const useStyles = makeStyles({
   fields: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "12px", "@media (max-width: 760px)": { gridTemplateColumns: "1fr" } },
@@ -93,7 +94,7 @@ export default function NetworkPage() {
         </RadioGroup>
         <div className={styles.fields}>
           {form.mode !== "wired" ? <Field label="Wi-Fi 名称" required><Input value={form.ssid} maxLength={32} placeholder="校园 Wi-Fi 名称" disabled={busy} onChange={(_, data) => patch({ ssid: data.value })} /></Field> : null}
-          <Field label="认证地址" required><Input value={form.url} type="url" placeholder="http://192.168.0.123" disabled={busy} onChange={(_, data) => patch({ url: data.value })} /></Field>
+          <Field label="认证地址" required><Input value={form.url} type="url" placeholder={DEFAULT_NETWORK_URL} disabled={busy} onChange={(_, data) => patch({ url: data.value })} /></Field>
           <Field label="校园账号"><Input value={form.username} autoComplete="username" disabled={busy} onChange={(_, data) => patch({ username: data.value })} /></Field>
           <Field label="密码"><Input value={password} type="password" autoComplete="new-password" disabled={busy} placeholder={current?.has_password ? "已保存，留空保留" : "输入校园网密码"} onChange={(_, data) => { setPassword(data.value); setDirty(true); }} /></Field>
         </div>

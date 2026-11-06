@@ -5,6 +5,7 @@ import { darkTheme, lightTheme } from "@/theme";
 import AppDialog from "@/ui/AppDialog";
 import { setNotifier, startAppState, type NoticeIntent } from "./state";
 import { subscribe } from "@/api";
+import { STORAGE_KEYS } from "@/lib/constants";
 
 type ColorMode = "light" | "dark";
 type ConfirmRequest = { title: string; text: string; action: () => void };
@@ -20,7 +21,7 @@ interface AppShellContext {
 const ShellContext = createContext<AppShellContext | null>(null);
 
 function readMode(): ColorMode {
-  return localStorage.getItem("lps.theme") === "dark" ? "dark" : "light";
+  return localStorage.getItem(STORAGE_KEYS.theme) === "dark" ? "dark" : "light";
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
@@ -52,7 +53,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.dataset.theme = mode;
     document.documentElement.style.colorScheme = mode;
-    localStorage.setItem("lps.theme", mode);
+    localStorage.setItem(STORAGE_KEYS.theme, mode);
   }, [mode]);
 
   const toggleMode = useCallback(() => setMode((value) => (value === "dark" ? "light" : "dark")), []);

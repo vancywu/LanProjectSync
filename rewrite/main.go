@@ -126,9 +126,7 @@ func main() {
 		}
 		return
 	}
-	if !args.Serve && !args.Web && !args.Smoke {
-		app.MaybeElevate()
-	}
+
 	core, e := app.NewApp(args, app.Build{
 		Version:          appVersion,
 		Sequence:         releaseSequence,

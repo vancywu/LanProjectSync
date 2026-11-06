@@ -185,6 +185,7 @@ type Plan struct {
 	Source     Manifest `json:"source"`
 	Target     Manifest `json:"target"`
 	Selections []string `json:"selections"`
+	Exclusions []string `json:"exclusions,omitempty"`
 	Mirror     bool     `json:"mirror"`
 	// Skipped contains link and reserved-name paths that were left out of both
 	// manifests. Actions under these paths must not be planned, applied, or

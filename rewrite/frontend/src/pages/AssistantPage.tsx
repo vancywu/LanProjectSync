@@ -12,6 +12,7 @@ import { useShell } from "@/app/AppProvider";
 import { renderAssistantMarkdown } from "@/lib/assistantMarkdown";
 import { formatRelativeTime } from "@/lib/format";
 import AppDialog from "@/ui/AppDialog";
+import { ASSISTANT_POLL_MS, COLLAPSED_CONVERSATION_LIMIT, STORAGE_KEYS } from "@/lib/constants";
 
 const useStyles = makeStyles({
   root: {
@@ -127,7 +128,7 @@ export default function AssistantPage() {
   const [workspaceSaving, setWorkspaceSaving] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [sideHidden, setSideHidden] = useState(() => {
-    try { return localStorage.getItem("lps.assistant.sidebar.hidden") === "true"; } catch { return false; }
+    try { return localStorage.getItem(STORAGE_KEYS.assistantSidebarHidden) === "true"; } catch { return false; }
   });
   const scroller = useRef<HTMLDivElement>(null);
   const stateRef = useRef<api.AssistantState | null>(null);
@@ -142,12 +143,12 @@ export default function AssistantPage() {
   const webReady = Boolean(state?.web.ready);
   const workspaces = state?.workspaces || [];
   const allConversations = (state?.conversations || []).filter((item) => item.workspace_id === state?.active_workspace);
-  const conversations = expanded ? allConversations : allConversations.slice(0, 12);
+  const conversations = expanded ? allConversations : allConversations.slice(0, COLLAPSED_CONVERSATION_LIMIT);
 
   function toggleSidebar() {
     setSideHidden((current) => {
       const next = !current;
-      try { localStorage.setItem("lps.assistant.sidebar.hidden", String(next)); } catch { /* optional preference */ }
+      try { localStorage.setItem(STORAGE_KEYS.assistantSidebarHidden, String(next)); } catch { /* optional preference */ }
       return next;
     });
   }
@@ -192,7 +193,7 @@ export default function AssistantPage() {
           }
         } catch { /* transient polling error */ }
       })();
-    }, 1200);
+    }, ASSISTANT_POLL_MS);
     return () => clearInterval(timer);
   }, []);
 

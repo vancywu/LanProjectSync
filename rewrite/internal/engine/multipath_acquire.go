@@ -45,12 +45,12 @@ func legacyScheduler() bool {
 
 // A common buffer budget bounds RAM even when many large files fan out into
 // parallel chunks. Control requests never wait on these data buffers.
-// A wireless path gets one bounded exploration lease only until it has a
-// measured throughput. After that it competes on measured completion time; a
-// static wireless bonus is dangerous when a Wi-Fi path shares an AP or has two
-// wireless hops.
+// A wired path gets one bounded exploration lease only until it has a measured
+// throughput, and is preferred over a wireless one while both are unmeasured:
+// wired links are more stable than Wi-Fi, which may share an AP or have two
+// wireless hops. Once measured, every route competes on completion time alone.
 const (
-	wirelessPathWeight   = 0.5
+	wiredPathWeight      = 0.5
 	explorationDiscount  = 0.85
 	ecfDeadband          = 0.9
 	sampleFreshFor       = 10 * time.Second
@@ -284,8 +284,8 @@ func (p *TransferPaths) scoreLocked(path *transferPath, request int64, prior flo
 		score := float64(path.inFlightBytes+max(request, 64*1024))/rate + path.latency.Seconds()
 		if unmeasured {
 			score *= explorationDiscount
-			if p.pathHasWirelessPreference(path) {
-				score *= wirelessPathWeight
+			if !p.pathHasWirelessPreference(path) {
+				score *= wiredPathWeight
 			}
 		}
 		return score, unmeasured, false
@@ -297,8 +297,8 @@ func (p *TransferPaths) scoreLocked(path *transferPath, request int64, prior flo
 		// starve a newly discovered high-capacity path forever, so it never
 		// gets sampled.
 		score *= explorationDiscount
-		if p.pathHasWirelessPreference(path) {
-			score *= wirelessPathWeight
+		if !p.pathHasWirelessPreference(path) {
+			score *= wiredPathWeight
 		}
 	}
 	return score, unmeasured, explore

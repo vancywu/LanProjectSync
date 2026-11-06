@@ -4,7 +4,7 @@ import { runCommand, useAppState } from "@/app/state";
 import { fileQueue, useFileQueue } from "@/files/queue";
 import { formatBytes } from "@/lib/format";
 import { jobFinished, jobPausable, jobResumable } from "@/lib/jobs";
-import { jobStateLabel, percentOf, phaseLabel } from "@/lib/progress";
+import { jobStateLabel, percentOf, phaseLabel, remainingText } from "@/lib/progress";
 import AppDialog from "@/ui/AppDialog";
 import EmptyState from "@/ui/EmptyState";
 import TaskRow from "@/ui/TaskRow";
@@ -62,7 +62,7 @@ export default function TransferQueueDialog({ open, onClose, tab, onTab }: Props
               badge={jobStateLabel(job.state)}
               tone={jobTone(job.state)}
               value={percent === undefined ? undefined : percent / 100}
-              meta={phaseLabel(job.progress, job.message || job.state) + (job.progress.total ? " · " + formatBytes(job.progress.done) + " / " + formatBytes(job.progress.total) : "")}
+              meta={phaseLabel(job.progress, job.message || job.state) + (job.progress.total ? " · " + formatBytes(job.progress.done) + " / " + formatBytes(job.progress.total) : "") + (remainingText(job.progress) ? " · 剩余 " + remainingText(job.progress) : "")}
               actions={<>
                 {jobPausable(job) ? <Button size="small" appearance="subtle" icon={<Pause24Regular />} onClick={() => void runCommand(job.outgoing ? { action: "pause-transfer" } : { action: "pause-job", id: job.id })}>暂停</Button> : null}
                 {jobResumable(job) ? <Button size="small" appearance="subtle" icon={<Play24Regular />} onClick={() => void runCommand(job.outgoing ? { action: "resume-transfer" } : { action: "resume-job", id: job.id })}>继续</Button> : null}

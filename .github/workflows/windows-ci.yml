@@ -50,7 +50,7 @@ jobs:
         working-directory: rewrite/frontend
         run: npm ci
 
-      # verify.ps1 -Full：npm run build（含 vue-tsc）+ vitest + Playwright
+      # verify.ps1 -Full：npm run build（含 tsc）+ vitest + Playwright
       # + gofmt / go mod verify / go vet / go test ./... / git diff --check
       - name: Verify
         shell: pwsh

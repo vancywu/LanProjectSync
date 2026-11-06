@@ -565,6 +565,34 @@ func TestUnmeasuredWirelessPathGetsExploration(t *testing.T) {
 	release(nil)
 }
 
+// With two unmeasured routes of equal capacity the scheduler must explore the
+// wired one first; a static wireless bonus would have picked Wi-Fi instead.
+func TestUnmeasuredWiredPathPreferredOverWireless(t *testing.T) {
+	control := newClient("127.0.0.1:31415", Key("test"), nil)
+	wired := newClient("10.0.0.2:31415", Key("test"), net.ParseIP("10.0.0.1"))
+	wifi := newClient("192.168.2.2:31415", Key("test"), net.ParseIP("192.168.2.1"))
+	defer control.Close()
+	defer wired.Close()
+	defer wifi.Close()
+	pool := &TransferPaths{
+		control: control,
+		slots:   make(chan struct{}, 2),
+		paths: []*transferPath{
+			{client: wifi, active: true, eligible: true, bytesPerSecond: 0, local: NetworkPath{InterfaceName: "Wi-Fi", Wireless: true}},
+			{client: wired, active: true, eligible: true, bytesPerSecond: 0, local: NetworkPath{InterfaceName: "Ethernet"}},
+		},
+	}
+	client, release, err := pool.AcquireBytes(context.Background(), 8*1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client != wired {
+		release(nil)
+		t.Fatal("scheduler preferred an unmeasured wireless path over a wired one")
+	}
+	release(nil)
+}
+
 func TestWirelessInterfaceDetection(t *testing.T) {
 	for _, name := range []string{"Wi-Fi", "WLAN", "Wireless LAN adapter", "无线网络连接"} {
 		if networkNameRank(name) <= networkNameRank("Ethernet") {

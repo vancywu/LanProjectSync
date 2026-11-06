@@ -191,9 +191,6 @@ func (c *Client) CreateSourceSnapshot(ctx context.Context, project string) (stri
 	}
 	if res.StatusCode != http.StatusOK {
 		responseErr := c.response(res, nonce, nil)
-		if res.Header.Get("X-LPS-Snapshot-Unsupported") == "network" {
-			return "", fmt.Errorf("%w：%v", ErrVSSNetworkPath, responseErr)
-		}
 		if responseErr != nil {
 			return "", responseErr
 		}

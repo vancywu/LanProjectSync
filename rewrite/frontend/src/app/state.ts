@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import * as api from "@/api";
 import type { AyakaleafState, NetBirdState, State } from "@/api";
 import { stabilizeSnapshot } from "@/lib/state";
+import { DEFAULT_PORT } from "@/lib/constants";
 
 export type NoticeIntent = "info" | "success" | "warning" | "error";
 type Notifier = (text: string, intent?: NoticeIntent) => void;
@@ -55,7 +56,7 @@ const INITIAL: State = {
   resume_enabled: false,
   code: "",
   fingerprint: "",
-  port: 47831,
+  port: DEFAULT_PORT,
   logs: [],
   version: "",
   update: {

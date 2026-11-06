@@ -12,6 +12,7 @@ import { PageColumns, PageStack } from "@/app/PageLayout";
 import Panel from "@/ui/Panel";
 import EmptyState from "@/ui/EmptyState";
 import type { Peer, RemoteDesktopSession, RemoteDesktopState } from "@/api";
+import { DEVICE_ONLINE_SECONDS, REMOTE_DESKTOP_CONNECT_TIMEOUT_MS } from "@/lib/constants";
 
 const useStyles = makeStyles({
   row: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flexWrap: "wrap" },
@@ -39,6 +40,7 @@ export default function RemoteDesktopPage() {
   const sessionsRef = useRef<ActiveSession[]>([]);
   const dimensionsRef = useRef({ width: 0, height: 0 });
   const lastMouseRef = useRef(0);
+  const connectTimersRef = useRef<Set<number>>(new Set());
   const [state, setState] = useState<RemoteDesktopState | null>(null);
   const [busy, setBusy] = useState(false);
   const [sessions, setSessions] = useState<ActiveSession[]>([]);
@@ -48,7 +50,7 @@ export default function RemoteDesktopPage() {
   const active = useMemo(() => sessions.find((item) => item.id === activeID) ?? null, [sessions, activeID]);
   const devices = useMemo(() => {
     const now = Date.now() / 1000;
-    return appState.devices.filter((device) => device.id && device.address && device.seen > 0 && now - device.seen < 14);
+    return appState.devices.filter((device) => device.id && device.address && device.seen > 0 && now - device.seen < DEVICE_ONLINE_SECONDS);
   }, [appState.devices]);
 
   useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
@@ -77,10 +79,14 @@ export default function RemoteDesktopPage() {
       if (!id) return;
       if (event?.connected) setSessions((current) => current.some((item) => item.id === id && !item.connected) ? current.map((item) => item.id === id ? { ...item, connected: true } : item) : current);
       if (event?.name === "error" && event?.message) setError(String(event.message));
+      else if (event?.name === "msgbox" && event?.type === "error") setError([event.title, event.text].filter(Boolean).join("："));
+      else if (event?.data === "close") setSessions((current) => current.filter((item) => item.id !== id || item.connected));
     });
     return () => {
       off?.();
       socketRef.current?.close();
+      for (const id of connectTimersRef.current) window.clearTimeout(id);
+      connectTimersRef.current.clear();
       for (const item of sessionsRef.current) void window.go?.main?.App.RemoteDesktopCloseSession(item.id);
     };
   }, [refresh]);
@@ -157,6 +163,15 @@ export default function RemoteDesktopPage() {
       setActiveID(item.id);
       setStreamState("正在建立连接");
       notify(`已向 ${peer.name || peer.address} 发起远程控制申请，请等待对端授权`, "info");
+      const timer = window.setTimeout(() => {
+        connectTimersRef.current.delete(timer);
+        const still = sessionsRef.current.find((s) => s.id === item.id && !s.connected);
+        if (still) {
+          setError(`${item.label} 未在 30 秒内批准：请确认对方已开启“允许其他局域网设备申请控制本机”，或对方应用未运行`);
+          void closeSession(item.id);
+        }
+      }, REMOTE_DESKTOP_CONNECT_TIMEOUT_MS);
+      connectTimersRef.current.add(timer);
     } catch (cause) { setError(String(cause)); }
     finally { setBusy(false); }
   }

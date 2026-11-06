@@ -48,6 +48,7 @@ func (c *Control) Close() {
 func controlWritePath(path string) bool {
 	switch path {
 	case "/api/action", "/api/terminal",
+		"/api/preview-release",
 		"/api/fs/local-op", "/api/fs/remote-op",
 		"/api/fs/local-copy", "/api/fs/local-move",
 		"/api/fs/remote-copy", "/api/fs/remote-move",
@@ -198,6 +199,20 @@ func (c *Control) apiPreviewFiles(w http.ResponseWriter, r *http.Request) {
 		r.URL.Query().Get("kind"),
 		r.URL.Query().Get("dir"),
 	))
+}
+
+func (c *Control) apiPreviewChildren(w http.ResponseWriter, r *http.Request) {
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	json.NewEncoder(w).Encode(c.app.PreviewChildren(
+		r.URL.Query().Get("id"),
+		r.URL.Query().Get("parent"),
+		page,
+	))
+}
+
+func (c *Control) apiPreviewRelease(w http.ResponseWriter, r *http.Request) {
+	c.app.ReleasePreview(r.URL.Query().Get("id"))
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // /api/fs/roots
@@ -456,6 +471,8 @@ func init() {
 		"/api/logs":                   (*Control).apiLogs,
 		"/api/files":                  (*Control).apiFiles,
 		"/api/preview-files":          (*Control).apiPreviewFiles,
+		"/api/preview-children":       (*Control).apiPreviewChildren,
+		"/api/preview-release":        (*Control).apiPreviewRelease,
 		"/api/fs/roots":               (*Control).apiFSRoots,
 		"/api/fs/local":               (*Control).apiFSLocal,
 		"/api/fs/remote":              (*Control).apiFSRemote,

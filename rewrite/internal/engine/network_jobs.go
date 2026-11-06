@@ -94,8 +94,8 @@ func (s *Service) Request(req Request) (string, error) {
 			root = snapshot.Root
 			req.Snapshot = true
 		}
-		// Project pushes are snapshot-backed too: the sender keeps a VSS
-		// snapshot and records a resumable session, so the receiver must keep
+		// Project pushes are snapshot-backed too: the sender keeps a staged
+		// source copy and records a resumable session, so the receiver must keep
 		// its stage resumable as well. Without this flag a cancelled or failed
 		// push falls through to a terminal state while the sender still shows
 		// a resumable session that can never be resumed.

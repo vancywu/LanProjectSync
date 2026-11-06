@@ -111,11 +111,28 @@ func LaunchInstall(staged, expectedSHA, data string, parentPID int, manifestPath
 		_ = os.Remove(stage)
 		return err
 	}
+	// 助手是隐藏进程、没有可见输出。若它启动后立即崩溃（缺少运行库、被杀毒软件拦截），
+	// 应用仍会照常退出而无人接管，用户只会看到"软件没有重启"。
+	// 这里短暂等待确认助手进程稳定存活后再返回；立即退出的按失败处理并提示用户。
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+		_ = os.Remove(stage)
+		return errors.New("更新助手启动后立即退出，请检查杀毒软件或运行库")
+	case <-time.After(2 * time.Second):
+	}
 	return nil
 }
 
-func RunInstallHelper(configPath string, publicKeyText ...string) error {
-	configPath, err := filepath.Abs(configPath)
+func RunInstallHelper(configPath string, publicKeyText ...string) (err error) {
+	dataDir := filepath.Dir(configPath)
+	defer func() {
+		if err != nil {
+			writeUpdateResult(dataDir, "failed", err.Error())
+		}
+	}()
+	configPath, err = filepath.Abs(configPath)
 	if err != nil {
 		return err
 	}
@@ -132,14 +149,16 @@ func RunInstallHelper(configPath string, publicKeyText ...string) error {
 	}
 	var cfg installConfig
 	if err := json.Unmarshal(raw, &cfg); err != nil {
+		// 配置损坏时不能信任其中的 Target 并执行它；此时停止助手，
+		// 由启动助手的应用检测失败并保留旧安装。
 		return err
 	}
 	current, err := os.Executable()
 	if err != nil {
-		return err
+		return failRelaunch(cfg.Target, err)
 	}
 	if err := validateInstallConfig(cfg, configPath, current); err != nil {
-		return err
+		return failRelaunch(cfg.Target, err)
 	}
 	proc, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE, false, cfg.Parent)
 	if err == nil {
@@ -205,7 +224,7 @@ func RunInstallHelper(configPath string, publicKeyText ...string) error {
 	cancelInstall()
 	if installErr != nil || !regularNonReparse(cfg.Target) {
 		if restoreErr := restoreManagedInstall(filepath.Dir(cfg.Target), backup); restoreErr != nil {
-			return fmt.Errorf("安装程序失败（%v），且自动恢复失败：%w", installErr, restoreErr)
+			return failRelaunch(cfg.Target, fmt.Errorf("安装程序失败（%v），且自动恢复失败：%w", installErr, restoreErr))
 		}
 		relaunchTarget(cfg.Target)
 		_ = os.Remove(cfg.Staged)
@@ -215,21 +234,46 @@ func RunInstallHelper(configPath string, publicKeyText ...string) error {
 		}
 		return fmt.Errorf("安装程序失败，已恢复旧版本：%w", installErr)
 	}
+	// 安装器可能因目标文件被占用而静默跳过覆盖、仍返回成功。
+	// 若安装后的 exe 与备份完全一致，说明更新并未生效——按失败处理并恢复旧版本，
+	// 避免"自动重启后仍是旧版本且无任何报错"。
+	if oldSHA, err := fileSHA(filepath.Join(backup, filepath.Base(cfg.Target))); err == nil {
+		if newSHA, shaErr := fileSHA(cfg.Target); shaErr == nil && strings.EqualFold(oldSHA, newSHA) {
+			if restoreErr := restoreManagedInstall(filepath.Dir(cfg.Target), backup); restoreErr != nil {
+				return failRelaunch(cfg.Target, fmt.Errorf("更新未生效，且自动恢复失败：%w", restoreErr))
+			}
+			relaunchTarget(cfg.Target)
+			_ = os.Remove(cfg.Staged)
+			_ = os.RemoveAll(backup)
+			return errors.New("安装程序未替换目标文件，已恢复旧版本")
+		}
+	}
 	if cfg.Manifest != "" {
 		if err := copySyncedRetry(cfg.Manifest, filepath.Join(filepath.Dir(cfg.Target), "update-manifest.json")); err != nil {
 			if restoreErr := restoreManagedInstall(filepath.Dir(cfg.Target), backup); restoreErr != nil {
-				return fmt.Errorf("保存更新清单失败，且自动恢复失败：%w", restoreErr)
+				return failRelaunch(cfg.Target, fmt.Errorf("保存更新清单失败，且自动恢复失败：%w", restoreErr))
 			}
 			relaunchTarget(cfg.Target)
 			return fmt.Errorf("保存更新清单失败：%w", err)
 		}
 	}
+	// 在启动新版本前写入更新结果，应用下次启动时读取该文件并弹窗提示用户；
+	// 若后续步骤失败，函数顶部的 defer 会用失败信息覆盖此文件。
+	version := ""
+	if b, e := os.ReadFile(filepath.Join(filepath.Dir(cfg.Target), "app-version.txt")); e == nil {
+		version = strings.TrimSpace(string(b))
+	}
+	resultMsg := "更新成功"
+	if version != "" {
+		resultMsg = fmt.Sprintf("已更新到版本 %s", version)
+	}
+	writeUpdateResult(dataDir, "success", resultMsg)
 	_ = os.Remove(cfg.Health)
 	newProcess := exec.Command(cfg.Target, "--update-health-file", cfg.Health)
 	err = newProcess.Start()
 	if err != nil {
 		if restoreErr := restoreManagedInstall(filepath.Dir(cfg.Target), backup); restoreErr != nil {
-			return fmt.Errorf("新版启动失败（%v），且自动恢复失败：%w", err, restoreErr)
+			return failRelaunch(cfg.Target, fmt.Errorf("新版启动失败（%v），且自动恢复失败：%w", err, restoreErr))
 		}
 		relaunchTarget(cfg.Target)
 		return err
@@ -253,7 +297,7 @@ func RunInstallHelper(configPath string, publicKeyText ...string) error {
 			_ = started.Kill()
 			_, _ = started.Wait()
 			if err := restoreManagedInstall(filepath.Dir(cfg.Target), backup); err != nil {
-				return fmt.Errorf("新版启动检查超时，自动恢复失败：%w", err)
+				return failRelaunch(cfg.Target, fmt.Errorf("新版启动检查超时，自动恢复失败：%w", err))
 			}
 			relaunchTarget(cfg.Target)
 			return errors.New("新版启动检查超时，已恢复原版本")
@@ -517,6 +561,31 @@ func processImage(proc windows.Handle) (string, error) {
 		return "", err
 	}
 	return syscall.UTF16ToString(buffer[:size]), nil
+}
+
+// writeUpdateResult 把更新结果写入数据目录，供应用下次启动时弹窗提示。
+func writeUpdateResult(dataDir, status, message string) {
+	if dataDir == "" || dataDir == "." {
+		return
+	}
+	payload := struct {
+		Status  string `json:"status"`
+		Message string `json:"message,omitempty"`
+		Time    int64  `json:"time"`
+	}{Status: status, Message: message, Time: time.Now().Unix()}
+	raw, _ := json.Marshal(payload)
+	_ = os.MkdirAll(dataDir, 0700)
+	_ = os.WriteFile(filepath.Join(dataDir, "update-result.json"), raw, 0600)
+}
+
+// failRelaunch 保证更新助手的任何失败路径都会把旧版本程序拉起一次：
+// 应用侧在 LaunchInstall 成功后立即退出，若助手静默死亡且无人接管，
+// 用户会看到"软件没有重启、手动打开仍是旧版本"。
+func failRelaunch(target string, err error) error {
+	if target != "" {
+		relaunchTarget(target)
+	}
+	return err
 }
 
 func relaunchTarget(target string) {

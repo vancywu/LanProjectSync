@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"testing"
 
 	"lanprojectsync/internal/engine"
@@ -90,13 +91,13 @@ func TestPreviewRowsStatusAndFilters(t *testing.T) {
 }
 
 func TestPreviewFilesFiltersAndCounts(t *testing.T) {
-	rows := previewRows([]engine.Action{
+	actions := []engine.Action{
 		{Path: "src/new.go", Op: "copy", After: &engine.Entry{Kind: "file", Size: 10}},
 		{Path: "src/old.go", Op: "copy", Before: &engine.Entry{Kind: "file", Size: 1}, After: &engine.Entry{Kind: "file", Size: 10}},
 		{Path: "src/gone.go", Op: "delete", Before: &engine.Entry{Kind: "file", Size: 1}},
 		{Path: "docs/readme.md", Op: "copy", After: &engine.Entry{Kind: "file", Size: 10}},
-	})
-	a := &App{preview: &Preview{ID: "preview", Rows: rows}}
+	}
+	a := &App{preview: &Preview{ID: "preview", Plan: engine.Plan{Actions: actions}}}
 	result := a.PreviewFiles("preview", 0, "*.go", "new", "file", "src")
 	pageRows, _ := result["rows"].([]FileRow)
 	if len(pageRows) != 1 || pageRows[0].Path != "src/new.go" {
@@ -111,5 +112,54 @@ func TestPreviewFilesFiltersAndCounts(t *testing.T) {
 	}
 	if got := result["all"]; got != 6 {
 		t.Fatalf("all = %v", got)
+	}
+}
+
+func TestPreviewChildrenReturnsDirectPagedRows(t *testing.T) {
+	dir := engine.Entry{Kind: "dir"}
+	file := engine.Entry{Kind: "file", Size: 1}
+	actions := []engine.Action{
+		{Path: "a", Op: "mkdir", After: &dir},
+		{Path: "a/child.txt", Op: "copy", After: &file},
+		{Path: "a/sub", Op: "mkdir", After: &dir},
+		{Path: "a/sub/nested.txt", Op: "copy", After: &file},
+		{Path: "b.txt", Op: "copy", After: &file},
+	}
+	a := &App{preview: &Preview{ID: "children", Plan: engine.Plan{Actions: actions}}}
+	root, _ := a.PreviewChildren("children", "", 0)["rows"].([]FileRow)
+	if len(root) != 2 || root[0].Path != "a" || root[1].Path != "b.txt" {
+		t.Fatalf("root children = %+v, want [a b.txt]", root)
+	}
+	children, _ := a.PreviewChildren("children", "a", 0)["rows"].([]FileRow)
+	if len(children) != 2 || children[0].Path != "a/child.txt" || children[1].Path != "a/sub" {
+		t.Fatalf("direct children of a = %+v, want [a/child.txt a/sub]", children)
+	}
+	nested, _ := a.PreviewChildren("children", "a/sub", 0)["rows"].([]FileRow)
+	if len(nested) != 1 || nested[0].Path != "a/sub/nested.txt" {
+		t.Fatalf("direct children of a/sub = %+v", nested)
+	}
+	last, _ := a.PreviewChildren("children", "", int(^uint(0)>>1))["rows"].([]FileRow)
+	if len(last) != 2 {
+		t.Fatalf("out-of-range page did not clamp safely: %+v", last)
+	}
+}
+
+func TestPreviewPageClampsAndReleaseDropsCachedRows(t *testing.T) {
+	actions := make([]engine.Action, 250)
+	for i := range actions {
+		actions[i] = engine.Action{Path: fmt.Sprintf("file-%03d.txt", i), Op: "copy", After: &engine.Entry{Kind: "file", Size: 1}}
+	}
+	a := &App{preview: &Preview{ID: "large-preview", Plan: engine.Plan{Actions: actions}}}
+	result := a.PreviewFiles("large-preview", int(^uint(0)>>1), "", "", "", "")
+	rows, _ := result["rows"].([]FileRow)
+	if len(rows) != 50 || result["page"] != 2 || result["total"] != 250 {
+		t.Fatalf("clamped preview page = rows:%d page:%v total:%v", len(rows), result["page"], result["total"])
+	}
+	if a.previewCacheRows == nil {
+		t.Fatal("preview page did not populate the row cache")
+	}
+	a.ReleasePreview("large-preview")
+	if a.previewCacheRows != nil || a.previewCacheID != "" {
+		t.Fatal("closing the preview retained its cached rows")
 	}
 }

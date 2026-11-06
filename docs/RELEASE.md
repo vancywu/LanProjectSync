@@ -58,7 +58,7 @@ sequence = 34
 
 `build.ps1` 会：
 
-1. 构建 Vue 前端和 Go 内核；
+1. 构建 React 前端和 Go 内核；
 2. 把版本、序号和 base64 公钥写入 `-ldflags`；
 3. 运行 `go test ./...`、`go vet ./...` 和 EXE 自检（可用 `-SkipChecks` 跳过）；
 4. 把 `LanProjectSync.exe` 复制到 `-Destination`（默认上一级目录）。

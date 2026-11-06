@@ -57,6 +57,49 @@ func TestScopeAndPlanAvoidFullManifestCopies(t *testing.T) {
 	}
 }
 
+func TestPlanAppliesFolderExclusionsAndNestedReinclusion(t *testing.T) {
+	hash := HashPtr(Digest([]byte("x")))
+	dir := Entry{Kind: "dir"}
+	file := Entry{Kind: "file", Size: 1, SHA: hash}
+	source := Manifest{
+		"project":                  dir,
+		"project/keep.txt":         file,
+		"project/private":          dir,
+		"project/private/skip.txt": file,
+		"project/private/keep.txt": file,
+		"project/private/deeper":   dir,
+		"project/private/deeper/x": file,
+		"project/other":            dir,
+		"project/other/keep.txt":   file,
+	}
+	target := Manifest{
+		"project/private/extra.txt": file,
+		"project/other/extra.txt":   file,
+	}
+	plan, err := BuildPlanModeSkippedExcluded(source, target,
+		[]string{"project", "project/private/keep.txt"}, []string{"project/private"}, true, false, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := plan.Source["project/private/skip.txt"]; ok {
+		t.Fatal("excluded subtree was copied into the scoped source")
+	}
+	if _, ok := plan.Source["project/private/keep.txt"]; !ok {
+		t.Fatal("more-specific selection failed to re-include a child")
+	}
+	for _, action := range plan.Actions {
+		if action.Path == "project/private/extra.txt" {
+			t.Fatal("mirror plan included a delete under an excluded subtree")
+		}
+	}
+	if len(plan.Exclusions) != 1 {
+		t.Fatalf("plan exclusions = %v", plan.Exclusions)
+	}
+	if err := ValidatePlan(plan, false); err != nil {
+		t.Fatalf("excluded plan is invalid: %v", err)
+	}
+}
+
 func TestPlanSupportsMillionEntries(t *testing.T) {
 	if testing.Short() {
 		t.Skip("百万条目计划构建：完整档运行")

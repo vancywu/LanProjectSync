@@ -3,7 +3,7 @@ import { Desktop24Regular, Dismiss24Regular, Pause24Regular, Play24Regular } fro
 import { useAppState, runCommand } from "@/app/state";
 import { formatBytes } from "@/lib/format";
 import { jobPausable, jobResumable, jobRunning } from "@/lib/jobs";
-import { percentOf, phaseLabel } from "@/lib/progress";
+import { percentOf, phaseLabel, remainingText } from "@/lib/progress";
 
 const useStyles = makeStyles({
   root: {
@@ -60,7 +60,7 @@ export default function StatusBar({ online, hosted, onHosted }: Props) {
         <>
           <ProgressBar className={styles.progress} thickness="medium" value={percent === undefined ? undefined : percent / 100} />
           <span className={styles.stats}>
-            {formatBytes(progress.done)} / {formatBytes(progress.total)}{progress.speed ? " · " + formatBytes(progress.speed) + "/s" : ""}
+            {formatBytes(progress.done)} / {formatBytes(progress.total)}{progress.speed ? " · " + formatBytes(progress.speed) + "/s" : ""}{remainingText(progress) ? " · 剩余 " + remainingText(progress) : ""}
           </span>
           {active ? (
             canPause ? (

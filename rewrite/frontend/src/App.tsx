@@ -3,6 +3,7 @@ import { makeStyles, tokens } from "@/ui/fluent";
 import type { Job, Preview } from "@/api";
 import { useAppState, runCommand } from "@/app/state";
 import { jobRunning, jobWaiting } from "@/lib/jobs";
+import { DEVICE_ONLINE_SECONDS } from "@/lib/constants";
 import { useFileQueue } from "@/files/queue";
 import type { HostRef, NavTarget } from "@/types";
 import AppHeader from "@/shell/AppHeader";
@@ -45,7 +46,7 @@ export default function App() {
   const previewSeen = useRef("");
   const pendingSend = useRef<{ key: string; kind: "file" | "directory" } | null>(null);
 
-  const online = state.devices.filter((device) => device.connected || Date.now() / 1000 - device.seen < 14).length;
+  const online = state.devices.filter((device) => device.connected || Date.now() / 1000 - device.seen < DEVICE_ONLINE_SECONDS).length;
   const pending = state.jobs.filter((job) => !job.outgoing && jobWaiting(job) && !job.auto_approved).length;
   const networkQueue = state.jobs.filter(jobRunning).length + (state.file_transfer.active ? 1 : 0);
   const fileQueueCount = fileQueue.tasks.filter((task) => task.status === "pending" || task.status === "running").length;

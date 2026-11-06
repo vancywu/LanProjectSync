@@ -1,3 +1,4 @@
+import { API_REQUEST_TIMEOUT_MS } from "@/lib/constants";
 export type SchedulingPath = {
   local: string;
   remote: string;
@@ -24,6 +25,7 @@ export type Progress = {
   total: number;
   path: string;
   speed: number;
+  eta?: number;
   scheduling?: SchedulingStatus;
 };
 export type Project = {
@@ -408,6 +410,8 @@ declare global {
             kind: string,
             dir: string,
           ): Promise<PreviewPage>;
+          PreviewChildren(id: string, parent: string, page: number): Promise<PreviewPage>;
+          ReleasePreview(id: string): Promise<void>;
           OpenBrowser(): Promise<void>;
 		  Terminal(host: string, c: TerminalCommand): Promise<TerminalReply>;
 		  HostMetrics(host: string): Promise<HostMetrics>;
@@ -494,7 +498,7 @@ if (token) {
 }
 async function request<T>(path: string, body?: unknown): Promise<T> {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 60_000);
+  const timeout = window.setTimeout(() => controller.abort(), API_REQUEST_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetch(path, {
@@ -731,6 +735,15 @@ export async function previewFiles(
     dir,
   });
   return request("/api/preview-files?" + query.toString());
+}
+export async function previewChildren(id: string, parent: string, page: number): Promise<PreviewPage> {
+  if (window.go) return window.go.main.App.PreviewChildren(id, parent, page);
+  const query = new URLSearchParams({ id, parent, page: String(page) });
+  return request("/api/preview-children?" + query.toString());
+}
+export async function releasePreview(id: string): Promise<void> {
+  if (window.go) return window.go.main.App.ReleasePreview(id);
+  await request("/api/preview-release?id=" + encodeURIComponent(id), {});
 }
 export function subscribe(callback: (s: State) => void): () => void {
   if (window.runtime) return window.runtime.EventsOn("state", callback);

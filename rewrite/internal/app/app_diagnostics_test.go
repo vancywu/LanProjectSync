@@ -32,7 +32,7 @@ func TestExportDiagnosticsCreatesRedactedBundle(t *testing.T) {
 			t.Fatal("diagnostic settings leaked the pairing code")
 		}
 	}
-	for _, name := range []string{"system.txt", "settings.json", "vss.txt"} {
+	for _, name := range []string{"system.txt", "settings.json"} {
 		if !found[name] {
 			t.Fatalf("diagnostic bundle is missing %s", name)
 		}

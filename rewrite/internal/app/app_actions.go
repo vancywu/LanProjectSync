@@ -28,6 +28,7 @@ type Command struct {
 	Mirror                          bool            `json:"mirror"`
 	Snapshot                        bool            `json:"snapshot"`
 	Selections                      []string        `json:"selections"`
+	Exclusions                      []string        `json:"exclusions,omitempty"`
 	Reuse                           bool            `json:"reuse"`
 	Path                            string          `json:"path"`
 	Name                            string          `json:"name"`
@@ -502,7 +503,7 @@ func (a *App) actionDiscardSnapshot(cmd Command) error {
 	}
 	a.mu.Lock()
 	a.preview = nil
-	a.message = "已删除一致性快照"
+	a.message = "已删除传输前暂存副本"
 	a.mu.Unlock()
 	a.changed()
 	return nil

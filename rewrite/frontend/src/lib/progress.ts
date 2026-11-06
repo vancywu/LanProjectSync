@@ -18,8 +18,15 @@ export function percentOf(progress: Progress): number | undefined {
 }
 
 export function remainingText(progress: Progress): string {
-  if (progress.phase !== "transfer" || !progress.speed || progress.speed <= 0 || progress.total <= 0 || progress.done >= progress.total) return "";
-  const seconds = Math.ceil((progress.total - progress.done) / progress.speed);
+  if (progress.total <= 0 || progress.done >= progress.total) return "";
+  let seconds = 0;
+  if (progress.eta && progress.eta > 0) {
+    seconds = Math.ceil(progress.eta);
+  } else if (progress.phase === "transfer" && progress.speed > 0) {
+    seconds = Math.ceil((progress.total - progress.done) / progress.speed);
+  } else {
+    return "";
+  }
   if (seconds < 1) return "<1 秒";
   if (seconds < 60) return seconds + " 秒";
   const minutes = Math.floor(seconds / 60);

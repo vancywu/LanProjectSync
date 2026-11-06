@@ -1,11 +1,13 @@
 <#
 .SYNOPSIS
-    本地统一验证入口，分四档：Quick / FrontendOnly / Full / Race。
+    本地统一验证入口，分五档：Quick / Core / FrontendOnly / Full / Race。
 
 .DESCRIPTION
-    不带参数等价于 -Full。四档的定位：
+    不带参数等价于 -Full。五档的定位：
 
       -Quick         改完代码就跑：gofmt、go mod verify、go vet、go test -short。目标 20 秒内。
+      -Core          改了 Go 代码、想跑完整测试又不等前端构建/E2E 时跑：gofmt、go mod verify、go vet、
+                     go test ./...（不带 -short）。要求 frontend/dist 已存在，与 Quick 相同。
       -FrontendOnly  只改 React/TS 时跑：npm run build（含 tsc 类型检查）+ vitest 单元测试 + 对比度。
       -Full          提交前与发布前跑：前端构建与单元测试、Go 全套检查与完整测试、E2E、git diff --check。
       -Race          改了传输/应用/续传/多路径核心时跑：CGO_ENABLED=1 go test -race 只扫核心包。
@@ -15,6 +17,7 @@
 
 .EXAMPLE
     .\scripts\verify.ps1 -Quick
+    .\scripts\verify.ps1 -Core
     .\scripts\verify.ps1 -FrontendOnly
     .\scripts\verify.ps1
     .\scripts\verify.ps1 -Race
@@ -23,6 +26,7 @@
 [CmdletBinding()]
 param(
     [switch]$Quick,
+    [switch]$Core,
     [switch]$FrontendOnly,
     [switch]$Full,
     [switch]$Race,
@@ -39,9 +43,10 @@ $repo = Split-Path -Parent $PSScriptRoot
 $rewrite = Join-Path $repo 'rewrite'
 $frontend = Join-Path $rewrite 'frontend'
 
-# 档位互斥：四档只能选一个。
+# 档位互斥：五档只能选一个。
 $chosen = @()
 if ($Quick) { $chosen += 'Quick' }
+if ($Core) { $chosen += 'Core' }
 if ($FrontendOnly) { $chosen += 'FrontendOnly' }
 if ($Race) { $chosen += 'Race' }
 if ($Full) { $chosen += 'Full' }
@@ -148,6 +153,8 @@ if ($tier -eq 'FrontendOnly') {
 # ---------------------------------------------------------------- Go
 Push-Location $rewrite
 try {
+	# Exclude the embedded Rust build tree from Go package discovery.
+	$goPackages = @('.', './cmd/...', './internal/...')
     if ($Integration) {
         $env:LPS_INTEGRATION = '1'
         Write-Host '    已开启 LPS_INTEGRATION：会运行依赖真实 WebView2/联网的测试' -ForegroundColor Yellow
@@ -187,11 +194,11 @@ try {
             $LASTEXITCODE = 0
         }
         Invoke-Stage 'go mod verify' { & $go mod verify }
-        Invoke-Stage 'go vet ./...' { & $go vet ./... }
+        Invoke-Stage 'go vet Go module packages' { & $go vet @goPackages }
         if ($tier -eq 'Quick') {
-            Invoke-Stage 'go test ./... -short（Quick 档）' { & $go test ./... -count=1 -short -timeout 5m }
+            Invoke-Stage 'go test -short（Quick 档）' { & $go test @goPackages -count=1 -short -timeout 5m }
         } else {
-            Invoke-Stage 'go test ./...（完整套件）' { & $go test ./... -count=1 -timeout 20m }
+            Invoke-Stage 'go test（完整套件）' { & $go test @goPackages -count=1 -timeout 20m }
         }
     }
 } finally {

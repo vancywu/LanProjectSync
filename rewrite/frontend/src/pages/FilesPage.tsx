@@ -23,6 +23,7 @@ import { isTextFile, parentRemotePath, sortEntries } from "@/lib/explorer";
 import FilePane from "@/files/FilePane";
 import type { Crumb } from "@/files/FilePane";
 import CodeEditor from "@/files/CodeEditor";
+import { STORAGE_KEYS } from "@/lib/constants";
 
 const useStyles = makeStyles({
   root: { display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "hidden" },
@@ -102,7 +103,7 @@ export default function FilesPage({ onOpenTerminal }: Props) {
   const [history, setHistory] = useState<Record<Side, { items: string[]; index: number }>>({ local: { items: [], index: -1 }, remote: { items: [], index: -1 } });
   const [split, setSplit] = useState(() => {
     try {
-      const saved = Number(localStorage.getItem("lps.files.split"));
+      const saved = Number(localStorage.getItem(STORAGE_KEYS.filesSplit));
       return Number.isFinite(saved) && saved > 0 && saved < 1 ? saved : 0.5;
     } catch { return 0.5; }
   });
@@ -520,7 +521,7 @@ export default function FilesPage({ onOpenTerminal }: Props) {
             const next = Math.max(MIN_PANE_WIDTH, Math.min(paneAvailableWidth - MIN_PANE_WIDTH, leftPaneWidth + delta));
             const ratio = next / paneAvailableWidth;
             setSplit(ratio);
-            try { localStorage.setItem("lps.files.split", String(ratio)); } catch { /* preference is optional */ }
+            try { localStorage.setItem(STORAGE_KEYS.filesSplit, String(ratio)); } catch { /* preference is optional */ }
           }}
           onPointerDown={(event) => {
             event.preventDefault();
@@ -545,7 +546,7 @@ export default function FilesPage({ onOpenTerminal }: Props) {
               window.removeEventListener("pointercancel", up);
               document.body.style.cursor = "";
               document.body.style.userSelect = "";
-              try { localStorage.setItem("lps.files.split", String(finalRatio)); } catch { /* preference is optional */ }
+              try { localStorage.setItem(STORAGE_KEYS.filesSplit, String(finalRatio)); } catch { /* preference is optional */ }
             };
             document.body.style.cursor = "col-resize";
             document.body.style.userSelect = "none";

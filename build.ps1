@@ -2,6 +2,7 @@ param(
     [string]$Destination = (Join-Path $PSScriptRoot '..'),
     [switch]$SkipChecks,
     [switch]$SkipTests,
+    [switch]$SkipFrontendBuild,
     # 这四个参数留空时从 rewrite\VERSION 读取；显式传参仍然优先，用于手工构建旧版本。
     [string]$Version = '',
     [UInt64]$ReleaseSequence = 0,
@@ -123,7 +124,11 @@ if (-not (Test-Path -LiteralPath $nativeDLL -PathType Leaf)) { throw "native cor
 $buildScratch = Join-Path $env:TEMP 'GeneralStore-build'
 $env:GOCACHE = Join-Path $buildScratch 'gocache'
 $env:GOTMPDIR = Join-Path $buildScratch 'gotmp'
-New-Item -ItemType Directory -Path $env:GOCACHE, $env:GOTMPDIR -Force | Out-Null
+$env:GOPATH = Join-Path $buildScratch 'gopath'
+$env:GOBIN = Join-Path $buildScratch 'bin'
+if ($env:GENERALSTORE_GOCACHE) { $env:GOCACHE = [IO.Path]::GetFullPath($env:GENERALSTORE_GOCACHE) }
+if ($env:GENERALSTORE_GOTMPDIR) { $env:GOTMPDIR = [IO.Path]::GetFullPath($env:GENERALSTORE_GOTMPDIR) }
+New-Item -ItemType Directory -Path $env:GOCACHE, $env:GOTMPDIR, $env:GOPATH, $env:GOBIN -Force | Out-Null
 
 # 版本单一来源：rewrite\VERSION。脚本默认值与 EXE 内的默认值来自同一份文件。
 . (Join-Path $PSScriptRoot 'scripts\version.ps1')
@@ -149,6 +154,9 @@ $iconImage.Dispose()
 $iconSource.Dispose()
 Push-Location $rewriteRoot
 try {
+	# The Go packages live at the module root, cmd, and internal. Avoid walking
+	# the embedded Rust target tree under native/ during compile checks.
+	$goPackages = @('.', './cmd/...', './internal/...')
 	# -s -w 剥离符号表与 DWARF 调试信息，发布 EXE 可减重约三成；版本号注入保持不变。
 	$ldflags = "-s -w -X main.appVersion=$Version -X main.releaseSequence=$ReleaseSequence"
     if ($UpdatePublicKeyPath) {
@@ -157,14 +165,18 @@ try {
         $keyValue = [Convert]::ToBase64String($keyBytes)
         $ldflags += " -X main.updatePublicKey=$keyValue"
     }
-    & wails build -clean -o GeneralStore.exe -ldflags $ldflags
+    # The frontend uses the Wails runtime bridge directly and imports no generated
+    # wailsjs/go wrappers. Skip generating those unused files during every build.
+    $wailsArgs = @('build', '-clean', '-skipbindings', '-m', '-nopackage', '-o', 'GeneralStore.exe', '-ldflags', $ldflags)
+    if ($SkipFrontendBuild) { $wailsArgs += '-s' }
+    & wails @wailsArgs
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
     if (-not $SkipChecks) {
         if (-not $SkipTests) {
-            & go test ./...
+            & go test @goPackages
             if ($LASTEXITCODE -ne 0) { throw 'checks failed' }
         }
-        & go vet ./...
+        & go vet @goPackages
         if ($LASTEXITCODE -ne 0) { throw 'checks failed' }
         $checkReport = Join-Path $env:TEMP ('GeneralStore-check-' + [guid]::NewGuid().ToString('N') + '.json')
         # Running the freshly built EXE directly from the workspace can be

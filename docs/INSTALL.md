@@ -20,7 +20,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 `
 -NoRegistry        # 不写卸载注册表（测试/便携）
 ```
 
-默认安装到当前用户目录，不需要管理员权限。运行时仍会在需要 VSS 快照时请求 UAC。
+默认安装到当前用户目录，不需要管理员权限。传输前暂存副本使用普通目录复制，不请求 UAC。
 
 ## 卸载
 
@@ -60,5 +60,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\
 
 - Windows 10/11 x64；
 - WebView2 Runtime；
-- 一致性快照需要管理员权限和本地 NTFS/ReFS 卷；
 - 默认端口 TCP 47831。

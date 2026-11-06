@@ -256,9 +256,6 @@ func (s *Service) routeJSON(w http.ResponseWriter, r *http.Request, parts []stri
 		case http.MethodPost:
 			id, createErr := s.SnapshotProject(r.Context(), parts[1])
 			if createErr != nil {
-				if errors.Is(createErr, ErrVSSNetworkPath) {
-					w.Header().Set("X-LPS-Snapshot-Unsupported", "network")
-				}
 				s.failReply(w, r, createErr)
 				return
 			}

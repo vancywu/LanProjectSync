@@ -14,6 +14,7 @@ import type { FileEntry, FileListing } from "@/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
 import EmptyState from "@/ui/EmptyState";
 import { EntryIcon } from "./EntryIcon";
+import { STORAGE_KEYS } from "@/lib/constants";
 
 const useStyles = makeStyles({
   pane: {
@@ -157,7 +158,7 @@ export default function FilePane(props: Props) {
   const [marquee, setMarquee] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const marqueeRef = useRef<{ startX: number; startY: number; base: string[] } | null>(null);
   const [query, setQuery] = useState("");
-  const [view, setView] = useState<"details" | "icons">(() => localStorage.getItem("lps.files.view." + props.side) === "icons" ? "icons" : "details");
+  const [view, setView] = useState<"details" | "icons">(() => localStorage.getItem(STORAGE_KEYS.filesViewPrefix + props.side) === "icons" ? "icons" : "details");
   const [sort, setSort] = useState<{ key: SortKey; descending: boolean }>({ key: "name", descending: false });
 
   useEffect(() => {
@@ -167,7 +168,7 @@ export default function FilePane(props: Props) {
   }, [props.listing?.path]);
 
   useEffect(() => {
-    localStorage.setItem("lps.files.view." + props.side, view);
+    localStorage.setItem(STORAGE_KEYS.filesViewPrefix + props.side, view);
   }, [props.side, view]);
 
   const visibleEntries = useMemo<VisibleEntry[]>(() => {

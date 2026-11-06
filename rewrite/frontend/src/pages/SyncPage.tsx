@@ -105,7 +105,9 @@ export default function SyncPage() {
   }), [state.peer?.projects]);
 
   function prepare() {
-    const snapshot = state.snapshot_enabled && snapshotSync && (direction === "pull" || state.snapshot_available);
+    // Pulls create the staged copy on the peer; pushes create it locally.
+    // The setting gates copies created by this machine.
+    const snapshot = direction === "pull" ? snapshotSync : (state.snapshot_enabled && snapshotSync);
     rememberPrepare({ project: local, remote, direction, mirror, snapshot });
     void runCommand({ action: "prepare", kind: "project", project: local, remote, direction, mirror, snapshot });
   }
@@ -176,13 +178,13 @@ export default function SyncPage() {
           </TabList>
           <div className={styles.inlineOptions}>
             <Switch checked={mirror} disabled={active} onChange={(_, data) => setMirror(data.checked)} label="镜像同步：删除目标端多余内容" />
-            <Switch checked={snapshotSync && state.snapshot_enabled} disabled={active || !state.snapshot_enabled || (direction === "push" && !state.snapshot_available)} onChange={(_, data) => setSnapshotSync(data.checked)}
-              label={state.snapshot_enabled ? "一致性快照：项目仍在写入时使用" : "一致性快照：已在设置中关闭"} />
+            <Switch checked={direction === "pull" ? snapshotSync : (snapshotSync && state.snapshot_enabled)} disabled={active || (direction === "push" && !state.snapshot_enabled)} onChange={(_, data) => setSnapshotSync(data.checked)}
+              label={direction === "pull" ? "传输前暂存副本：从对端取回时使用" : (state.snapshot_enabled ? "传输前暂存副本：发送前复制源项目" : "传输前暂存副本：已在设置中关闭")} />
           </div>
         </div>
 
-        {state.snapshot_enabled && snapshotSync && direction === "push" && !state.snapshot_available ? <Text className={styles.hint}>创建快照需要以管理员身份运行</Text> : null}
-        {state.snapshot_enabled && snapshotSync && direction === "pull" ? <Text className={styles.hint}>对端需要以管理员身份运行</Text> : null}
+
+        {snapshotSync && direction === "pull" ? <Text className={styles.hint}>需要对端开启暂存副本；复制期间发生变化的文件会导致操作失败</Text> : null}
 
         {state.snapshot?.length ? (
           <div className={styles.optionDetails}>

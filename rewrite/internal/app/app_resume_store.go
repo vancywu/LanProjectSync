@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"lanprojectsync/internal/engine"
@@ -59,24 +60,12 @@ func (a *App) loadResumes() {
 			dropped = append(dropped, resume)
 			continue
 		}
-		if resume.Direction == "push" && engine.VSSElevated() {
-			if resume.Snapshot == nil {
-				dropped = append(dropped, resume)
-				continue
-			}
-			if info, statErr := os.Stat(resume.Snapshot.Root); statErr != nil || !info.IsDir() {
-				dropped = append(dropped, resume)
-				continue
-			}
-		}
-		if resume.Direction == "pull" {
-			// A pull resume without its local project root can never be used
-			// again. The remote snapshot is left for the remote's own cleanup
-			// path because the peer may not be connected during startup.
-			if info, statErr := os.Stat(resume.SourceRoot); statErr != nil || !info.IsDir() {
-				dropped = append(dropped, resume)
-				continue
-			}
+		// A persisted resume can influence which local files are read or
+		// deleted. Confine push snapshots to our staging directory and pull
+		// roots to the configured project before retaining any record.
+		if !a.validResumeSource(resume) {
+			dropped = append(dropped, resume)
+			continue
 		}
 		keep = append(keep, resume)
 	}
@@ -98,6 +87,33 @@ func (a *App) loadResumes() {
 
 func (a *App) saveResumesLocked() error {
 	return engine.AtomicJSON(a.resumeFile, a.resumes)
+}
+
+func (a *App) validResumeSource(resume TransferResume) bool {
+	if _, err := engine.StageDir(a.data, resume.ID); err != nil {
+		return false
+	}
+	project, hasProject := a.cfg.Projects[resume.Project]
+	switch resume.Direction {
+	case "push":
+		if resume.Snapshot == nil || engine.ValidateStagedSnapshot(resume.Snapshot, filepath.Join(a.data, "staged-snapshots")) != nil ||
+			!engine.SameRoot(resume.SourceRoot, resume.Snapshot.Root) {
+			return false
+		}
+		return !hasProject || engine.SameRoot(project.Path, resume.Snapshot.Project)
+	case "pull":
+		if !hasProject || resume.SourceRoot == "" || !engine.SameRoot(project.Path, resume.SourceRoot) {
+			return false
+		}
+		info, err := os.Stat(resume.SourceRoot)
+		if err != nil || !info.IsDir() {
+			return false
+		}
+		_, stageErr := engine.StageDir(resume.SourceRoot, resume.ID)
+		return stageErr == nil
+	default:
+		return false
+	}
 }
 
 func (a *App) upsertResume(resume TransferResume) error {
@@ -151,7 +167,7 @@ func (a *App) discardResumeArtifacts(resume TransferResume, client *engine.Clien
 			a.Log("清理续传快照失败：" + err.Error())
 		}
 	}
-	if resume.Direction != "pull" {
+	if resume.Direction != "pull" || !a.validResumeSource(resume) {
 		return
 	}
 	engine.CleanupTransferStage(a.data, resume.SourceRoot, resume.ID)

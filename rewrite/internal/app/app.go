@@ -38,9 +38,6 @@ type Preview struct {
 	Snapshot       *engine.VSSSnapshot
 	RemoteSnapshot string
 	Client         *engine.Client
-	Rows           []FileRow
-	RowCounts      FileStatusCounts
-	Dirs           []string
 	Metrics        engine.Metrics
 }
 type FileRow struct {
@@ -89,93 +86,97 @@ type TransferResume struct {
 }
 
 type App struct {
-	approvals          sync.Map
-	approvalPicker     sync.Mutex
-	pairing            *Pairing
-	diskMu             sync.Mutex
-	outgoing           map[string]engine.JobView
-	mu                 sync.Mutex
-	ctx                context.Context
-	task               context.Context
-	cancel             context.CancelFunc
-	busy               bool
-	quitting           bool
-	message            string
-	errorText          string
-	data               string
-	legacy             string
-	cfg                engine.Config
-	cache              *engine.Cache
-	service            *engine.Service
-	client             *engine.Client
-	links              map[string]*peerLink
-	transferID         string
-	transferCtl        *engine.TransferControl
-	transferGrant      string
-	peer               *engine.Info
-	address            string
-	session            string
-	lastSeen           time.Time
-	generation         int
-	progress           engine.Progress
-	progPhase          string
-	progLastDone       int64
-	progLastTime       time.Time
-	progRate           float64
-	preview            *Preview
-	snapshot           *engine.VSSSnapshot
-	snapshots          []engine.VSSSnapshot
-	snapshotFile       string
-	snapshotStorage    engine.VSSStorageSummary
-	snapshotStorageAt  time.Time
-	snapshotQueryMu    sync.Mutex
-	snapshotQuerying   bool
-	fileTransferMu     sync.Mutex
-	fileTransfer       FileTransfer
-	fileTransferCancel context.CancelFunc
-	fileProgressAt     time.Time
-	fileSpeedAt        time.Time
-	fileSpeedDone      int64
-	scanKey            string
-	local              engine.Manifest
-	remote             engine.Manifest
-	localSkipped       []string
-	remoteSkipped      []string
-	logs               []string
-	history            []engine.BackupRecord
-	historyAt          time.Time
-	notify             chan struct{}
-	hubMu              sync.Mutex
-	subscribers        map[chan []byte]bool
-	control            *Control
-	stop               context.CancelFunc
-	build              Build
-	silent             bool
-	pending            bool
-	args               Args
-	progressSeen       time.Time
-	updates            *updater.Manager
-	frontendAssets     *frontendAssetFS
-	terminals          *terminal.Manager
-	terminalVault      *terminal.Vault
-	networkAuth        *campus.Manager
-	terminalConnMu     sync.Mutex
-	terminalConnection *engine.Client
-	terminalPeers      map[string]*terminalPeer
-	autoMu             sync.Mutex
-	autoRunning        bool
-	autoWatchers       map[string]context.CancelFunc
-	autoPending        map[string]*time.Timer
-	autoSuppress       map[string]time.Time
-	conflicts          []ConflictRecord
-	retries            []engine.RetryView
-	retriesAt          time.Time
-	resumes            []TransferResume
-	resumeFile         string
-	assistant          *assistant.Manager
-	ayakaleaf          *ayakaleaf.Manager
-	netbird            *netbirdclient.Manager
-	remoteDesktop      remoteDesktopRuntime
+	approvals           sync.Map
+	approvalPicker      sync.Mutex
+	pairing             *Pairing
+	diskMu              sync.Mutex
+	outgoing            map[string]engine.JobView
+	mu                  sync.Mutex
+	ctx                 context.Context
+	task                context.Context
+	cancel              context.CancelFunc
+	busy                bool
+	quitting            bool
+	message             string
+	errorText           string
+	data                string
+	legacy              string
+	cfg                 engine.Config
+	cache               *engine.Cache
+	service             *engine.Service
+	client              *engine.Client
+	links               map[string]*peerLink
+	transferID          string
+	transferCtl         *engine.TransferControl
+	transferGrant       string
+	peer                *engine.Info
+	address             string
+	session             string
+	lastSeen            time.Time
+	generation          int
+	progress            engine.Progress
+	progPhase           string
+	progLastDone        int64
+	progLastTime        time.Time
+	progRate            float64
+	preview             *Preview
+	previewCacheMu      sync.Mutex
+	previewCacheID      string
+	previewCacheRows    []FileRow
+	previewCacheCounts  FileStatusCounts
+	snapshot            *engine.VSSSnapshot
+	snapshots           []engine.VSSSnapshot
+	snapshotFile        string
+	snapshotStorage     engine.VSSStorageSummary
+	snapshotStorageAt   time.Time
+	snapshotQueryMu     sync.Mutex
+	snapshotQuerying    bool
+	fileTransferMu      sync.Mutex
+	fileTransfer        FileTransfer
+	fileTransferCancel  context.CancelFunc
+	fileProgressAt      time.Time
+	fileSpeedAt         time.Time
+	fileSpeedDone       int64
+	scanKey             string
+	local               engine.Manifest
+	remote              engine.Manifest
+	localSkipped        []string
+	remoteSkipped       []string
+	logs                []string
+	history             []engine.BackupRecord
+	historyAt           time.Time
+	notify              chan struct{}
+	hubMu               sync.Mutex
+	subscribers         map[chan []byte]bool
+	control             *Control
+	stop                context.CancelFunc
+	build               Build
+	silent              bool
+	pending             bool
+	args                Args
+	progressSeen        time.Time
+	updates             *updater.Manager
+	frontendAssets      *frontendAssetFS
+	terminals           *terminal.Manager
+	terminalVault       *terminal.Vault
+	networkAuth         *campus.Manager
+	terminalConnMu      sync.Mutex
+	terminalConnection  *engine.Client
+	terminalPeers       map[string]*terminalPeer
+	autoMu              sync.Mutex
+	autoRunning         bool
+	autoWatchers        map[string]context.CancelFunc
+	autoPending         map[string]*time.Timer
+	autoSuppress        map[string]time.Time
+	conflicts           []ConflictRecord
+	retries             []engine.RetryView
+	retriesAt           time.Time
+	resumes             []TransferResume
+	resumeFile          string
+	assistant           *assistant.Manager
+	ayakaleaf           *ayakaleaf.Manager
+	netbird             *netbirdclient.Manager
+	remoteDesktop       remoteDesktopRuntime
 	remoteDesktopAuthMu sync.Mutex
 	remoteDesktopAuth   []RemoteDesktopAuthorizationRequest
 }
@@ -183,9 +184,9 @@ type App struct {
 // Build 是构建期注入的版本信息。留在 main 包里是因为 -ldflags -X 只能改
 // main 的变量；这里用值传递，App 不再直接读主包全局量。
 type Build struct {
-	Version          string
-	Sequence         string
-	PublicKey        string
+	Version   string
+	Sequence  string
+	PublicKey string
 }
 
 type Args struct {
@@ -280,6 +281,7 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	a.loadSnapshots()
 	a.resumeFile = filepath.Join(data, "transfer-resumes.json")
 	a.loadResumes()
+	a.reconcileStagedSnapshots()
 	a.networkAuth = campus.New(data)
 	migrationNotice := ""
 	migrationCleanupReady := false
@@ -301,6 +303,8 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	a.ayakaleaf = ayakaleaf.New(data, a.changed)
 	s, e := engine.NewService(data, &a.cfg, cache, cfg.Port, !args.NoDiscovery, a.onEngine)
 	if e != nil {
+		a.assistant.Close()
+		a.stop()
 		cache.Close()
 		return nil, e
 	}
@@ -315,6 +319,9 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	a.service = s
 	a.netbird = netbirdclient.New(data, a.changed)
 	if e = a.initTerminals(); e != nil {
+		a.assistant.Close()
+		a.netbird.Close()
+		a.stop()
 		s.Close()
 		cache.Close()
 		return nil, e
@@ -330,6 +337,7 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 		return updater.Sources(peers, code)
 	}
 	a.updates = updater.NewManager(data, build.Version, build.Sequence, build.PublicKey, peers, a.changed)
+	a.updates.OnNewVersion = a.promptUpdateInstall
 	s.Updates = a
 	a.updates.Start(ctx)
 	a.history = engine.Backups(data, legacy)
@@ -370,6 +378,7 @@ func (a *App) startup(ctx context.Context) {
 	if a.args.UpdateHealthFile != "" {
 		_ = os.WriteFile(a.args.UpdateHealthFile, []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0600)
 	}
+	a.consumeUpdateResult()
 	a.changed()
 }
 func (a *App) changed() {

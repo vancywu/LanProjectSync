@@ -12,6 +12,7 @@ import * as api from "@/api";
 import { useAppState } from "@/app/state";
 import { useShell } from "@/app/AppProvider";
 import { formatBytes } from "@/lib/format";
+import { STORAGE_KEYS, TERMINAL_MONITOR_POLL_MS } from "@/lib/constants";
 import TerminalPane, { type TerminalPaneHandle } from "@/terminal/TerminalPane";
 import TerminalSidebar from "@/terminal/TerminalSidebar";
 import { useTerminalSettings } from "@/terminal/settings";
@@ -62,7 +63,7 @@ export default function TerminalPage() {
   const [pickerProject, setPickerProject] = useState("");
   const [pickerDir, setPickerDir] = useState("");
   const [commands, setCommands] = useState<{ id: string; name: string; command: string }[]>(() => {
-    try { const raw = localStorage.getItem("lps.quick.commands.v1"); if (raw) return JSON.parse(raw); } catch { /* ignore */ }
+    try { const raw = localStorage.getItem(STORAGE_KEYS.quickCommands); if (raw) return JSON.parse(raw); } catch { /* ignore */ }
     return [{ id: "qc-1", name: "查看磁盘", command: "df -h" }, { id: "qc-2", name: "当前目录", command: "pwd" }, { id: "qc-3", name: "查看进程", command: "ps aux | head -20" }];
   });
   const [newName, setNewName] = useState("");
@@ -85,17 +86,19 @@ export default function TerminalPage() {
     let live = true;
     const load = () => { void api.hostMetrics(tab.hostKey).then((value) => { if (live) { setMetrics(value); setMetricsError(""); } }).catch((error) => { if (live) setMetricsError(String(error)); }); };
     load();
-    const timer = setInterval(load, 3000);
+    const timer = setInterval(load, TERMINAL_MONITOR_POLL_MS);
     return () => { live = false; clearInterval(timer); };
   }, [monitorOpen, tab?.hostKey]);
 
   function saveCommands(next: { id: string; name: string; command: string }[]) {
     setCommands(next);
-    try { localStorage.setItem("lps.quick.commands.v1", JSON.stringify(next)); } catch { /* ignore */ }
+    try { localStorage.setItem(STORAGE_KEYS.quickCommands, JSON.stringify(next)); } catch { /* ignore */ }
   }
 
-  async function runCommandText(command: string) {
-    if (!(await sendToActive(command))) notify("没有运行中的终端会话", "warning");
+  async function runCommandText(command: string): Promise<boolean> {
+    const sent = await sendToActive(command);
+    if (!sent) notify("没有运行中的终端会话", "warning");
+    return sent;
   }
 
   function openPicker() {
@@ -186,7 +189,7 @@ export default function TerminalPage() {
             <div className={styles.sideHead}><Send24Regular /><span>快捷命令</span><span className={styles.grow} /><Button size="small" appearance="subtle" icon={<Dismiss24Regular />} onClick={() => setQuickOpen(false)} aria-label="关闭" /></div>
             <div className={styles.sideBody}>
               {commands.map((command) => (
-                <Button key={command.id} type="button" size="small" appearance="transparent" className={styles.cmd} onClick={() => { void runCommandText(command.command); notify("已发送：" + command.command); }}>
+                <Button key={command.id} type="button" size="small" appearance="transparent" className={styles.cmd} onClick={() => { void runCommandText(command.command).then((sent) => { if (sent) notify("已发送：" + command.command); }); }}>
                   <Text weight="semibold">{command.name}</Text>
                   <Text className={styles.mono}>{command.command}</Text>
                 </Button>

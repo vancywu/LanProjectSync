@@ -164,7 +164,7 @@
 ## 6. 验证方式
 
 - Go：`go test ./...`、`go vet ./...`
-- 前端：`npm run build`（含 `vue-tsc --noEmit`）
+- 前端：`npm run build`（含 `tsc --noEmit`）
 - 端到端：`--ui-test` 启动模拟对端，Playwright 打开连接中心 → 终端 → 输入命令 → 监控 → 设置，检查无 console error，并截图。
 - 资源：用 `Get-Process` 采样 20 秒，确认空闲 CPU < 0.2%、工作集 < 150 MB。
 

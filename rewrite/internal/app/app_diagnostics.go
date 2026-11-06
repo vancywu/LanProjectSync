@@ -11,8 +11,6 @@ import (
 	"runtime"
 	"strings"
 	"time"
-
-	"lanprojectsync/internal/engine"
 )
 
 // ExportDiagnostics writes a redacted support bundle. It intentionally does not
@@ -35,8 +33,8 @@ func (a *App) ExportDiagnostics(ctx context.Context) (string, error) {
 		_, err = w.Write(data)
 		return err
 	}
-	system := fmt.Sprintf("version=%s\nsequence=%s\ngoos=%s\narch=%s\nelevated=%v\ndata=%s\ncreated=%s\n",
-		a.build.Version, a.build.Sequence, runtime.GOOS, runtime.GOARCH, engine.VSSElevated(), a.data, time.Now().Format(time.RFC3339))
+	system := fmt.Sprintf("version=%s\nsequence=%s\ngoos=%s\narch=%s\ndata=%s\ncreated=%s\n",
+		a.build.Version, a.build.Sequence, runtime.GOOS, runtime.GOARCH, a.data, time.Now().Format(time.RFC3339))
 	if err := add("system.txt", []byte(system)); err != nil {
 		return "", err
 	}
@@ -78,15 +76,7 @@ func (a *App) ExportDiagnostics(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	vssCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	vss, vssErr := engine.VSSDiagnostics(vssCtx)
-	cancel()
-	if vssErr != nil {
-		vss += "\n\nVSS 诊断获取失败：" + vssErr.Error()
-	}
-	if err := add("vss.txt", []byte(vss)); err != nil {
-		return "", err
-	}
+
 	if err := zw.Close(); err != nil {
 		return "", err
 	}

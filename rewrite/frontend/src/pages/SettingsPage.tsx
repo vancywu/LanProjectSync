@@ -128,7 +128,7 @@ export default function SettingsPage() {
                   <option value="false">快速检查</option><option value="true">完整校验</option>
                 </Select>
               </Field>
-              <Field label="一致性快照" hint="关闭后不再调用系统卷影服务；同步一致性改由普通扫描保证">
+              <Field label="传输前暂存副本" hint="开启后先复制源项目再传输；复制期间发生变化的文件会导致操作失败，并需要额外磁盘空间">
                 <Select value={String(form.snapshot_enabled)} onChange={(event) => { setForm({ ...form, snapshot_enabled: event.target.value === "true" }); setDirty(true); }}>
                   <option value="true">开启</option><option value="false">关闭</option>
                 </Select>

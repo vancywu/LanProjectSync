@@ -8,6 +8,7 @@ import { Dismiss24Regular, Search24Regular } from "@fluentui/react-icons";
 import * as api from "@/api";
 import { xtermTheme } from "./themes";
 import type { TerminalSettings } from "./settings";
+import { TERMINAL_SCROLLBACK, TERMINAL_RETRY_BASE_MS, TERMINAL_RETRY_MAX_MS } from "@/lib/constants";
 
 const useStyles = makeStyles({
   root: { position: "relative", display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" },
@@ -117,7 +118,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
     const term = new Terminal({
       fontFamily: settings.fontFamily, fontSize: settings.fontSize, lineHeight: settings.lineHeight,
       cursorBlink: settings.cursorBlink, theme: xtermTheme(settings.theme) as never,
-      allowProposedApi: true, scrollback: 10000, convertEol: false,
+      allowProposedApi: true, scrollback: TERMINAL_SCROLLBACK, convertEol: false,
     });
     const fitAddon = new FitAddon();
     const searchAddon = new SearchAddon();
@@ -179,7 +180,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
           if (failures > 60) { setError(String(cause).replace(/^Error: /, "")); return; }
           setError("连接中断，正在恢复…");
           snapshot = true; offset = 0;
-          await sleep(Math.min(600 * failures, 4000));
+          await sleep(Math.min(TERMINAL_RETRY_BASE_MS * failures, TERMINAL_RETRY_MAX_MS));
         }
       }
     })();

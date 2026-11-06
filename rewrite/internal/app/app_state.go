@@ -135,6 +135,7 @@ func (a *App) onEngine(kind string, value any) {
 			lifecycle := p.Phase == "idle" || p.Phase == "complete"
 			visible := engine.ShareableProgress(p.Phase)
 			a.mu.Lock()
+			p = a.trackProgress(p)
 			if kind == "progress" && (!a.busy || !activeJob) {
 				a.progress = p
 				a.progressSeen = time.Now()
@@ -151,6 +152,13 @@ func (a *App) onEngine(kind string, value any) {
 				a.pending = true
 			}
 			a.mu.Unlock()
+			if a.service != nil && p.TaskID != "" {
+				a.service.Mu.Lock()
+				if j, ok := a.service.Jobs[p.TaskID]; ok {
+					j.Progress = p
+				}
+				a.service.Mu.Unlock()
+			}
 			if kind == "progress" || lifecycle || visible && activeJob && !blocked {
 				a.changed()
 			}
@@ -163,7 +171,10 @@ func (a *App) onEngine(kind string, value any) {
 	case "log":
 		a.Log(fmt.Sprint(value))
 	case "peer-connected":
-		p := value.(engine.Peer)
+		p, ok := value.(engine.Peer)
+		if !ok {
+			return
+		}
 		a.mu.Lock()
 		can := a.client == nil && !a.busy
 		autoCheck := a.updates != nil && a.updates.Preferences().AutoCheck
@@ -178,7 +189,10 @@ func (a *App) onEngine(kind string, value any) {
 			go func() { _ = a.updates.Check(a.task) }()
 		}
 	case "peer-disconnected":
-		p := value.(engine.Peer)
+		p, ok := value.(engine.Peer)
+		if !ok {
+			return
+		}
 		a.mu.Lock()
 		same := a.peer != nil && a.peer.ID == p.ID && (!p.Connected)
 		a.service.Mu.Lock()
@@ -343,7 +357,7 @@ func (a *App) State() map[string]any {
 	var preview any
 	if a.preview != nil {
 		p := a.preview
-		preview = PreviewView{ID: p.ID, Kind: p.Kind, Name: p.Name, Summary: p.Metrics, Count: len(p.Rows)}
+		preview = PreviewView{ID: p.ID, Kind: p.Kind, Name: p.Name, Summary: p.Metrics, Count: len(p.Plan.Actions)}
 	}
 	mappings := map[string]string{}
 	if a.peer != nil {
@@ -379,7 +393,7 @@ func (a *App) State() map[string]any {
 	if a.ayakaleaf != nil {
 		ayakaleafView = a.ayakaleaf.View()
 	}
-	return map[string]any{"id": a.cfg.ID, "name": a.cfg.Name, "projects": projects, "devices": devices, "connections": connections, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "conflicts": conflicts, "retries": a.retries, "auto_sync": autoSync, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "snapshot_enabled": a.cfg.SnapshotEnabled, "resume_enabled": a.cfg.ResumeEnabled, "code": a.cfg.Code, "fingerprint": a.service.Fingerprint, "port": a.service.Port(), "version": a.build.Version, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "network_auth": networkView, "netbird": netbirdView, "snapshot": a.snapshotView(), "snapshot_available": engine.VSSElevated(), "snapshot_storage": a.snapshotStorageView(), "resumes": a.resumeViews(), "file_transfer": a.fileTransferView(), "ayakaleaf": ayakaleafView, "remote_desktop_auth": a.remoteDesktopAuthView()}
+	return map[string]any{"id": a.cfg.ID, "name": a.cfg.Name, "projects": projects, "devices": devices, "connections": connections, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "conflicts": conflicts, "retries": a.retries, "auto_sync": autoSync, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "snapshot_enabled": a.cfg.SnapshotEnabled, "resume_enabled": a.cfg.ResumeEnabled, "code": a.cfg.Code, "fingerprint": a.service.Fingerprint, "port": a.service.Port(), "version": a.build.Version, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "network_auth": networkView, "netbird": netbirdView, "snapshot": a.snapshotView(), "snapshot_available": true, "snapshot_storage": a.snapshotStorageView(), "resumes": a.resumeViews(), "file_transfer": a.fileTransferView(), "ayakaleaf": ayakaleafView, "remote_desktop_auth": a.remoteDesktopAuthView()}
 }
 
 func (a *App) favorite(p engine.Peer) bool {
@@ -393,10 +407,30 @@ func (a *App) favorite(p engine.Peer) bool {
 
 func (a *App) report(p engine.Progress) {
 	a.mu.Lock()
-	// ETA is derived from per-phase timing so it works uniformly for check,
-	// transfer and apply, which each use different progress scales. The rate
-	// only advances once at least 100 ms has elapsed since the last sample,
-	// then is exponentially smoothed to avoid jitter on bursty updates.
+	p = a.trackProgress(p)
+	a.progress = p
+	if a.transferID != "" {
+		if job, ok := a.outgoing[a.transferID]; ok {
+			if p.Phase == "apply" {
+				job.State = "applying"
+				job.Message = "正在应用变更"
+			} else if p.Phase == "transfer" && job.State != "paused" {
+				job.State = "transferring"
+				job.Message = "正在传输"
+			}
+			job.Progress = p
+			a.outgoing[a.transferID] = job
+		}
+	}
+	a.mu.Unlock()
+	a.changed()
+}
+
+// trackProgress derives an ETA from per-phase timing so it works uniformly for check,
+// transfer and apply, which each use different progress scales. The rate only advances
+// once at least 100 ms has elapsed since the last sample, then is exponentially smoothed
+// to avoid jitter on bursty updates. Call with a.mu held.
+func (a *App) trackProgress(p engine.Progress) engine.Progress {
 	if p.Phase != "" && p.Total > 0 {
 		now := time.Now()
 		if p.Phase == a.progPhase {
@@ -429,21 +463,7 @@ func (a *App) report(p engine.Progress) {
 		a.progRate = 0
 		p.ETA = 0
 	}
-	a.progress = p
-	if a.transferID != "" {
-		if job, ok := a.outgoing[a.transferID]; ok {
-			if p.Phase == "apply" {
-				job.State = "applying"
-				job.Message = "正在应用变更"
-			} else if p.Phase == "transfer" && job.State != "paused" {
-				job.State = "transferring"
-				job.Message = "正在传输"
-			}
-			a.outgoing[a.transferID] = job
-		}
-	}
-	a.mu.Unlock()
-	a.changed()
+	return p
 }
 
 func (a *App) beginTask(label string) (context.Context, context.CancelFunc, error) {

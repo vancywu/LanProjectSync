@@ -23,15 +23,19 @@ func (s *Service) loadSnapshots() {
 		quarantineStore(s.sourceSnapshotsPath())
 		return
 	}
-	s.Mu.Lock()
+	keep := make(map[string]*VSSSnapshot, len(snapshots))
 	for id, snapshot := range snapshots {
-		if id != "" && snapshot != nil {
+		if id != "" && snapshot != nil && snapshot.ID == id &&
+			ValidateStagedSnapshot(snapshot, filepath.Join(s.Data, "staged-snapshots")) == nil {
 			if snapshot.SchemaVersion == 0 {
 				snapshot.SchemaVersion = SnapshotSchemaVersion
 			}
-			s.Snapshots[id] = snapshot
+			keep[id] = snapshot
 		}
 	}
+	s.Mu.Lock()
+	s.Snapshots = keep
+	s.persistSnapshotsLocked()
 	s.Mu.Unlock()
 }
 
@@ -48,7 +52,9 @@ func (s *Service) createProjectSnapshot(ctx context.Context, projectID string) (
 	if !ok {
 		return nil, fmt.Errorf("对端项目不存在")
 	}
-	snapshot, err := CreateVSSSnapshotContext(ctx, project.Path)
+	// A user-level staged clone works for local folders, mapped drives, and
+	// network paths without requiring administrator privileges.
+	snapshot, err := CreateConsistentSource(ctx, project.Path, filepath.Join(s.Data, "staged-snapshots"))
 	if err != nil {
 		return nil, err
 	}
@@ -70,6 +76,9 @@ func (s *Service) snapshotForProject(id, projectID string) (*VSSSnapshot, error)
 	if !ok || !SameRoot(project.Path, snapshot.Project) {
 		return nil, fmt.Errorf("快照与项目不匹配")
 	}
+	if err := ValidateStagedSnapshot(snapshot, filepath.Join(s.Data, "staged-snapshots")); err != nil {
+		return nil, fmt.Errorf("快照暂不可用：%w", err)
+	}
 	return snapshot, nil
 }
 
@@ -80,7 +89,7 @@ func (s *Service) deleteSourceSnapshot(ctx context.Context, id string) error {
 	if snapshot == nil {
 		return nil
 	}
-	if err := DeleteVSSSnapshotContext(ctx, id); err != nil {
+	if err := DeleteSnapshot(ctx, snapshot, filepath.Join(s.Data, "staged-snapshots")); err != nil {
 		return err
 	}
 	s.Mu.Lock()
@@ -95,7 +104,7 @@ func (s *Service) deleteSourceSnapshot(ctx context.Context, id string) error {
 // similar to asking for a manifest.
 func (s *Service) SnapshotProject(ctx context.Context, projectID string) (string, error) {
 	if !s.Config.SnapshotEnabled {
-		return "", fmt.Errorf("一致性快照已禁用")
+		return "", fmt.Errorf("传输前暂存副本已禁用")
 	}
 	snapshot, err := s.createProjectSnapshot(ctx, projectID)
 	if err != nil {
@@ -118,20 +127,20 @@ func (s *Service) cleanupUnreferencedSnapshots() {
 			referenced[j.SnapshotID] = true
 		}
 	}
-	unreferenced := make([]string, 0)
-	for id := range s.Snapshots {
-		if !referenced[id] {
-			unreferenced = append(unreferenced, id)
+	unreferenced := make([]*VSSSnapshot, 0)
+	for id, snapshot := range s.Snapshots {
+		if !referenced[id] && snapshot != nil {
+			unreferenced = append(unreferenced, snapshot)
 		}
 	}
 	s.Mu.Unlock()
-	for _, id := range unreferenced {
+	for _, snapshot := range unreferenced {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		err := DeleteVSSSnapshotContext(ctx, id)
+		err := DeleteSnapshot(ctx, snapshot, filepath.Join(s.Data, "staged-snapshots"))
 		cancel()
 		if err == nil {
 			s.Mu.Lock()
-			delete(s.Snapshots, id)
+			delete(s.Snapshots, snapshot.ID)
 			s.persistSnapshotsLocked()
 			s.Mu.Unlock()
 		}

@@ -360,9 +360,33 @@ E2E 原来 5 条用例是**过期**的：断言 `三步开始同步`、`清理7�
 
 验证：`go test ./internal/assistant` 33 个测试通过；前端 `vue-tsc` 与 134 个 vitest 通过；在真实登录的 Edge 专用配置上，通过应用完成“只回复 OK”和“列出工作区目录并总结”两轮网页版任务，均正常完成并回填工具结果。
 
+## 第五轮：过期测试修复与 ayakaleaf 拆分（本轮）
+
+### clear-history 的过期断言（已修复）
+
+`TestClearHistoryActionRemovesOnlyFinishedTransfers` 写于 0.10.7，断言清空历史后 `outgoing.json` 为空。但 `manageClearHistory` 在之后的版本改为**保留进行中的传输**：清掉终态记录、把仍在飞的作业写回磁盘，注释写明这是为了让活动传输在重启后不丢。测试断言没有跟着更新——任何机器上跑 `go test ./internal/app` 都会失败。
+
+修复的是测试而不是实现：断言改为"恰好剩 `active-out`（state=transferring）一条"，与实现的意图一致；反过来改实现会让重启丢掉进行中的传输记录。CI 的 `-Full` 档包含完整 `go test ./...`，这条用例此前一直红着。
+
+### ayakaleaf/manager.go 拆分（1521 → 451 行）
+
+同包零语义改动，按职责拆成四个文件：`service.go`（检查更新…安装）、`backup.go`（备份与日志）、`helpers.go`（版本比较、WSL 错误文案）、`scripts.go`（脚本探测与超时执行）。gofmt 干净，`go test ./internal/ayakaleaf/` 通过。
+
+### Vue→React 迁移的文档残留清理
+
+- `docs/ARCHITECTURE.md`：4 处 "Vue" → React（界面描述、App.tsx + app/state.ts + useSyncExternalStore 段落、架构图、扩展点）。
+- `docs/DEVELOPMENT.md` / `RELEASE.md` / `PERFORMANCE.md`：`vue-tsc --noEmit` → `tsc --noEmit`；"只改 Vue/TS" → React/TS。
+- `.github/workflows/windows-ci.yml` 注释 "含 vue-tsc" → "含 tsc"。
+
+### verify.ps1 新增 -Core 档
+
+gofmt + `go mod verify` + `go vet` + 完整 `go test ./...`（不带 `-short`），约 2~4 分钟，不等前端构建与 E2E；档位互斥校验已覆盖。
+
+验证（真实命令）：`go build ./...`、`go vet ./...` 通过；完整 `go test ./... -count=1` 全绿——app 30.9s、assistant 0.7s、ayakaleaf 0.1s、campus 0.2s、engine 97.9s、hostinfo 0.8s、netbird 0.1s、terminal 9.4s、updater 0.6s。
+
 ## 仍然欠着的
 
 - 函数长度：这一轮之后已经**没有超过 200 行的函数**（最大 `transferControlled` 178 行）。
-- `FilesPage.vue` 剩 2115 行（脚本约 1000 行、模板约 240 行、样式约 870 行）。下一步可以把"同步对话框 + 重命名"再拆一块，但收益已明显递减。
-- `verify.ps1 -Quick` 在这台机器上实测约 45 秒，未达到计划里的 ≤ 20 秒；主要耗时是 `internal/engine` 的端到端用例（`-short` 下仍有 34 秒），要压下去就得把核心传输用例标成 Short 跳过，会牺牲 Quick 的有效性，暂时保留。
+- `FilesPage.vue` 剩 2115 行（脚本约 1000 行、模板约 240 行、样式约 870 行）。下一步可以把"同步对话框 + 重命名"再拆一块，但收益已明显递减。（已由 React 重写解决：现为 `FilesPage.tsx` 632 行。）
+- `verify.ps1 -Quick` 在这台机器上实测约 45 秒，未达到计划里的 ≤ 20 秒；主要耗时是 `internal/engine` 的端到端用例（`-short` 下仍有 34 秒），要压下去就得把核心传输用例标成 Short 跳过，会牺牲 Quick 的有效性，暂时保留。已新增 `-Core` 档：想跑完整 Go 套件又不等前端构建/E2E 时用这一档（gofmt + `go mod verify` + `go vet` + `go test ./...`，不带 `-short`）。
 - 发布 0.10.7 时已清理仓库根目录的旧 EXE、`release-0.10.6/`、验证日志、测试数据和旧构建目录；只保留 `source/` 与当前 `release-0.10.7/`。

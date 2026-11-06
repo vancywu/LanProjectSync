@@ -8,16 +8,27 @@ import (
 )
 
 func Scope(m Manifest, selections []string) Manifest {
+	return ScopeWithExclusions(m, selections, nil)
+}
+
+// ScopeWithExclusions applies the most-specific include/exclude rule for each
+// path. A more-specific selection can re-include a path below an excluded
+// directory, which keeps tree selection compact even for very large projects.
+func ScopeWithExclusions(m Manifest, selections, exclusions []string) Manifest {
 	wanted := map[string]bool{}
 	for _, selection := range selections {
 		wanted[selection] = true
 	}
+	excluded := map[string]bool{}
+	for _, selection := range exclusions {
+		excluded[selection] = true
+	}
 	// Complete-project manifests are immutable after scanning. Reuse the map
 	// instead of copying millions of entries just to represent the same scope.
-	if wanted[""] {
+	if wanted[""] && len(excluded) == 0 {
 		return m
 	}
-	if len(wanted) == 1 {
+	if len(wanted) == 1 && len(excluded) == 0 {
 		for selection := range wanted {
 			alreadyScoped := true
 			for name := range m {
@@ -32,12 +43,16 @@ func Scope(m Manifest, selections []string) Manifest {
 		}
 	}
 	selected := func(name string) bool {
-		for candidate := name; candidate != "."; candidate = path.Dir(candidate) {
-			if wanted[candidate] {
-				return true
+		include, depth := wanted[""], -1
+		for candidate, currentDepth := name, 0; candidate != "."; candidate, currentDepth = path.Dir(candidate), currentDepth+1 {
+			if wanted[candidate] && currentDepth > depth {
+				include, depth = true, currentDepth
+			}
+			if excluded[candidate] && currentDepth >= depth {
+				include, depth = false, currentDepth
 			}
 		}
-		return false
+		return include
 	}
 	capacity := 0
 	if len(m) > 100_000 {
@@ -187,10 +202,14 @@ func sameForPlan(a, b *Entry, quick bool) bool {
 // mirror mode cannot delete content behind a skipped link and a copy action
 // cannot overwrite a skipped target link.
 func BuildPlanModeSkipped(source, target Manifest, selections []string, mirror, quick bool, sourceSkipped, targetSkipped []string) (Plan, error) {
-	if len(source) > maxManifestEntries || len(target) > maxManifestEntries || len(source)+len(target) > maxPlanEntries || len(selections) > 100_000 {
+	return BuildPlanModeSkippedExcluded(source, target, selections, nil, mirror, quick, sourceSkipped, targetSkipped)
+}
+
+func BuildPlanModeSkippedExcluded(source, target Manifest, selections, exclusions []string, mirror, quick bool, sourceSkipped, targetSkipped []string) (Plan, error) {
+	if len(source) > maxManifestEntries || len(target) > maxManifestEntries || len(source)+len(target) > maxPlanEntries || len(selections) > 100_000 || len(exclusions) > 100_000 {
 		return Plan{}, fmt.Errorf("文件清单过大")
 	}
-	p := Plan{Quick: quick, Source: Scope(source, selections), Target: Scope(target, selections), Selections: append([]string(nil), selections...), Mirror: mirror, Actions: []Action{}}
+	p := Plan{Quick: quick, Source: ScopeWithExclusions(source, selections, exclusions), Target: ScopeWithExclusions(target, selections, exclusions), Selections: append([]string(nil), selections...), Exclusions: append([]string(nil), exclusions...), Mirror: mirror, Actions: []Action{}}
 	if len(selections) == 0 {
 		return p, fmt.Errorf("请选择同步范围")
 	}
@@ -199,6 +218,14 @@ func BuildPlanModeSkipped(source, target Manifest, selections []string, mirror, 
 			if _, e := Relative(v); e != nil {
 				return p, e
 			}
+		}
+	}
+	for _, v := range exclusions {
+		if v == "" {
+			return p, fmt.Errorf("排除范围无效")
+		}
+		if _, e := Relative(v); e != nil {
+			return p, e
 		}
 	}
 	names := make([]string, 0, len(p.Source))
@@ -297,7 +324,7 @@ func BuildPlanModeSkipped(source, target Manifest, selections []string, mirror, 
 
 func ValidatePlan(p Plan, deferred bool) error {
 	deferred = deferred || p.Quick
-	if len(p.Source) > maxManifestEntries || len(p.Target) > maxManifestEntries || len(p.Source)+len(p.Target) > maxPlanEntries || len(p.Actions) > maxPlanEntries || len(p.Selections) > 100_000 || len(p.Skipped) > maxPlanEntries {
+	if len(p.Source) > maxManifestEntries || len(p.Target) > maxManifestEntries || len(p.Source)+len(p.Target) > maxPlanEntries || len(p.Actions) > maxPlanEntries || len(p.Selections) > 100_000 || len(p.Exclusions) > 100_000 || len(p.Skipped) > maxPlanEntries {
 		return fmt.Errorf("文件清单过大")
 	}
 	if p.Actions == nil {
@@ -351,6 +378,14 @@ func ValidatePlan(p Plan, deferred bool) error {
 			if _, err := Relative(selection); err != nil {
 				return err
 			}
+		}
+	}
+	for _, exclusion := range p.Exclusions {
+		if exclusion == "" {
+			return fmt.Errorf("排除范围无效")
+		}
+		if _, err := Relative(exclusion); err != nil {
+			return err
 		}
 	}
 	// Verify actions in the deterministic BuildPlan order without constructing

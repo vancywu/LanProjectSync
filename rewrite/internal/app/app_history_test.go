@@ -86,7 +86,11 @@ func TestClearHistoryActionRemovesOnlyFinishedTransfers(t *testing.T) {
 		t.Fatal(err)
 	}
 	var outgoing map[string]engine.JobView
-	if err := json.Unmarshal(raw, &outgoing); err != nil || len(outgoing) != 0 {
-		t.Fatalf("outgoing.json not cleared: %s (%v)", raw, err)
+	if err := json.Unmarshal(raw, &outgoing); err != nil || len(outgoing) != 1 {
+		t.Fatalf("outgoing.json not persisted correctly: %s (%v)", raw, err)
+	}
+	// clear-history keeps in-flight transfers on disk so they survive a restart.
+	if job, ok := outgoing["active-out"]; !ok || job.State != "transferring" {
+		t.Fatalf("active transfer was not kept in outgoing.json: %s", raw)
 	}
 }

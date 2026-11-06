@@ -45,7 +45,7 @@ wails dev
 
 # 只跑前端类型检查
 cd rewrite\frontend
-.\node_modules\.bin\vue-tsc.cmd --noEmit
+.\node_modules\.bin\tsc.cmd --noEmit
 
 # 构建并自检（会更新上级目录的 EXE）
 .\build.ps1
@@ -64,7 +64,8 @@ PowerShell 7 用户可以把命令中的 `powershell` 换成 `pwsh`。脚本按�
 | 档位 | 命令 | 大约耗时 | 什么时候用 |
 |---|---|---|---|
 | Quick | `verify.ps1 -Quick` | 30 秒内 | 改完 Go 代码立刻跑：gofmt、`go mod verify`、`go vet ./...`、`go test ./... -short` |
-| FrontendOnly | `verify.ps1 -FrontendOnly` | 15 秒 | 只改 Vue/TS：`npm run build`（含 vue-tsc 类型检查）+ vitest + Fluent 令牌对比度（`scripts/contrast.mjs`） |
+| Core | `verify.ps1 -Core` | 2~4 分钟 | 改了 Go 代码想跑完整测试、又不等前端构建/E2E：gofmt、`go mod verify`、`go vet ./...`、`go test ./...`（不带 `-short`）；要求 `frontend/dist` 已存在 |
+| FrontendOnly | `verify.ps1 -FrontendOnly` | 15 秒 | 只改 React/TS：`npm run build`（含 tsc 类型检查）+ vitest + Fluent 令牌对比度（`scripts/contrast.mjs`） |
 | Full（默认） | `verify.ps1` | 3~5 分钟 | 收工/发版前：前端构建 + 单元 + 对比度 + E2E + 完整 Go 套件 + `git diff --check` |
 | Race | `verify.ps1 -Race` | 2 分钟 | 改动并发/传输/终端后：`go test -race -short` 跑 engine/updater/terminal/app |
 

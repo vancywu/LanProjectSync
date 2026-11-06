@@ -9,8 +9,12 @@ import (
 
 func previewRows(actions []engine.Action) []FileRow {
 	rows := make([]FileRow, 0, len(actions))
-	folderCounts := map[string]int{}
-	dirRows := map[string]int{}
+	type folderRef struct {
+		count     int
+		rowIndex  int
+		hasAction bool
+	}
+	folders := make(map[string]folderRef)
 	for _, action := range actions {
 		size := int64(0)
 		kind := "file"
@@ -30,19 +34,24 @@ func previewRows(actions []engine.Action) []FileRow {
 			Depth:  depth,
 		})
 		if kind == "dir" {
-			folderCounts[action.Path]++
-			dirRows[action.Path] = len(rows) - 1
+			ref := folders[action.Path]
+			ref.count++
+			ref.rowIndex = len(rows) - 1
+			ref.hasAction = true
+			folders[action.Path] = ref
 		}
 		for parent := path.Dir(action.Path); parent != "." && parent != "/" && parent != ""; parent = path.Dir(parent) {
-			folderCounts[parent]++
+			ref := folders[parent]
+			ref.count++
+			folders[parent] = ref
 		}
 	}
-	for folder, count := range folderCounts {
-		if index, ok := dirRows[folder]; ok {
-			rows[index].Count = count
+	for folder, ref := range folders {
+		if ref.hasAction {
+			rows[ref.rowIndex].Count = ref.count
 			continue
 		}
-		rows = append(rows, FileRow{Path: folder, Op: "scope", Kind: "dir", Depth: strings.Count(folder, "/") + 1, Count: count})
+		rows = append(rows, FileRow{Path: folder, Op: "scope", Kind: "dir", Depth: strings.Count(folder, "/") + 1, Count: ref.count})
 	}
 	sort.Slice(rows, func(i, j int) bool { return pathLess(rows[i].Path, rows[j].Path) })
 	return rows
@@ -85,6 +94,7 @@ func normalizePreviewFilter(value string) string {
 
 func previewDirs(rows []FileRow) []string {
 	seen := map[string]struct{}{}
+	limitReached := false
 	for _, row := range rows {
 		dir := row.Path
 		if row.Kind != "dir" {
@@ -92,7 +102,14 @@ func previewDirs(rows []FileRow) []string {
 		}
 		for dir != "." && dir != "/" && dir != "" {
 			seen[dir] = struct{}{}
+			if len(seen) >= 1000 {
+				limitReached = true
+				break
+			}
 			dir = path.Dir(dir)
+		}
+		if limitReached {
+			break
 		}
 	}
 	dirs := make([]string, 0, len(seen))
@@ -100,9 +117,6 @@ func previewDirs(rows []FileRow) []string {
 		dirs = append(dirs, dir)
 	}
 	sort.Strings(dirs)
-	if len(dirs) > 1000 {
-		dirs = dirs[:1000]
-	}
 	return dirs
 }
 
@@ -156,27 +170,86 @@ func filterPreviewRows(rows []FileRow, search, status, kind, dir string) []FileR
 	return out
 }
 
+func filterPreviewPage(rows []FileRow, page int, search, status, kind, dir string) ([]FileRow, int) {
+	status = strings.ToLower(strings.TrimSpace(status))
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	dir = strings.TrimSuffix(normalizePreviewFilter(dir), "/")
+	terms := strings.Fields(normalizePreviewFilter(search))
+	maxInt := int(^uint(0) >> 1)
+	start := maxInt
+	if page <= maxInt/100 {
+		start = page * 100
+	}
+	out := make([]FileRow, 0, 100)
+	total := 0
+	for _, row := range rows {
+		if !previewRowMatches(row, terms, status, kind, dir) {
+			continue
+		}
+		if total >= start && len(out) < 100 {
+			out = append(out, row)
+		}
+		total++
+	}
+	return out, total
+}
+
 func (a *App) previewRowsFor(id string) ([]FileRow, FileStatusCounts, []string) {
 	a.mu.Lock()
+	var actions []engine.Action
+	found := false
 	if p := a.preview; p != nil && p.ID == id {
-		rows := p.Rows
-		counts := p.RowCounts
-		dirs := p.Dirs
-		if counts == (FileStatusCounts{}) {
-			counts = countFileRows(rows)
-		}
-		a.mu.Unlock()
-		return rows, counts, dirs
+		actions = p.Plan.Actions
+		found = true
 	}
 	a.mu.Unlock()
-	a.service.Mu.Lock()
-	defer a.service.Mu.Unlock()
-	j := a.service.Jobs[id]
-	if j == nil {
+	if !found {
+		if a.service == nil {
+			return nil, FileStatusCounts{}, nil
+		}
+		a.service.Mu.Lock()
+		j := a.service.Jobs[id]
+		if j != nil {
+			actions = j.Req.Plan.Actions
+			found = true
+		}
+		a.service.Mu.Unlock()
+	}
+	if !found {
 		return nil, FileStatusCounts{}, nil
 	}
-	rows := previewRows(j.Req.Plan.Actions)
-	return rows, countFileRows(rows), nil
+	a.previewCacheMu.Lock()
+	defer a.previewCacheMu.Unlock()
+	a.mu.Lock()
+	if a.previewCacheID == id && a.previewCacheRows != nil {
+		rows := a.previewCacheRows
+		counts := a.previewCacheCounts
+		a.mu.Unlock()
+		return rows, counts, nil
+	}
+	a.mu.Unlock()
+	rows := previewRows(actions)
+	counts := countFileRows(rows)
+	a.mu.Lock()
+	a.previewCacheID = id
+	a.previewCacheRows = rows
+	a.previewCacheCounts = counts
+	a.mu.Unlock()
+	return rows, counts, nil
+}
+
+// ReleasePreview drops the review-row cache after the dialog closes; the plan
+// remains available for approval or transfer without retaining duplicate rows.
+func (a *App) ReleasePreview(id string) {
+	a.previewCacheMu.Lock()
+	a.mu.Lock()
+	if a.previewCacheID == id {
+		a.previewCacheID = ""
+		a.previewCacheRows = nil
+		a.previewCacheCounts = FileStatusCounts{}
+	}
+	a.mu.Unlock()
+	a.previewCacheMu.Unlock()
 }
 
 // PreviewFiles returns a filtered page of the confirmation list. The old Files
@@ -187,10 +260,13 @@ func (a *App) PreviewFiles(id string, page int, search, status, kind, dir string
 		page = 0
 	}
 	allRows, counts, dirs := a.previewRowsFor(id)
-	filtered := filterPreviewRows(allRows, search, status, kind, dir)
-	start := min(page*100, len(filtered))
-	end := min(start+100, len(filtered))
-	rows := append([]FileRow{}, filtered[start:end]...)
+	rows, total := filterPreviewPage(allRows, page, search, status, kind, dir)
+	if total == 0 {
+		page = 0
+	} else if page > (total-1)/100 {
+		page = (total - 1) / 100
+		rows, _ = filterPreviewPage(allRows, page, search, status, kind, dir)
+	}
 	if page != 0 || strings.TrimSpace(search) != "" || strings.TrimSpace(status) != "" || strings.TrimSpace(kind) != "" || strings.TrimSpace(dir) != "" {
 		dirs = nil
 	} else if dirs == nil {
@@ -198,12 +274,68 @@ func (a *App) PreviewFiles(id string, page int, search, status, kind, dir string
 	}
 	return map[string]any{
 		"rows":   rows,
-		"total":  len(filtered),
+		"total":  total,
 		"all":    len(allRows),
 		"page":   page,
 		"counts": counts,
 		"dirs":   dirs,
 	}
+}
+
+// PreviewChildren returns one page of direct children for a directory. It lets
+// the confirmation tree expand on demand instead of copying a multi-million
+// row manifest into browser memory before the dialog becomes usable.
+func (a *App) PreviewChildren(id, parent string, page int) map[string]any {
+	if page < 0 {
+		page = 0
+	}
+	parent = strings.ReplaceAll(strings.TrimSpace(parent), "\\", "/")
+	if parent == "." {
+		parent = ""
+	}
+	if parent != "" {
+		if _, err := engine.Relative(parent); err != nil {
+			return map[string]any{"rows": []FileRow{}, "total": 0, "all": 0, "page": page, "counts": FileStatusCounts{}}
+		}
+	}
+	allRows, counts, _ := a.previewRowsFor(id)
+	start := 0
+	if parent != "" {
+		start = sort.Search(len(allRows), func(i int) bool { return !pathLess(allRows[i].Path, parent) })
+	}
+	collect := func(page int) ([]FileRow, int) {
+		maxInt := int(^uint(0) >> 1)
+		pageStart := maxInt
+		if page <= maxInt/100 {
+			pageStart = page * 100
+		}
+		rows := make([]FileRow, 0, 100)
+		children := 0
+		for i := start; i < len(allRows); i++ {
+			row := allRows[i]
+			if parent != "" && row.Path != parent && !strings.HasPrefix(row.Path, parent+"/") {
+				break
+			}
+			rowParent := path.Dir(row.Path)
+			isChild := parent == "" && rowParent == "." || parent != "" && rowParent == parent
+			if !isChild {
+				continue
+			}
+			if children >= pageStart && len(rows) < 100 {
+				rows = append(rows, row)
+			}
+			children++
+		}
+		return rows, children
+	}
+	rows, total := collect(page)
+	if total == 0 {
+		page = 0
+	} else if page > (total-1)/100 {
+		page = (total - 1) / 100
+		rows, _ = collect(page)
+	}
+	return map[string]any{"rows": rows, "total": total, "all": len(allRows), "page": page, "counts": counts}
 }
 
 func (a *App) Files(id string, page int) map[string]any {

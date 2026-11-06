@@ -6,6 +6,7 @@ import Panel from "@/ui/Panel";
 import { Badge, Button, Field, Input, Text, makeStyles, tokens } from "@/ui/fluent";
 import { ArrowSync24Regular, Globe24Regular, PlugConnected24Regular } from "@fluentui/react-icons";
 import { useShell } from "@/app/AppProvider";
+import { DEFAULT_PORT } from "@/lib/constants";
 
 const useStyles = makeStyles({
   fields: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "12px", "@media (max-width: 760px)": { gridTemplateColumns: "1fr" } },
@@ -32,7 +33,7 @@ export default function NetBirdPage() {
   const [managementURL, setManagementURL] = useState("");
   const [deviceName, setDeviceName] = useState("");
   const [setupKey, setSetupKey] = useState("");
-  const [peerPort, setPeerPort] = useState("47831");
+  const [peerPort, setPeerPort] = useState(String(DEFAULT_PORT));
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const working = busy || current.busy;
@@ -162,7 +163,7 @@ export default function NetBirdPage() {
               </div>
             ))}
           </div>
-        ) : <Text className={styles.hint}>连接后可以直接选择 NetBird 设备并连接其同步服务。当前版本默认同步端口为 47831，可在上方修改。</Text>}
+        ) : <Text className={styles.hint}>连接后可以直接选择 NetBird 设备并连接其同步服务。当前版本默认同步端口为 {DEFAULT_PORT}，可在上方修改。</Text>}
         {current.active && current.ip ? <div className={styles.actions}>
           <Text className={styles.hint}>本机同步地址：{current.ip.includes(":") ? `[${current.ip}]:${state.port}` : `${current.ip}:${state.port}`}</Text>
           <Button size="small" onClick={() => void copyAddress()}>复制地址</Button>
