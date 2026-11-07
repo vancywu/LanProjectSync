@@ -69,15 +69,22 @@ func (c *Client) downloadWhole(ctx context.Context, id, name, stage string, expe
 		return e
 	}
 	dir := filepath.Dir(local)
-	if dir != "." {
-		if e = root.MkdirAll(dir, 0700); e != nil {
-			return e
-		}
-	}
 	tmp := rootTempName(local)
 	defer root.Remove(tmp)
-	f, e := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if e != nil {
+	var f *os.File
+	if e = asUser(func() error {
+		if dir != "." {
+			if mkdirErr := root.MkdirAll(dir, 0700); mkdirErr != nil {
+				return mkdirErr
+			}
+		}
+		opened, openErr := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if openErr != nil {
+			return openErr
+		}
+		f = opened
+		return nil
+	}); e != nil {
 		return e
 	}
 	h := sha256.New()
@@ -104,7 +111,7 @@ func (c *Client) downloadWhole(ctx context.Context, id, name, stage string, expe
 	if !quick && sha != expected.Hash() || !sameProof(responseProof(c.Key, nonce, http.StatusOK, sha, fp), proof) {
 		return fmt.Errorf("下载内容校验失败")
 	}
-	if err := root.Rename(tmp, local); err != nil {
+	if err := asUser(func() error { return root.Rename(tmp, local) }); err != nil {
 		return err
 	}
 	expected.SHA = HashPtr(sha)
@@ -122,7 +129,7 @@ func (c *Client) downloadResumable(ctx context.Context, id, name, stage string, 
 		return err
 	}
 	if dir := filepath.Dir(local); dir != "." {
-		if err := root.MkdirAll(dir, 0700); err != nil {
+		if err := asUser(func() error { return root.MkdirAll(dir, 0700) }); err != nil {
 			return err
 		}
 	}
@@ -159,8 +166,15 @@ func (c *Client) downloadResumable(ctx context.Context, id, name, stage string, 
 		if err != nil {
 			return err
 		}
-		file, err := root.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
-		if err != nil {
+		var file *os.File
+		if err := asUser(func() error {
+			opened, openErr := root.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
+			if openErr != nil {
+				return openErr
+			}
+			file = opened
+			return nil
+		}); err != nil {
 			return err
 		}
 		info, err := file.Stat()

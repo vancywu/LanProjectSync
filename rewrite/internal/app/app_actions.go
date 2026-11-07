@@ -26,7 +26,6 @@ type Command struct {
 	Remote                          string          `json:"remote"`
 	Direction                       string          `json:"direction"`
 	Mirror                          bool            `json:"mirror"`
-	Snapshot                        bool            `json:"snapshot"`
 	Selections                      []string        `json:"selections"`
 	Exclusions                      []string        `json:"exclusions,omitempty"`
 	Reuse                           bool            `json:"reuse"`
@@ -36,7 +35,6 @@ type Command struct {
 	Parallel                        int             `json:"parallel"`
 	BackupEnabled                   bool            `json:"backup_enabled"`
 	FullCheck                       bool            `json:"full_check"`
-	SnapshotEnabled                 bool            `json:"snapshot_enabled"`
 	ResumeEnabled                   bool            `json:"resume_enabled"`
 	Port                            int             `json:"port"`
 	LANEnabled                      bool            `json:"lan_enabled"`
@@ -119,13 +117,14 @@ func (a *App) actions() map[string]func(Command) error {
 		"auto-sync-run":                a.actionAutoSyncRun,
 		"conflict-restore":             a.actionConflictRestore,
 		"conflict-clear":               a.actionConflictClear,
-		"discard-snapshot":             a.actionDiscardSnapshot,
-		"discard-stale-snapshots":      a.actionDiscardStaleSnapshots,
 		"resume-transfer-session":      a.actionResumeTransferSession,
 		"discard-transfer-session":     a.actionDiscardTransferSession,
 		"retry-failed":                 a.actionRetryFailed,
 		"discard-failed":               a.actionDiscardFailed,
 		"send":                         a.actionSend,
+		"dismiss-transfer-result":      a.actionDismissTransferResult,
+		"acl-repair-scan":              a.actionACLRepairScan,
+		"acl-repair-apply":             a.actionACLRepairApply,
 		"approve":                      a.actionApprove,
 		"add-project":                  a.actionAddProject,
 		"favorite":                     a.actionFavorite,
@@ -492,31 +491,6 @@ func (a *App) actionConflictClear(cmd Command) error {
 	return a.clearConflictHistory()
 }
 
-// discard-snapshot
-func (a *App) actionDiscardSnapshot(cmd Command) error {
-	if cmd.ID != "" {
-		if err := a.discardSnapshotID(cmd.ID); err != nil {
-			return err
-		}
-	} else if err := a.discardSnapshot(); err != nil {
-		return err
-	}
-	a.mu.Lock()
-	a.preview = nil
-	a.message = "已删除传输前暂存副本"
-	a.mu.Unlock()
-	a.changed()
-	return nil
-}
-
-// discard-stale-snapshots
-func (a *App) actionDiscardStaleSnapshots(cmd Command) error {
-	if e := a.idle(); e != nil {
-		return e
-	}
-	return a.background("正在清理过期快照", a.discardStaleSnapshots)
-}
-
 // resume-transfer-session
 func (a *App) actionResumeTransferSession(cmd Command) error {
 	if !a.cfg.ResumeEnabled {
@@ -560,6 +534,17 @@ func (a *App) actionDiscardFailed(cmd Command) error {
 		a.Log("已放弃未应用文件批次 " + cmd.ID)
 		return nil
 	})
+}
+
+// dismiss-transfer-result
+func (a *App) actionDismissTransferResult(cmd Command) error {
+	a.mu.Lock()
+	if a.lastResult != nil && (cmd.ID == "" || a.lastResult.ID == cmd.ID) {
+		a.lastResult = nil
+	}
+	a.mu.Unlock()
+	a.changed()
+	return nil
 }
 
 // send

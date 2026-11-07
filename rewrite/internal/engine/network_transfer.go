@@ -69,7 +69,7 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 		return e
 	}
 	if dir := filepath.Dir(local); dir != "." {
-		if e = stageRoot.MkdirAll(dir, 0700); e != nil {
+		if e = asUser(func() error { return stageRoot.MkdirAll(dir, 0700) }); e != nil {
 			return e
 		}
 	}
@@ -79,8 +79,15 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 	defer s.release(j, []string{name})
 	tmp := rootTempName(local)
 	defer stageRoot.Remove(tmp)
-	out, e := stageRoot.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if e != nil {
+	var out *os.File
+	if e = asUser(func() error {
+		opened, openErr := stageRoot.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if openErr != nil {
+			return openErr
+		}
+		out = opened
+		return nil
+	}); e != nil {
 		return e
 	}
 	h := sha256.New()
@@ -139,7 +146,7 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 	if e = out.Close(); e != nil {
 		return e
 	}
-	if e = stageRoot.Rename(tmp, local); e != nil {
+	if e = asUser(func() error { return stageRoot.Rename(tmp, local) }); e != nil {
 		return e
 	}
 	s.received(j, name, actual, stageRoot)

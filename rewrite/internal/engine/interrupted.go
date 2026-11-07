@@ -20,7 +20,6 @@ type interruptedJob struct {
 	Grant         string            `json:"grant"`
 	ResumeGrant   string            `json:"resume_grant,omitempty"`
 	Root          string            `json:"root"`
-	SnapshotID    string            `json:"snapshot_id,omitempty"`
 	Created       float64           `json:"created"`
 	Touched       time.Time         `json:"touched"`
 	Summary       Metrics           `json:"summary"`
@@ -57,8 +56,7 @@ func interruptedRecord(j *Job) interruptedJob {
 	return interruptedJob{
 		SchemaVersion: interruptedStoreSchema,
 		ID:            j.ID, Req: j.Req, Message: j.Message, Grant: j.Grant, ResumeGrant: j.ResumeGrant, Root: j.Root,
-		SnapshotID: j.SnapshotID,
-		Created:    j.Created, Touched: j.Touched, Summary: j.Summary, Skip: j.Skip,
+		Created: j.Created, Touched: j.Touched, Summary: j.Summary, Skip: j.Skip,
 		Verified: j.Verified,
 	}
 }
@@ -205,7 +203,7 @@ func (s *Service) restoreInterruptedLocked(record interruptedJob) {
 	}
 	s.Jobs[record.ID] = &Job{
 		ID: record.ID, Req: record.Req, State: "interrupted", Message: record.Message,
-		Grant: record.Grant, ResumeGrant: record.ResumeGrant, Root: record.Root, SnapshotID: record.SnapshotID, Created: record.Created, Touched: record.Touched,
+		Grant: record.Grant, ResumeGrant: record.ResumeGrant, Root: record.Root, Created: record.Created, Touched: record.Touched,
 		Ctx: ctx, Cancel: cancel, Active: map[string]bool{}, Verified: record.Verified,
 		Copy: copyMap, RangeStates: map[string]*parallelChunkState{},
 		RangeActive: map[string]map[int64]bool{}, Cancels: map[string]context.CancelFunc{},

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestUserCancelSuspendsSnapshotJob(t *testing.T) {
+func TestUserCancelSuspendsTransferJob(t *testing.T) {
 	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", ResumeEnabled: true, Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -25,7 +25,7 @@ func TestUserCancelSuspendsSnapshotJob(t *testing.T) {
 	service.Jobs[job.ID] = job
 	service.Mu.Unlock()
 	if !service.Suspend(job.ID, "用户取消") {
-		t.Fatal("snapshot job was not suspended")
+		t.Fatal("transfer job was not suspended")
 	}
 	service.Mu.Lock()
 	state := job.State
@@ -34,11 +34,11 @@ func TestUserCancelSuspendsSnapshotJob(t *testing.T) {
 		t.Fatalf("state after user cancel = %s, want interrupted", state)
 	}
 	if err := service.RequestResume(job.ID, "old-grant"); err != nil {
-		t.Fatalf("cancelled snapshot cannot be resumed: %v", err)
+		t.Fatalf("cancelled transfer cannot be resumed: %v", err)
 	}
 }
 
-func TestInterruptedSnapshotJobSurvivesServiceRestart(t *testing.T) {
+func TestInterruptedTransferJobSurvivesServiceRestart(t *testing.T) {
 	data := t.TempDir()
 	cfg := &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", ResumeEnabled: true, Parallel: 32, Projects: map[string]Project{}}
 	service, err := NewService(data, cfg, nil, 0, false, nil)
@@ -50,7 +50,7 @@ func TestInterruptedSnapshotJobSurvivesServiceRestart(t *testing.T) {
 	job := &Job{
 		ID: ID(), State: "transferring", Resumable: true, Grant: "old-grant",
 		Ctx: ctx, Cancel: cancel, Touched: time.Now(),
-		Req:      Request{Snapshot: true, Plan: Plan{Actions: []Action{{Path: "a.txt", Op: "copy", After: &Entry{Kind: "file", Size: 1}}}}, PlanFormat: "json"},
+		Req:      Request{Plan: Plan{Actions: []Action{{Path: "a.txt", Op: "copy", After: &Entry{Kind: "file", Size: 1}}}}, PlanFormat: "json"},
 		Verified: map[string]string{"done.txt": "stamp"},
 	}
 	service.Mu.Lock()
@@ -302,7 +302,7 @@ func TestInterruptedJobsUsePerJobStore(t *testing.T) {
 	job := &Job{
 		ID: ID(), State: "transferring", Resumable: true, Grant: "old-grant",
 		Ctx: ctx, Cancel: cancel, Touched: time.Now(),
-		Req: Request{Snapshot: true, Plan: Plan{Actions: []Action{{Path: "a.txt", Op: "copy", After: &Entry{Kind: "file", Size: 1}}}}, PlanFormat: "json"},
+		Req: Request{Plan: Plan{Actions: []Action{{Path: "a.txt", Op: "copy", After: &Entry{Kind: "file", Size: 1}}}}, PlanFormat: "json"},
 	}
 	service.Mu.Lock()
 	service.Jobs[job.ID] = job
@@ -337,7 +337,7 @@ func TestLegacyInterruptedStoreIsMigrated(t *testing.T) {
 	id := ID()
 	record := interruptedJob{
 		SchemaVersion: 1, ID: id, Grant: "old-grant", Touched: time.Now(),
-		Req: Request{Snapshot: true, Plan: Plan{Actions: []Action{{Path: "a.txt", Op: "copy", After: &Entry{Kind: "file", Size: 1}}}}, PlanFormat: "json"},
+		Req: Request{Plan: Plan{Actions: []Action{{Path: "a.txt", Op: "copy", After: &Entry{Kind: "file", Size: 1}}}}, PlanFormat: "json"},
 	}
 	if err := AtomicJSON(filepath.Join(data, "interrupted-jobs.json"), []interruptedJob{record}); err != nil {
 		t.Fatal(err)

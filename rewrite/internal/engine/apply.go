@@ -107,7 +107,7 @@ func (r *applyRun) executeBulk() (bool, error) {
 			if err != nil {
 				return true, err
 			}
-			if e = r.stageFS.MkdirAll(local, 0700); e != nil {
+			if e = asUser(func() error { return r.stageFS.MkdirAll(local, 0700) }); e != nil {
 				return true, e
 			}
 		default:
@@ -208,7 +208,7 @@ func (r *applyRun) executeBulk() (bool, error) {
 	if e = r.stream.Sync(); e != nil {
 		return true, e
 	}
-	if e = r.projectFS.Rename(from, to); e != nil {
+	if e = asUser(func() error { return r.projectFS.Rename(from, to) }); e != nil {
 		return true, e
 	}
 	r.applied = len(r.plan.Actions)
@@ -347,7 +347,7 @@ func (r *applyRun) execute() error {
 			// as FileStore, which performs this move itself.
 			if !r.backup && a.Op == "delete" && a.Before != nil && a.Before.Kind == "file" {
 				if dir := filepath.Dir(to); dir != "." && !oldDirs[dir] {
-					n, err := retryFileAction(r.ctx, r.retries, func() error { return r.oldFS.MkdirAll(dir, 0700) })
+					n, err := retryFileAction(r.ctx, r.retries, func() error { return asUser(func() error { return r.oldFS.MkdirAll(dir, 0700) }) })
 					attempts += n
 					opErr = err
 					if err == nil {
@@ -356,7 +356,7 @@ func (r *applyRun) execute() error {
 				}
 				if opErr == nil {
 					n, err := retryFileAction(r.ctx, r.retries, func() error {
-						return r.projectFS.Rename(to, filepath.Join(r.rollback, to))
+						return asUser(func() error { return r.projectFS.Rename(to, filepath.Join(r.rollback, to)) })
 					})
 					attempts += n
 					opErr = err
@@ -369,7 +369,7 @@ func (r *applyRun) execute() error {
 				switch a.Op {
 				case "mkdir":
 					if !ensuredDirs[to] {
-						n, err := retryFileAction(r.ctx, r.retries, func() error { return r.projectFS.MkdirAll(to, 0700) })
+						n, err := retryFileAction(r.ctx, r.retries, func() error { return asUser(func() error { return r.projectFS.MkdirAll(to, 0700) }) })
 						attempts += n
 						opErr = err
 						if err == nil {
@@ -424,12 +424,12 @@ func (r *applyRun) execute() error {
 						attempts += n
 						opErr = err
 						if opErr == nil && empty {
-							n, err = retryFileAction(r.ctx, r.retries, func() error { return r.projectFS.Remove(to) })
+							n, err = retryFileAction(r.ctx, r.retries, func() error { return asUser(func() error { return r.projectFS.Remove(to) }) })
 							attempts += n
 							opErr = err
 						}
 					} else if !movedOld {
-						n, err := retryFileAction(r.ctx, r.retries, func() error { return r.projectFS.Remove(to) })
+						n, err := retryFileAction(r.ctx, r.retries, func() error { return asUser(func() error { return r.projectFS.Remove(to) }) })
 						attempts += n
 						opErr = err
 					}
@@ -441,7 +441,7 @@ func (r *applyRun) execute() error {
 				// be worse than leaving the old version in place.
 				if movedOld {
 					_, restoreErr := retryFileAction(context.Background(), newRetryBudget(), func() error {
-						return r.projectFS.Rename(filepath.Join(r.rollback, to), to)
+						return asUser(func() error { return r.projectFS.Rename(filepath.Join(r.rollback, to), to) })
 					})
 					if restoreErr != nil {
 						return fmt.Errorf("文件被占用且旧版本恢复失败：%s：%v", a.Path, restoreErr)

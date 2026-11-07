@@ -20,7 +20,7 @@ func TestCanceledPullResumeCompletes(t *testing.T) {
 	p := plan(t, remote, local, []string{""}, true)
 	id, err := service.Request(Request{
 		Kind: "project", Project: "project", Direction: "pull",
-		Requester: "Sender", RequestID: ID(), Plan: p, Snapshot: true,
+		Requester: "Sender", RequestID: ID(), Plan: p, Resume: true,
 	})
 	if err != nil {
 		t.Fatal(err)

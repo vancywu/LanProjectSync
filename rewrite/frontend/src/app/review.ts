@@ -1,5 +1,5 @@
 /** Parameters of the most recent prepare call, reused by "use selected range". */
-export type PrepareContext = { project: string; remote: string; direction: "push" | "pull"; mirror: boolean; snapshot: boolean };
+export type PrepareContext = { project: string; remote: string; direction: "push" | "pull"; mirror: boolean };
 
 export let lastPrepare: PrepareContext | null = null;
 

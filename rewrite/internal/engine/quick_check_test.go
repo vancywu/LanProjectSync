@@ -142,7 +142,7 @@ func TestQuickProjectPushPullMirrorAndRestore(t *testing.T) {
 				t.Fatal("mirror mismatch")
 			}
 			if service.Jobs[response.ID].SourceStamps != nil {
-				t.Fatal("completed task retains source snapshots")
+				t.Fatal("completed task retains source identity data")
 			}
 			record := filepath.Join(data, "backups", response.ID, "journal.json")
 			if _, err := Restore(context.Background(), record, false, nil); err != nil {

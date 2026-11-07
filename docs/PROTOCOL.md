@@ -63,9 +63,7 @@ HMAC-SHA256(key, nonce + "|" + status + "|" + SHA-256(responseBody) + "|" + peer
 | `GET` | `/progress` | 读取共享进度；`?task=<id>` 指定作业 |
 | `POST` | `/progress` | 上报进度（需要已认证连接） |
 | `GET` | `/manifest/<project>` | 扫描对端项目并返回清单；`?excludes=<json>&quick=1` |
-| `POST` | `/snapshot/<project>` | 为 pull 创建源端一致性目录复制快照，返回快照 ID；无需管理员。复制失败返回错误，客户端可回退普通扫描 |
-| `DELETE` | `/snapshot/<id>` | 删除源快照 |
-| `POST` | `/jobs` | 创建同步/发送申请；`snapshot_id` 指定 pull 源快照；支持 gzip 和紧凑格式 |
+| `POST` | `/jobs` | 创建同步/发送申请；支持 gzip 和紧凑格式 |
 | `GET` | `/jobs/<id>` | 查询作业状态、摘要、进度、授权状态 |
 | `POST` | `/jobs/<id>/cancel` | 取消作业或拒绝申请 |
 | `POST` | `/jobs/<id>/pause` | 暂停传输；需要 `X-Grant` |
@@ -90,7 +88,7 @@ HMAC-SHA256(key, nonce + "|" + status + "|" + SHA-256(responseBody) + "|" + peer
 | `POST` | `/jobs/<id>/delta-pull?path=...` | 接收端上传旧文件签名，发送端流式返回补丁（pull，`delta_pull`）；请求 `X-Grant`/`X-Digest`，响应 `X-LPS-Delta: 1`、补丁长度和 `X-Proof` |
 | `GET` | `/jobs/<id>/offset?path=...` | 查询断点续传偏移 |
 | `GET` | `/jobs/<id>/chunks?path=...` | 查询分块完成状态 |
-| `POST` | `/jobs/<id>/commit` | 接收端应用暂存区（push） |
+| `POST` | `/jobs/<id>/commit` | 接收端应用暂存区（push）；可选正文 `{"skip":[...]}` 指定传输未到达的 copy 路径，接收端会过滤这些动作并返回非成功结果 |
 | `POST` | `/jobs/<id>/finish` | 对端确认接收完成（pull） |
 | `POST` | `/terminal` | 远程终端请求（创建/输入/调整/轮询/关闭） |
 | `GET` | `/updates/manifest` | 获取本机可分享的签名更新清单 |
@@ -156,7 +154,6 @@ waiting ──批准──> checking ──> approved ──> transferring ─�
 | `batch_length` | v3 pull 包支持 `length=1`，返回准确 `Content-Length` 和 `X-Proof` 头；旧 v3 端不带此参数时保持流式 trailer |
 | `batch_gzip` | 纯文本批次可协商 gzip；混合包不压缩 |
 | `batch_download` | pull 方向的小文件批次包下载 |
-| `snapshot_vss` | 对端支持源端一致性目录复制快照（无需管理员；名称保留用于旧版线协议兼容） |
 | `files_batch` | 文件工作区目录批量上传/下载（7 MiB、3000 项、单文件 4 MiB） |
 | `phase_progress` | 分阶段进度 |
 | `resume_large` | 大文件断点续传 |

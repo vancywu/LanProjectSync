@@ -161,11 +161,21 @@ func checkedDirectory(path string) (bool, error) {
 }
 
 func mergeLegacyDirectory(source, destination string) error {
+	return mergeLegacyDirectoryLevel(source, destination, true)
+}
+
+func mergeLegacyDirectoryLevel(source, destination string, dataRoot bool) error {
 	entries, err := os.ReadDir(source)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
+		if dataRoot && (entry.Name() == "pending-snapshots.json" || entry.Name() == "source-snapshots.json" || entry.Name() == "staged-snapshots") {
+			// These whole-tree source copies are obsolete in 0.12.7. Do not
+			// duplicate potentially hundreds of gigabytes during migration;
+			// the legacy directory cleanup removes them after startup succeeds.
+			continue
+		}
 		src := filepath.Join(source, entry.Name())
 		dst := filepath.Join(destination, entry.Name())
 		info, err := os.Lstat(src)
@@ -215,7 +225,7 @@ func mergeLegacyDirectory(source, destination string) error {
 				if err := os.MkdirAll(dst, info.Mode().Perm()); err != nil {
 					return err
 				}
-				if err := mergeLegacyDirectory(src, dst); err != nil {
+				if err := mergeLegacyDirectoryLevel(src, dst, false); err != nil {
 					return err
 				}
 				continue
@@ -227,7 +237,7 @@ func mergeLegacyDirectory(source, destination string) error {
 				return fmt.Errorf("GeneralStore 包含符号链接：%s", dst)
 			}
 			if dstInfo.IsDir() {
-				if err := mergeLegacyDirectory(src, dst); err != nil {
+				if err := mergeLegacyDirectoryLevel(src, dst, false); err != nil {
 					return err
 				}
 			}

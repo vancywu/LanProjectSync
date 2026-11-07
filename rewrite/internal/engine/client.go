@@ -163,17 +163,10 @@ func (c *Client) Manifest(ctx context.Context, id string, rules []string) (Manif
 	return c.ManifestMode(ctx, id, rules, false)
 }
 func (c *Client) ManifestMode(ctx context.Context, id string, rules []string, quick bool) (Manifest, []string, error) {
-	return c.ManifestSnapshot(ctx, id, rules, quick, "")
-}
-
-func (c *Client) ManifestSnapshot(ctx context.Context, id string, rules []string, quick bool, snapshotID string) (Manifest, []string, error) {
 	query, _ := json.Marshal(rules)
 	route := "/manifest/" + url.PathEscape(id) + "?excludes=" + url.QueryEscape(string(query))
 	if quick {
 		route += "&quick=1"
-	}
-	if snapshotID != "" {
-		route += "&snapshot=" + url.QueryEscape(snapshotID)
 	}
 	var v struct {
 		Manifest Manifest `json:"manifest"`
@@ -181,38 +174,6 @@ func (c *Client) ManifestSnapshot(ctx context.Context, id string, rules []string
 	}
 	e := c.Call(ctx, "GET", route, nil, &v, "")
 	return v.Manifest, v.Skipped, e
-}
-
-func (c *Client) CreateSourceSnapshot(ctx context.Context, project string) (string, error) {
-	body := []byte(`{}`)
-	res, nonce, err := c.request(ctx, http.MethodPost, "/snapshot/"+url.PathEscape(project), bytes.NewReader(body), int64(len(body)), Digest(body), "", "")
-	if err != nil {
-		return "", err
-	}
-	if res.StatusCode != http.StatusOK {
-		responseErr := c.response(res, nonce, nil)
-		if responseErr != nil {
-			return "", responseErr
-		}
-		return "", fmt.Errorf("对端快照请求失败")
-	}
-	var v struct {
-		ID string `json:"id"`
-	}
-	if err := c.response(res, nonce, &v); err != nil {
-		return "", err
-	}
-	if v.ID == "" {
-		return "", fmt.Errorf("对端未返回快照编号")
-	}
-	return v.ID, nil
-}
-
-func (c *Client) DeleteSourceSnapshot(ctx context.Context, id string) error {
-	if id == "" {
-		return nil
-	}
-	return c.Call(ctx, http.MethodDelete, "/snapshot/"+url.PathEscape(id), nil, nil, "")
 }
 
 func (c *Client) UpdateManifest(ctx context.Context, product string) ([]byte, error) {

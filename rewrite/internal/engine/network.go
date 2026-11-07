@@ -86,7 +86,7 @@ func NewService(data string, cfg *Config, cache *Cache, port int, discovery bool
 		return nil, fmt.Errorf("监听启动失败，请先关闭旧版：%w", e)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{Data: data, Config: cfg, Cache: cache, Jobs: map[string]*Job{}, Locks: map[string]bool{}, Peers: map[string]Peer{}, Closed: map[string]map[string]bool{}, Nonces: map[string]time.Time{}, Key: Key(cfg.Code), Fingerprint: fp, Notify: notify, ctx: ctx, cancel: cancel, JobSlots: make(chan struct{}, 1), BatchSlots: make(chan struct{}, 32), DataSlots: make(chan struct{}, 32), MetricsSlots: make(chan struct{}, 1), Snapshots: map[string]*VSSSnapshot{}}
+	s := &Service{Data: data, Config: cfg, Cache: cache, Jobs: map[string]*Job{}, Locks: map[string]bool{}, Peers: map[string]Peer{}, Closed: map[string]map[string]bool{}, Nonces: map[string]time.Time{}, Key: Key(cfg.Code), Fingerprint: fp, Notify: notify, ctx: ctx, cancel: cancel, JobSlots: make(chan struct{}, 1), BatchSlots: make(chan struct{}, 32), DataSlots: make(chan struct{}, 32), MetricsSlots: make(chan struct{}, 1)}
 	if raw, err := os.ReadFile(filepath.Join(data, "incoming.json")); err == nil {
 		if json.Unmarshal(raw, &s.Completed) != nil {
 			s.Completed = nil
@@ -97,8 +97,6 @@ func NewService(data string, cfg *Config, cache *Cache, port int, discovery bool
 		s.Completed = s.Completed[:100]
 	}
 	s.loadInterrupted()
-	s.loadSnapshots()
-	s.cleanupUnreferencedSnapshots()
 	limited := &connectionLimitListener{Listener: listener, slots: make(chan struct{}, maxActiveConnections)}
 	s.TLSConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 	s.Listener = tls.NewListener(limited, s.TLSConfig.Clone())
@@ -176,7 +174,7 @@ func (s *Service) info() Info {
 		}
 		return ps[i].Name < ps[j].Name
 	})
-	return Info{ID: s.Config.ID, Name: s.Config.Name, Projects: ps, Parallel: s.Config.Parallel, Capabilities: map[string]bool{"compact_jobs": true, "idempotent_jobs": true, "fast_send": true, "batch_files": true, "batch_length": true, "phase_progress": true, "resume_large": true, "multipath": true, "parallel_chunks": true, "quick_sync": true, "batch_v2": true, "batch_v3": true, "batch_gzip": true, "files_batch": true, "batch_download": true, "auto_approval": true, "skip_links": true, "skip_invalid_names": true, "delta_cdc": true, "delta_pull": true, "text_gzip": true, "snapshot_vss": true, "files_v1": true, "files_write": true, "remote_terminal": s.RemoteTerminal != nil && terminal.Supported(), "host_metrics": s.HostMetrics != nil}, NetworkPaths: availableNetworkPaths()}
+	return Info{ID: s.Config.ID, Name: s.Config.Name, Projects: ps, Parallel: s.Config.Parallel, Capabilities: map[string]bool{"compact_jobs": true, "idempotent_jobs": true, "fast_send": true, "batch_files": true, "batch_length": true, "phase_progress": true, "resume_large": true, "multipath": true, "parallel_chunks": true, "quick_sync": true, "batch_v2": true, "batch_v3": true, "batch_gzip": true, "files_batch": true, "batch_download": true, "auto_approval": true, "skip_links": true, "skip_invalid_names": true, "delta_cdc": true, "delta_pull": true, "text_gzip": true, "files_v1": true, "files_write": true, "commit_skip_bitmap": true, "remote_terminal": s.RemoteTerminal != nil && terminal.Supported(), "host_metrics": s.HostMetrics != nil}, NetworkPaths: availableNetworkPaths()}
 }
 func (s *Service) remember(v map[string]any, host string) {
 	id, _ := v["id"].(string)

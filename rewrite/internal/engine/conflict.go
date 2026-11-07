@@ -12,7 +12,7 @@ import (
 // on demand and the copy is written through RootWrite, so a concurrent writer
 // cannot leave a half-written conflict history entry.
 func CopyConflictFile(ctx context.Context, projectRoot, copyRoot, name string) error {
-	if err := os.MkdirAll(copyRoot, 0700); err != nil {
+	if err := asUser(func() error { return os.MkdirAll(copyRoot, 0700) }); err != nil {
 		return err
 	}
 	source, err := OpenSafeRoot(projectRoot)

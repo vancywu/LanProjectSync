@@ -20,7 +20,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 `
 -NoRegistry        # 不写卸载注册表（测试/便携）
 ```
 
-默认安装到当前用户目录，不需要管理员权限。传输前暂存副本使用普通目录复制，不请求 UAC。
+默认安装到当前用户目录，不需要管理员权限。同步使用读时校验，不复制源目录，也不请求 UAC。
 
 ## 卸载
 

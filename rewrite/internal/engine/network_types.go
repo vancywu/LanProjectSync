@@ -23,8 +23,7 @@ type Request struct {
 	RequestID   string   `json:"request_id"`
 	PlanFormat  string   `json:"plan_format,omitempty"`
 	Fast        bool     `json:"fast_send"`
-	Snapshot    bool     `json:"snapshot,omitempty"`
-	SnapshotID  string   `json:"snapshot_id,omitempty"`
+	Resume      bool     `json:"resume,omitempty"`
 	Plan        Plan     `json:"plan"`
 	Excludes    []string `json:"excludes"`
 }
@@ -34,7 +33,6 @@ type Job struct {
 	AutoApproved  bool
 	Resumable     bool
 	ID            string
-	SnapshotID    string
 	Req           Request
 	State         string
 	Message       string
@@ -64,6 +62,8 @@ type Job struct {
 	Progress     Progress
 	Summary      Metrics
 	Skip         []string
+	Results      []ActionResult
+	ResultPlan   Plan
 	PausedBy     string
 	Cancels      map[string]context.CancelFunc
 }
@@ -73,21 +73,22 @@ func Terminal(state string) bool {
 }
 
 type JobView struct {
-	CanAuthorize bool     `json:"can_authorize,omitempty"`
-	AutoApproved bool     `json:"auto_approved,omitempty"`
-	Outgoing     bool     `json:"outgoing,omitempty"`
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	State        string   `json:"state"`
-	Message      string   `json:"message"`
-	Kind         string   `json:"kind"`
-	Direction    string   `json:"direction"`
-	Requester    string   `json:"requester"`
-	Created      float64  `json:"created"`
-	Summary      Metrics  `json:"summary"`
-	Progress     Progress `json:"progress"`
-	PausedBy     string   `json:"paused_by,omitempty"`
-	CanResume    bool     `json:"can_resume,omitempty"`
+	CanAuthorize bool         `json:"can_authorize,omitempty"`
+	AutoApproved bool         `json:"auto_approved,omitempty"`
+	Outgoing     bool         `json:"outgoing,omitempty"`
+	ID           string       `json:"id"`
+	Name         string       `json:"name"`
+	State        string       `json:"state"`
+	Message      string       `json:"message"`
+	Kind         string       `json:"kind"`
+	Direction    string       `json:"direction"`
+	Requester    string       `json:"requester"`
+	Created      float64      `json:"created"`
+	Summary      Metrics      `json:"summary"`
+	ResultCounts ResultCounts `json:"result_counts"`
+	Progress     Progress     `json:"progress"`
+	PausedBy     string       `json:"paused_by,omitempty"`
+	CanResume    bool         `json:"can_resume,omitempty"`
 }
 
 type Service struct {
@@ -121,7 +122,6 @@ type Service struct {
 	BatchSlots     chan struct{}
 	DataSlots      chan struct{}
 	MetricsSlots   chan struct{}
-	Snapshots      map[string]*VSSSnapshot
 	RemoteTerminal *terminal.Manager
 	HostMetrics    MetricsProvider
 }

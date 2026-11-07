@@ -220,7 +220,7 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 			s.reply(w, r, 400, map[string]string{"error": "同名文件已存在"})
 			return
 		}
-		if err := root.Mkdir(rel, 0700); err != nil {
+		if err := asUser(func() error { return root.Mkdir(rel, 0700) }); err != nil {
 			s.reply(w, r, 400, map[string]string{"error": err.Error()})
 			return
 		}
@@ -241,7 +241,7 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 			s.reply(w, r, 400, map[string]string{"error": statErr.Error()})
 			return
 		}
-		if err := root.Rename(rel, target); err != nil {
+		if err := asUser(func() error { return root.Rename(rel, target) }); err != nil {
 			s.reply(w, r, 400, map[string]string{"error": err.Error()})
 			return
 		}
@@ -277,7 +277,7 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 			return
 		}
 		if req.Op == "move" {
-			if err := root.Rename(rel, target); err != nil {
+			if err := asUser(func() error { return root.Rename(rel, target) }); err != nil {
 				s.reply(w, r, 400, map[string]string{"error": err.Error()})
 				return
 			}
@@ -328,7 +328,7 @@ func copyTreeInto(srcRoot, dstRoot *os.Root, store *FileStore, src, dst string) 
 		if err != nil {
 			return err
 		}
-		if err := dstRoot.Mkdir(dst, 0700); err != nil {
+		if err := asUser(func() error { return dstRoot.Mkdir(dst, 0700) }); err != nil {
 			return err
 		}
 		for _, entry := range entries {

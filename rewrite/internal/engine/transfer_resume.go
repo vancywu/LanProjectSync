@@ -13,12 +13,12 @@ type ResumeReply struct {
 }
 
 // ResumeRetention bounds how long a resumable job may sit without progress.
-// The receiver owns a plan, staging area and possibly a source snapshot for
-// every such job, so explicit discard cannot be the only cleanup path.
+// The receiver owns a plan and staging area for each job, so explicit discard
+// cannot be the only cleanup path.
 const ResumeRetention = 7 * 24 * time.Hour
 
-// Suspend keeps a snapshot transfer resumable when the sender cancels. A
-// receiver-side rejection remains terminal and must use Cancel.
+// Suspend keeps a transfer resumable when the sender cancels. A receiver-side
+// rejection remains terminal and must use Cancel.
 func (s *Service) Suspend(id, message string) bool {
 	s.Mu.Lock()
 	j := s.Jobs[id]
@@ -37,7 +37,7 @@ func (s *Service) Suspend(id, message string) bool {
 	return true
 }
 
-// Interrupt keeps a snapshot-backed transfer's stage, plan, verified files and
+// Interrupt keeps a transfer's stage, plan, verified files and
 // large-file chunk markers alive for an explicit user resume. It is deliberately
 // not terminal, so regular failure cleanup must not remove the stage.
 func (s *Service) Interrupt(j *Job, message string) {

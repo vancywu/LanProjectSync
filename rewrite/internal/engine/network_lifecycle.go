@@ -9,11 +9,45 @@ import (
 	"time"
 )
 
-func (s *Service) Commit(j *Job) error {
+func (s *Service) Commit(j *Job, skipPaths ...string) error {
+	skip := make(map[string]bool, len(skipPaths))
+	for _, path := range skipPaths {
+		skip[path] = true
+	}
+	return s.commit(j, skip, nil)
+}
+
+func (s *Service) commitSkipBitmap(j *Job, copyCount int, encoded string) error {
+	return s.commit(j, nil, func(plan Plan) (map[string]bool, error) {
+		paths, err := decodeSkippedCopies(plan, copyCount, encoded)
+		if err != nil {
+			return nil, err
+		}
+		skip := make(map[string]bool, len(paths))
+		for _, path := range paths {
+			skip[path] = true
+		}
+		return skip, nil
+	})
+}
+
+func (s *Service) commit(j *Job, skip map[string]bool, prepare func(Plan) (map[string]bool, error)) error {
 	s.Mu.Lock()
+	if j == nil {
+		s.Mu.Unlock()
+		return fmt.Errorf("传输任务不存在")
+	}
 	if j.Busy > 0 || j.Applying {
 		s.Mu.Unlock()
 		return fmt.Errorf("文件仍在传输")
+	}
+	if prepare != nil {
+		var err error
+		skip, err = prepare(j.Req.Plan)
+		if err != nil {
+			s.Mu.Unlock()
+			return err
+		}
 	}
 	j.Applying = true
 	j.State = "applying"
@@ -22,7 +56,11 @@ func (s *Service) Commit(j *Job) error {
 	s.emit("state", nil)
 	report := func(p Progress) { p.TaskID = j.ID; s.Mu.Lock(); j.Progress = p; s.Mu.Unlock(); s.Report(p) }
 	verified := j.Verified
-	_, failures, e := ApplyWithBackupPartial(j.Ctx, j.Root, s.Data, j.ID, j.Req.Plan, j.Req.Excludes, j.Req.Kind != "project", verified, s.Cache, report, j.BackupEnabled)
+	apply := j.Req.Plan
+	if len(skip) > 0 {
+		apply = filterTransferPlan(apply, skip)
+	}
+	_, failures, e := ApplyWithBackupPartial(j.Ctx, j.Root, s.Data, j.ID, apply, j.Req.Excludes, j.Req.Kind != "project", verified, s.Cache, report, j.BackupEnabled)
 	s.Mu.Lock()
 	j.Applying = false
 	s.Mu.Unlock()
@@ -44,12 +82,29 @@ func (s *Service) Commit(j *Job) error {
 		}
 		return e
 	}
+	results := make(map[string]ActionResult, len(skip)+len(failures))
+	for path := range skip {
+		results[path] = ActionResult{Path: path, Op: "copy", State: ResultFailed, Message: "传输未完成，未参与应用"}
+	}
+	for _, failure := range failures {
+		state := ResultFailed
+		if failure.Changed {
+			state = ResultSkipped
+		}
+		results[failure.Path] = ActionResult{Path: failure.Path, Op: failure.Op, State: state, Message: failure.Error}
+	}
+	s.Mu.Lock()
+	j.Results = nonOKResults(results)
+	s.Mu.Unlock()
 	message := "同步完成"
 	if j.BackupEnabled {
 		message += "，旧版本已保留"
 	}
 	if n := failureCount(failures); n > 0 {
 		message += fmt.Sprintf("，%d 个文件未应用（可能被占用或无权限），可在历史页重试", n)
+	}
+	if n := len(skip); n > 0 {
+		message += fmt.Sprintf("，%d 个文件未能传输，已跳过", n)
 	}
 	if n := changedCount(failures); n > 0 {
 		message += fmt.Sprintf("，%d 个文件在应用前已被修改，已跳过（未覆盖你的改动）", n)
@@ -117,7 +172,7 @@ func (s *Service) Finish(j *Job, state, message string) {
 		progress.Phase = "done"
 		progress.Speed = 0
 	}
-	record := JobView{ID: j.ID, Name: name, State: state, Message: message, Kind: j.Req.Kind, Direction: j.Req.Direction, Requester: j.Req.Requester, Created: j.Created, Summary: j.Summary, Progress: progress}
+	record := JobView{ID: j.ID, Name: name, State: state, Message: message, Kind: j.Req.Kind, Direction: j.Req.Direction, Requester: j.Req.Requester, Created: j.Created, Summary: j.Summary, ResultCounts: CountResults(j.Results, len(j.Req.Plan.Actions), state == "complete"), Progress: progress}
 	found := false
 	for i, v := range s.Completed {
 		if v.ID == j.ID {
@@ -135,6 +190,9 @@ func (s *Service) Finish(j *Job, state, message string) {
 	}
 	AtomicJSON(filepath.Join(s.Data, "incoming.json"), s.Completed)
 	if !busy {
+		if j.Req.Direction == "push" && len(j.Req.Plan.Actions) > 0 {
+			j.ResultPlan = j.Req.Plan
+		}
 		j.Req.Plan = Plan{}
 		j.Copy = nil
 		j.SourceStamps = nil
@@ -161,13 +219,6 @@ func (s *Service) Finish(j *Job, state, message string) {
 				os.RemoveAll(folder)
 			}
 		}
-	}
-	if !busy && j.SnapshotID != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := s.deleteSourceSnapshot(ctx, j.SnapshotID); err != nil {
-			s.emit("log", "清理任务快照失败："+err.Error())
-		}
-		cancel()
 	}
 	s.Report(Progress{Phase: "idle"})
 	s.emit("state", nil)
@@ -228,7 +279,7 @@ func (s *Service) Cancel(id string, reject bool) {
 }
 
 // resumableIdleExpired reports whether a resumable job has been idle long
-// enough to reclaim its plan, stage and snapshot. Busy/applying jobs and jobs
+// enough to reclaim its plan and stage. Busy/applying jobs and jobs
 // with no touched timestamp are never expired by this path.
 func resumableIdleExpired(j *Job, now time.Time) bool {
 	if j == nil || !j.Resumable || j.Busy != 0 || j.Applying || j.Touched.IsZero() {
@@ -263,7 +314,7 @@ func (s *Service) maintain() {
 				}
 				// A resumable job can legitimately sit through a reconnect or
 				// an approval decision. Keep it, but reclaim it after a bounded
-				// idle period instead of retaining its plan/stage/snapshot
+				// idle period instead of retaining its plan/stage
 				// forever when the other side disappears.
 				if resumableIdleExpired(j, now) {
 					expiredResumable = append(expiredResumable, j)

@@ -22,7 +22,7 @@ import (
 // handle 是入站请求的入口：先认证，再按「自带正文 → 统一读正文 → 分发」三段处理。
 //
 // 三段顺序是协议的一部分，不能调换：
-//  1. routeRaw：自带正文格式的接口（文件收发、增量、建单、快照），自己读 body；
+//  1. routeRaw：自带正文格式的接口（文件收发、增量、建单），自己读 body；
 //  2. readBody：其余接口共用的限长读取与摘要校验，压缩也只在这一层解开；
 //  3. routeJSON：拿到 body 之后的接口分发。
 func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
@@ -197,6 +197,11 @@ func (s *Service) readBody(w http.ResponseWriter, r *http.Request, route, sha st
 	if route == "/jobs" {
 		limit = maxJSONBody
 	}
+	if strings.HasPrefix(route, "/jobs/") && strings.HasSuffix(route, "/commit") {
+		// The commit body carries the paths whose bytes never reached the
+		// stage; large failed batches can exceed the generic JSON limit.
+		limit = 8 * 1024 * 1024
+	}
 	if route == "/progress" {
 		limit = 16 * 1024
 	}
@@ -249,27 +254,6 @@ func (s *Service) routeJSON(w http.ResponseWriter, r *http.Request, parts []stri
 	}
 	if route == "/fs/op" && r.Method == http.MethodPost {
 		s.handleFileOp(w, r, body)
-		return
-	}
-	if len(parts) == 2 && parts[0] == "snapshot" {
-		switch r.Method {
-		case http.MethodPost:
-			id, createErr := s.SnapshotProject(r.Context(), parts[1])
-			if createErr != nil {
-				s.failReply(w, r, createErr)
-				return
-			}
-			s.reply(w, r, 200, map[string]string{"id": id})
-		case http.MethodDelete:
-			if deleteErr := s.DeleteProjectSnapshot(r.Context(), parts[1]); deleteErr != nil {
-				s.failReply(w, r, deleteErr)
-				return
-			}
-			s.reply(w, r, 200, map[string]string{"state": "deleted"})
-		default:
-			w.Header().Set("Allow", "POST, DELETE")
-			http.Error(w, "请求方法无效", http.StatusMethodNotAllowed)
-		}
 		return
 	}
 	if entry, ok := lookupJSONRoute(r.Method, route); ok {
@@ -335,14 +319,6 @@ func (s *Service) routeManifest(w http.ResponseWriter, r *http.Request, parts []
 		return
 	}
 	scanRoot := project.Path
-	if snapshotID := r.URL.Query().Get("snapshot"); snapshotID != "" {
-		snapshot, snapshotErr := s.snapshotForProject(snapshotID, parts[1])
-		if snapshotErr != nil {
-			s.failReply(w, r, snapshotErr)
-			return
-		}
-		scanRoot = snapshot.Root
-	}
 	s.Mu.Lock()
 	if s.Reconfiguring {
 		s.Mu.Unlock()
@@ -525,7 +501,27 @@ func (s *Service) routeJob(w http.ResponseWriter, r *http.Request, parts []strin
 			s.failReply(w, r, e)
 			return
 		}
-		if e = s.Commit(job); e != nil {
+		var commit struct {
+			Skip      []string `json:"skip"`
+			CopyCount *int     `json:"copy_count"`
+			SkipBits  string   `json:"skip_bits"`
+		}
+		if len(body) > 0 {
+			if decodeErr := json.Unmarshal(body, &commit); decodeErr != nil {
+				s.failReply(w, r, fmt.Errorf("提交清单无效"))
+				return
+			}
+		}
+		if commit.CopyCount != nil {
+			if len(commit.Skip) > 0 {
+				s.failReply(w, r, fmt.Errorf("提交清单格式无效"))
+				return
+			}
+			e = s.commitSkipBitmap(job, *commit.CopyCount, commit.SkipBits)
+		} else {
+			e = s.Commit(job, commit.Skip...)
+		}
+		if e != nil {
 			s.failReply(w, r, e)
 			return
 		}

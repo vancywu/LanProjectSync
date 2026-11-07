@@ -59,7 +59,6 @@ func (a *App) manageSettings(ctx context.Context, cmd Command) error {
 	a.cfg.Parallel = cmd.Parallel
 	a.cfg.FullCheck = cmd.FullCheck
 	a.cfg.BackupEnabled = cmd.BackupEnabled
-	a.cfg.SnapshotEnabled = cmd.SnapshotEnabled
 	a.cfg.ResumeEnabled = cmd.ResumeEnabled
 	a.cfg.Port = port
 	a.cfg.Custom = true

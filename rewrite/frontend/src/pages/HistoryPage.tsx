@@ -126,7 +126,7 @@ export default function HistoryPage() {
                 <Text className={styles.strong}>{resume.project} → {resume.remote}</Text>
                 <span className={styles.grow} />
                 <Button size="small" disabled={state.busy} onClick={() => runCommand({ action: "resume-transfer-session", id: resume.id })}>继续传输</Button>
-                <Button size="small" appearance="outline" disabled={state.busy} onClick={() => ask("删除续传会话", "放弃未完成传输并删除暂存文件和快照", () => runCommand({ action: "discard-transfer-session", id: resume.id }))}>删除</Button>
+                <Button size="small" appearance="outline" disabled={state.busy} onClick={() => ask("删除续传会话", "放弃未完成传输并删除暂存文件", () => runCommand({ action: "discard-transfer-session", id: resume.id }))}>删除</Button>
               </div>
               <Text className={styles.meta}>{formatBytes(resume.bytes)} · {resume.files} 个动作 · {formatDateTime(resume.created)}</Text>
             </div>

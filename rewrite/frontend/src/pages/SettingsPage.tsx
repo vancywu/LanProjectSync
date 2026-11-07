@@ -18,6 +18,7 @@ import Panel from "@/ui/Panel";
 import { List, ListRow } from "@/ui/List";
 import ProjectDialog from "@/pages/settings/ProjectDialog";
 import UpdateChannel from "@/pages/settings/UpdateChannel";
+import ACLRepairDialog from "@/pages/settings/ACLRepairDialog";
 
 const useStyles = makeStyles({
   row: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "14px", "@media (max-width: 640px)": { gridTemplateColumns: "1fr" } },
@@ -46,16 +47,17 @@ export default function SettingsPage() {
   const projects = Array.isArray(state.projects) ? state.projects : [];
   const syncAuthorizations = Array.isArray(state.sync_authorizations) ? state.sync_authorizations : [];
   const safeLogs = Array.isArray(state.logs) ? state.logs : [];
-  const [form, setForm] = useState({ name: state.name, code: state.code, parallel: state.parallel, backup_enabled: state.backup_enabled, full_check: state.full_check, snapshot_enabled: state.snapshot_enabled, resume_enabled: state.resume_enabled, port: state.port });
+  const [form, setForm] = useState({ name: state.name, code: state.code, parallel: state.parallel, backup_enabled: state.backup_enabled, full_check: state.full_check, resume_enabled: state.resume_enabled, port: state.port });
   const [dirty, setDirty] = useState(false);
   const [showCode, setShowCode] = useState(false);
   const [logs, setLogs] = useState<string[]>(safeLogs);
   const [backupProject, setBackupProject] = useState("");
   const [project, setProject] = useState<Project | null>(null);
+  const [aclOpen, setACLOpen] = useState(false);
 
   useEffect(() => {
-    if (!dirty) setForm({ name: state.name, code: state.code, parallel: state.parallel, backup_enabled: state.backup_enabled, full_check: state.full_check, snapshot_enabled: state.snapshot_enabled, resume_enabled: state.resume_enabled, port: state.port });
-  }, [state.name, state.code, state.parallel, state.backup_enabled, state.full_check, state.snapshot_enabled, state.resume_enabled, state.port, dirty]);
+    if (!dirty) setForm({ name: state.name, code: state.code, parallel: state.parallel, backup_enabled: state.backup_enabled, full_check: state.full_check, resume_enabled: state.resume_enabled, port: state.port });
+  }, [state.name, state.code, state.parallel, state.backup_enabled, state.full_check, state.resume_enabled, state.port, dirty]);
 
   useEffect(() => { void api.logs().then((list) => setLogs(Array.isArray(list) ? list : [])).catch(() => {}); }, []);
   useEffect(() => { if (!dirty) setLogs(safeLogs); }, [safeLogs, dirty]);
@@ -126,11 +128,6 @@ export default function SettingsPage() {
               <Field label="同步检查">
                 <Select value={String(form.full_check)} onChange={(event) => { setForm({ ...form, full_check: event.target.value === "true" }); setDirty(true); }}>
                   <option value="false">快速检查</option><option value="true">完整校验</option>
-                </Select>
-              </Field>
-              <Field label="传输前暂存副本" hint="开启后先复制源项目再传输；复制期间发生变化的文件会导致操作失败，并需要额外磁盘空间">
-                <Select value={String(form.snapshot_enabled)} onChange={(event) => { setForm({ ...form, snapshot_enabled: event.target.value === "true" }); setDirty(true); }}>
-                  <option value="true">开启</option><option value="false">关闭</option>
                 </Select>
               </Field>
               <Field label="断点续传" hint="默认关闭；关闭后取消或失败不再保留续传记录">
@@ -227,6 +224,13 @@ export default function SettingsPage() {
             </Panel>
           ) : null}
 
+          <Panel title="文件权限" icon={<FolderOpen24Regular />} badge={<Badge appearance="tint" color="warning">临时</Badge>}>
+            <Text className={styles.hint}>旧版本以管理员身份运行留下的文件所有者，可能导致普通用户无法访问。扫描所有项目并一键修复。</Text>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <Button icon={<FolderOpen24Regular />} disabled={busy} onClick={() => setACLOpen(true)}>检查并修复文件权限</Button>
+            </div>
+          </Panel>
+
           <Panel title="数据清理" icon={<Delete24Regular />}>
             <Field label="清理范围">
               <Select value={backupProject} onChange={(event) => setBackupProject(event.target.value)}>
@@ -257,6 +261,7 @@ export default function SettingsPage() {
       </Panel>
 
       <ProjectDialog project={project} onClose={() => setProject(null)} />
+      <ACLRepairDialog open={aclOpen} onClose={() => setACLOpen(false)} />
     </PageShell>
   );
 }

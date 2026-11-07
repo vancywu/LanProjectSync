@@ -11,7 +11,6 @@ import { runCommand, useAppState } from "@/app/state";
 import PageShell from "@/app/PageShell";
 import { useShell } from "@/app/AppProvider";
 import { rememberPrepare } from "@/app/review";
-import { formatBytes, formatDateTime } from "@/lib/format";
 import Panel from "@/ui/Panel";
 
 const useStyles = makeStyles({
@@ -25,13 +24,7 @@ const useStyles = makeStyles({
     flexWrap: "wrap",
   },
   inlineOptions: { display: "flex", alignItems: "center", gap: "16px", flexWrap: "wrap", minWidth: 0, marginInlineStart: "auto" },
-  optionDetails: { display: "grid", gap: "8px", minWidth: 0 },
   syncPanelBody: { gap: "10px" },
-  snapshot: {
-    display: "grid", gap: "6px", padding: "10px 12px", border: "1px solid " + tokens.colorNeutralStroke3,
-    borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground2,
-  },
-  snapshotRow: { display: "flex", alignItems: "center", gap: "8px" },
   grow: { flex: 1, minWidth: 0 },
   autoGrid: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "12px" },
   hint: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200 },
@@ -62,7 +55,6 @@ export default function SyncPage() {
   const [remote, setRemote] = useState("");
   const [direction, setDirection] = useState<"push" | "pull">("push");
   const [mirror, setMirror] = useState(false);
-  const [snapshotSync, setSnapshotSync] = useState(state.snapshot_enabled);
   const [auto, setAuto] = useState({ enabled: false, watch: false, schedule: "off", time: "09:00", direction: "push", conflict_keep: true });
   const [autoOpen, setAutoOpen] = useState(false);
 
@@ -105,11 +97,8 @@ export default function SyncPage() {
   }), [state.peer?.projects]);
 
   function prepare() {
-    // Pulls create the staged copy on the peer; pushes create it locally.
-    // The setting gates copies created by this machine.
-    const snapshot = direction === "pull" ? snapshotSync : (state.snapshot_enabled && snapshotSync);
-    rememberPrepare({ project: local, remote, direction, mirror, snapshot });
-    void runCommand({ action: "prepare", kind: "project", project: local, remote, direction, mirror, snapshot });
+    rememberPrepare({ project: local, remote, direction, mirror });
+    void runCommand({ action: "prepare", kind: "project", project: local, remote, direction, mirror });
   }
 
   function saveAuto() {
@@ -178,32 +167,8 @@ export default function SyncPage() {
           </TabList>
           <div className={styles.inlineOptions}>
             <Switch checked={mirror} disabled={active} onChange={(_, data) => setMirror(data.checked)} label="镜像同步：删除目标端多余内容" />
-            <Switch checked={direction === "pull" ? snapshotSync : (snapshotSync && state.snapshot_enabled)} disabled={active || (direction === "push" && !state.snapshot_enabled)} onChange={(_, data) => setSnapshotSync(data.checked)}
-              label={direction === "pull" ? "传输前暂存副本：从对端取回时使用" : (state.snapshot_enabled ? "传输前暂存副本：发送前复制源项目" : "传输前暂存副本：已在设置中关闭")} />
           </div>
         </div>
-
-
-        {snapshotSync && direction === "pull" ? <Text className={styles.hint}>需要对端开启暂存副本；复制期间发生变化的文件会导致操作失败</Text> : null}
-
-        {state.snapshot?.length ? (
-          <div className={styles.optionDetails}>
-            <div className={styles.snapshot}>
-              <div className={styles.snapshotRow}>
-                <Text weight="semibold">待处理快照 {state.snapshot.length}</Text>
-                {state.snapshot_storage?.used ? <Text className={styles.hint}>占用 {formatBytes(state.snapshot_storage.used)}{state.snapshot_storage.max ? " / " + formatBytes(state.snapshot_storage.max) : ""}</Text> : null}
-                <span className={styles.grow} />
-                <Button size="small" disabled={active} onClick={() => runCommand({ action: "discard-stale-snapshots" })}>清理过期</Button>
-              </div>
-              {state.snapshot.map((snap) => (
-                <div key={snap.id} className={styles.snapshotRow}>
-                  <div className={styles.grow}><Text>{snap.project}</Text> <Text className={styles.hint}>{formatDateTime(snap.created)}</Text></div>
-                  <Button size="small" disabled={active} onClick={() => runCommand({ action: "discard-snapshot", id: snap.id })}>删除</Button>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
       <div className={styles.autoSection}>
           <button type="button" className={styles.autoToggle} onClick={() => setAutoOpen(!autoOpen)} aria-expanded={autoOpen}>
             <span className={styles.autoToggleLabel}>自动同步</span>

@@ -1,11 +1,9 @@
 package app
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"lanprojectsync/internal/engine"
@@ -22,7 +20,7 @@ func (a *App) loadResumes() {
 		return
 	}
 	if !a.cfg.ResumeEnabled {
-		// 断点续传默认关闭：旧续传会话不再保留，连同本地暂存与快照一起清理。
+		// 断点续传默认关闭：旧续传会话不再保留，连同本地暂存一起清理。
 		droppedAll := make([]TransferResume, 0, len(resumes))
 		for i := range resumes {
 			if resumes[i].SchemaVersion == 0 {
@@ -61,8 +59,8 @@ func (a *App) loadResumes() {
 			continue
 		}
 		// A persisted resume can influence which local files are read or
-		// deleted. Confine push snapshots to our staging directory and pull
-		// roots to the configured project before retaining any record.
+		// deleted. Confine its source root to a configured project before
+		// retaining any record.
 		if !a.validResumeSource(resume) {
 			dropped = append(dropped, resume)
 			continue
@@ -94,17 +92,11 @@ func (a *App) validResumeSource(resume TransferResume) bool {
 		return false
 	}
 	project, hasProject := a.cfg.Projects[resume.Project]
+	if !hasProject || resume.SourceRoot == "" || !engine.SameRoot(project.Path, resume.SourceRoot) {
+		return false
+	}
 	switch resume.Direction {
-	case "push":
-		if resume.Snapshot == nil || engine.ValidateStagedSnapshot(resume.Snapshot, filepath.Join(a.data, "staged-snapshots")) != nil ||
-			!engine.SameRoot(resume.SourceRoot, resume.Snapshot.Root) {
-			return false
-		}
-		return !hasProject || engine.SameRoot(project.Path, resume.Snapshot.Project)
-	case "pull":
-		if !hasProject || resume.SourceRoot == "" || !engine.SameRoot(project.Path, resume.SourceRoot) {
-			return false
-		}
+	case "push", "pull":
 		info, err := os.Stat(resume.SourceRoot)
 		if err != nil || !info.IsDir() {
 			return false
@@ -159,35 +151,17 @@ func (a *App) removeResume(id string) error {
 
 // discardResumeArtifacts is the single cleanup path for a resume pointer that
 // has become terminal or unreachable. It deliberately runs only after the
-// record was removed successfully: deleting a snapshot while a stale record
-// still exists on disk would make the next restart resume an invalid session.
+// record was removed successfully so a restart cannot resume an invalid session.
 func (a *App) discardResumeArtifacts(resume TransferResume, client *engine.Client, samePeer bool) {
-	if resume.Snapshot != nil {
-		if err := a.discardSnapshotID(resume.Snapshot.ID); err != nil {
-			a.Log("清理续传快照失败：" + err.Error())
-		}
-	}
 	if resume.Direction != "pull" || !a.validResumeSource(resume) {
 		return
 	}
 	engine.CleanupTransferStage(a.data, resume.SourceRoot, resume.ID)
-	if resume.RemoteSnapshot == "" {
-		return
-	}
-	if !samePeer || client == nil {
-		a.Log("续传已失效，但原设备未连接；对端快照将在对端过期后清理")
-		return
-	}
-	q, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	if err := client.DeleteSourceSnapshot(q, resume.RemoteSnapshot); err != nil {
-		a.Log("删除对端快照失败：" + err.Error())
-	}
 }
 
 // dropResumeAndArtifacts removes a stale local pointer and its retained
-// resources. It returns the save error so callers do not delete a snapshot
-// when the pointer is still present on disk.
+// resources. It returns the save error so callers do not clean up artifacts
+// while the pointer is still present on disk.
 func (a *App) dropResumeAndArtifacts(resume TransferResume, client *engine.Client, samePeer bool) error {
 	if err := a.removeResume(resume.ID); err != nil {
 		return err

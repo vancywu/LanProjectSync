@@ -330,14 +330,21 @@ func RootWrite(ctx context.Context, root *os.Root, name string, source io.Reader
 		return err
 	}
 	dir := filepath.Dir(local)
-	if dir != "." {
-		if err = root.MkdirAll(dir, 0700); err != nil {
-			return err
-		}
-	}
 	tmp := rootTempName(local)
-	out, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
-	if err != nil {
+	var out *os.File
+	if err = asUser(func() error {
+		if dir != "." {
+			if mkdirErr := root.MkdirAll(dir, 0700); mkdirErr != nil {
+				return mkdirErr
+			}
+		}
+		opened, openErr := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+		if openErr != nil {
+			return openErr
+		}
+		out = opened
+		return nil
+	}); err != nil {
 		return err
 	}
 	buffer := copyBuffers.Get().(*[]byte)
@@ -355,7 +362,7 @@ func RootWrite(ctx context.Context, root *os.Root, name string, source io.Reader
 		}
 		return closeErr
 	}
-	if err = root.Rename(tmp, local); err != nil {
+	if err = asUser(func() error { return root.Rename(tmp, local) }); err != nil {
 		_ = root.Remove(tmp)
 		return err
 	}
@@ -378,20 +385,30 @@ func RootWriteStage(ctx context.Context, root *os.Root, name string, source io.R
 		return err
 	}
 	dir := filepath.Dir(local)
-	if dir != "." {
-		if err = root.MkdirAll(dir, 0700); err != nil {
-			return err
+	var out *os.File
+	if err = asUser(func() error {
+		if dir != "." {
+			if mkdirErr := root.MkdirAll(dir, 0700); mkdirErr != nil {
+				return mkdirErr
+			}
 		}
-	}
-	// Remove a stale partial/symlink by name before creating the real file.
-	if _, statErr := root.Lstat(local); statErr == nil {
-		if err = root.Remove(local); err != nil {
-			return err
+		// Remove a stale partial/symlink by name before creating the real file.
+		if _, statErr := root.Lstat(local); statErr == nil {
+			if removeErr := root.Remove(local); removeErr != nil {
+				return removeErr
+			}
+		} else if !os.IsNotExist(statErr) {
+			return statErr
 		}
-	} else if !os.IsNotExist(statErr) {
-		return statErr
+		opened, openErr := root.OpenFile(local, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+		if openErr != nil {
+			return openErr
+		}
+		out = opened
+		return nil
+	}); err != nil {
+		return err
 	}
-	out, err := root.OpenFile(local, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
 		return err
 	}

@@ -102,13 +102,14 @@ func (c *Client) uploadWhole(ctx context.Context, id, name, rootPath string, exp
 	if e != nil || !fi.Mode().IsRegular() || fi.Size() != expected.Size || fi.ModTime().UnixNano() != expected.MTime {
 		return fmt.Errorf("文件已变化：%s", name)
 	}
+	initialIdentity := identityFile(f)
 	if c.Info.Capabilities["text_gzip"] && textLike(name) && fi.Size() >= 1<<20 {
-		handled, compressedErr := c.uploadCompressedText(ctx, id, name, f, fi, expected, grant, fast, tick)
+		handled, compressedErr := c.uploadCompressedText(ctx, id, name, root, local, f, fi, initialIdentity, expected, grant, fast, tick)
 		if compressedErr != nil {
 			return compressedErr
 		}
 		if handled {
-			return nil
+			return checkTransferSource(root, f, local, fi, initialIdentity, name)
 		}
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return err
@@ -133,17 +134,13 @@ func (c *Client) uploadWhole(ctx context.Context, id, name, rootPath string, exp
 	if fast && v.SHA != actual || !fast && actual != expected.Hash() {
 		return fmt.Errorf("上传内容校验失败：%s", name)
 	}
-	after, e := f.Stat()
-	if e != nil || after.Size() != fi.Size() || after.ModTime() != fi.ModTime() {
-		return fmt.Errorf("发送期间文件发生变化：%s", name)
-	}
-	return nil
+	return checkTransferSource(root, f, local, fi, initialIdentity, name)
 }
 
 // uploadCompressedText streams a gzip copy to a temporary file, then sends it
 // only if compression actually reduces the wire size. The receiver decompresses
 // into the staging file and verifies the original SHA-256.
-func (c *Client) uploadCompressedText(ctx context.Context, id, name string, source *os.File, info os.FileInfo, expected Entry, grant string, fast bool, tick func(int64)) (bool, error) {
+func (c *Client) uploadCompressedText(ctx context.Context, id, name string, root *os.Root, local string, source *os.File, info os.FileInfo, initialIdentity string, expected Entry, grant string, fast bool, tick func(int64)) (bool, error) {
 	tmp, err := os.CreateTemp("", ".lps-upload-*")
 	if err != nil {
 		return false, err
@@ -183,9 +180,8 @@ func (c *Client) uploadCompressedText(ctx context.Context, id, name string, sour
 	if compressedInfo.Size() >= expected.Size {
 		return false, nil
 	}
-	after, err := source.Stat()
-	if err != nil || after.Size() != info.Size() || after.ModTime() != info.ModTime() {
-		return false, fmt.Errorf("发送期间文件发生变化：%s", name)
+	if err := checkTransferSource(root, source, local, info, initialIdentity, name); err != nil {
+		return false, err
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -227,9 +223,8 @@ func (c *Client) uploadCompressedText(ctx context.Context, id, name string, sour
 	if tick != nil && reported < expected.Size {
 		tick(expected.Size - reported)
 	}
-	after, err = source.Stat()
-	if err != nil || after.Size() != info.Size() || after.ModTime() != info.ModTime() {
-		return true, fmt.Errorf("发送期间文件发生变化：%s", name)
+	if err := checkTransferSource(root, source, local, info, initialIdentity, name); err != nil {
+		return true, err
 	}
 	return true, nil
 }

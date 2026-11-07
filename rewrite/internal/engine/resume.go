@@ -108,8 +108,15 @@ func loadResumeMarker(root *os.Root, jobID, name string, expected Entry) (resume
 	if err != nil {
 		return resumeMarker{}, part, markerName, err
 	}
-	file, err := root.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
+	var file *os.File
+	if err := asUser(func() error {
+		opened, openErr := root.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
+		if openErr != nil {
+			return openErr
+		}
+		file = opened
+		return nil
+	}); err != nil {
 		return resumeMarker{}, part, markerName, err
 	}
 	info, statErr := file.Stat()
@@ -243,7 +250,7 @@ func finalizeResume(ctx context.Context, root *os.Root, name string, expected En
 		if safeErr != nil {
 			return resumeOffsetReply{}, safeErr
 		}
-		if err := root.MkdirAll(localDir, 0700); err != nil {
+		if err := asUser(func() error { return root.MkdirAll(localDir, 0700) }); err != nil {
 			return resumeOffsetReply{}, err
 		}
 	}
@@ -269,7 +276,7 @@ func finalizeResume(ctx context.Context, root *os.Root, name string, expected En
 	if err != nil {
 		return resumeOffsetReply{}, err
 	}
-	if err := root.Rename(partPath, local); err != nil {
+	if err := asUser(func() error { return root.Rename(partPath, local) }); err != nil {
 		return resumeOffsetReply{}, err
 	}
 	if err := root.Remove(markerName); err != nil && !os.IsNotExist(err) {
@@ -320,8 +327,15 @@ func (s *Service) receiveResumeChunk(w http.ResponseWriter, r *http.Request, j *
 	if err != nil {
 		return err
 	}
-	out, err := root.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
+	var out *os.File
+	if err := asUser(func() error {
+		opened, openErr := root.OpenFile(partPath, os.O_CREATE|os.O_RDWR, 0600)
+		if openErr != nil {
+			return openErr
+		}
+		out = opened
+		return nil
+	}); err != nil {
 		return err
 	}
 	if _, err = out.Seek(offset, io.SeekStart); err != nil {

@@ -25,25 +25,25 @@ import (
 )
 
 type Preview struct {
-	ID             string
-	Kind           string
-	Name           string
-	Plan           engine.Plan
-	Project        engine.Project
-	PID            string
-	RID            string
-	Direction      string
-	SourcePath     string
-	SourceRoot     string
-	Snapshot       *engine.VSSSnapshot
-	RemoteSnapshot string
-	Client         *engine.Client
-	Metrics        engine.Metrics
+	ID         string
+	Kind       string
+	Name       string
+	Plan       engine.Plan
+	Project    engine.Project
+	PID        string
+	RID        string
+	Direction  string
+	SourcePath string
+	SourceRoot string
+	Client     *engine.Client
+	Metrics    engine.Metrics
 }
 type FileRow struct {
 	Path   string `json:"path"`
 	Op     string `json:"op"`
 	Status string `json:"status,omitempty"`
+	Result string `json:"result,omitempty"`
+	Error  string `json:"error,omitempty"`
 	Size   int64  `json:"size"`
 	Kind   string `json:"kind"`
 	Count  int    `json:"count,omitempty"`
@@ -68,21 +68,19 @@ type Pairing struct {
 }
 
 type TransferResume struct {
-	SchemaVersion  int                 `json:"schema_version,omitempty"`
-	ID             string              `json:"id"`
-	PeerID         string              `json:"peer_id"`
-	PeerAddress    string              `json:"peer_address"`
-	Project        string              `json:"project"`
-	Remote         string              `json:"remote"`
-	Direction      string              `json:"direction"`
-	Grant          string              `json:"grant"`
-	SourceRoot     string              `json:"source_root"`
-	Plan           engine.Plan         `json:"plan"`
-	Rules          []string            `json:"rules,omitempty"`
-	Snapshot       *engine.VSSSnapshot `json:"snapshot,omitempty"`
-	RemoteSnapshot string              `json:"remote_snapshot,omitempty"`
-	Created        float64             `json:"created"`
-	Touched        float64             `json:"touched,omitempty"`
+	SchemaVersion int         `json:"schema_version,omitempty"`
+	ID            string      `json:"id"`
+	PeerID        string      `json:"peer_id"`
+	PeerAddress   string      `json:"peer_address"`
+	Project       string      `json:"project"`
+	Remote        string      `json:"remote"`
+	Direction     string      `json:"direction"`
+	Grant         string      `json:"grant"`
+	SourceRoot    string      `json:"source_root"`
+	Plan          engine.Plan `json:"plan"`
+	Rules         []string    `json:"rules,omitempty"`
+	Created       float64     `json:"created"`
+	Touched       float64     `json:"touched,omitempty"`
 }
 
 type App struct {
@@ -124,13 +122,10 @@ type App struct {
 	previewCacheID      string
 	previewCacheRows    []FileRow
 	previewCacheCounts  FileStatusCounts
-	snapshot            *engine.VSSSnapshot
-	snapshots           []engine.VSSSnapshot
-	snapshotFile        string
-	snapshotStorage     engine.VSSStorageSummary
-	snapshotStorageAt   time.Time
-	snapshotQueryMu     sync.Mutex
-	snapshotQuerying    bool
+	lastResult          *TransferResult
+	reportedResults     map[string]bool
+	aclRepair           aclRepairState
+	aclCandidates       []engine.ACLCandidate
 	fileTransferMu      sync.Mutex
 	fileTransfer        FileTransfer
 	fileTransferCancel  context.CancelFunc
@@ -267,6 +262,9 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	}
 	a := &App{outgoing: map[string]engine.JobView{}, data: data, legacy: legacy, cfg: cfg, cache: cache, notify: make(chan struct{}, 1), subscribers: map[chan []byte]bool{}, args: args, build: build, retries: []engine.RetryView{}, frontendAssets: assetFS, links: map[string]*peerLink{},
 		autoWatchers: map[string]context.CancelFunc{}, autoPending: map[string]*time.Timer{}, autoSuppress: map[string]time.Time{}}
+	if removed := cleanupLegacySnapshots(data); len(removed) > 0 {
+		a.Log("已清理旧版暂存副本记录：" + strings.Join(removed, "、"))
+	}
 	a.remoteDesktop = newRemoteDesktopRuntime(filepath.Join(data, "remote-desktop"), a.emitRemoteDesktopEvent)
 	asst, e := assistant.New(filepath.Join(data, "assistant"), assistantRoots(cfg), a.changed)
 	if e != nil {
@@ -277,11 +275,8 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	a.loadConflicts()
 	a.retries = engine.ListRetryViews(data)
 	a.retriesAt = time.Now()
-	a.snapshotFile = filepath.Join(data, "pending-snapshots.json")
-	a.loadSnapshots()
 	a.resumeFile = filepath.Join(data, "transfer-resumes.json")
 	a.loadResumes()
-	a.reconcileStagedSnapshots()
 	a.networkAuth = campus.New(data)
 	migrationNotice := ""
 	migrationCleanupReady := false
@@ -365,11 +360,6 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	go a.heartbeat(ctx)
 	go a.terminalPeerJanitor(ctx)
 	go a.autoSyncLoop(ctx)
-	go func() {
-		storageCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		a.refreshSnapshotStorage(storageCtx)
-	}()
 	a.ayakaleaf.Start(ctx)
 	return a, nil
 }

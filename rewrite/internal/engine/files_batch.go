@@ -291,7 +291,7 @@ func (s *Service) handleFileBatchUpload(w http.ResponseWriter, r *http.Request, 
 		if pathErr != nil {
 			return pathErr
 		}
-		if err := root.MkdirAll(local, 0700); err != nil {
+		if err := asUser(func() error { return root.MkdirAll(local, 0700) }); err != nil {
 			return err
 		}
 	}

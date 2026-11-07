@@ -47,14 +47,15 @@ func retryableTransferError(err error) bool {
 }
 
 type Status struct {
-	ID        string   `json:"id"`
-	State     string   `json:"state"`
-	Message   string   `json:"message"`
-	Grant     string   `json:"grant"`
-	PausedBy  string   `json:"paused_by"`
-	Skip      []string `json:"skip_paths"`
-	CopyPaths []string `json:"copy_paths"`
-	Progress  Progress `json:"apply_progress"`
+	ID        string         `json:"id"`
+	State     string         `json:"state"`
+	Message   string         `json:"message"`
+	Grant     string         `json:"grant"`
+	PausedBy  string         `json:"paused_by"`
+	Skip      []string       `json:"skip_paths"`
+	CopyPaths []string       `json:"copy_paths"`
+	Results   []ActionResult `json:"results,omitempty"`
+	Progress  Progress       `json:"apply_progress"`
 }
 
 func Transfer(ctx context.Context, c *Client, id, root, data string, p Plan, direction, grant string, rules []string, workers int, cache *Cache, report Reporter) (Status, error) {
@@ -309,22 +310,39 @@ func transferControlled(req transferRequest) (Status, error) {
 	// shared fallback budget keeps a burst of failed packets from multiplying
 	// the normal worker count, while each packet still makes progress in
 	// parallel with its siblings.
+	failures := map[string]ActionResult{}
+	failedCopy := map[string]bool{}
+	recordFailure := func(path, op, message string) {
+		if len(message) > 512 {
+			message = message[:512]
+		}
+		mu.Lock()
+		failures[path] = ActionResult{Path: path, Op: op, State: ResultFailed, Message: message}
+		if op == "copy" {
+			failedCopy[path] = true
+		}
+		mu.Unlock()
+	}
 	fallbackBudget := min(workers, max(2, workers/2))
 	fallbackSlots := make(chan struct{}, max(1, fallbackBudget))
 	transferIndividually := func(actions []Action) error {
 		fallbackWorkers := min(len(actions), min(8, max(1, workers)))
 		errs := runFallbackActions(ctx, actions, fallbackWorkers, fallbackSlots, transferOne)
-		for _, err := range errs {
-			if err != nil {
+		for index, err := range errs {
+			if err == nil {
+				continue
+			}
+			if fatalTransferError(err, ctx) {
 				return err
 			}
+			recordFailure(actions[index].Path, actions[index].Op, err.Error())
 		}
 		return nil
 	}
 
 	wg := sync.WaitGroup{}
 	var failure error
-	worker := &transferWorker{ctx: ctx, c: c, id: id, root: root, data: data, direction: direction, grant: grant, paths: paths, control: control, p: p, verified: verified, tick: tick, fallback: transferIndividually, mu: &mu, failure: &failure, cancel: cancel}
+	worker := &transferWorker{ctx: ctx, c: c, id: id, root: root, data: data, direction: direction, grant: grant, paths: paths, control: control, p: p, verified: verified, tick: tick, fallback: transferIndividually, recordFailure: recordFailure, mu: &mu, failure: &failure, cancel: cancel}
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
@@ -351,13 +369,21 @@ func transferControlled(req transferRequest) (Status, error) {
 	missing := total - done
 	mu.Unlock()
 	tick(missing, "")
-	finish := &transferFinish{ctx: ctx, c: c, id: id, root: root, data: data, grant: grant, control: control, plan: p, applyPlan: applyPlan, rules: rules, cache: cache, report: report, backup: backup, verified: verified, fail: fail, remoteErr: remoteErr}
+	applyBase := p
+	if applyPlan != nil {
+		applyBase = *applyPlan
+	}
+	if len(failedCopy) > 0 {
+		applyBase = filterTransferPlan(applyBase, failedCopy)
+		applyBase.NoBulk = true
+	}
+	finish := &transferFinish{ctx: ctx, c: c, id: id, root: root, data: data, grant: grant, control: control, plan: p, applyPlan: &applyBase, rules: rules, cache: cache, report: report, backup: backup, verified: verified, failures: failures, failedCopy: failedCopy, fail: fail, remoteErr: remoteErr}
 	if direction == "pull" {
 		return finish.pull()
 	}
 	status, e := finish.push()
 	// pollRemoteStatus may have stopped on its last in-flight (pre-completion)
-	// snapshot. The commit response carries the receiver's final apply progress,
+	// poll. The commit response carries the receiver's final apply progress,
 	// so relay it explicitly instead of leaving the sender at 99%.
 	if e == nil && report != nil && status.Progress.Phase != "" {
 		report(status.Progress)
@@ -506,22 +532,23 @@ type transferUnit struct {
 // transferWorker 把原来内嵌在 transferControlled 里的工作协程搬了出来；
 // 共享状态通过指针字段回指，语义与原闭包一致。
 type transferWorker struct {
-	ctx       context.Context
-	c         *Client
-	id        string
-	root      string
-	data      string
-	direction string
-	grant     string
-	paths     *TransferPaths
-	control   *TransferControl
-	p         Plan
-	verified  map[string]string
-	tick      func(int64, string)
-	fallback  func([]Action) error
-	mu        *sync.Mutex
-	failure   *error
-	cancel    context.CancelFunc
+	ctx           context.Context
+	c             *Client
+	id            string
+	root          string
+	data          string
+	direction     string
+	grant         string
+	paths         *TransferPaths
+	control       *TransferControl
+	p             Plan
+	verified      map[string]string
+	tick          func(int64, string)
+	fallback      func([]Action) error
+	mu            *sync.Mutex
+	failure       *error
+	cancel        context.CancelFunc
+	recordFailure func(string, string, string)
 }
 
 func (w *transferWorker) run(units <-chan transferUnit) {
@@ -665,12 +692,18 @@ func (w *transferWorker) run(units <-chan transferUnit) {
 			e = w.fallback(unit.actions)
 		}
 		if e != nil {
-			w.mu.Lock()
-			if *w.failure == nil {
-				*w.failure = e
-				w.cancel()
+			if fatalTransferError(e, w.ctx) {
+				w.mu.Lock()
+				if *w.failure == nil {
+					*w.failure = e
+					w.cancel()
+				}
+				w.mu.Unlock()
+			} else {
+				for _, action := range unit.actions {
+					w.recordFailure(action.Path, action.Op, e.Error())
+				}
 			}
-			w.mu.Unlock()
 		}
 		if unit.release != nil {
 			unit.release()
@@ -788,22 +821,24 @@ func produceUnits(ctx context.Context, c *Client, p Plan, direction string, work
 
 // transferFinish 负责提交/收尾阶段：拉取侧落盘并回执，推送侧提交作业。
 type transferFinish struct {
-	ctx       context.Context
-	c         *Client
-	id        string
-	root      string
-	data      string
-	grant     string
-	control   *TransferControl
-	plan      Plan
-	applyPlan *Plan
-	rules     []string
-	cache     *Cache
-	report    Reporter
-	backup    bool
-	verified  map[string]string
-	fail      func(error) (Status, error)
-	remoteErr func() error
+	ctx        context.Context
+	c          *Client
+	id         string
+	root       string
+	data       string
+	grant      string
+	control    *TransferControl
+	plan       Plan
+	applyPlan  *Plan
+	rules      []string
+	cache      *Cache
+	report     Reporter
+	backup     bool
+	verified   map[string]string
+	failures   map[string]ActionResult
+	failedCopy map[string]bool
+	fail       func(error) (Status, error)
+	remoteErr  func() error
 }
 
 func (f *transferFinish) pull() (Status, error) {
@@ -818,6 +853,7 @@ func (f *transferFinish) pull() (Status, error) {
 	if e != nil {
 		return f.fail(e)
 	}
+	results := mergeApplyResults(f.failures, failures)
 	if e := f.remoteErr(); e != nil {
 		return Status{}, e
 	}
@@ -865,7 +901,7 @@ func (f *transferFinish) pull() (Status, error) {
 	if n := len(f.plan.Skipped); n > 0 {
 		message += fmt.Sprintf("，跳过 %d 项链接/无效名称（未完全一致）", n)
 	}
-	return Status{State: "complete", Message: message}, nil
+	return Status{State: "complete", Message: message, Results: nonOKResults(results)}, nil
 }
 
 func (f *transferFinish) push() (Status, error) {
@@ -874,8 +910,20 @@ func (f *transferFinish) push() (Status, error) {
 			return f.fail(e)
 		}
 		var result Status
-		e := f.c.Call(f.ctx, "POST", "/jobs/"+f.id+"/commit", nil, &result, f.grant)
+		var commit any
+		if f.c.Info.Capabilities["commit_skip_bitmap"] && len(f.failedCopy) > 0 {
+			copyCount, skipBits := encodeSkippedCopies(f.plan, f.failedCopy)
+			commit = map[string]any{"copy_count": copyCount, "skip_bits": skipBits}
+		} else {
+			skip := make([]string, 0, len(f.failedCopy))
+			for path := range f.failedCopy {
+				skip = append(skip, path)
+			}
+			commit = map[string]any{"skip": skip}
+		}
+		e := f.c.Call(f.ctx, "POST", "/jobs/"+f.id+"/commit", commit, &result, f.grant)
 		if e == nil {
+			result.Results = mergeResultLists(f.failures, result.Results)
 			return result, nil
 		}
 		q, cn := context.WithTimeout(f.ctx, 5*time.Second)

@@ -263,7 +263,6 @@ type Config struct {
 	Parallel           int                          `json:"parallel_files"`
 	BackupEnabled      bool                         `json:"backup_enabled"`
 	FullCheck          bool                         `json:"full_check"`
-	SnapshotEnabled    bool                         `json:"snapshot_enabled"`
 	ResumeEnabled      bool                         `json:"resume_enabled"`
 	Projects           map[string]Project           `json:"projects"`
 	Peers              []string                     `json:"peers"`
@@ -277,7 +276,7 @@ type Config struct {
 
 func LoadConfig(data, legacy string) (Config, error) {
 	hostname, _ := os.Hostname()
-	c := Config{ID: ID(), Name: hostname, Code: ID(), Port: Port, Parallel: DefaultParallelFiles, SnapshotEnabled: true, Projects: map[string]Project{}, AutoSync: map[string]AutoSync{}, Peers: []string{}, Favorites: []string{}, DeviceNames: map[string]string{}, Mappings: map[string]map[string]string{}}
+	c := Config{ID: ID(), Name: hostname, Code: ID(), Port: Port, Parallel: DefaultParallelFiles, Projects: map[string]Project{}, AutoSync: map[string]AutoSync{}, Peers: []string{}, Favorites: []string{}, DeviceNames: map[string]string{}, Mappings: map[string]map[string]string{}}
 	p := filepath.Join(data, "settings.json")
 	raw, e := os.ReadFile(p)
 	if os.IsNotExist(e) && legacy != "" {

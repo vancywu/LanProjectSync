@@ -109,14 +109,24 @@ func (c *Client) downloadDelta(ctx context.Context, id, name, root, stage string
 		return err
 	}
 	if dir := filepath.Dir(stageLocal); dir != "." {
-		if err := stageRoot.MkdirAll(dir, 0700); err != nil {
+		if err := asUser(func() error { return stageRoot.MkdirAll(dir, 0700) }); err != nil {
 			res.Body.Close()
 			return err
 		}
 	}
 	tmp := rootTempName(stageLocal)
 	defer stageRoot.Remove(tmp)
-	out, err := stageRoot.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	var out *os.File
+	if err := asUser(func() error {
+		opened, openErr := stageRoot.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if openErr != nil {
+			return openErr
+		}
+		out = opened
+		return nil
+	}); err != nil {
+		return err
+	}
 	if err != nil {
 		res.Body.Close()
 		return err
@@ -183,7 +193,7 @@ func (c *Client) downloadDelta(ctx context.Context, id, name, root, stage string
 	if after, statErr := old.Stat(); statErr != nil || after.Size() != oldInfo.Size() || after.ModTime() != oldInfo.ModTime() {
 		return deltaPullFallback("增量期间旧文件发生变化")
 	}
-	if err := stageRoot.Rename(tmp, stageLocal); err != nil {
+	if err := asUser(func() error { return stageRoot.Rename(tmp, stageLocal) }); err != nil {
 		return err
 	}
 	if tick != nil && reported < expected.Size {

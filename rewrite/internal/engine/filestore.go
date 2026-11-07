@@ -113,14 +113,21 @@ func (s *FileStore) Create(name string, opts AtomicOptions) (*AtomicFile, error)
 		return nil, statErr
 	}
 	dir := filepath.Dir(local)
-	if dir != "." {
-		if err := s.root.MkdirAll(dir, 0700); err != nil {
-			return nil, err
-		}
-	}
 	temp := filepath.Join(dir, ".lps-stage-"+ID())
-	file, err := s.root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
-	if err != nil {
+	var file *os.File
+	if err := asUser(func() error {
+		if dir != "." {
+			if mkdirErr := s.root.MkdirAll(dir, 0700); mkdirErr != nil {
+				return mkdirErr
+			}
+		}
+		opened, openErr := s.root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+		if openErr != nil {
+			return openErr
+		}
+		file = opened
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	return &AtomicFile{
@@ -373,13 +380,13 @@ func commitStaged(ctx context.Context, budget *retryBudget, c stagedCommit) (int
 		oldAbs = filepath.Join(c.OldRoot.Name(), oldLocal)
 		if targetErr == nil {
 			if dir := filepath.Dir(oldLocal); dir != "." {
-				n, mkdirErr := retryFileAction(ctx, budget, func() error { return c.OldRoot.MkdirAll(dir, 0700) })
+				n, mkdirErr := retryFileAction(ctx, budget, func() error { return asUser(func() error { return c.OldRoot.MkdirAll(dir, 0700) }) })
 				attempts += n
 				if mkdirErr != nil {
 					return attempts, mkdirErr
 				}
 			}
-			n, renameErr := retryFileAction(ctx, budget, func() error { return os.Rename(longPath(targetAbs), longPath(oldAbs)) })
+			n, renameErr := retryFileAction(ctx, budget, func() error { return asUser(func() error { return os.Rename(longPath(targetAbs), longPath(oldAbs)) }) })
 			attempts += n
 			if renameErr != nil {
 				return attempts, renameErr
@@ -388,7 +395,7 @@ func commitStaged(ctx context.Context, budget *retryBudget, c stagedCommit) (int
 		}
 	}
 	if dir := filepath.Dir(target); dir != "." {
-		n, mkdirErr := retryFileAction(ctx, budget, func() error { return c.Root.MkdirAll(dir, 0700) })
+		n, mkdirErr := retryFileAction(ctx, budget, func() error { return asUser(func() error { return c.Root.MkdirAll(dir, 0700) }) })
 		attempts += n
 		if mkdirErr != nil {
 			if oldMoved {
@@ -397,7 +404,9 @@ func commitStaged(ctx context.Context, budget *retryBudget, c stagedCommit) (int
 			return attempts, mkdirErr
 		}
 	}
-	n, renameErr := retryFileAction(ctx, budget, func() error { return os.Rename(longPath(stageAbs), longPath(targetAbs)) })
+	n, renameErr := retryFileAction(ctx, budget, func() error {
+		return asUser(func() error { return os.Rename(longPath(stageAbs), longPath(targetAbs)) })
+	})
 	attempts += n
 	if renameErr != nil {
 		if oldMoved {
@@ -409,7 +418,7 @@ func commitStaged(ctx context.Context, budget *retryBudget, c stagedCommit) (int
 		return attempts, renameErr
 	}
 	if oldMoved && !c.KeepOld {
-		_ = os.Remove(longPath(oldAbs))
+		_ = asUser(func() error { return os.Remove(longPath(oldAbs)) })
 	}
 	syncDir(filepath.Dir(targetAbs))
 	return attempts, nil

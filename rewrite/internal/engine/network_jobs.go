@@ -83,25 +83,6 @@ func (s *Service) Request(req Request) (string, error) {
 			return "", e
 		}
 		req.Excludes = rules
-		if req.SnapshotID != "" {
-			if req.Direction != "pull" {
-				return "", fmt.Errorf("源快照仅用于拉取")
-			}
-			snapshot, snapshotErr := s.snapshotForProject(req.SnapshotID, req.Project)
-			if snapshotErr != nil {
-				return "", snapshotErr
-			}
-			root = snapshot.Root
-			req.Snapshot = true
-		}
-		// Project pushes are snapshot-backed too: the sender keeps a staged
-		// source copy and records a resumable session, so the receiver must keep
-		// its stage resumable as well. Without this flag a cancelled or failed
-		// push falls through to a terminal state while the sender still shows
-		// a resumable session that can never be resumed.
-		if req.Direction == "push" {
-			req.Snapshot = true
-		}
 	} else {
 		if (req.Kind != "single-file" && req.Kind != "single-directory") || req.Direction != "push" || req.Plan.Mirror || len(req.Plan.Selections) != 1 || len(req.Plan.Target) != 0 {
 			return "", fmt.Errorf("发送请求无效")
@@ -156,7 +137,7 @@ func (s *Service) Request(req Request) (string, error) {
 		return "", fmt.Errorf("待处理申请过多")
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	j := &Job{ID: ID(), Req: req, State: "waiting", Message: "等待对端批准", Root: root, SnapshotID: req.SnapshotID, Created: Now(), Touched: time.Now(), Ctx: ctx, Cancel: cancel, Active: map[string]bool{}, RangeStates: map[string]*parallelChunkState{}, RangeActive: map[string]map[int64]bool{}, Cancels: map[string]context.CancelFunc{}, Verified: map[string]string{}, Copy: map[string]*Entry{}, Summary: Summary(req.Plan), Resumable: req.Snapshot && s.Config.ResumeEnabled}
+	j := &Job{ID: ID(), Req: req, State: "waiting", Message: "等待对端批准", Root: root, Created: Now(), Touched: time.Now(), Ctx: ctx, Cancel: cancel, Active: map[string]bool{}, RangeStates: map[string]*parallelChunkState{}, RangeActive: map[string]map[int64]bool{}, Cancels: map[string]context.CancelFunc{}, Verified: map[string]string{}, Copy: map[string]*Entry{}, Summary: Summary(req.Plan), Resumable: req.Kind == "project" && req.Resume && s.Config.ResumeEnabled}
 	for i := range j.Req.Plan.Actions {
 		a := &j.Req.Plan.Actions[i]
 		if a.Op == "copy" {
@@ -204,6 +185,9 @@ func (s *Service) Status(id string) (map[string]any, error) {
 		j.Touched = time.Now()
 	}
 	out := map[string]any{"id": id, "state": j.State, "message": j.Message, "grant": j.Grant, "direction": j.Req.Direction, "project": j.Req.Project, "created": j.Created, "apply_progress": j.Progress, "paused_by": j.PausedBy}
+	if len(j.Results) > 0 {
+		out["results"] = j.Results
+	}
 	if (j.State == "approved" || j.State == "paused") && j.Req.Kind == "single-directory" {
 		out["skip_paths"] = j.Skip
 	}

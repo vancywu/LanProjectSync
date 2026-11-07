@@ -215,6 +215,16 @@ func (c *Control) apiPreviewRelease(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (c *Control) apiResultChildren(w http.ResponseWriter, r *http.Request) {
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	json.NewEncoder(w).Encode(c.app.ResultChildren(r.URL.Query().Get("id"), r.URL.Query().Get("parent"), page))
+}
+
+func (c *Control) apiResultFiles(w http.ResponseWriter, r *http.Request) {
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	json.NewEncoder(w).Encode(c.app.ResultFiles(r.URL.Query().Get("id"), page, r.URL.Query().Get("search"), r.URL.Query().Get("status"), r.URL.Query().Get("kind")))
+}
+
 // /api/fs/roots
 func (c *Control) apiFSRoots(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(c.app.FileRoots())
@@ -472,6 +482,8 @@ func init() {
 		"/api/files":                  (*Control).apiFiles,
 		"/api/preview-files":          (*Control).apiPreviewFiles,
 		"/api/preview-children":       (*Control).apiPreviewChildren,
+		"/api/result-children":        (*Control).apiResultChildren,
+		"/api/result-files":           (*Control).apiResultFiles,
 		"/api/preview-release":        (*Control).apiPreviewRelease,
 		"/api/fs/roots":               (*Control).apiFSRoots,
 		"/api/fs/local":               (*Control).apiFSLocal,

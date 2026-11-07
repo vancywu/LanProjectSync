@@ -45,10 +45,10 @@ func ScopeWithExclusions(m Manifest, selections, exclusions []string) Manifest {
 	selected := func(name string) bool {
 		include, depth := wanted[""], -1
 		for candidate, currentDepth := name, 0; candidate != "."; candidate, currentDepth = path.Dir(candidate), currentDepth+1 {
-			if wanted[candidate] && currentDepth > depth {
+			if wanted[candidate] && (depth < 0 || currentDepth < depth) {
 				include, depth = true, currentDepth
 			}
-			if excluded[candidate] && currentDepth >= depth {
+			if excluded[candidate] && (depth < 0 || currentDepth <= depth) {
 				include, depth = false, currentDepth
 			}
 		}

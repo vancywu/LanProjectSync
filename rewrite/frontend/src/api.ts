@@ -181,16 +181,14 @@ export type State = {
   backups: Backup[];
   conflicts: ConflictRecord[];
   retries: RetryItem[];
-  snapshot: { id: string; project: string; root: string; created: number }[];
-  snapshot_available: boolean;
-  snapshot_storage: { used: number; allocated: number; max: number; volumes: number; checked: number };
+  transfer_result: TransferResult | null;
+  acl_repair: ACLRepairState | null;
   file_transfer: { active: boolean; op: string; current: string; done: number; total: number; bytes: number; file_done: number; file_total: number; speed: number; remaining: number };
   resumes: { id: string; project: string; remote: string; direction: string; created: number; bytes: number; files: number }[];
   auto_sync: AutoSyncProfile[];
   parallel: number;
   backup_enabled: boolean;
   full_check: boolean;
-  snapshot_enabled: boolean;
   resume_enabled: boolean;
   code: string;
   fingerprint: string;
@@ -218,16 +216,43 @@ export type NetBirdState = {
   peers: NetBirdPeer[];
   updated: number;
 };
+export type ActionResult = { path: string; op: string; state: "ok" | "failed" | "skipped" | "notrun"; message?: string };
+export type ResultCounts = { ok: number; failed: number; skipped: number; not_run: number };
+export type TransferResult = {
+  id: string;
+  name: string;
+  direction: string;
+  state: string;
+  message: string;
+  created: number;
+  summary: Metrics;
+  result_counts: ResultCounts;
+};
 export type FileRow = {
   path: string;
   op: string;
   status?: "new" | "overwrite" | "delete" | "";
+  result?: "ok" | "failed" | "skipped" | "notrun" | "";
+  error?: string;
   size: number;
   kind: "file" | "dir";
   count?: number;
   depth?: number;
 };
 export type FileStatusCounts = { new: number; overwrite: number; delete: number };
+export type ACLCandidate = { project: string; name: string; path: string; kind: string; owner: string; owner_unhealthy: boolean; access_denied: boolean; reason: string };
+export type ACLRepairState = {
+  scanning: boolean;
+  scanned: number;
+  projects: number;
+  total: number;
+  candidates: ACLCandidate[];
+  truncated: boolean;
+  errors: string[];
+  backup: string;
+  done: boolean;
+  last: { repaired: number; failed: number; errors?: string[] };
+};
 export type PreviewPage = {
   rows: FileRow[];
   total: number;
@@ -411,6 +436,8 @@ declare global {
             dir: string,
           ): Promise<PreviewPage>;
           PreviewChildren(id: string, parent: string, page: number): Promise<PreviewPage>;
+          ResultChildren(id: string, parent: string, page: number): Promise<{ rows: FileRow[]; total: number; all: number; page: number }>;
+          ResultFiles(id: string, page: number, search: string, status: string, kind: string): Promise<{ rows: FileRow[]; total: number; all: number; page: number }>;
           ReleasePreview(id: string): Promise<void>;
           OpenBrowser(): Promise<void>;
 		  Terminal(host: string, c: TerminalCommand): Promise<TerminalReply>;
@@ -740,6 +767,16 @@ export async function previewChildren(id: string, parent: string, page: number):
   if (window.go) return window.go.main.App.PreviewChildren(id, parent, page);
   const query = new URLSearchParams({ id, parent, page: String(page) });
   return request("/api/preview-children?" + query.toString());
+}
+export async function resultChildren(id: string, parent: string, page: number): Promise<{ rows: FileRow[]; total: number; all: number; page: number }> {
+  if (window.go) return window.go.main.App.ResultChildren(id, parent, page);
+  const query = new URLSearchParams({ id, parent, page: String(page) });
+  return request("/api/result-children?" + query.toString());
+}
+export async function resultFiles(id: string, page: number, search: string, status: string, kind: string): Promise<{ rows: FileRow[]; total: number; all: number; page: number }> {
+  if (window.go) return window.go.main.App.ResultFiles(id, page, search, status, kind);
+  const query = new URLSearchParams({ id, page: String(page), search, status, kind });
+  return request("/api/result-files?" + query.toString());
 }
 export async function releasePreview(id: string): Promise<void> {
   if (window.go) return window.go.main.App.ReleasePreview(id);

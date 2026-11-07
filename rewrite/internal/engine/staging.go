@@ -32,7 +32,7 @@ func createStage(data, root, id string, p Plan) error {
 	if need < 0 || free < reserve || uint64(need) > free-reserve {
 		return fmt.Errorf("磁盘空间不足")
 	}
-	if e = projectFS.Mkdir(".lps-transfer-"+id, 0700); e != nil && !os.IsExist(e) {
+	if e = asUser(func() error { return projectFS.Mkdir(".lps-transfer-"+id, 0700) }); e != nil && !os.IsExist(e) {
 		return e
 	}
 	return AtomicJSON(filepath.Join(data, "staging", id, "external.json"), map[string]string{"root": root, "job_id": id})

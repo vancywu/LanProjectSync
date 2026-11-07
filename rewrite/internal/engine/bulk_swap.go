@@ -208,7 +208,7 @@ func prepareBulkSwapStage(ctx context.Context, projectFS, stageFS *os.Root, stag
 		if desired[name].Kind != "dir" {
 			continue
 		}
-		if err := stageFS.MkdirAll(filepath.FromSlash(name), 0700); err != nil {
+		if err := asUser(func() error { return stageFS.MkdirAll(filepath.FromSlash(name), 0700) }); err != nil {
 			return err
 		}
 	}
@@ -269,7 +269,7 @@ func commitBulkSwap(ctx context.Context, projectFS, stageFS *os.Root, stageRootN
 		return err
 	}
 	rollback := filepath.Join(".lps-rollback-"+j.ID, filepath.FromSlash(candidate))
-	if err := projectFS.MkdirAll(filepath.Dir(rollback), 0700); err != nil {
+	if err := asUser(func() error { return projectFS.MkdirAll(filepath.Dir(rollback), 0700) }); err != nil {
 		return err
 	}
 	info, err := projectFS.Lstat(to)
@@ -307,13 +307,13 @@ func commitBulkSwap(ctx context.Context, projectFS, stageFS *os.Root, stageRootN
 	if err != nil {
 		return err
 	}
-	if err := projectFS.Rename(to, rollback); err != nil {
+	if err := asUser(func() error { return projectFS.Rename(to, rollback) }); err != nil {
 		return err
 	}
-	if err := projectFS.Rename(from, to); err != nil {
+	if err := asUser(func() error { return projectFS.Rename(from, to) }); err != nil {
 		// Put the old tree back immediately; Restore remains the final safety
 		// net if this restore rename also fails.
-		_ = projectFS.Rename(rollback, to)
+		_ = asUser(func() error { return projectFS.Rename(rollback, to) })
 		return err
 	}
 	j.Applied = len(p.Actions)
@@ -402,7 +402,7 @@ func moveProjectTreeToDiscard(rootFS *os.Root, target, id string) (string, error
 		if !os.IsNotExist(statErr) {
 			return "", statErr
 		}
-		if err := rootFS.Rename(target, discard); err != nil {
+		if err := asUser(func() error { return rootFS.Rename(target, discard) }); err != nil {
 			return "", err
 		}
 		return discard, nil
@@ -484,9 +484,9 @@ func restoreBulkSwap(ctx context.Context, record string, rootFS *os.Root, j *Jou
 				return record, fmt.Errorf("旧目录备份已变化，无法安全恢复")
 			}
 		}
-		if err := rootFS.Rename(rollback, target); err != nil {
+		if err := asUser(func() error { return rootFS.Rename(rollback, target) }); err != nil {
 			if discard != "" {
-				_ = rootFS.Rename(discard, target)
+				_ = asUser(func() error { return rootFS.Rename(discard, target) })
 			}
 			return record, err
 		}

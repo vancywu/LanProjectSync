@@ -43,16 +43,14 @@ const INITIAL: State = {
   backups: [],
   conflicts: [],
   retries: [],
-  snapshot: [],
-  snapshot_available: false,
-  snapshot_storage: { used: 0, allocated: 0, max: 0, volumes: 0, checked: 0 },
+  transfer_result: null,
+  acl_repair: null,
   file_transfer: { active: false, op: "", current: "", done: 0, total: 0, bytes: 0, file_done: 0, file_total: 0, speed: 0, remaining: 0 },
   resumes: [],
   auto_sync: [],
   parallel: 32,
   backup_enabled: false,
   full_check: false,
-  snapshot_enabled: true,
   resume_enabled: false,
   code: "",
   fingerprint: "",
@@ -106,7 +104,7 @@ function emit(): void {
 }
 
 function applySnapshot(next: State): void {
-  for (const key of ["projects", "devices", "jobs", "backups", "conflicts", "auto_sync", "connections", "retries", "resumes", "snapshot", "logs", "sync_authorizations"] as const) {
+  for (const key of ["projects", "devices", "jobs", "backups", "conflicts", "auto_sync", "connections", "retries", "resumes", "logs", "sync_authorizations"] as const) {
     if (!next[key]) (next as unknown as Record<string, unknown>)[key] = [];
   }
   const ayakaleaf = next.ayakaleaf as Partial<AyakaleafState> | null | undefined;

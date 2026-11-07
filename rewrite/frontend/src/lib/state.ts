@@ -11,8 +11,6 @@ export const STABLE_STATE_KEYS = [
   "projects",
   "sync_authorizations",
   "auto_sync",
-  "snapshot",
-  "snapshot_storage",
   "resumes",
   "file_transfer",
   "progress",

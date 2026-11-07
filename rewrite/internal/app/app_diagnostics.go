@@ -38,7 +38,7 @@ func (a *App) ExportDiagnostics(ctx context.Context) (string, error) {
 	if err := add("system.txt", []byte(system)); err != nil {
 		return "", err
 	}
-	for _, file := range []string{"settings.json", "pending-snapshots.json", "source-snapshots.json", "transfer-resumes.json", "interrupted-jobs.json", "outgoing.json", "incoming.json"} {
+	for _, file := range []string{"settings.json", "transfer-resumes.json", "interrupted-jobs.json", "outgoing.json", "incoming.json"} {
 		raw, err := os.ReadFile(filepath.Join(a.data, file))
 		if err != nil {
 			continue

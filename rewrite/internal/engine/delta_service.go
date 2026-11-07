@@ -119,13 +119,23 @@ func (s *Service) receiveDelta(w http.ResponseWriter, r *http.Request, id string
 		return err
 	}
 	if dir := filepath.Dir(stageLocal); dir != "." {
-		if err := stageRoot.MkdirAll(dir, 0700); err != nil {
+		if err := asUser(func() error { return stageRoot.MkdirAll(dir, 0700) }); err != nil {
 			return err
 		}
 	}
 	tmp := rootTempName(stageLocal)
 	defer stageRoot.Remove(tmp)
-	out, err := stageRoot.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	var out *os.File
+	if err := asUser(func() error {
+		opened, openErr := stageRoot.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if openErr != nil {
+			return openErr
+		}
+		out = opened
+		return nil
+	}); err != nil {
+		return err
+	}
 	if err != nil {
 		return err
 	}
@@ -168,7 +178,7 @@ func (s *Service) receiveDelta(w http.ResponseWriter, r *http.Request, id string
 	if err := out.Close(); err != nil {
 		return err
 	}
-	if err := stageRoot.Rename(tmp, stageLocal); err != nil {
+	if err := asUser(func() error { return stageRoot.Rename(tmp, stageLocal) }); err != nil {
 		return err
 	}
 	s.Mu.Lock()

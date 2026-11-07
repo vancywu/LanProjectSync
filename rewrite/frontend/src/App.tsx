@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { makeStyles, tokens } from "@/ui/fluent";
-import type { Job, Preview } from "@/api";
+import type { Job, Preview, TransferResult } from "@/api";
 import { useAppState, runCommand } from "@/app/state";
 import { jobRunning, jobWaiting } from "@/lib/jobs";
 import { DEVICE_ONLINE_SECONDS } from "@/lib/constants";
@@ -25,6 +25,7 @@ import RemoteDesktopPage from "@/pages/RemoteDesktopPage";
 import AssistantPage from "@/pages/AssistantPage";
 import AyakaleafPage from "@/pages/AyakaleafPage";
 import ReviewDialog from "@/review/ReviewDialog";
+import ResultDialog from "@/review/ResultDialog";
 import { openTerminal as openTerminalSession } from "@/terminal/store";
 
 const useStyles = makeStyles({
@@ -44,6 +45,8 @@ export default function App() {
   const [review, setReview] = useState<ReviewTarget>(null);
   const [hostedOpen, setHostedOpen] = useState(false);
   const previewSeen = useRef("");
+  const resultSeen = useRef("");
+  const [resultCard, setResultCard] = useState<TransferResult | null>(null);
   const pendingSend = useRef<{ key: string; kind: "file" | "directory" } | null>(null);
 
   const online = state.devices.filter((device) => device.connected || Date.now() / 1000 - device.seen < DEVICE_ONLINE_SECONDS).length;
@@ -59,6 +62,15 @@ export default function App() {
     previewSeen.current = preview.id;
     setReview({ preview, incoming: false });
   }, [state.preview]);
+
+  useEffect(() => {
+    const result = state.transfer_result;
+    const key = result ? result.id + ":" + result.created : "";
+    if (result && key !== resultSeen.current) {
+      resultSeen.current = key;
+      setResultCard(result);
+    }
+  }, [state.transfer_result]);
 
   useEffect(() => {
     const pendingItem = pendingSend.current;
@@ -146,6 +158,7 @@ export default function App() {
       <PairingDialog />
       <TransferQueueDialog open={queue.open} onClose={() => setQueue((current) => ({ ...current, open: false }))} tab={queue.tab} onTab={(tab) => setQueue((current) => ({ ...current, tab }))} />
       <ReviewDialog target={review} onClose={() => setReview(null)} />
+      <ResultDialog result={resultCard} onClose={() => { const id = resultCard?.id || ""; setResultCard(null); if (id) void runCommand({ action: "dismiss-transfer-result", id }); }} />
       <HostedTerminalsDialog open={hostedOpen} onClose={() => setHostedOpen(false)} />
     </div>
   );

@@ -38,7 +38,7 @@ func (c *Client) DownloadFS(ctx context.Context, project, remotePath, localPath 
 			return 0, fmt.Errorf("本地文件已存在")
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+	if err := asUser(func() error { return os.MkdirAll(filepath.Dir(target), 0700) }); err != nil {
 		return 0, err
 	}
 	store, err := OpenFileStore(filepath.Dir(target))
