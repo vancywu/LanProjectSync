@@ -166,6 +166,8 @@ type App struct {
 	conflicts           []ConflictRecord
 	retries             []engine.RetryView
 	retriesAt           time.Time
+	retryRefreshMu      sync.Mutex
+	retryRevision       uint64
 	resumes             []TransferResume
 	resumeFile          string
 	assistant           *assistant.Manager
@@ -358,6 +360,7 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	}
 	go a.events(ctx)
 	go a.heartbeat(ctx)
+	go a.probeSavedPeers(ctx)
 	go a.terminalPeerJanitor(ctx)
 	go a.autoSyncLoop(ctx)
 	a.ayakaleaf.Start(ctx)
@@ -452,7 +455,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	if transfers > 0 {
 		parts = append(parts, fmt.Sprintf("%d 个传输任务", transfers))
 	}
-	message := fmt.Sprintf("本机有 %s 正在运行\n\n选择“是”：全部终止并退出（未完成的传输会取消）\n选择“否”：返回程序", strings.Join(parts, "、"))
+	message := fmt.Sprintf("本机有 %s 正在运行\n\n选择“是”：终止任务并退出\n选择“否”：返回程序", strings.Join(parts, "、"))
 	choice, err := wr.MessageDialog(ctx, wr.MessageDialogOptions{Type: wr.QuestionDialog, Title: "退出 GeneralStore", Message: message, Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No"})
 	if err != nil || choice != "Yes" {
 		return true

@@ -30,7 +30,8 @@ type ACLScanResult struct {
 }
 
 type ACLRepairResult struct {
-	Repaired int      `json:"repaired"`
-	Failed   int      `json:"failed"`
-	Errors   []string `json:"errors,omitempty"`
+	Repaired  int      `json:"repaired"`
+	Failed    int      `json:"failed"`
+	Cancelled int      `json:"cancelled,omitempty"`
+	Errors    []string `json:"errors,omitempty"`
 }

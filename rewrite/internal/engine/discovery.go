@@ -10,6 +10,8 @@ import (
 	"net"
 	"sort"
 	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -20,7 +22,94 @@ const (
 	maxDiscoveredPeers = 512
 	maxDiscoveryHosts  = 512
 	discoveryRateLimit = 250 * time.Millisecond
+	// Discovery announcements carry a timestamp for replay protection.
+	// Machines that resumed from sleep, dual-boot laptops and phones can be
+	// tens of seconds off. The authenticated API already tolerates 120s, so a
+	// tighter discovery window only made those hosts silently undiscoverable.
+	discoveryClockSkew = 120 * time.Second
+	// Discovered peers are a live cache, not the saved device list. Entries
+	// that are not being heard anymore must expire, otherwise every device id
+	// ever seen (including reinstalled copies that got a new id) stays in the
+	// overview forever.
+	unverifiedPeerTTL = 60 * time.Second
+	verifiedPeerTTL   = 5 * time.Minute
 )
+
+// discoveryStampFresh bounds the announcement timestamp against local time.
+func discoveryStampFresh(stamp, now float64) bool {
+	delta := stamp - now
+	if math.IsNaN(delta) || math.IsInf(delta, 0) {
+		return false
+	}
+	return delta >= -discoveryClockSkew.Seconds() && delta <= discoveryClockSkew.Seconds()
+}
+
+// peerExpired reports whether a discovered peer has been silent long enough to
+// drop. A connected peer is kept: the app heartbeat refreshes Seen every few
+// seconds while its link is alive.
+func peerExpired(p Peer, now float64) bool {
+	if p.Connected || p.Seen <= 0 {
+		return false
+	}
+	ttl := verifiedPeerTTL
+	if !p.Verified {
+		ttl = unverifiedPeerTTL
+	}
+	return now-p.Seen > ttl.Seconds()
+}
+
+var localAddressCache struct {
+	sync.Mutex
+	at     time.Time
+	values map[string]bool
+}
+
+// IsLocalHost reports whether host is one of this machine's own addresses. A
+// second copy of the app started from another data directory would otherwise be
+// listed as a device. Matching name and port instead could hide a real device
+// that happens to share them.
+func IsLocalHost(host string) bool {
+	ip := net.ParseIP(strings.TrimSpace(host))
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	ip = ip.To4()
+	if ip == nil {
+		return false
+	}
+	key := ip.String()
+	localAddressCache.Lock()
+	defer localAddressCache.Unlock()
+	if localAddressCache.values == nil || time.Since(localAddressCache.at) > 10*time.Second {
+		values := map[string]bool{}
+		if interfaces, err := net.Interfaces(); err == nil {
+			for _, iface := range interfaces {
+				addresses, err := iface.Addrs()
+				if err != nil {
+					continue
+				}
+				for _, address := range addresses {
+					var candidate net.IP
+					switch value := address.(type) {
+					case *net.IPNet:
+						candidate = value.IP
+					case *net.IPAddr:
+						candidate = value.IP
+					}
+					if v4 := candidate.To4(); v4 != nil {
+						values[v4.String()] = true
+					}
+				}
+			}
+		}
+		localAddressCache.values = values
+		localAddressCache.at = time.Now()
+	}
+	return localAddressCache.values[key]
+}
 
 func acceptDiscoveryHost(seen map[string]time.Time, host string, now time.Time) bool {
 	if previous, ok := seen[host]; ok {
@@ -67,7 +156,35 @@ func canonical(v any) []byte {
 	e.Encode(v)
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 }
+
+// discovery keeps the UDP announcer alive. Binding can fail transiently: the
+// previous instance may still own the port, a firewall may briefly block it, or
+// a second copy could be running. The old implementation gave up for the whole
+// session, after which only manual connections worked. Retry with a bounded
+// backoff instead.
 func (s *Service) discovery() {
+	backoff := 5 * time.Second
+	for {
+		if s.ctx.Err() != nil {
+			return
+		}
+		err := s.discoveryLoop()
+		if s.ctx.Err() != nil {
+			return
+		}
+		s.emit("log", "自动发现暂不可用，将自动重试："+err.Error())
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		if backoff < time.Minute {
+			backoff *= 2
+		}
+	}
+}
+
+func (s *Service) discoveryLoop() error {
 	lc := net.ListenConfig{Control: func(network, address string, raw syscall.RawConn) error {
 		var err error
 		raw.Control(func(fd uintptr) {
@@ -80,12 +197,20 @@ func (s *Service) discovery() {
 	}}
 	conn, e := lc.ListenPacket(s.ctx, "udp4", fmt.Sprintf(":%d", DiscoveryPort))
 	if e != nil {
-		s.emit("log", "自动发现不可用，可手动连接")
-		return
+		return e
 	}
 	udp := conn.(*net.UDPConn)
+	s.Mu.Lock()
 	s.UDP = udp
-	defer udp.Close()
+	s.Mu.Unlock()
+	defer func() {
+		udp.Close()
+		s.Mu.Lock()
+		if s.UDP == udp {
+			s.UDP = nil
+		}
+		s.Mu.Unlock()
+	}()
 	last := time.Time{}
 	replies := map[string]time.Time{}
 	lastPacket := map[string]time.Time{}
@@ -102,7 +227,7 @@ func (s *Service) discovery() {
 	for {
 		select {
 		case <-s.ctx.Done():
-			return
+			return nil
 		default:
 		}
 		if time.Since(last) > 3*time.Second {
@@ -118,6 +243,12 @@ func (s *Service) discovery() {
 		udp.SetReadDeadline(time.Now().Add(time.Second))
 		n, addr, e := udp.ReadFromUDP(buf)
 		if e != nil {
+			if s.ctx.Err() != nil {
+				return nil
+			}
+			// A read timeout is the normal way to check for cancellation. Keep
+			// listening for anything else (Windows also reports ICMP
+			// port-unreachable as a connection reset on the next receive).
 			continue
 		}
 		host := addr.IP.String()
@@ -140,7 +271,7 @@ func (s *Service) discovery() {
 		timeNumber, _ := msg["time"].(json.Number)
 		port, e := strconv.Atoi(string(portNumber))
 		stamp, te := strconv.ParseFloat(string(timeNumber), 64)
-		if e != nil || te != nil || math.IsNaN(stamp) || math.IsInf(stamp, 0) || id == s.Config.ID || id == "" || len(id) > 64 || name == "" || len(name) > 240 || port < 1024 || port > 65535 || stamp < Now()-20 || stamp > Now()+20 {
+		if e != nil || te != nil || math.IsNaN(stamp) || math.IsInf(stamp, 0) || id == s.Config.ID || id == "" || len(id) > 64 || name == "" || len(name) > 240 || port < 1024 || port > 65535 || !discoveryStampFresh(stamp, Now()) {
 			continue
 		}
 		if !acceptDiscoveryHost(lastPacket, host, time.Now()) {
@@ -167,12 +298,23 @@ func (s *Service) discovery() {
 			s.Mu.Unlock()
 			continue
 		}
+		nowSeen := Now()
 		p.ID = id
 		p.Name = name
-		p.Host = host
-		p.Port = port
-		p.Address = net.JoinHostPort(p.Host, strconv.Itoa(port))
-		p.Seen = Now()
+		// A multi-homed device can announce from several interfaces, and the
+		// last packet is not always the address that actually works. While a
+		// live connection proves a working address, keep it; after the link is
+		// gone the newest announcement takes over again.
+		if p.Host == host || p.Address == "" || !p.Connected || nowSeen-p.ConnectionSeen > 12 {
+			address := net.JoinHostPort(host, strconv.Itoa(port))
+			if address != p.Address || p.AddressSeen <= 0 {
+				p.AddressSeen = nowSeen
+			}
+			p.Host = host
+			p.Port = port
+			p.Address = address
+		}
+		p.Seen = nowSeen
 		p.Verified = verified
 		s.Peers[id] = p
 		s.Mu.Unlock()

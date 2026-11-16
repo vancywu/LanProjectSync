@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/windows"
 
@@ -37,13 +38,13 @@ func (a *App) consumeUpdateResult() {
 	_ = json.Unmarshal(raw, &r)
 	switch r.Status {
 	case "success":
-		msg := "更新成功，软件已升级到最新版本。"
+		msg := "更新成功，已升级到最新版本"
 		if r.Message != "" {
-			msg = r.Message + "。"
+			msg = strings.TrimRight(r.Message, "。")
 		}
 		showMessageBox(msg, "杂货铺", windows.MB_OK|windows.MB_ICONINFORMATION)
 	default:
-		msg := "更新未完成，已恢复原版本。"
+		msg := "更新未完成，已恢复旧版本"
 		if r.Message != "" {
 			msg += "\n原因：" + r.Message
 		}

@@ -131,12 +131,13 @@ func (s *Service) ServeOverlay(listener net.Listener) error {
 func (s *Service) Close() {
 	s.cancel()
 	s.Mu.Lock()
+	udp := s.UDP
 	for _, j := range s.Jobs {
 		j.Cancel()
 	}
 	s.Mu.Unlock()
-	if s.UDP != nil {
-		s.UDP.Close()
+	if udp != nil {
+		udp.Close()
 	}
 	s.Server.Close()
 	s.Mu.Lock()
@@ -193,11 +194,15 @@ func (s *Service) remember(v map[string]any, host string) {
 	}
 	p := s.Peers[id]
 	notifyDisconnect := false
+	address := net.JoinHostPort(host, strconv.Itoa(int(port)))
+	if address != p.Address || p.AddressSeen <= 0 {
+		p.AddressSeen = Now()
+	}
 	p.ID = id
 	p.Name = name
 	p.Host = host
 	p.Port = int(port)
-	p.Address = net.JoinHostPort(host, strconv.Itoa(p.Port))
+	p.Address = address
 	p.Seen = Now()
 	p.Verified = true
 	if len(session) >= 16 && len(session) <= 64 {

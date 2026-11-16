@@ -421,12 +421,21 @@ func ValidatePlan(p Plan, deferred bool) error {
 			continue
 		}
 		if index >= len(p.Actions) {
+			if p.NoBulk && value.Kind == "file" {
+				continue
+			}
 			return fmt.Errorf("差异计划不一致")
 		}
 		action := p.Actions[index]
 		wantOp := "copy"
 		if value.Kind == "dir" {
 			wantOp = "mkdir"
+		}
+		if action.Path != name {
+			missingCopy := p.NoBulk && wantOp == "copy" && (action.Op == "delete" || action.Path > name)
+			if missingCopy {
+				continue
+			}
 		}
 		if action.Path != name || action.Op != wantOp || !equalEntry(action.Before, before) || !equalEntry(action.After, &value) || (previous != "" && name <= previous) {
 			return fmt.Errorf("差异计划不一致")

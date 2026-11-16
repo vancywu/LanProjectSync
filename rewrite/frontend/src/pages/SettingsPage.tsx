@@ -225,7 +225,7 @@ export default function SettingsPage() {
           ) : null}
 
           <Panel title="文件权限" icon={<FolderOpen24Regular />} badge={<Badge appearance="tint" color="warning">临时</Badge>}>
-            <Text className={styles.hint}>旧版本以管理员身份运行留下的文件所有者，可能导致普通用户无法访问。扫描所有项目并一键修复。</Text>
+            <Text className={styles.hint}>管理员创建的文件可能无法访问，可扫描并修复全部项目</Text>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               <Button icon={<FolderOpen24Regular />} disabled={busy} onClick={() => setACLOpen(true)}>检查并修复文件权限</Button>
             </div>

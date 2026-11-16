@@ -18,28 +18,35 @@ import (
 )
 
 type session struct {
-	mu         sync.Mutex
-	inputMu    sync.Mutex
-	view       View
-	owner      string
-	pty        console
-	screen     *vt.Emulator
-	modes      map[ansi.Mode]bool
-	pen        uv.Style
-	mainPen    uv.Style
-	mainScreen []byte
-	top        int
-	bottom     int
-	mainTop    int
-	mainBottom int
-	output     []byte
-	base       int64
-	end        int64
-	wake       chan struct{}
-	inputs     chan []byte
-	done       chan struct{}
-	readDone   chan struct{}
-	closeOnce  sync.Once
+	mu           sync.Mutex
+	inputMu      sync.Mutex
+	view         View
+	owner        string
+	pty          console
+	screen       *vt.Emulator
+	modes        map[ansi.Mode]bool
+	pen          uv.Style
+	mainPen      uv.Style
+	mainScreen   []byte
+	top          int
+	bottom       int
+	mainTop      int
+	mainBottom   int
+	output       []byte
+	base         int64
+	end          int64
+	wake         chan struct{}
+	inputs       chan []byte
+	done         chan struct{}
+	inputDone    chan struct{}
+	readDone     chan struct{}
+	waitDone     chan struct{}
+	stopOnce     sync.Once
+	finalizeOnce sync.Once
+	closeOnce    sync.Once
+	closeDone    chan struct{}
+	endRequested bool
+	finishedAt   time.Time
 }
 
 // Remote is reachable only through the engine's authenticated TLS handler.
@@ -58,6 +65,7 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 		return Reply{}, errors.New("终端服务已关闭")
 	}
 	m.pruneLocked()
+	m.pruneSessionsLocked()
 	if c.Op == "permission" {
 		m.pruneLocked()
 		if g, ok := m.grants[owner]; ok {
@@ -143,7 +151,7 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 			existing.mu.Unlock()
 		}
 		name = uniqueSessionName(name, used)
-		s := &session{view: View{ID: id, Name: name, Project: c.Project, Dir: c.Dir, Shell: c.Shell, State: "running", Created: time.Now().Unix(), Cols: c.Cols, Rows: c.Rows}, owner: owner, pty: pty, screen: vt.NewEmulator(c.Cols, c.Rows), modes: map[ansi.Mode]bool{}, wake: make(chan struct{}), inputs: make(chan []byte, 32), done: make(chan struct{}), readDone: make(chan struct{})}
+		s := &session{view: View{ID: id, Name: name, Project: c.Project, Dir: c.Dir, Shell: c.Shell, State: "running", Created: time.Now().Unix(), Cols: c.Cols, Rows: c.Rows}, owner: owner, pty: pty, screen: vt.NewEmulator(c.Cols, c.Rows), modes: map[ansi.Mode]bool{}, wake: make(chan struct{}), inputs: make(chan []byte, 32), done: make(chan struct{}), inputDone: make(chan struct{}), readDone: make(chan struct{}), waitDone: make(chan struct{}), closeDone: make(chan struct{})}
 		s.screen.SetScrollbackSize(0)
 		s.trackScreen()
 		m.sessions[id] = s
@@ -152,22 +160,33 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 		go io.Copy(io.Discard, s.screen) // Drain replies from the shadow emulator; xterm answers live queries.
 		go s.read(m.changed)
 		go s.input()
-		go s.wait(m.changed)
+		go s.wait(func() {
+			m.mu.Lock()
+			if m.sessions[id] == s {
+				m.persistSessionsLocked()
+			}
+			m.mu.Unlock()
+			m.changed()
+		})
 		m.changed()
 		return Reply{ID: id, Name: name, State: "running"}, nil
 	}
 	s := m.sessions[c.ID]
 	if s == nil || s.owner != owner {
 		m.mu.Unlock()
+		if c.Op == "poll" || c.Op == "end" {
+			return Reply{State: "ended", ID: c.ID, Offset: c.Offset}, nil
+		}
 		return Reply{}, errors.New("终端会话不存在或无权访问")
 	}
 	if c.Op == "end" {
-		delete(m.sessions, c.ID)
-		m.persistSessionsLocked()
 		m.mu.Unlock()
 		s.close()
+		m.mu.Lock()
+		m.persistSessionsLocked()
+		m.mu.Unlock()
 		m.changed()
-		return Reply{State: "ended"}, nil
+		return Reply{State: "ended", ID: c.ID}, nil
 	}
 	m.mu.Unlock()
 	switch c.Op {
@@ -178,7 +197,7 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 			return Reply{}, errors.New("终端输入过大")
 		}
 		s.mu.Lock()
-		running := s.view.State == "running"
+		running := s.view.State == "running" && !s.endRequested
 		s.mu.Unlock()
 		if !running {
 			return Reply{}, errors.New("终端已结束")
@@ -194,6 +213,12 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 	case "resize":
 		if !dimensions(c.Cols, c.Rows) {
 			return Reply{}, errors.New("终端尺寸无效")
+		}
+		s.mu.Lock()
+		running := s.view.State == "running" && !s.endRequested
+		s.mu.Unlock()
+		if !running {
+			return Reply{}, errors.New("终端已结束")
 		}
 		s.inputMu.Lock()
 		err := s.pty.Resize(c.Cols, c.Rows)
@@ -243,6 +268,9 @@ func (s *session) read(notify func()) {
 }
 
 func (s *session) input() {
+	if s.inputDone != nil {
+		defer close(s.inputDone)
+	}
 	for {
 		select {
 		case <-s.done:
@@ -263,23 +291,79 @@ func (s *session) wait(notify func()) {
 	s.mu.Lock()
 	s.view.Exit = code
 	s.mu.Unlock()
-	// ClosePseudoConsole may wait for output to drain. Keep the reader alive until it returns.
-	s.close()
-	s.mu.Lock()
-	s.view.State = "exited"
-	s.signalLocked()
-	s.mu.Unlock()
+	close(s.waitDone)
+	// Keep the reader alive until the process output has drained.
+	s.finish()
 	notify()
 }
 
 func (s *session) close() {
-	s.closeOnce.Do(func() {
-		close(s.done)
-		s.pty.Close()
-		<-s.readDone
+	s.closeWithReason(true, true)
+}
+
+func (s *session) finish() {
+	s.closeWithReason(false, true)
+}
+
+func (s *session) requestClose() {
+	s.closeWithReason(true, false)
+}
+
+func (s *session) closeWithReason(requested, wait bool) {
+	if requested {
 		s.mu.Lock()
 		if s.view.State == "running" {
-			s.view.State = "ended"
+			s.endRequested = true
+		}
+		s.mu.Unlock()
+	}
+	s.stopOnce.Do(func() {
+		close(s.done)
+		if shutdown, ok := s.pty.(interface{ Shutdown(bool) error }); ok {
+			_ = shutdown.Shutdown(requested)
+		} else if requested {
+			// Non-Windows consoles have a Close method that unblocks reads.
+			s.inputMu.Lock()
+			_ = s.pty.Close()
+			s.inputMu.Unlock()
+		}
+	})
+	s.finalizeOnce.Do(func() { go s.finalizeClose() })
+	if wait && s.closeDone != nil {
+		select {
+		case <-s.closeDone:
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func (s *session) finalizeClose() {
+	<-s.readDone
+	if s.waitDone != nil {
+		<-s.waitDone
+	}
+	if s.inputDone != nil {
+		<-s.inputDone
+	}
+	s.closeOnce.Do(func() {
+		// On Windows, do not close the ConPTY pipe handle while ReadFile is
+		// blocked on it. Stop kills the child first; both reader and waiter have
+		// exited before Close releases the native handles.
+		if _, ok := s.pty.(interface{ Shutdown(bool) error }); ok {
+			s.inputMu.Lock()
+			_ = s.pty.Close()
+			s.inputMu.Unlock()
+		}
+		s.mu.Lock()
+		if s.view.State == "running" {
+			if s.endRequested {
+				s.view.State = "ended"
+			} else {
+				s.view.State = "exited"
+			}
+		}
+		if s.finishedAt.IsZero() {
+			s.finishedAt = time.Now()
 		}
 		s.signalLocked()
 		// Closing only the reply pipe avoids racing the emulator's unsynchronized
@@ -289,6 +373,9 @@ func (s *session) close() {
 		}
 		s.mu.Unlock()
 	})
+	if s.closeDone != nil {
+		close(s.closeDone)
+	}
 }
 
 func (s *session) trackScreen() {

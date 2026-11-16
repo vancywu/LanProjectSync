@@ -136,6 +136,10 @@ func (s *Service) routeRaw(w http.ResponseWriter, r *http.Request, sha string, p
 			http.Error(w, "请求方法无效", http.StatusMethodNotAllowed)
 			return true
 		}
+		if r.ContentLength > maxJSONBody {
+			s.reply(w, r, http.StatusRequestEntityTooLarge, map[string]string{"error": "申请清单过大"})
+			return true
+		}
 		select {
 		case s.JobSlots <- struct{}{}:
 			defer func() { <-s.JobSlots }()

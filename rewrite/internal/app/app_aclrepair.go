@@ -92,10 +92,21 @@ func (a *App) actionACLRepairApply(cmd Command) error {
 		a.service.Mu.Unlock()
 		stamp := time.Now().Format("20060102-150405")
 		backupDir := filepath.Join(a.data, "acl-backups", "acl-repair-"+stamp)
+		markBackupCancelled := func() {
+			a.mu.Lock()
+			a.aclRepair.Done = true
+			a.aclRepair.Scanning = false
+			a.aclRepair.Backup = backupDir
+			a.aclRepair.Last = engine.ACLRepairResult{Cancelled: len(candidates)}
+			a.message = "权限修复已取消，尚未修改权限"
+			a.mu.Unlock()
+			a.changed()
+		}
 		backedUp := map[string]bool{}
 		for _, candidate := range candidates {
 			if err := engine.ContextError(ctx); err != nil {
-				return err
+				markBackupCancelled()
+				return nil
 			}
 			if backedUp[candidate.Name] {
 				continue
@@ -106,6 +117,10 @@ func (a *App) actionACLRepairApply(cmd Command) error {
 			}
 			path := filepath.Join(backupDir, fmt.Sprintf("%x.acl", sha256.Sum256([]byte(candidate.Name))))
 			if err := engine.BackupACLTree(ctx, root, path); err != nil {
+				if ctx.Err() != nil {
+					markBackupCancelled()
+					return nil
+				}
 				return fmt.Errorf("修复前备份失败（未修改任何权限）：%w", err)
 			}
 			backedUp[candidate.Name] = true
@@ -114,7 +129,11 @@ func (a *App) actionACLRepairApply(cmd Command) error {
 		a.mu.Lock()
 		a.aclRepair = aclRepairState{Done: true, Last: result, Backup: backupDir, Scanned: len(candidates), Total: 0}
 		a.aclCandidates = nil
-		a.message = fmt.Sprintf("权限修复完成：成功 %d 项，失败 %d 项", result.Repaired, result.Failed)
+		if ctx.Err() != nil || result.Cancelled > 0 {
+			a.message = fmt.Sprintf("权限修复已取消：完成 %d 项，失败 %d 项，未处理 %d 项", result.Repaired, result.Failed, result.Cancelled)
+		} else {
+			a.message = fmt.Sprintf("权限修复完成：成功 %d 项，失败 %d 项", result.Repaired, result.Failed)
+		}
 		a.mu.Unlock()
 		a.changed()
 		return nil

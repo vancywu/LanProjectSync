@@ -411,20 +411,18 @@ func (a *App) actionForgetPeer(cmd Command) error {
 	a.disconnectHost(address)
 	a.service.Mu.Lock()
 	id := a.cfg.DeviceIDs[address]
-	delete(a.cfg.PeerPins, address)
-	if id != "" {
-		delete(a.cfg.PeerPins, "id:"+id)
-		delete(a.service.Peers, id)
-	}
-	delete(a.cfg.DeviceIDs, address)
-	delete(a.cfg.DeviceNames, address)
-	kept := a.cfg.Peers[:0]
-	for _, value := range a.cfg.Peers {
-		if value != address {
-			kept = append(kept, value)
+	if id == "" {
+		for peerID, peer := range a.service.Peers {
+			if peer.Address == address {
+				id = peerID
+				break
+			}
 		}
 	}
-	a.cfg.Peers = kept
+	a.cfg.ForgetPeer(address, id)
+	if id != "" {
+		delete(a.service.Peers, id)
+	}
 	err := a.save()
 	a.service.Mu.Unlock()
 	a.dropTerminalPeers(address, id)
@@ -528,7 +526,7 @@ func (a *App) actionDiscardFailed(cmd Command) error {
 			return err
 		}
 		a.mu.Lock()
-		a.retriesAt = time.Time{}
+		a.invalidateRetryViewsLocked()
 		a.message = "已放弃未应用文件"
 		a.mu.Unlock()
 		a.Log("已放弃未应用文件批次 " + cmd.ID)
@@ -762,7 +760,7 @@ func validatePairingCode(next, current string) error {
 func (a *App) retryFailed(ctx context.Context, id string) error {
 	record, failures, err := engine.RetryApply(ctx, a.data, id, a.cache, a.report)
 	a.mu.Lock()
-	a.retriesAt = time.Time{}
+	a.invalidateRetryViewsLocked()
 	a.mu.Unlock()
 	a.changed()
 	if err != nil {

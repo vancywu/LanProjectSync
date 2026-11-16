@@ -14,7 +14,7 @@ const useStyles = makeStyles({
   root: { position: "relative", display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" },
   host: { flex: 1, minHeight: 0, padding: "4px 0 0 6px" },
   search: { position: "absolute", top: "6px", right: "12px", display: "flex", gap: "4px", alignItems: "center", padding: "4px", backgroundColor: tokens.colorNeutralBackground1, border: "1px solid " + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusMedium, boxShadow: tokens.shadow8, zIndex: 5 },
-  error: { position: "absolute", left: "8px", bottom: "6px", color: tokens.colorPaletteRedForeground1, fontSize: tokens.fontSizeBase200, backgroundColor: tokens.colorNeutralBackground1, padding: "4px 8px", borderRadius: tokens.borderRadiusMedium, boxShadow: tokens.shadow8 },
+  error: { position: "absolute", left: "8px", bottom: "6px", display: "flex", alignItems: "center", gap: "8px", color: tokens.colorPaletteRedForeground1, fontSize: tokens.fontSizeBase200, backgroundColor: tokens.colorNeutralBackground1, padding: "4px 8px", borderRadius: tokens.borderRadiusMedium, boxShadow: tokens.shadow8 },
 });
 
 export interface TerminalPaneHandle {
@@ -31,7 +31,7 @@ interface Props {
   sessionId: string;
   readOnly?: boolean;
   settings: TerminalSettings;
-  onExit: (code: number) => void;
+  onExit: (code: number, state?: string) => void;
   onContextMenu: (event: { x: number; y: number; hasSelection: boolean }) => void;
 }
 
@@ -57,7 +57,11 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
   const writing = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const resizeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const onExitRef = useRef(onExit);
+  onExitRef.current = onExit;
   const [error, setError] = useState("");
+  const [retryAvailable, setRetryAvailable] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState("");
 
@@ -164,6 +168,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
           if (cancelled) return;
           failures = 0;
           setError("");
+          setRetryAvailable(false);
           snapshot = false;
           const term = termRef.current;
           if (reply.reset) {
@@ -172,21 +177,27 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
           }
           if (reply.data && term) term.write(decode(reply.data));
           offset = reply.offset;
-          if (reply.state !== "running") { onExit(reply.exit || 0); return; }
+          if (reply.state !== "running") { onExitRef.current(reply.exit || 0, reply.state); return; }
           if (!reply.data) await sleep(80);
         } catch (cause) {
           if (cancelled) return;
+          const message = String(cause).replace(/^Error: /, "");
+          if (["终端会话不存在", "终端会话不存在或无权访问", "终端权限未批准", "终端服务已关闭", "终端已结束"].some((text) => message.includes(text))) {
+            onExitRef.current(0, "ended");
+            return;
+          }
           failures += 1;
-          if (failures > 60) { setError(String(cause).replace(/^Error: /, "")); return; }
-          setError("连接中断，正在恢复…");
+          setError("连接中断，正在重试");
+          if (failures >= 3) setRetryAvailable(true);
           snapshot = true; offset = 0;
-          await sleep(Math.min(TERMINAL_RETRY_BASE_MS * failures, TERMINAL_RETRY_MAX_MS));
+          const backoff = Math.min(TERMINAL_RETRY_BASE_MS * 2 ** Math.min(failures - 1, 6), TERMINAL_RETRY_MAX_MS);
+          await sleep(backoff * (0.9 + Math.random() * 0.2));
         }
       }
     })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hostKey, sessionId]);
+  }, [hostKey, sessionId, retryCount]);
 
   async function copySelection() {
     const text = termRef.current?.getSelection() || "";
@@ -197,7 +208,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
     try {
       const text = await api.readLocalClipboard();
       if (!text) return;
-      if ((text.match(/\n/g) || []).length > 1 && !window.confirm("粘贴内容包含多行，将直接发送到对端终端，继续？")) return;
+      if ((text.match(/\n/g) || []).length > 1 && !window.confirm("将多行内容发送到对端终端，继续？")) return;
       sendInput(new TextEncoder().encode(text));
       termRef.current?.focus();
     } catch (cause) { setError(String(cause).replace(/^Error: /, "")); }
@@ -227,7 +238,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
           <Button size="small" icon={<Dismiss24Regular />} onClick={() => setSearchOpen(false)} aria-label="关闭查找" />
         </div>
       ) : null}
-      {error ? <div className={styles.error}>{error}</div> : null}
+      {error ? <div className={styles.error}><span>{error}</span>{retryAvailable ? <Button size="small" onClick={() => { setError(""); setRetryAvailable(false); setRetryCount((value) => value + 1); }}>立即重连</Button> : null}</div> : null}
     </div>
   );
 });

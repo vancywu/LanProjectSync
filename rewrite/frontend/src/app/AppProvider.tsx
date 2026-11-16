@@ -110,10 +110,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           </>}
         >
           {remoteApprovals[0] ? <>
-            <Text>{remoteApprovals[0].peer_name} 请求控制本机。</Text>
+            <Text>{remoteApprovals[0].peer_name} 请求控制本机</Text>
             <Text>来源地址：{remoteApprovals[0].address}</Text>
             {remoteApprovals[0].peer_id ? <Text>设备标识：{remoteApprovals[0].peer_id}</Text> : null}
-            <Text>允许后，对方可在本次会话中使用鼠标和键盘。此授权不会记住，下次连接仍需重新批准。请求将在约 {remoteApprovals[0].expires_in_secs} 秒后失效。</Text>
+            <Text>允许后，对方可在本次会话中操作鼠标和键盘；申请将在 {remoteApprovals[0].expires_in_secs} 秒后失效</Text>
           </> : null}
         </AppDialog>
       </ShellContext.Provider>

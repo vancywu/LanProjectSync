@@ -86,7 +86,7 @@ export default function NetBirdPage() {
   }
 
   async function clearIdentity() {
-    if (!window.confirm("清除本机保存的 NetBird 身份密钥？本机将需要重新加入网络；NetBird 管理服务中的设备记录不会自动删除。")) return;
+    if (!window.confirm("清除本机密钥并重新加入网络？服务器上的设备记录不会删除")) return;
     await run("netbird-clear-identity");
   }
 
@@ -97,7 +97,7 @@ export default function NetBirdPage() {
     <PageShell title="异地组网">
       <Panel
         title="NetBird 连接"
-        description="按需启停的应用内连接；仅 GeneralStore 的同步连接走 NetBird。"
+        description="仅 GeneralStore 同步流量使用 NetBird"
         icon={<Globe24Regular />}
         badge={<Badge appearance="tint" color={tone}>{connected ? "已连接" : current.error && !current.active ? current.status || "连接失败" : current.active ? current.status || "连接中" : "已停止"}</Badge>}
         actions={current.active
@@ -114,7 +114,7 @@ export default function NetBirdPage() {
 
       <Panel
         title="连接设置"
-        description="首次加入时输入 Setup Key。密钥只用于注册，不会保存；本机身份密钥由 Windows 加密后保存在 GeneralStore 数据目录。"
+        description="输入 Setup Key 加入网络；注册密钥不保存，设备密钥由 Windows 加密保存"
         footer={(
           <>
             {current.has_identity && !current.active ? <Button appearance="subtle" disabled={working} onClick={() => void clearIdentity()}>清除本机身份</Button> : null}
@@ -138,9 +138,9 @@ export default function NetBirdPage() {
           </Field>
         </div>
         <Text className={styles.hint}>
-          采用 NetBird 用户态网络，不安装系统 VPN、不接管系统路由。局域网发现和其他应用的网络连接保持原样。首次注册建议使用 NetBird 管理后台的单次 Setup Key。
+          使用应用内网络，不安装系统 VPN，也不修改系统路由
         </Text>
-        {current.has_identity && !current.active ? <Text className={styles.hint}>清除本机身份只删除此电脑保存的加密密钥；服务器上的 peer 记录需要在 NetBird Dashboard 单独删除。</Text> : null}
+        {current.has_identity && !current.active ? <Text className={styles.hint}>清除本机密钥不会删除服务器设备记录</Text> : null}
       </Panel>
 
       <Panel
@@ -150,7 +150,7 @@ export default function NetBirdPage() {
       >
         {current.active ? (
           <div className={styles.peerList}>
-            {current.peers.length === 0 ? <Text className={styles.hint}>管理服务尚未下发设备列表，正在等待同步。</Text> : current.peers.map((peer) => (
+            {current.peers.length === 0 ? <Text className={styles.hint}>等待设备列表同步</Text> : current.peers.map((peer) => (
               <div className={styles.peer} key={`${peer.ip}-${peer.name}`}>
                 <div className={styles.peerInfo}>
                   <Text className={styles.peerName}>{peer.name}</Text>
@@ -163,7 +163,7 @@ export default function NetBirdPage() {
               </div>
             ))}
           </div>
-        ) : <Text className={styles.hint}>连接后可以直接选择 NetBird 设备并连接其同步服务。当前版本默认同步端口为 {DEFAULT_PORT}，可在上方修改。</Text>}
+        ) : <Text className={styles.hint}>连接后可选择设备；默认端口 {DEFAULT_PORT}，可在上方修改</Text>}
         {current.active && current.ip ? <div className={styles.actions}>
           <Text className={styles.hint}>本机同步地址：{current.ip.includes(":") ? `[${current.ip}]:${state.port}` : `${current.ip}:${state.port}`}</Text>
           <Button size="small" onClick={() => void copyAddress()}>复制地址</Button>

@@ -270,13 +270,14 @@ type Config struct {
 	DeviceIDs          map[string]string            `json:"device_ids"`
 	DeviceNames        map[string]string            `json:"device_names"`
 	PeerPins           map[string]string            `json:"peer_pins,omitempty"`
+	PeerSeen           map[string]float64           `json:"peer_seen,omitempty"`
 	Mappings           map[string]map[string]string `json:"mappings"`
 	Custom             bool                         `json:"parallel_files_custom"`
 }
 
 func LoadConfig(data, legacy string) (Config, error) {
 	hostname, _ := os.Hostname()
-	c := Config{ID: ID(), Name: hostname, Code: ID(), Port: Port, Parallel: DefaultParallelFiles, Projects: map[string]Project{}, AutoSync: map[string]AutoSync{}, Peers: []string{}, Favorites: []string{}, DeviceNames: map[string]string{}, Mappings: map[string]map[string]string{}}
+	c := Config{ID: ID(), Name: hostname, Code: ID(), Port: Port, Parallel: DefaultParallelFiles, Projects: map[string]Project{}, AutoSync: map[string]AutoSync{}, Peers: []string{}, Favorites: []string{}, DeviceNames: map[string]string{}, PeerPins: map[string]string{}, DeviceIDs: map[string]string{}, PeerSeen: map[string]float64{}, Mappings: map[string]map[string]string{}}
 	p := filepath.Join(data, "settings.json")
 	raw, e := os.ReadFile(p)
 	if os.IsNotExist(e) && legacy != "" {
@@ -316,6 +317,9 @@ func LoadConfig(data, legacy string) (Config, error) {
 	if c.DeviceIDs == nil {
 		c.DeviceIDs = map[string]string{}
 	}
+	if c.PeerSeen == nil {
+		c.PeerSeen = map[string]float64{}
+	}
 	for id, p := range c.Projects {
 		if p.Excludes == nil {
 			p.Excludes = []string{}
@@ -341,6 +345,9 @@ func LoadConfig(data, legacy string) (Config, error) {
 	if c.Port < 1024 || c.Port > 65535 {
 		c.Port = Port
 	}
+	// Older builds accumulated one saved address per DHCP lease. Collapse them
+	// on load so the overview never starts with dead duplicate rows.
+	NormalizeSavedPeers(&c)
 	return c, AtomicJSON(p, c)
 }
 func AtomicJSON(path string, v any) error {
@@ -427,6 +434,11 @@ type Peer struct {
 	Session        string  `json:"session,omitempty"`
 	Favorite       bool    `json:"favorite"`
 	ConnectionSeen float64 `json:"connection_seen,omitempty"`
+	// AddressSeen is when the current Address was first observed. It lets the
+	// app replace a saved address only after the device has consistently
+	// announced the same new address, not while multi-homed announcements
+	// alternate between interfaces.
+	AddressSeen float64 `json:"address_seen,omitempty"`
 }
 type NetworkPath struct {
 	InterfaceIndex int    `json:"interface_index"`

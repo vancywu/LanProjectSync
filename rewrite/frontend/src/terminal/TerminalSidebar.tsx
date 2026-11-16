@@ -28,6 +28,7 @@ const useStyles = makeStyles({
 
 function tone(tab: TermTab) {
   if (tab.status === "error" || tab.status === "rejected") return tokens.colorPaletteRedForeground1;
+  if (tab.panes.some((pane) => pane.state === "ended")) return tokens.colorPaletteRedForeground1;
   if (tab.status === "ready") return tab.panes.some((pane) => pane.state === "running") ? tokens.colorPaletteGreenForeground1 : tokens.colorNeutralForeground4;
   return tokens.colorPaletteYellowForeground1;
 }
@@ -38,7 +39,7 @@ function stateText(tab: TermTab) {
   if (tab.status === "rejected") return "已拒绝";
   if (tab.status === "error") return "连接异常";
   const running = tab.panes.filter((pane) => pane.state === "running").length;
-  return running ? running + " 个会话" : "已结束";
+  return running ? running + " 个会话" : tab.panes.some((pane) => pane.state === "ended") ? "对端已终止" : "已结束";
 }
 
 interface Props {

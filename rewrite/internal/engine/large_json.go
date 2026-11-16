@@ -146,6 +146,12 @@ func writePlanJSONTo(ctx context.Context, w io.Writer, plan Plan) error {
 	if err := writeJSONValue(w, plan.Skipped); err != nil {
 		return err
 	}
+	if _, err := io.WriteString(w, `,"no_bulk":`); err != nil {
+		return err
+	}
+	if err := writeJSONValue(w, plan.NoBulk); err != nil {
+		return err
+	}
 	if _, err := io.WriteString(w, `,"actions":[`); err != nil {
 		return err
 	}

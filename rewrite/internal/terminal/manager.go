@@ -20,6 +20,7 @@ import (
 
 const grantTTL = 7 * 24 * time.Hour
 const outputLimit = 1 << 20
+const sessionRetention = 30 * time.Minute
 
 type Command struct {
 	Op       string `json:"op"`
@@ -200,6 +201,7 @@ func (m *Manager) saveLocked() error {
 	}
 	return err
 }
+
 // persistSessionsLocked writes the current live session views to disk so that
 // a restart can surface them as detached entries. Callers must hold m.mu.
 func (m *Manager) persistSessionsLocked() {
@@ -252,6 +254,22 @@ func (m *Manager) pruneLocked() {
 		}
 	}
 }
+
+// pruneSessionsLocked keeps ended sessions available long enough for peers to
+// receive the final output and exit state, then releases their terminal buffers.
+// Callers must hold m.mu.
+func (m *Manager) pruneSessionsLocked() {
+	cutoff := time.Now().Add(-sessionRetention)
+	for id, s := range m.sessions {
+		s.mu.Lock()
+		finished := s.finishedAt
+		s.mu.Unlock()
+		if !finished.IsZero() && finished.Before(cutoff) {
+			delete(m.sessions, id)
+		}
+	}
+}
+
 func (m *Manager) Request(c Command) (Reply, error) {
 	if !Supported() {
 		return Reply{}, errors.New("此设备不支持 Windows 远程终端")
@@ -322,6 +340,7 @@ func (m *Manager) Local() LocalView {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.pruneLocked()
+	m.pruneSessionsLocked()
 	v := LocalView{Supported: Supported(), Requests: []Permission{}, Grants: []Permission{}, Sessions: []View{}}
 	for _, p := range m.requests {
 		if p.State == "waiting" {
@@ -350,6 +369,7 @@ func (m *Manager) Local() LocalView {
 	})
 	return v
 }
+
 // PollLocal reads output from a locally hosted session without the owner
 // check, so this machine can view terminals that remote peers are running on it.
 func (m *Manager) PollLocal(id string, offset int64, snapshot bool) (Reply, error) {
@@ -442,13 +462,14 @@ func dimensions(cols, rows int) bool { return cols >= 20 && cols <= 300 && rows 
 func (m *Manager) EndLocal(id string) error {
 	m.mu.Lock()
 	s := m.sessions[id]
-	delete(m.sessions, id)
-	m.persistSessionsLocked()
 	m.mu.Unlock()
 	if s == nil {
 		return errors.New("会话不存在")
 	}
 	s.close()
+	m.mu.Lock()
+	m.persistSessionsLocked()
+	m.mu.Unlock()
 	m.changed()
 	return nil
 }
@@ -481,6 +502,6 @@ func (m *Manager) Close() {
 	m.persistSessionsLocked()
 	m.mu.Unlock()
 	for _, s := range sessions {
-		s.close()
+		s.requestClose()
 	}
 }

@@ -325,6 +325,9 @@ func TestPollCancellationAndSessionLifetime(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("end did not close console")
 	}
+	if got := m.Local().Sessions[0].State; got != "ended" {
+		t.Fatalf("manually ended session state = %q, want ended", got)
+	}
 }
 func TestSnapshotNoBottomLineScroll(t *testing.T) {
 	s := &session{screen: newShadowScreen(t, 20, 5), modes: map[ansi.Mode]bool{}}
@@ -380,6 +383,9 @@ func TestFinalOutputDrainsBeforeExit(t *testing.T) {
 		if r.State != "running" {
 			break
 		}
+	}
+	if got := m.Local().Sessions[0].State; got != "exited" {
+		t.Fatalf("naturally exited session state = %q, want exited", got)
 	}
 	if !bytes.Equal(received, data) {
 		t.Fatalf("lost final output: received %d expected %d", len(received), len(data))

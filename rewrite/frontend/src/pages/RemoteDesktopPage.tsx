@@ -13,6 +13,7 @@ import Panel from "@/ui/Panel";
 import EmptyState from "@/ui/EmptyState";
 import type { Peer, RemoteDesktopSession, RemoteDesktopState } from "@/api";
 import { DEVICE_ONLINE_SECONDS, REMOTE_DESKTOP_CONNECT_TIMEOUT_MS } from "@/lib/constants";
+import { copyRemoteDesktopPixels, readRemoteDesktopFrame } from "@/lib/remoteDesktopFrame";
 
 const useStyles = makeStyles({
   row: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flexWrap: "wrap" },
@@ -36,9 +37,9 @@ export default function RemoteDesktopPage() {
   const { notify } = useShell();
   const appState = useAppState();
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const imageDataRef = useRef<ImageData | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const sessionsRef = useRef<ActiveSession[]>([]);
-  const dimensionsRef = useRef({ width: 0, height: 0 });
   const lastMouseRef = useRef(0);
   const connectTimersRef = useRef<Set<number>>(new Set());
   const [state, setState] = useState<RemoteDesktopState | null>(null);
@@ -94,7 +95,7 @@ export default function RemoteDesktopPage() {
   useEffect(() => {
     socketRef.current?.close();
     socketRef.current = null;
-    dimensionsRef.current = { width: 0, height: 0 };
+    imageDataRef.current = null;
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d", { alpha: false });
     if (canvas && ctx) { canvas.width = 0; canvas.height = 0; }
@@ -107,35 +108,30 @@ export default function RemoteDesktopPage() {
     socketRef.current = socket;
     socket.onopen = () => setStreamState("画面已连接");
     socket.onmessage = (message) => {
-      if (!(message.data instanceof ArrayBuffer) || message.data.byteLength < 16) return;
-      const bytes = new Uint8Array(message.data);
-      const view = new DataView(message.data);
-      const width = view.getUint32(0, false);
-      const height = view.getUint32(4, false);
-      const stride = view.getUint32(8, false);
-      const length = view.getUint32(12, false);
-      if (!width || !height || width > 32768 || height > 32768 || stride < width * 4 || length > bytes.byteLength - 16 || stride * height > length) return;
+      if (!(message.data instanceof ArrayBuffer)) return;
+      const frame = readRemoteDesktopFrame(message.data);
+      if (!frame) return;
+      const { width, height } = frame;
       const target = canvasRef.current;
       const context = target?.getContext("2d", { alpha: false });
       if (!target || !context) return;
       if (target.width !== width || target.height !== height) {
         target.width = width;
         target.height = height;
-        dimensionsRef.current = { width, height };
+        imageDataRef.current = null;
       }
-      const rgba = new Uint8ClampedArray(new ArrayBuffer(width * height * 4));
-      if (stride === width * 4) {
-        rgba.set(bytes.subarray(16, 16 + width * height * 4));
-      } else {
-        for (let row = 0; row < height; row++) rgba.set(bytes.subarray(16 + row * stride, 16 + row * stride + width * 4), row * width * 4);
+      if (!imageDataRef.current || imageDataRef.current.width !== width || imageDataRef.current.height !== height) {
+        imageDataRef.current = context.createImageData(width, height);
       }
-      context.putImageData(new ImageData(rgba, width, height), 0, 0);
+      const imageData = imageDataRef.current;
+      if (!imageData || !copyRemoteDesktopPixels(message.data, frame, imageData.data)) return;
+      context.putImageData(imageData, 0, 0);
       setSessions((current) => current.some((item) => item.id === active.id && !item.connected) ? current.map((item) => item.id === active.id ? { ...item, connected: true } : item) : current);
       setStreamState((current) => current === "画面已连接" ? current : "画面已连接");
     };
     socket.onerror = () => setStreamState("画面连接失败");
     socket.onclose = () => { if (socketRef.current === socket) setStreamState("画面已断开"); };
-    return () => { socket.close(); if (socketRef.current === socket) socketRef.current = null; };
+    return () => { socket.close(); if (socketRef.current === socket) socketRef.current = null; imageDataRef.current = null; };
   }, [activeID, active?.id, active?.stream_url]);
 
   async function toggleHost(checked: boolean) {
@@ -190,7 +186,7 @@ export default function RemoteDesktopPage() {
 
   function canvasPoint(event: ReactMouseEvent<HTMLCanvasElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
-    const size = dimensionsRef.current;
+    const size = { width: event.currentTarget.width, height: event.currentTarget.height };
     return { x: Math.max(0, Math.min(size.width - 1, Math.round((event.clientX - rect.left) * size.width / rect.width))), y: Math.max(0, Math.min(size.height - 1, Math.round((event.clientY - rect.top) * size.height / rect.height))) };
   }
 
@@ -226,7 +222,7 @@ export default function RemoteDesktopPage() {
           <Panel title="本机授权" icon={<Desktop24Regular />}>
             <PageStack>
               <Checkbox disabled={busy || !state?.supported || !state.initialized} checked={!!state?.host?.enabled} onChange={(_, data) => void toggleHost(!!data.checked)} label="允许其他局域网设备申请控制本机" />
-              <Text className={styles.note}>每次连接都需要本机确认；同意只对这次会话有效。关闭后，本机不会接受远程控制申请。</Text>
+              <Text className={styles.note}>每次连接需本机批准，仅本次会话有效</Text>
             </PageStack>
           </Panel>
 
@@ -240,7 +236,7 @@ export default function RemoteDesktopPage() {
                   </div>
                   <Button size="small" appearance="primary" disabled={busy || !state?.supported || !state.initialized} onClick={() => void connect(peer)}>申请控制</Button>
                 </div>
-              )) : <EmptyState className={styles.empty} icon={<Desktop24Regular />} title="暂无在线局域网设备" text="先在设备总览中确认对端已出现；对端也需开启远程控制申请。" />}
+              )) : <EmptyState className={styles.empty} icon={<Desktop24Regular />} title="暂无在线局域网设备" text="连接设备并让对端开启远程控制申请" />}
             </PageStack>
           </Panel>
         </PageStack>

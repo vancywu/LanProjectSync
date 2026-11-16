@@ -264,14 +264,13 @@ type scanRun struct {
 	failure   error
 
 	excludes excludeMatcher
-	folded   map[string]struct{}
 	skipped  []string
 	walked   int64
 	throttle throttle
 }
 
 func newScanRun(ctx context.Context, cancel context.CancelFunc, rootFS *os.Root, prefix, rootPath string, rules []string, metadata bool, workers int, cache *Cache, report Reporter) *scanRun {
-	r := &scanRun{ctx: ctx, cancel: cancel, rootFS: rootFS, prefix: prefix, rootPath: rootPath, metadata: metadata, workers: workers, cache: cache, report: report, excludes: newExcludeMatcher(rules), manifest: Manifest{}, folded: map[string]struct{}{}, skipped: []string{}}
+	r := &scanRun{ctx: ctx, cancel: cancel, rootFS: rootFS, prefix: prefix, rootPath: rootPath, metadata: metadata, workers: workers, cache: cache, report: report, excludes: newExcludeMatcher(rules), manifest: Manifest{}, skipped: []string{}}
 	r.work = make(chan scanItem, workers*4)
 	r.records = make(chan cacheRecord, workers*4)
 	r.cacheRead = cache.reader()
@@ -357,6 +356,11 @@ func (r *scanRun) finish() {
 }
 
 func (r *scanRun) walk(dir string) error {
+	// Windows path collisions can only occur between sibling names. Keeping a
+	// folded copy of every full relative path used memory proportional to the
+	// entire tree, duplicating the manifest's largest keys on million-file
+	// projects. Scope this index to the current directory instead.
+	foldedNames := make(map[string]struct{})
 	return rootDirEntries(r.rootFS, dir, func(entry os.DirEntry) error {
 		if err := ContextError(r.ctx); err != nil {
 			return err
@@ -402,14 +406,12 @@ func (r *scanRun) walk(dir string) error {
 			r.skipped = append(r.skipped, outputName)
 			return nil
 		}
-		fold := strings.ToLower(name)
-		if _, ok := r.folded[fold]; ok {
+		if !reserveFoldedName(foldedNames, entry.Name()) {
 			// Windows cannot hold both names. Keep the first deterministic
 			// entry and report the other instead of failing the whole sync.
 			r.skipped = append(r.skipped, outputName)
 			return nil
 		}
-		r.folded[fold] = struct{}{}
 		r.walked++
 		if r.walked > maxManifestEntries {
 			return fmt.Errorf("项目内容过多，最多检查 %d 个文件和文件夹", maxManifestEntries)
@@ -501,6 +503,15 @@ func (r *scanRun) walk(dir string) error {
 		}
 		return nil
 	})
+}
+
+func reserveFoldedName(names map[string]struct{}, name string) bool {
+	folded := strings.ToLower(name)
+	if _, exists := names[folded]; exists {
+		return false
+	}
+	names[folded] = struct{}{}
+	return true
 }
 
 func ScanSelected(ctx context.Context, root, name string, rules []string, cache *Cache, report Reporter) (Manifest, error) {

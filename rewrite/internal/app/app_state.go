@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"time"
 
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -168,6 +170,7 @@ func (a *App) onEngine(kind string, value any) {
 		go a.refreshHistory()
 		a.changed()
 	case "devices":
+		a.adoptDiscoveredAddresses()
 		a.changed()
 	case "log":
 		a.Log(fmt.Sprint(value))
@@ -226,6 +229,7 @@ func (a *App) refreshHistory() {
 }
 
 func (a *App) State() map[string]any {
+	a.refreshRetryViewsAsync()
 	var networkView campus.View
 	if a.networkAuth != nil {
 		networkView = a.networkAuth.View()
@@ -248,62 +252,7 @@ func (a *App) State() map[string]any {
 		}
 		return fmt.Sprint(projects[i]["name"]) < fmt.Sprint(projects[j]["name"])
 	})
-	devices := []engine.Peer{}
-	addresses := map[string]bool{}
-	seenIDs := map[string]bool{}
-	ownPort := a.service.Port()
-	ownAddress := fmt.Sprintf("127.0.0.1:%d", ownPort)
-	for _, p := range a.service.Peers {
-		if p.ID == a.cfg.ID || (p.Port == ownPort && p.Name == a.cfg.Name) {
-			continue
-		}
-		// Unverified peers that have not been seen recently are ghosts from
-		// earlier discovery sweeps; hide them so the overview only shows
-		// devices that are actually reachable or already paired.
-		if !p.Verified && engine.Now()-p.Seen > 30 {
-			continue
-		}
-		p.Favorite = a.favorite(p)
-		if engine.Now()-p.Seen > 12 {
-			p.Connected = false
-		}
-		connected := false
-		if _, ok := a.links[p.ID]; ok {
-			connected = true
-		} else {
-			for _, link := range a.links {
-				if link.client.Address == p.Address {
-					connected = true
-					break
-				}
-			}
-		}
-		p.Connected = connected
-		devices = append(devices, p)
-		addresses[p.Address] = true
-		seenIDs[p.ID] = true
-	}
-	for _, addr := range a.cfg.Peers {
-		if a.cfg.DeviceIDs[addr] == a.cfg.ID || addr == ownAddress {
-			continue
-		}
-		if !addresses[addr] && !seenIDs[a.cfg.DeviceIDs[addr]] {
-			name := a.cfg.DeviceNames[addr]
-			if name == "" {
-				name = addr
-			}
-			connected := false
-			for _, link := range a.links {
-				if link.client.Address == addr {
-					connected = true
-					break
-				}
-			}
-			p := engine.Peer{Address: addr, Name: name, Connected: connected}
-			p.Favorite = a.favorite(p)
-			devices = append(devices, p)
-		}
-	}
+	devices := a.devicesLocked()
 	connections := []map[string]any{}
 	for _, link := range a.links {
 		connections = append(connections, map[string]any{"id": link.info.ID, "name": link.info.Name, "address": link.client.Address, "projects": link.info.Projects})
@@ -386,15 +335,216 @@ func (a *App) State() map[string]any {
 	if len(conflicts) > 200 {
 		conflicts = conflicts[len(conflicts)-200:]
 	}
-	if time.Since(a.retriesAt) > 5*time.Second {
-		a.retries = engine.ListRetryViews(a.data)
-		a.retriesAt = time.Now()
-	}
 	var ayakaleafView any = map[string]any{}
 	if a.ayakaleaf != nil {
 		ayakaleafView = a.ayakaleaf.View()
 	}
 	return map[string]any{"id": a.cfg.ID, "name": a.cfg.Name, "projects": projects, "devices": devices, "connections": connections, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "conflicts": conflicts, "retries": a.retries, "auto_sync": autoSync, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "resume_enabled": a.cfg.ResumeEnabled, "code": a.cfg.Code, "fingerprint": a.service.Fingerprint, "port": a.service.Port(), "version": a.build.Version, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "network_auth": networkView, "netbird": netbirdView, "transfer_result": a.resultViewLocked(), "acl_repair": a.aclRepairViewLocked(), "resumes": a.resumeViews(), "file_transfer": a.fileTransferView(), "ayakaleaf": ayakaleafView, "remote_desktop_auth": a.remoteDesktopAuthView()}
+}
+
+// refreshRetryViewsAsync keeps retry-record disk reads out of State's global
+// locks. State is emitted several times per second, so a slow disk must not
+// block device discovery, transfers, or unrelated UI state updates.
+func (a *App) refreshRetryViewsAsync() {
+	a.refreshRetryViewsAsyncWith(engine.ListRetryViews)
+}
+
+func (a *App) refreshRetryViewsAsyncWith(load func(string) []engine.RetryView) {
+	a.mu.Lock()
+	stale := time.Since(a.retriesAt) > 5*time.Second
+	a.mu.Unlock()
+	if !stale || !a.retryRefreshMu.TryLock() {
+		return
+	}
+	go func() {
+		defer a.retryRefreshMu.Unlock()
+		a.mu.Lock()
+		if time.Since(a.retriesAt) <= 5*time.Second {
+			a.mu.Unlock()
+			return
+		}
+		revision := a.retryRevision
+		data := a.data
+		a.mu.Unlock()
+
+		retries := load(data)
+
+		a.mu.Lock()
+		updated := a.retryRevision == revision
+		if updated {
+			a.retries = retries
+			a.retriesAt = time.Now()
+		}
+		a.mu.Unlock()
+		if updated {
+			a.changed()
+		}
+	}()
+}
+
+// invalidateRetryViewsLocked marks the disk-backed retry summary as stale.
+// Callers must hold a.mu. The revision prevents a slower refresh from
+// overwriting a newer retry/discard operation.
+func (a *App) invalidateRetryViewsLocked() {
+	a.retriesAt = time.Time{}
+	a.retryRevision++
+}
+
+const (
+	// A discovered device is fresh while its announcements keep arriving every
+	// few seconds. Older entries must not override a working saved address.
+	peerSeenFreshSeconds = 12.0
+	// Strangers that stop announcing are hidden quickly; they are only offered
+	// while a pairing opportunity is actually happening. This matches the
+	// overview's online window, so a stale stranger becomes invisible instead
+	// of lingering as an offline "ghost".
+	unverifiedPeerGraceSeconds = 14.0
+	// A saved address is replaced only after the device has announced the same
+	// new address for this long, so multi-homed flapping cannot rewrite it.
+	savedPeerAdoptSeconds = 15.0
+)
+
+// adoptDiscoveredAddresses moves a saved device to an address that discovery
+// has reported consistently. Without this a DHCP change kept the old address in
+// settings.json, so reconnecting after the device went offline dialed a dead IP
+// and the overview looked like it had two versions of the same device.
+func (a *App) adoptDiscoveredAddresses() {
+	now := engine.Now()
+	a.service.Mu.Lock()
+	changed := false
+	for _, peer := range a.service.Peers {
+		if !peer.Verified || peer.ID == "" || peer.ID == a.cfg.ID || peer.Address == "" {
+			continue
+		}
+		if peer.AddressSeen <= 0 || now-peer.AddressSeen < savedPeerAdoptSeconds {
+			continue
+		}
+		for _, address := range a.cfg.Peers {
+			if address == peer.Address || a.cfg.DeviceIDs[address] != peer.ID {
+				continue
+			}
+			if a.cfg.SavePeer(peer.Address, peer.ID, peer.Name, peer.Seen) {
+				changed = true
+			}
+			break
+		}
+	}
+	if changed {
+		_ = a.save()
+	}
+	a.service.Mu.Unlock()
+	if changed {
+		a.changed()
+	}
+}
+
+// devicesLocked merges live discovery with the saved device list. It keeps one
+// row per device: an address that a device used before (old DHCP lease, other
+// adapter, previous install) can no longer appear next to the current one.
+// Caller holds a.mu and a.service.Mu.
+func (a *App) devicesLocked() []engine.Peer {
+	devices := make([]engine.Peer, 0, len(a.service.Peers)+len(a.cfg.Peers))
+	addresses := map[string]bool{}
+	seenIDs := map[string]bool{}
+	now := engine.Now()
+	for _, p := range a.service.Peers {
+		if p.ID == "" || p.ID == a.cfg.ID || engine.IsLocalHost(p.Host) {
+			continue
+		}
+		// Unverified peers that have not been seen recently are leftovers from
+		// earlier discovery sweeps; hide them so the overview only offers a
+		// pairing to devices that are actually announcing right now.
+		if !p.Verified && now-p.Seen > unverifiedPeerGraceSeconds {
+			continue
+		}
+		p.Favorite = a.favorite(p)
+		p.Connected = a.connectedLocked(p.ID, p.Address)
+		devices = append(devices, p)
+		addresses[p.Address] = true
+		seenIDs[p.ID] = true
+	}
+	// A manually added address can be connected before discovery sees it.
+	for id, link := range a.links {
+		if link == nil || id == a.cfg.ID || seenIDs[id] {
+			continue
+		}
+		address := link.client.Address
+		if addresses[address] {
+			seenIDs[id] = true
+			continue
+		}
+		host, portText, _ := net.SplitHostPort(address)
+		port, _ := strconv.Atoi(portText)
+		p := engine.Peer{ID: id, Name: link.info.Name, Host: host, Port: port, Address: address, Seen: now, Verified: true, Connected: true, ConnectionSeen: now}
+		p.Favorite = a.favorite(p)
+		devices = append(devices, p)
+		addresses[address] = true
+		seenIDs[id] = true
+	}
+	// Saved devices that are not currently discovered stay listed as one row
+	// per device, with their last successful contact instead of a fake "never
+	// connected" timestamp. Pick the newest saved address per device so a
+	// config that still contains history cannot add a second offline row.
+	bestSaved := map[string]string{}
+	for _, address := range a.cfg.Peers {
+		id := a.cfg.DeviceIDs[address]
+		if id == "" {
+			continue
+		}
+		if current, ok := bestSaved[id]; !ok || a.cfg.PeerSeen[address] >= a.cfg.PeerSeen[current] {
+			bestSaved[id] = address
+		}
+	}
+	for _, address := range a.cfg.Peers {
+		if addresses[address] {
+			continue
+		}
+		id := a.cfg.DeviceIDs[address]
+		if id == a.cfg.ID || (id != "" && seenIDs[id]) {
+			continue
+		}
+		if id != "" && bestSaved[id] != address {
+			continue
+		}
+		host, portText, _ := net.SplitHostPort(address)
+		if engine.IsLocalHost(host) {
+			continue
+		}
+		port, _ := strconv.Atoi(portText)
+		if id == "" && a.cfg.PeerPins[address] == "" {
+			continue
+		}
+		name := a.cfg.DeviceNames[address]
+		if name == "" {
+			name = address
+		}
+		p := engine.Peer{ID: id, Name: name, Host: host, Port: port, Address: address, Seen: a.cfg.PeerSeen[address], Verified: true, Connected: a.connectedLocked(id, address)}
+		p.Favorite = a.favorite(p)
+		devices = append(devices, p)
+		addresses[address] = true
+		if id != "" {
+			seenIDs[id] = true
+		}
+	}
+	return devices
+}
+
+// connectedLocked reports whether this app currently holds a link to the
+// device, either by device id or by the address the link dialed.
+func (a *App) connectedLocked(id, address string) bool {
+	if id != "" {
+		if _, ok := a.links[id]; ok {
+			return true
+		}
+	}
+	if address != "" {
+		for _, link := range a.links {
+			if link != nil && link.client.Address == address {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a *App) favorite(p engine.Peer) bool {
@@ -495,7 +645,7 @@ func (a *App) endTask(label string, e error) {
 	a.busy = false
 	a.cancel = nil
 	a.pending = false
-	a.retriesAt = time.Time{}
+	a.invalidateRetryViewsLocked()
 	if e != nil {
 		a.errorText = e.Error()
 		a.message = "操作未完成"

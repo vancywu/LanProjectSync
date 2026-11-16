@@ -116,7 +116,15 @@ export default function TerminalPage() {
   }
 
   function requestClose(id: string) {
-    ask("结束终端", "对端进程也会被终止", () => { void closeTab(id); });
+    const target = snapshot.tabs.find((item) => item.id === id);
+    const stopsRemote = !!target?.panes.some((pane) => pane.state === "running" && !pane.viewOnly);
+    ask(stopsRemote ? "结束终端" : "关闭终端视图", stopsRemote ? "将终止对端进程" : "只关闭本机视图", () => { void closeTab(id, (message) => notify(message, "warning")); });
+  }
+
+  function requestClosePane(tabId: string, paneId: string) {
+    const pane = snapshot.tabs.find((item) => item.id === tabId)?.panes.find((item) => item.id === paneId);
+    if (!pane || pane.viewOnly || pane.state !== "running") { void closePane(tabId, paneId); return; }
+    ask("结束终端", "将终止对端进程", () => { void closePane(tabId, paneId, (message) => notify(message, "warning")); });
   }
 
   const runningCount = tab?.panes.filter((pane) => pane.state === "running").length || 0;
@@ -132,7 +140,7 @@ export default function TerminalPage() {
               title={tab.title}
               icon={<WindowConsole20Regular />}
               meta={tab.hostName + (tab.projectName ? " · " + tab.projectName : "") + (tab.dir ? " / " + tab.dir : "")}
-              badge={<Badge appearance="tint" color={tab.status === "ready" ? "success" : tab.status === "error" || tab.status === "rejected" ? "danger" : "warning"}>{tab.status === "ready" ? runningCount + " 会话" : tab.status === "waiting" ? "等待授权" : tab.status === "requesting" ? "申请授权" : tab.status === "rejected" ? "已拒绝" : "连接异常"}</Badge>}
+              badge={<Badge appearance="tint" color={tab.status === "ready" ? (runningCount ? "success" : "subtle") : tab.status === "error" || tab.status === "rejected" ? "danger" : "warning"}>{tab.status === "ready" ? (runningCount ? runningCount + " 会话" : tab.panes.some((pane) => pane.state === "ended") ? "已终止" : "已退出") : tab.status === "waiting" ? "等待批准" : tab.status === "requesting" ? "申请授权" : tab.status === "rejected" ? "已拒绝" : "连接异常"}</Badge>}
               actions={<>
                 <Tooltip content="新窗格" relationship="label"><Button size="small" appearance="subtle" icon={<Add24Regular />} disabled={tab.status !== "ready" || tab.panes.length >= 4} onClick={() => void addPane(tab.id)} aria-label="新窗格" /></Tooltip>
                 <Tooltip content={tab.layout === "row" ? "上下分屏" : "左右分屏"} relationship="label"><Button size="small" appearance="subtle" icon={<SplitHorizontal24Regular />} disabled={tab.status !== "ready" || tab.panes.length >= 4} onClick={async () => { setLayout(tab.id, tab.layout === "row" ? "column" : "row"); if (tab.panes.length < 2) await addPane(tab.id); }} aria-label="切换分屏" /></Tooltip>
@@ -166,17 +174,21 @@ export default function TerminalPage() {
                 onClick={() => setActivePane(tab.id, pane.id)}>
                 <div className={styles.paneHead}>
                   <span>{pane.name}</span>
-                  <Badge size="small" appearance="tint" color={pane.state === "running" ? "success" : "subtle"}>{pane.state === "running" ? "运行中" : "已结束 " + pane.exit}</Badge>
+                  <Badge size="small" appearance="tint" color={pane.state === "running" ? "success" : pane.state === "ended" ? "danger" : "subtle"}>{pane.state === "running" ? "运行中" : pane.state === "ended" ? "对端已终止" : "已退出 " + pane.exit}</Badge>
                   <span className={styles.grow} />
-                  <Button size="small" appearance="subtle" icon={<Dismiss24Regular />} aria-label="结束窗格" onClick={() => void closePane(tab.id, pane.id)} />
+                  <Button size="small" appearance="subtle" icon={<Dismiss24Regular />} aria-label={pane.viewOnly ? "关闭终端视图" : "结束终端"} onClick={() => requestClosePane(tab.id, pane.id)} />
                 </div>
                 <div className={styles.paneBody}>
                   {pane.state === "running" ? (
                     <TerminalPane key={pane.id} ref={(handle) => { panesRef.current.set(pane.id, handle); }} hostKey={tab.hostKey} sessionId={pane.sessionId} settings={settings} readOnly={pane.viewOnly}
-                      onExit={(code) => setPaneState(tab.id, pane.id, "exited", code)}
+                      onExit={(code, exitState) => {
+                        const paneState = exitState === "ended" ? "ended" : "exited";
+                        setPaneState(tab.id, pane.id, paneState, code);
+                        if (paneState === "ended" && !pane.closing) notify(pane.viewOnly ? "终端已结束" : "对端已终止终端", "warning");
+                      }}
                       onContextMenu={(event) => setMenu(event)} />
                   ) : (
-                    <div className={styles.gate}><div className={styles.gateInner}><Text>会话已结束（退出码 {pane.exit}）</Text><Button size="small" onClick={() => void restartPane(tab.id, pane.id)}>重新启动</Button></div></div>
+                    <div className={styles.gate}><div className={styles.gateInner}><Text>{pane.state === "ended" ? "对端已终止终端" : `终端已退出（${pane.exit}）`}</Text><Button size="small" onClick={() => pane.viewOnly ? void closePane(tab.id, pane.id) : void restartPane(tab.id, pane.id, (message) => notify(message, "warning"))}>{pane.viewOnly ? "移除" : "新建会话"}</Button></div></div>
                   )}
                 </div>
               </div>
@@ -228,8 +240,8 @@ export default function TerminalPage() {
           <MenuDivider />
           <MenuItem icon={<SplitHorizontal24Regular />} disabled={!tab || tab.panes.length >= 4} onClick={() => { if (tab) { setLayout(tab.id, "row"); if (tab.panes.length < 2) void addPane(tab.id); } setMenu(null); }}>左右分屏</MenuItem>
           <MenuItem icon={<SplitVertical24Regular />} disabled={!tab || tab.panes.length >= 4} onClick={() => { if (tab) { setLayout(tab.id, "column"); if (tab.panes.length < 2) void addPane(tab.id); } setMenu(null); }}>上下分屏</MenuItem>
-          <MenuItem disabled={!activePane} onClick={() => { if (tab && activePane) void restartPane(tab.id, activePane.id); setMenu(null); }}>重新启动会话</MenuItem>
-          <MenuItem disabled={!activePane} onClick={() => { if (tab && activePane) void closePane(tab.id, activePane.id); setMenu(null); }}>结束窗格</MenuItem>
+          <MenuItem disabled={!activePane || activePane.viewOnly} onClick={() => { if (tab && activePane) void restartPane(tab.id, activePane.id, (message) => notify(message, "warning")); setMenu(null); }}>新建会话</MenuItem>
+          <MenuItem disabled={!activePane} onClick={() => { if (tab && activePane) requestClosePane(tab.id, activePane.id); setMenu(null); }}>{activePane?.viewOnly ? "关闭终端视图" : "结束终端"}</MenuItem>
         </MenuList>
       </ContextMenu>
 
@@ -243,7 +255,7 @@ export default function TerminalPage() {
           <Button appearance="primary" disabled={!pickerHost} onClick={confirmPicker}>打开终端</Button>
         </>}
       >
-        <Field label="设备" hint="首次连接需要对方批准">
+        <Field label="设备" hint="首次连接需对方批准">
           <Select value={pickerHost} onChange={(event) => { setPickerHost(event.target.value); setPickerProject(""); }}>
             {devices.map((device) => <option key={device.key} value={device.key}>{device.name}{device.address ? " · " + device.address : ""}</option>)}
           </Select>

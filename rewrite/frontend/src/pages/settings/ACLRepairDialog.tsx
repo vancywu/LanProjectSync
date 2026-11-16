@@ -36,7 +36,7 @@ export default function ACLRepairDialog({ open, onClose }: Props) {
   function repair() {
     if (!view?.total) return;
     const visible = view.truncated ? "列表仅展示前 2000 项，" : "";
-    ask("修复文件权限", `${visible}将修复全部 ${view.total} 项，把所有者改为当前用户并恢复权限继承，修改前会备份 ACL。需要管理员身份。`, () => {
+    ask("修复文件权限", `${visible}修复 ${view.total} 项并备份原权限，需要管理员身份`, () => {
       setConfirming(true);
       void runCommand({ action: "acl-repair-apply" }).finally(() => setConfirming(false));
     });
@@ -57,20 +57,20 @@ export default function ACLRepairDialog({ open, onClose }: Props) {
     >
       <div className={styles.body}>
         <Text className={styles.hint}>
-          旧版本以管理员身份运行时创建的文件，所有者可能是 BUILTIN\Administrators，普通用户会收到“拒绝访问”。
-          扫描所有已添加项目，列出所有者异常或当前用户缺少读写权限的文件和目录。
-          修复前会备份 ACL，需要管理员身份。
+          管理员创建的文件可能被普通用户拒绝访问
+          扫描已添加项目，检查所有者和读写权限
+          修复前自动备份权限，需要管理员身份
         </Text>
         {view?.scanning ? <Spinner size="small" label="正在扫描项目" /> : null}
         {view?.errors?.length ? <MessageBar intent="warning">{view.errors.slice(0, 3).join("；")}</MessageBar> : null}
-        {view?.last && (view.last.repaired || view.last.failed) ? (
-          <MessageBar intent={view.last.failed ? "warning" : "success"}>
-            已修复 {view.last.repaired} 项{view.last.failed ? `，失败 ${view.last.failed} 项` : ""}{view.backup ? `；备份位于 ${view.backup}` : ""}
+        {view?.last && (view.last.repaired || view.last.failed || view.last.cancelled) ? (
+          <MessageBar intent={view.last.failed || view.last.cancelled ? "warning" : "success"}>
+            {view.last.cancelled ? "已停止" : "已修复"} {view.last.repaired} 项{view.last.failed ? `，失败 ${view.last.failed} 项` : ""}{view.last.cancelled ? `，未处理 ${view.last.cancelled} 项` : ""}{view.backup ? `；备份位于 ${view.backup}` : ""}
           </MessageBar>
         ) : null}
         {view?.last?.errors?.length ? <MessageBar intent="warning">{view.last.errors.slice(0, 3).join("；")}</MessageBar> : null}
         {view?.done && !view.last?.repaired && !view.last?.failed ? (
-          <Text className={styles.hint}>扫描了 {view.projects} 个项目、{view.scanned} 项，需要修复 {view.total} 项。</Text>
+          <Text className={styles.hint}>已扫描 {view.projects} 个项目、{view.scanned} 项，发现 {view.total} 项需修复</Text>
         ) : null}
         {candidates.length ? (
           <>
@@ -87,7 +87,7 @@ export default function ACLRepairDialog({ open, onClose }: Props) {
             </div>
           </>
         ) : view?.done && !view?.last?.repaired && !view?.last?.failed ? (
-          <Text className={styles.hint}>没有发现需要修复的文件或目录。</Text>
+          <Text className={styles.hint}>没有发现需要修复的项目</Text>
         ) : null}
       </div>
     </AppDialog>

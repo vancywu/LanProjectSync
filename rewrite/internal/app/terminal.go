@@ -87,10 +87,9 @@ func (a *App) Terminal(host string, cmd terminal.Command) (terminal.Reply, error
 	cmd.Device = device
 	var reply terminal.Reply
 	err = peer.client.Call(ctx, "POST", "/terminal", cmd, &reply, "")
-	if err != nil && (cmd.Op == "request" || cmd.Op == "poll" || cmd.Op == "resize") {
-		// Read-only/approval operations are safe to retry on a fresh TLS client.
-		// Never replay terminal input or create here: that would duplicate a shell
-		// or execute the same keystrokes twice after an ambiguous failure.
+	if err != nil && (cmd.Op == "request" || cmd.Op == "poll" || cmd.Op == "resize" || cmd.Op == "end") {
+		// These operations are idempotent and safe to retry on a fresh TLS client.
+		// Never replay terminal input or create after an ambiguous failure.
 		a.dropTerminalPeer(peer.key)
 		if again, retryErr := a.terminalPeerFor(ctx, host); retryErr == nil {
 			err = again.client.Call(ctx, "POST", "/terminal", cmd, &reply, "")
@@ -252,10 +251,18 @@ func (a *App) resolveHost(host string) (key, address string) {
 			return id, peer.Address
 		}
 	}
-	a.service.Mu.Unlock()
-	a.service.Mu.Lock()
-	for addr, id := range a.cfg.DeviceIDs {
-		if id == host && addr != "" {
+	// A saved address can be stale after a DHCP change. Resolve its device id
+	// to the address discovery currently reports, if any.
+	id := a.cfg.DeviceIDs[host]
+	if id == "" {
+		id = host
+	}
+	if peer, ok := a.service.Peers[id]; ok && peer.Address != "" && engine.Now()-peer.Seen < peerSeenFreshSeconds {
+		a.service.Mu.Unlock()
+		return id, peer.Address
+	}
+	for addr, candidate := range a.cfg.DeviceIDs {
+		if candidate == id && addr != "" {
 			a.service.Mu.Unlock()
 			return id, addr
 		}

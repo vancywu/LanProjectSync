@@ -9,9 +9,10 @@ export type TermPane = {
   shell: string;
   project: string;
   dir: string;
-  state: "running" | "exited";
+  state: "running" | "exited" | "ended";
   exit: number;
   viewOnly?: boolean;
+  closing?: boolean;
 };
 export type TermTab = {
   id: string;
@@ -34,6 +35,7 @@ export type TermTab = {
 type Snapshot = { tabs: TermTab[]; active: string | null };
 
 const STORAGE_KEY = "lps.terminals.v1";
+const TERMINAL_APPROVAL_MAX_CONSECUTIVE_ERRORS = 4;
 
 function loadPersisted(): Snapshot {
   try {
@@ -41,13 +43,18 @@ function loadPersisted(): Snapshot {
     if (!raw) return { tabs: [], active: null };
     const parsed = JSON.parse(raw) as Snapshot;
     if (!Array.isArray(parsed.tabs)) return { tabs: [], active: null };
-    // Restored tabs keep their layout (host/project/dir/split) but drop
-    // persisted panes: a pane saved as "running" has no live connection after
-    // an app restart, so showing it would look active while typing does nothing.
-    // Clearing panes makes openTerminal → addPane run the full ensureAccess →
-    // create flow, which re-authenticates with the remote peer and starts a
-    // fresh session. The user sees "正在申请终端授权" briefly, then a working terminal.
-    for (const tab of parsed.tabs) { tab.panes = []; tab.activePane = ""; tab.status = "requesting"; tab.message = ""; }
+    // Keep session ids so a reopened window can reattach to a still-running
+    // remote PTY. The terminal pane requests a fresh screen snapshot on attach.
+    for (const tab of parsed.tabs) {
+      tab.panes = Array.isArray(tab.panes) ? tab.panes.filter((pane) => pane && pane.sessionId) : [];
+      for (const pane of tab.panes) {
+        if (pane.state !== "exited" && pane.state !== "ended") pane.state = "running";
+        pane.closing = false;
+      }
+      tab.activePane = tab.panes.some((pane) => pane.id === tab.activePane) ? tab.activePane : (tab.panes[0]?.id || "");
+      tab.status = tab.panes.length ? "ready" : "requesting";
+      tab.message = "";
+    }
     const active = parsed.active && parsed.tabs.some((item) => item.id === parsed.active) ? parsed.active : (parsed.tabs[0]?.id || null);
     return { tabs: parsed.tabs, active };
   } catch {
@@ -102,16 +109,24 @@ export async function ensureAccess(tab: TermTab): Promise<boolean> {
   }
   if (reply.state === "approved") { approved.add(tab.hostKey); update(tab.id, { status: "ready", message: "" }); return true; }
   if (reply.state === "rejected") { update(tab.id, { status: "rejected", message: "对方拒绝了终端访问申请" }); return false; }
-  update(tab.id, { status: "waiting", message: "等待对方在“终端访问申请”中点击允许…" });
+  update(tab.id, { status: "waiting", message: "等待对方批准" });
+  let consecutiveErrors = 0;
   for (let attempt = 0; attempt < 240; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 1500));
     if (!state.tabs.some((item) => item.id === tab.id)) return false;
     try {
       const check = await api.terminal(tab.hostKey, { op: "permission", id: reply.id || "" });
+      consecutiveErrors = 0;
       if (check.state === "approved") { approved.add(tab.hostKey); update(tab.id, { status: "ready", message: "" }); return true; }
       if (check.state === "rejected") { update(tab.id, { status: "rejected", message: "对方拒绝了终端访问申请" }); return false; }
       if (check.state !== "waiting") { update(tab.id, { status: "error", message: "授权申请已失效，请重新打开终端" }); return false; }
-    } catch { /* transient network error; keep waiting */ }
+    } catch {
+      consecutiveErrors += 1;
+      if (consecutiveErrors >= TERMINAL_APPROVAL_MAX_CONSECUTIVE_ERRORS) {
+        update(tab.id, { status: "error", message: "对端连接中断，请重试" });
+        return false;
+      }
+    }
   }
   update(tab.id, { status: "error", message: "等待授权超时" });
   return false;
@@ -176,24 +191,31 @@ export function focusTab(id: string) {
   if (tab && !tab.panes.length) void addPane(id);
 }
 export function setActivePane(tabId: string, paneId: string) { update(tabId, { activePane: paneId }); }
-export function setPaneState(tabId: string, paneId: string, paneState: "running" | "exited", exit: number) { updatePane(tabId, paneId, { state: paneState, exit }); }
+export function setPaneState(tabId: string, paneId: string, paneState: "running" | "exited" | "ended", exit: number) { updatePane(tabId, paneId, { state: paneState, exit }); }
 export function setLayout(tabId: string, layout: "row" | "column") { update(tabId, { layout }); }
 export function setRatio(tabId: string, ratio: number) { update(tabId, { ratio: Math.min(0.85, Math.max(0.15, ratio)) }); }
 
-export async function closePane(tabId: string, paneId: string) {
+export async function closePane(tabId: string, paneId: string, onFailure?: (message: string) => void) {
   const tab = state.tabs.find((item) => item.id === tabId);
   const pane = tab?.panes.find((item) => item.id === paneId);
   if (!tab || !pane) return;
-  if (!pane.viewOnly) void api.terminal(tab.hostKey, { op: "end", id: pane.sessionId }).catch(() => undefined);
+  if (tab.panes.length === 1) { await closeTab(tabId, onFailure); return; }
+  if (!pane.viewOnly && pane.state === "running") {
+    updatePane(tabId, paneId, { closing: true });
+    try { await api.terminal(tab.hostKey, { op: "end", id: pane.sessionId }); }
+    catch { updatePane(tabId, paneId, { closing: false }); onFailure?.("无法联系对端，请重连后结束终端"); return; }
+  }
   const panes = tab.panes.filter((item) => item.id !== paneId);
-  if (!panes.length) { await closeTab(tabId); return; }
   update(tabId, { panes, activePane: tab.activePane === paneId ? panes[panes.length - 1].id : tab.activePane });
 }
 
-export async function closeTab(tabId: string) {
+export async function closeTab(tabId: string, onFailure?: (message: string) => void) {
   const tab = state.tabs.find((item) => item.id === tabId);
   if (!tab) return;
-  for (const pane of tab.panes) if (pane.state === "running" && !pane.viewOnly) void api.terminal(tab.hostKey, { op: "end", id: pane.sessionId }).catch(() => undefined);
+  const activePanes = tab.panes.filter((pane) => pane.state === "running" && !pane.viewOnly);
+  if (activePanes.length) update(tabId, { panes: tab.panes.map((pane) => activePanes.some((item) => item.id === pane.id) ? { ...pane, closing: true } : pane) });
+  const results = await Promise.allSettled(activePanes.map((pane) => api.terminal(tab.hostKey, { op: "end", id: pane.sessionId })));
+  if (results.some((result) => result.status === "rejected")) onFailure?.("部分终端未能联系对端");
   const tabs = state.tabs.filter((item) => item.id !== tabId);
   const index = state.tabs.findIndex((item) => item.id === tabId);
   const active = state.active === tabId ? (tabs[Math.max(0, index - 1)]?.id || null) : state.active;
@@ -201,7 +223,7 @@ export async function closeTab(tabId: string) {
   emit();
 }
 
-export async function restartPane(tabId: string, paneId: string) {
+export async function restartPane(tabId: string, paneId: string, onFailure?: (message: string) => void) {
   const tab = state.tabs.find((item) => item.id === tabId);
   const pane = tab?.panes.find((item) => item.id === paneId);
   if (!tab || !pane) return;
@@ -209,7 +231,11 @@ export async function restartPane(tabId: string, paneId: string) {
     update(tabId, { panes: tab.panes.filter((item) => item.id !== paneId), activePane: tab.panes.find((item) => item.id !== paneId)?.id || "" });
     return;
   }
-  void api.terminal(tab.hostKey, { op: "end", id: pane.sessionId }).catch(() => undefined);
+  if (pane.state === "running") {
+    updatePane(tabId, paneId, { closing: true });
+    try { await api.terminal(tab.hostKey, { op: "end", id: pane.sessionId }); }
+    catch { updatePane(tabId, paneId, { closing: false }); onFailure?.("无法联系对端，请重连后重试"); return; }
+  }
   update(tabId, { panes: tab.panes.filter((item) => item.id !== paneId), activePane: tab.panes.find((item) => item.id !== paneId)?.id || "" });
   await addPane(tabId);
 }

@@ -56,6 +56,10 @@ func (a *App) connect(ctx context.Context, address string, announce bool, sessio
 	if session == "" {
 		session = engine.ID()
 	}
+	// A saved row can outlive a DHCP or adapter change. Prefer the address
+	// discovery currently reports for the same device id instead of dialing the
+	// dead one and failing while the device is actually online.
+	address = a.freshPeerAddress(address)
 	a.service.Mu.Lock()
 	pin := a.cfg.PeerPins[address]
 	if pin == "" {
@@ -125,22 +129,10 @@ func (a *App) connect(ctx context.Context, address string, announce bool, sessio
 	p.Connected = true
 	p.Verified = true
 	a.service.Peers[info.ID] = p
-	a.cfg.DeviceNames[client.Address] = info.Name
-	a.cfg.DeviceIDs[client.Address] = info.ID
-	for i, value := range a.cfg.Favorites {
-		if value == client.Address {
-			a.cfg.Favorites[i] = "id:" + info.ID
-		}
-	}
-	found := false
-	for _, p := range a.cfg.Peers {
-		if p == client.Address {
-			found = true
-		}
-	}
-	if !found {
-		a.cfg.Peers = append(a.cfg.Peers, client.Address)
-	}
+	// One saved address per device: collapse the address this device used
+	// before (old DHCP lease or another adapter) and carry its name, pin and
+	// favorite over to the working address.
+	a.cfg.SavePeer(client.Address, info.ID, info.Name, engine.Now())
 	if a.cfg.PeerPins == nil {
 		a.cfg.PeerPins = map[string]string{}
 	}
@@ -289,9 +281,22 @@ func (a *App) heartbeat(ctx context.Context) {
 					}
 					a.service.Mu.Lock()
 					p := a.service.Peers[info.ID]
+					// Keep the working address authoritative. Multi-homed
+					// peers can be announced from several interfaces and the
+					// last announcement is not always the reachable one.
+					if host, portText, splitErr := net.SplitHostPort(current.client.Address); splitErr == nil && host != "" {
+						if p.Address != current.client.Address || p.AddressSeen <= 0 {
+							p.AddressSeen = engine.Now()
+						}
+						p.Host = host
+						p.Port, _ = strconv.Atoi(portText)
+						p.Address = current.client.Address
+					}
+					p.Name = info.Name
 					p.Seen = engine.Now()
 					p.ConnectionSeen = engine.Now()
 					p.Connected = true
+					p.Verified = true
 					a.service.Peers[info.ID] = p
 					a.service.Mu.Unlock()
 					changed = true
@@ -483,4 +488,23 @@ func (a *App) pairConnect(ctx context.Context, cmd Command) error {
 		return err
 	}
 	return a.connect(ctx, pending.Address, true, "")
+}
+
+// freshPeerAddress prefers the address discovery currently reports for the
+// device that owns this address. A saved row can point at a DHCP lease that has
+// already moved, which made connecting fail while adding the current address
+// manually worked.
+func (a *App) freshPeerAddress(address string) string {
+	address = strings.TrimSpace(address)
+	if address == "" || a.service == nil {
+		return address
+	}
+	a.service.Mu.Lock()
+	defer a.service.Mu.Unlock()
+	if id := a.cfg.DeviceIDs[address]; id != "" {
+		if peer, ok := a.service.Peers[id]; ok && peer.Address != "" && peer.ID != a.cfg.ID && engine.Now()-peer.Seen < peerSeenFreshSeconds {
+			return peer.Address
+		}
+	}
+	return address
 }

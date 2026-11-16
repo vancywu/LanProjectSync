@@ -251,7 +251,7 @@ export type ACLRepairState = {
   errors: string[];
   backup: string;
   done: boolean;
-  last: { repaired: number; failed: number; errors?: string[] };
+  last: { repaired: number; failed: number; cancelled?: number; errors?: string[] };
 };
 export type PreviewPage = {
   rows: FileRow[];

@@ -178,6 +178,20 @@ func TestScanReadsLargeFlatDirectoryInBoundedPages(t *testing.T) {
 	}
 }
 
+func TestFoldedNameCollisionScopeIsPerDirectory(t *testing.T) {
+	firstDirectory := map[string]struct{}{}
+	secondDirectory := map[string]struct{}{}
+	if !reserveFoldedName(firstDirectory, "Readme.txt") {
+		t.Fatal("first name was rejected")
+	}
+	if reserveFoldedName(firstDirectory, "README.TXT") {
+		t.Fatal("case-insensitive sibling collision was not rejected")
+	}
+	if !reserveFoldedName(secondDirectory, "README.TXT") {
+		t.Fatal("same name in a different directory was rejected")
+	}
+}
+
 func TestValidatePlanRejectsTotalSizeOverflow(t *testing.T) {
 	manifest := make(Manifest, 8192)
 	hash := strings.Repeat("a", 64)
@@ -187,6 +201,48 @@ func TestValidatePlanRejectsTotalSizeOverflow(t *testing.T) {
 	err := ValidatePlan(Plan{Source: manifest, Target: Manifest{}, Selections: []string{""}, Actions: []Action{}}, false)
 	if err == nil || !strings.Contains(err.Error(), "总大小") {
 		t.Fatalf("expected an overflow error, got %v", err)
+	}
+}
+
+func TestValidatePlanAllowsOnlyMissingCopyActionsInNoBulkPlans(t *testing.T) {
+	file := Entry{Kind: "file", Size: 3, SHA: HashPtr(strings.Repeat("a", 64))}
+	oldFile := Entry{Kind: "file", Size: 3, SHA: HashPtr(strings.Repeat("b", 64))}
+	source := Manifest{
+		"newdir":       {Kind: "dir"},
+		"newdir/a.txt": file,
+		"replace.txt":  file,
+	}
+	target := Manifest{
+		"replace.txt": oldFile,
+		"stale.txt":   oldFile,
+	}
+	plan, err := BuildPlan(source, target, []string{""}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	partial := filterTransferPlan(plan, map[string]bool{"newdir/a.txt": true})
+	if err := ValidatePlan(partial, false); err != nil {
+		t.Fatalf("partial copy plan rejected: %v", err)
+	}
+	var encoded bytes.Buffer
+	if err := writePlanJSON(context.Background(), &encoded, partial); err != nil {
+		t.Fatal(err)
+	}
+	var persisted Plan
+	if err := json.Unmarshal(encoded.Bytes(), &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if !persisted.NoBulk {
+		t.Fatal("partial-plan bulk restriction was not persisted")
+	}
+	if err := ValidatePlan(persisted, false); err != nil {
+		t.Fatalf("persisted partial copy plan rejected: %v", err)
+	}
+
+	bad := partial
+	bad.Actions = append([]Action(nil), partial.Actions[1:]...)
+	if err := ValidatePlan(bad, false); err == nil {
+		t.Fatal("plan with a required directory action missing was accepted")
 	}
 }
 

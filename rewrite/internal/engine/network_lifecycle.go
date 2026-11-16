@@ -325,8 +325,17 @@ func (s *Service) maintain() {
 					expired = append(expired, j)
 				}
 			}
+			nowSeen := Now()
 			for id, p := range s.Peers {
-				if Now()-p.ConnectionSeen > 12 && p.Connected {
+				// Discovered peers are a live cache. Expire ids that stopped
+				// announcing so reinstalled copies and long-gone devices do not
+				// pile up in the overview for the whole session.
+				if peerExpired(p, nowSeen) {
+					delete(s.Peers, id)
+					devicesChanged = true
+					continue
+				}
+				if nowSeen-p.ConnectionSeen > 12 && p.Connected {
 					p.Connected = false
 					s.Peers[id] = p
 					devicesChanged = true

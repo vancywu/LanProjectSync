@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -267,12 +268,82 @@ func BackupACLTree(ctx context.Context, root, backupPath string) error {
 	return nil
 }
 
-// RepairACLs sets the owner to the signed-in user and re-enables inheritance
-// for each candidate. Resetting the DACL is delegated to icacls because the
-// documented re-inheritance path is easy to get subtly wrong by hand.
+const (
+	aclRepairMaxWorkers = 4
+	aclRepairMaxErrors  = 1000
+)
+
+type aclRepairWork struct {
+	candidate ACLCandidate
+	aliases   int
+	depth     int
+}
+
+type aclRepairOutcome struct {
+	work      aclRepairWork
+	err       error
+	cancelled bool
+}
+
+func aclRepairPathKey(path string) string {
+	clean := filepath.Clean(path)
+	if absolute, err := filepath.Abs(clean); err == nil {
+		clean = absolute
+	}
+	return strings.ToUpper(clean)
+}
+
+func aclRepairPathDepth(path string) int {
+	clean := filepath.Clean(path)
+	volume := filepath.VolumeName(clean)
+	relative := strings.TrimLeft(clean[len(volume):], string(os.PathSeparator))
+	if relative == "" {
+		return 0
+	}
+	return 1 + strings.Count(relative, string(os.PathSeparator))
+}
+
+func repairACLPath(ctx context.Context, candidate ACLCandidate, user *windows.SID) (error, bool) {
+	if err := ContextError(ctx); err != nil {
+		return nil, true
+	}
+	if _, err := os.Lstat(candidate.Path); err != nil {
+		return fmt.Errorf("%s：%w", candidate.Path, err), false
+	}
+	if err := ContextError(ctx); err != nil {
+		return nil, true
+	}
+	if err := windows.SetNamedSecurityInfo(longPath(candidate.Path), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, user, nil, nil, nil); err != nil {
+		return fmt.Errorf("%s：设置所有者失败：%w", candidate.Path, err), false
+	}
+	if err := ContextError(ctx); err != nil {
+		return fmt.Errorf("%s：所有者已更新，权限重置被取消", candidate.Path), false
+	}
+	cmd := exec.CommandContext(ctx, "icacls", longPath(candidate.Path), "/reset")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("%s：所有者已更新，权限重置被取消", candidate.Path), false
+		}
+		return fmt.Errorf("%s：重置继承失败：%s", candidate.Path, strings.TrimSpace(string(output))), false
+	}
+	return nil, false
+}
+
+// RepairACLs sets the owner to the signed-in user and re-enables inheritance.
+// Independent paths at the same depth can be repaired in parallel. Processing
+// each depth level completely before the next prevents a parent directory and
+// its descendants from racing over inherited ACL changes.
 func RepairACLs(ctx context.Context, candidates []ACLCandidate, report Reporter) ACLRepairResult {
 	result := ACLRepairResult{}
 	if len(candidates) == 0 {
+		return result
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ContextError(ctx); err != nil {
+		result.Cancelled = len(candidates)
 		return result
 	}
 	if !windows.GetCurrentProcessToken().IsElevated() {
@@ -286,37 +357,124 @@ func RepairACLs(ctx context.Context, candidates []ACLCandidate, report Reporter)
 		result.Failed = len(candidates)
 		return result
 	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		di := strings.Count(candidates[i].Path, string(os.PathSeparator))
-		dj := strings.Count(candidates[j].Path, string(os.PathSeparator))
-		if di == dj {
-			return candidates[i].Path < candidates[j].Path
-		}
-		return di < dj
-	})
+	if err := ContextError(ctx); err != nil {
+		result.Cancelled = len(candidates)
+		return result
+	}
+
+	// Projects can overlap, so collapse identical paths before dispatching work.
+	// This prevents two workers from running icacls on the same object at once.
+	work := make([]aclRepairWork, 0, len(candidates))
+	byPath := make(map[string]int, len(candidates))
 	for index, candidate := range candidates {
-		if err := ContextError(ctx); err != nil {
-			result.Failed += len(candidates) - index
+		if index&1023 == 0 && ctx.Err() != nil {
+			result.Cancelled = len(candidates)
+			return result
+		}
+		key := aclRepairPathKey(candidate.Path)
+		if prior, ok := byPath[key]; ok {
+			work[prior].aliases++
+			continue
+		}
+		byPath[key] = len(work)
+		work = append(work, aclRepairWork{candidate: candidate, aliases: 1, depth: aclRepairPathDepth(candidate.Path)})
+	}
+	sort.SliceStable(work, func(i, j int) bool {
+		if work[i].depth == work[j].depth {
+			return strings.ToUpper(work[i].candidate.Path) < strings.ToUpper(work[j].candidate.Path)
+		}
+		return work[i].depth < work[j].depth
+	})
+	// Sorting reorders the compact work list, so the deduplication map is no
+	// longer needed and can be released before processing large projects.
+	byPath = nil
+
+	completed := 0
+	errorOverflow := 0
+	appendError := func(err error, aliases int) {
+		if len(result.Errors) < aclRepairMaxErrors {
+			result.Errors = append(result.Errors, err.Error())
+		} else {
+			errorOverflow += aliases
+		}
+	}
+
+	for start := 0; start < len(work); {
+		if ctx.Err() != nil {
+			for index := start; index < len(work); index++ {
+				result.Cancelled += work[index].aliases
+			}
 			break
 		}
-		if _, statErr := os.Lstat(candidate.Path); statErr != nil {
-			result.Failed++
-			result.Errors = append(result.Errors, candidate.Path+"："+statErr.Error())
-			continue
+		end := start + 1
+		for end < len(work) && work[end].depth == work[start].depth {
+			end++
 		}
-		if setErr := windows.SetNamedSecurityInfo(longPath(candidate.Path), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, user, nil, nil, nil); setErr != nil {
-			result.Failed++
-			result.Errors = append(result.Errors, candidate.Path+"：设置所有者失败："+setErr.Error())
-			continue
+		workerCount := end - start
+		if workerCount > aclRepairMaxWorkers {
+			workerCount = aclRepairMaxWorkers
 		}
-		cmd := exec.CommandContext(ctx, "icacls", longPath(candidate.Path), "/reset")
-		if output, resetErr := cmd.CombinedOutput(); resetErr != nil {
-			result.Failed++
-			result.Errors = append(result.Errors, candidate.Path+"：重置继承失败："+strings.TrimSpace(string(output)))
-			continue
+		jobs := make(chan aclRepairWork)
+		outcomes := make(chan aclRepairOutcome, workerCount)
+		var workers sync.WaitGroup
+		workers.Add(workerCount)
+		for worker := 0; worker < workerCount; worker++ {
+			go func() {
+				defer workers.Done()
+				for item := range jobs {
+					if ctx.Err() != nil {
+						outcomes <- aclRepairOutcome{work: item, cancelled: true}
+						continue
+					}
+					err, cancelled := repairACLPath(ctx, item.candidate, user)
+					outcomes <- aclRepairOutcome{work: item, err: err, cancelled: cancelled}
+				}
+			}()
 		}
-		result.Repaired++
-		Report(report, "acl-repair", int64(index+1), int64(len(candidates)), candidate.Path)
+
+		var submitted sync.WaitGroup
+		submitted.Add(1)
+		go func(first, last int) {
+			defer submitted.Done()
+			defer close(jobs)
+			for index := first; index < last; index++ {
+				select {
+				case jobs <- work[index]:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}(start, end)
+		go func() {
+			workers.Wait()
+			close(outcomes)
+		}()
+
+		sent := 0
+		for outcome := range outcomes {
+			sent++
+			aliases := outcome.work.aliases
+			if outcome.cancelled {
+				result.Cancelled += aliases
+				continue
+			}
+			completed += aliases
+			if outcome.err != nil {
+				result.Failed += aliases
+				appendError(outcome.err, aliases)
+			} else {
+				result.Repaired += aliases
+			}
+			Report(report, "acl-repair", int64(completed), int64(len(candidates)), outcome.work.candidate.Path)
+		}
+		submitted.Wait()
+		for index := start + sent; index < end; index++ {
+			result.Cancelled += work[index].aliases
+		}
+		start = end
+	}
+	if errorOverflow > 0 {
+		result.Errors = append(result.Errors, fmt.Sprintf("另有 %d 项错误未展开", errorOverflow))
 	}
 	return result
 }
