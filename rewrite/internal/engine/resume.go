@@ -276,7 +276,7 @@ func finalizeResume(ctx context.Context, root *os.Root, name string, expected En
 	if err != nil {
 		return resumeOffsetReply{}, err
 	}
-	if err := asUser(func() error { return root.Rename(partPath, local) }); err != nil {
+	if err := asUser(func() error { return renameRoot(root, partPath, local) }); err != nil {
 		return resumeOffsetReply{}, err
 	}
 	if err := root.Remove(markerName); err != nil && !os.IsNotExist(err) {

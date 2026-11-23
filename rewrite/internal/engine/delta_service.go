@@ -178,7 +178,7 @@ func (s *Service) receiveDelta(w http.ResponseWriter, r *http.Request, id string
 	if err := out.Close(); err != nil {
 		return err
 	}
-	if err := asUser(func() error { return stageRoot.Rename(tmp, stageLocal) }); err != nil {
+	if err := asUser(func() error { return renameRoot(stageRoot, tmp, stageLocal) }); err != nil {
 		return err
 	}
 	s.Mu.Lock()

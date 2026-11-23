@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,7 +22,7 @@ func Apply(ctx context.Context, root, data, id string, p Plan, rules []string, s
 func ApplyWithBackup(ctx context.Context, root, data, id string, p Plan, rules []string, standalone bool, verified map[string]string, cache *Cache, report Reporter, backup bool) (string, error) {
 	return applyWithBackup(applyOptions{
 		ctx: ctx, root: root, data: data, id: id, plan: p,
-		standalone: standalone, verified: verified, report: report, backup: backup,
+		rules: rules, standalone: standalone, verified: verified, report: report, backup: backup,
 	})
 }
 
@@ -33,7 +34,7 @@ func ApplyWithBackupPartial(ctx context.Context, root, data, id string, p Plan, 
 	failures := []ApplyFailure{}
 	record, err := applyWithBackup(applyOptions{
 		ctx: ctx, root: root, data: data, id: id, plan: p,
-		standalone: standalone, verified: verified, report: report, backup: backup,
+		rules: rules, standalone: standalone, verified: verified, report: report, backup: backup,
 		failures: &failures,
 	})
 	return record, failures, err
@@ -47,6 +48,7 @@ type applyOptions struct {
 	data       string
 	id         string
 	plan       Plan
+	rules      []string
 	standalone bool
 	verified   map[string]string
 	report     Reporter
@@ -111,16 +113,14 @@ func (r *applyRun) executeBulk() (bool, error) {
 				return true, e
 			}
 		default:
-			if r.verified[a.Path] == "" {
-				stamp, stampErr := rootEntryIdentity(r.stageFS, a.Path)
-				if stampErr != nil {
-					return true, stampErr
-				}
-				if r.verified[a.Path] != stamp {
-					sha, hashErr := RootHash(r.ctx, r.stageFS, a.Path)
-					if hashErr != nil || sha != a.After.Hash() {
-						return true, fmt.Errorf("暂存文件已变化")
-					}
+			stamp, stampErr := rootEntryIdentity(r.stageFS, a.Path)
+			if stampErr != nil {
+				return true, stampErr
+			}
+			if r.verified[a.Path] != stamp {
+				sha, hashErr := RootHash(r.ctx, r.stageFS, a.Path)
+				if hashErr != nil || sha != a.After.Hash() {
+					return true, fmt.Errorf("暂存文件已变化")
 				}
 			}
 			stampTime := time.Unix(0, a.After.MTime)
@@ -137,12 +137,25 @@ func (r *applyRun) executeBulk() (bool, error) {
 		}
 	}
 	bulkExpected := r.plan.Source
+	fallbackBulk := func() (bool, error) {
+		r.journal.Bulk = ""
+		r.journal.BulkSwap = false
+		r.journal.BulkIdentity = ""
+		r.journal.BulkOldIdentity = ""
+		if err := AtomicJSON(r.record, *r.journal); err != nil {
+			return true, err
+		}
+		return false, nil
+	}
 	if r.journal.BulkSwap {
 		desired, ok := bulkSwapDesired(*r.plan, r.journal.Bulk)
 		if !ok {
 			return true, fmt.Errorf("接收目录与批准内容不一致")
 		}
 		if e = prepareBulkSwapStage(r.ctx, r.projectFS, r.stageFS, r.stageRoot, *r.plan, desired); e != nil {
+			if errors.Is(e, errBulkSwapOutOfDate) {
+				return fallbackBulk()
+			}
 			return true, e
 		}
 		bulkExpected = desired
@@ -194,6 +207,9 @@ func (r *applyRun) executeBulk() (bool, error) {
 	stageFile.Close()
 	if r.journal.BulkSwap {
 		if e = commitBulkSwap(r.ctx, r.projectFS, r.stageFS, r.stageRoot, r.journal.Bulk, *r.plan, r.journal, r.record, filepath.Join(r.folder, "operations.jsonl")); e != nil {
+			if errors.Is(e, errBulkSwapOutOfDate) {
+				return fallbackBulk()
+			}
 			return true, e
 		}
 		r.applied = len(r.plan.Actions)
@@ -208,7 +224,7 @@ func (r *applyRun) executeBulk() (bool, error) {
 	if e = r.stream.Sync(); e != nil {
 		return true, e
 	}
-	if e = asUser(func() error { return r.projectFS.Rename(from, to) }); e != nil {
+	if e = asUser(func() error { return renameRoot(r.projectFS, from, to) }); e != nil {
 		return true, e
 	}
 	r.applied = len(r.plan.Actions)
@@ -234,16 +250,16 @@ func (r *applyRun) persistIntents(start, size int, journalWriter *bufio.Writer, 
 		var current *Entry
 		var currentErr error
 		if currentErr = safeParent(a.Path); currentErr == nil {
-			if r.plan.Quick {
-				current, currentErr = CurrentMetadataFastAt(r.projectFS, a.Path)
-			} else {
-				current, currentErr = CurrentFastAt(r.ctx, r.projectFS, a.Path)
-			}
+			current, currentErr = CurrentMetadataFastAt(r.projectFS, a.Path)
 		}
 		if currentErr != nil {
 			return nil, 0, currentErr
 		}
-		if !sameForPlan(current, a.Before, r.plan.Quick) {
+		same, compareErr := currentMatchesPlan(r.ctx, r.projectFS, a.Path, current, a.Before, r.plan.Quick)
+		if compareErr != nil {
+			return nil, 0, compareErr
+		}
+		if !same {
 			if a.Op == "delete" && current == nil {
 				// 目标已不存在，删除目标已经达成，不属于“应用前变化”。
 				continue
@@ -295,6 +311,20 @@ func (r *applyRun) persistIntents(start, size int, journalWriter *bufio.Writer, 
 		}
 	}
 	return toNames, end, nil
+}
+
+func currentMatchesPlan(ctx context.Context, root *os.Root, name string, current, expected *Entry, quick bool) (bool, error) {
+	if !sameForPlan(current, expected, true) {
+		return false, nil
+	}
+	if quick || current == nil || current.Kind != "file" {
+		return true, nil
+	}
+	full, err := CurrentFastAt(ctx, root, name)
+	if err != nil {
+		return false, err
+	}
+	return sameForPlan(full, expected, false), nil
 }
 
 func (r *applyRun) execute() error {
@@ -356,7 +386,7 @@ func (r *applyRun) execute() error {
 				}
 				if opErr == nil {
 					n, err := retryFileAction(r.ctx, r.retries, func() error {
-						return asUser(func() error { return r.projectFS.Rename(to, filepath.Join(r.rollback, to)) })
+						return asUser(func() error { return renameRoot(r.projectFS, to, filepath.Join(r.rollback, to)) })
 					})
 					attempts += n
 					opErr = err
@@ -441,7 +471,7 @@ func (r *applyRun) execute() error {
 				// be worse than leaving the old version in place.
 				if movedOld {
 					_, restoreErr := retryFileAction(context.Background(), newRetryBudget(), func() error {
-						return asUser(func() error { return r.projectFS.Rename(filepath.Join(r.rollback, to), to) })
+						return asUser(func() error { return renameRoot(r.projectFS, filepath.Join(r.rollback, to), to) })
 					})
 					if restoreErr != nil {
 						return fmt.Errorf("文件被占用且旧版本恢复失败：%s：%v", a.Path, restoreErr)
@@ -487,19 +517,14 @@ func verifyStage(ctx context.Context, p Plan, stageFS *os.Root, verified map[str
 		// The receive path records an identity stamp only after it has written
 		// and verified this exact staging file. Reopening and re-hashing every
 		// file here made apply proportional to all transferred bytes again.
-		if verified[a.Path] == "" {
-			if _, e := RootSafe(stageFS, a.Path); e != nil {
-				return e
-			}
-			stamp, stampErr := rootEntryIdentity(stageFS, a.Path)
-			if stampErr != nil {
-				return stampErr
-			}
-			if verified[a.Path] != stamp {
-				sha, hashErr := RootHash(ctx, stageFS, a.Path)
-				if hashErr != nil || sha != a.After.Hash() {
-					return fmt.Errorf("暂存文件校验失败：%s", a.Path)
-				}
+		stamp, stampErr := rootEntryIdentity(stageFS, a.Path)
+		if stampErr != nil {
+			return stampErr
+		}
+		if verified[a.Path] != stamp {
+			sha, hashErr := RootHash(ctx, stageFS, a.Path)
+			if hashErr != nil || sha != a.After.Hash() {
+				return fmt.Errorf("暂存文件校验失败：%s", a.Path)
 			}
 		}
 		done++
@@ -513,14 +538,14 @@ func verifyStage(ctx context.Context, p Plan, stageFS *os.Root, verified map[str
 
 // bulkCandidate 判断这批动作能否整体换入：只有一个顶层目录、动作全在它
 // 下面、目标端可以安全重命名时返回目录名。
-func bulkCandidate(ctx context.Context, p Plan, projectFS *os.Root) (string, bool, error) {
+func bulkCandidate(p Plan, projectFS *os.Root, rules []string) (string, bool, error) {
+	if p.NoBulk || len(rules) > 0 || len(p.Exclusions) > 0 || len(p.Skipped) > 0 {
+		return "", false, nil
+	}
 	bulk := ""
 	swap := false
 	candidate := ""
 	for name, entry := range p.Source {
-		if p.NoBulk {
-			break
-		}
 		if entry.Kind != "dir" {
 			continue
 		}
@@ -534,6 +559,16 @@ func bulkCandidate(ctx context.Context, p Plan, projectFS *os.Root) (string, boo
 		candidate = name
 	}
 	if candidate != "" {
+		selected := false
+		for _, selection := range p.Selections {
+			if selection == "" || selection == candidate {
+				selected = true
+				break
+			}
+		}
+		if !selected {
+			return "", false, nil
+		}
 		bulk = candidate
 		for child := range p.Source {
 			if child != candidate && !strings.HasPrefix(child, candidate+"/") {
@@ -563,15 +598,7 @@ func bulkCandidate(ctx context.Context, p Plan, projectFS *os.Root) (string, boo
 			case !info.IsDir():
 				bulk = ""
 			default:
-				eligible, swapErr := bulkSwapEligible(ctx, projectFS, candidate, p)
-				if swapErr != nil {
-					return "", false, swapErr
-				}
-				if !eligible {
-					bulk = ""
-				} else {
-					swap = true
-				}
+				swap = true
 			}
 		}
 		if bulk != "" && !swap {
@@ -684,7 +711,7 @@ func applyWithBackup(opts applyOptions) (string, error) {
 	// Each action is revalidated immediately before its journal intent below.
 	// VerifyTarget's separate full/quick pass is therefore redundant here and
 	// used to make large trees pay for two target walks.
-	j.Bulk, j.BulkSwap, e = bulkCandidate(ctx, p, projectFS)
+	j.Bulk, j.BulkSwap, e = bulkCandidate(p, projectFS, opts.rules)
 	if e != nil {
 		return "", e
 	}

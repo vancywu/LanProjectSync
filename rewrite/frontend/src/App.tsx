@@ -12,17 +12,15 @@ import StatusBar from "@/shell/StatusBar";
 import PairingDialog from "@/shell/PairingDialog";
 import TransferQueueDialog, { type QueueTab } from "@/shell/TransferQueueDialog";
 import HostedTerminalsDialog from "@/shell/HostedTerminalsDialog";
+import UpdateDialog from "@/shell/UpdateDialog";
 import HostOverview from "@/pages/HostOverview";
 import SettingsPage from "@/pages/SettingsPage";
 import FilesPage from "@/pages/FilesPage";
 import SyncPage from "@/pages/SyncPage";
 import ReceivePage from "@/pages/ReceivePage";
 import HistoryPage from "@/pages/HistoryPage";
-import NetworkPage from "@/pages/NetworkPage";
 import NetBirdPage from "@/pages/NetBirdPage";
 import TerminalPage from "@/pages/TerminalPage";
-import RemoteDesktopPage from "@/pages/RemoteDesktopPage";
-import AssistantPage from "@/pages/AssistantPage";
 import AyakaleafPage from "@/pages/AyakaleafPage";
 import ReviewDialog from "@/review/ReviewDialog";
 import ResultDialog from "@/review/ResultDialog";
@@ -46,7 +44,10 @@ export default function App() {
   const [hostedOpen, setHostedOpen] = useState(false);
   const previewSeen = useRef("");
   const resultSeen = useRef("");
+  const updateVersionSeen = useRef("");
+  const updateNoticeSeen = useRef("");
   const [resultCard, setResultCard] = useState<TransferResult | null>(null);
+  const [updateOpen, setUpdateOpen] = useState(false);
   const pendingSend = useRef<{ key: string; kind: "file" | "directory" } | null>(null);
 
   const online = state.devices.filter((device) => device.connected || Date.now() / 1000 - device.seen < DEVICE_ONLINE_SECONDS).length;
@@ -54,7 +55,7 @@ export default function App() {
   const networkQueue = state.jobs.filter(jobRunning).length + (state.file_transfer.active ? 1 : 0);
   const fileQueueCount = fileQueue.tasks.filter((task) => task.status === "pending" || task.status === "running").length;
   const queueCount = networkQueue + fileQueueCount;
-  const hosted = (state.terminal?.sessions || []).filter((session) => session.state === "running").length;
+  const hosted = state.terminal.sessions.filter((session) => session.state === "running").length;
 
   useEffect(() => {
     const preview = state.preview;
@@ -71,6 +72,23 @@ export default function App() {
       setResultCard(result);
     }
   }, [state.transfer_result]);
+
+  useEffect(() => {
+    if (state.update_notice) {
+      const key = `${state.update_notice.time}:${state.update_notice.message}`;
+      if (key !== updateNoticeSeen.current) {
+        updateNoticeSeen.current = key;
+        if (state.update.available) updateVersionSeen.current = state.update.latest_version;
+        setUpdateOpen(true);
+      }
+      return;
+    }
+    const version = state.update.available ? state.update.latest_version : "";
+    if (version && version !== updateVersionSeen.current) {
+      updateVersionSeen.current = version;
+      setUpdateOpen(true);
+    }
+  }, [state.update_notice?.time, state.update_notice?.message, state.update.available, state.update.latest_version]);
 
   useEffect(() => {
     const pendingItem = pendingSend.current;
@@ -92,6 +110,14 @@ export default function App() {
 
   function openQueue(tab: QueueTab) {
     setQueue({ open: true, tab });
+  }
+
+  function closeUpdateDialog() {
+    if (state.update_notice) {
+      void runCommand({ action: "dismiss-update-notice" }).then((ok) => { if (ok) setUpdateOpen(false); });
+      return;
+    }
+    setUpdateOpen(false);
   }
 
   /** Every host action needs the same "connect first" step. */
@@ -145,11 +171,8 @@ export default function App() {
           {target === "files" ? <FilesPage onOpenTerminal={(hostKey, project, dir) => void openTerminalAt(hostKey, project, dir)} /> : null}
           {target === "receive" ? <ReceivePage onReview={(job) => setReview({ preview: job, incoming: true })} /> : null}
           {target === "terminal" ? <TerminalPage /> : null}
-          {target === "remote" ? <RemoteDesktopPage /> : null}
-          {target === "network" ? <NetworkPage /> : null}
           {target === "netbird" ? <NetBirdPage /> : null}
           {target === "history" ? <HistoryPage /> : null}
-          {target === "assistant" ? <AssistantPage /> : null}
           {target === "ayakaleaf" ? <AyakaleafPage /> : null}
           {target === "settings" ? <SettingsPage /> : null}
         </main>
@@ -160,6 +183,7 @@ export default function App() {
       <ReviewDialog target={review} onClose={() => setReview(null)} />
       <ResultDialog result={resultCard} onClose={() => { const id = resultCard?.id || ""; setResultCard(null); if (id) void runCommand({ action: "dismiss-transfer-result", id }); }} />
       <HostedTerminalsDialog open={hostedOpen} onClose={() => setHostedOpen(false)} />
+      <UpdateDialog open={updateOpen} update={state.update} notice={state.update_notice} onClose={closeUpdateDialog} />
     </div>
   );
 }

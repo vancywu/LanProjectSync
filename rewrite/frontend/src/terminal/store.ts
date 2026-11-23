@@ -215,7 +215,12 @@ export async function closeTab(tabId: string, onFailure?: (message: string) => v
   const activePanes = tab.panes.filter((pane) => pane.state === "running" && !pane.viewOnly);
   if (activePanes.length) update(tabId, { panes: tab.panes.map((pane) => activePanes.some((item) => item.id === pane.id) ? { ...pane, closing: true } : pane) });
   const results = await Promise.allSettled(activePanes.map((pane) => api.terminal(tab.hostKey, { op: "end", id: pane.sessionId })));
-  if (results.some((result) => result.status === "rejected")) onFailure?.("部分终端未能联系对端");
+  if (results.some((result) => result.status === "rejected")) {
+    const current = state.tabs.find((item) => item.id === tabId);
+    if (current) update(tabId, { panes: current.panes.map((pane) => pane.closing ? { ...pane, closing: false } : pane) });
+    onFailure?.("部分终端未能联系对端，请重试结束");
+    return;
+  }
   const tabs = state.tabs.filter((item) => item.id !== tabId);
   const index = state.tabs.findIndex((item) => item.id === tabId);
   const active = state.active === tabId ? (tabs[Math.max(0, index - 1)]?.id || null) : state.active;

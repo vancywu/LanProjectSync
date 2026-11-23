@@ -5,19 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 
-	"lanprojectsync/internal/assistant"
 	"lanprojectsync/internal/ayakaleaf"
-	"lanprojectsync/internal/campus"
 	"lanprojectsync/internal/engine"
 	netbirdclient "lanprojectsync/internal/netbird"
 	"lanprojectsync/internal/terminal"
@@ -70,6 +66,7 @@ type Pairing struct {
 type TransferResume struct {
 	SchemaVersion int         `json:"schema_version,omitempty"`
 	ID            string      `json:"id"`
+	Kind          string      `json:"kind,omitempty"`
 	PeerID        string      `json:"peer_id"`
 	PeerAddress   string      `json:"peer_address"`
 	Project       string      `json:"project"`
@@ -84,98 +81,91 @@ type TransferResume struct {
 }
 
 type App struct {
-	approvals           sync.Map
-	approvalPicker      sync.Mutex
-	pairing             *Pairing
-	diskMu              sync.Mutex
-	outgoing            map[string]engine.JobView
-	mu                  sync.Mutex
-	ctx                 context.Context
-	task                context.Context
-	cancel              context.CancelFunc
-	busy                bool
-	quitting            bool
-	message             string
-	errorText           string
-	data                string
-	legacy              string
-	cfg                 engine.Config
-	cache               *engine.Cache
-	service             *engine.Service
-	client              *engine.Client
-	links               map[string]*peerLink
-	transferID          string
-	transferCtl         *engine.TransferControl
-	transferGrant       string
-	peer                *engine.Info
-	address             string
-	session             string
-	lastSeen            time.Time
-	generation          int
-	progress            engine.Progress
-	progPhase           string
-	progLastDone        int64
-	progLastTime        time.Time
-	progRate            float64
-	preview             *Preview
-	previewCacheMu      sync.Mutex
-	previewCacheID      string
-	previewCacheRows    []FileRow
-	previewCacheCounts  FileStatusCounts
-	lastResult          *TransferResult
-	reportedResults     map[string]bool
-	aclRepair           aclRepairState
-	aclCandidates       []engine.ACLCandidate
-	fileTransferMu      sync.Mutex
-	fileTransfer        FileTransfer
-	fileTransferCancel  context.CancelFunc
-	fileProgressAt      time.Time
-	fileSpeedAt         time.Time
-	fileSpeedDone       int64
-	scanKey             string
-	local               engine.Manifest
-	remote              engine.Manifest
-	localSkipped        []string
-	remoteSkipped       []string
-	logs                []string
-	history             []engine.BackupRecord
-	historyAt           time.Time
-	notify              chan struct{}
-	hubMu               sync.Mutex
-	subscribers         map[chan []byte]bool
-	control             *Control
-	stop                context.CancelFunc
-	build               Build
-	silent              bool
-	pending             bool
-	args                Args
-	progressSeen        time.Time
-	updates             *updater.Manager
-	frontendAssets      *frontendAssetFS
-	terminals           *terminal.Manager
-	terminalVault       *terminal.Vault
-	networkAuth         *campus.Manager
-	terminalConnMu      sync.Mutex
-	terminalConnection  *engine.Client
-	terminalPeers       map[string]*terminalPeer
-	autoMu              sync.Mutex
-	autoRunning         bool
-	autoWatchers        map[string]context.CancelFunc
-	autoPending         map[string]*time.Timer
-	autoSuppress        map[string]time.Time
-	conflicts           []ConflictRecord
-	retries             []engine.RetryView
-	retriesAt           time.Time
-	retryRefreshMu      sync.Mutex
-	retryRevision       uint64
-	resumes             []TransferResume
-	resumeFile          string
-	assistant           *assistant.Manager
-	ayakaleaf           *ayakaleaf.Manager
-	netbird             *netbirdclient.Manager
-	remoteDesktop       remoteDesktopRuntime
-	remoteDesktopAuthMu sync.Mutex
-	remoteDesktopAuth   []RemoteDesktopAuthorizationRequest
+	approvals          sync.Map
+	approvalPicker     sync.Mutex
+	pairing            *Pairing
+	diskMu             sync.Mutex
+	outgoing           map[string]engine.JobView
+	mu                 sync.Mutex
+	ctx                context.Context
+	task               context.Context
+	cancel             context.CancelFunc
+	busy               bool
+	quitting           bool
+	message            string
+	errorText          string
+	data               string
+	legacy             string
+	cfg                engine.Config
+	cache              *engine.Cache
+	service            *engine.Service
+	client             *engine.Client
+	links              map[string]*peerLink
+	transferID         string
+	transferCtl        *engine.TransferControl
+	transferGrant      string
+	peer               *engine.Info
+	address            string
+	session            string
+	lastSeen           time.Time
+	generation         int
+	progress           engine.Progress
+	progPhase          string
+	progLastDone       int64
+	progLastTime       time.Time
+	progRate           float64
+	preview            *Preview
+	previewCacheMu     sync.Mutex
+	previewCacheID     string
+	previewCacheRows   []FileRow
+	previewCacheCounts FileStatusCounts
+	lastResult         *TransferResult
+	reportedResults    map[string]bool
+	aclRepair          aclRepairState
+	aclCandidates      []engine.ACLCandidate
+	fileTransferMu     sync.Mutex
+	fileTransfer       FileTransfer
+	fileTransferCancel context.CancelFunc
+	fileProgressAt     time.Time
+	fileSpeedAt        time.Time
+	fileSpeedDone      int64
+	scanKey            string
+	local              engine.Manifest
+	remote             engine.Manifest
+	localSkipped       []string
+	remoteSkipped      []string
+	logs               []string
+	history            []engine.BackupRecord
+	historyAt          time.Time
+	notify             chan struct{}
+	stop               context.CancelFunc
+	build              Build
+	silent             bool
+	pending            bool
+	args               Args
+	progressSeen       time.Time
+	updates            *updater.Manager
+	updateNotice       *UpdateNoticeView
+	frontendAssets     *frontendAssetFS
+	terminals          *terminal.Manager
+	terminalVault      *terminal.Vault
+	terminalConnMu     sync.Mutex
+	terminalConnection *engine.Client
+	terminalPeers      map[string]*terminalPeer
+	autoMu             sync.Mutex
+	autoRunning        bool
+	autoWatchers       map[string]context.CancelFunc
+	autoPending        map[string]*time.Timer
+	autoSuppress       map[string]time.Time
+	conflicts          []ConflictRecord
+	retries            []engine.RetryView
+	retriesAt          time.Time
+	retryRefreshMu     sync.Mutex
+	retryRevision      uint64
+	resumes            []TransferResume
+	resumeFile         string
+	ayakaleaf          *ayakaleaf.Manager
+	netbird            *netbirdclient.Manager
 }
 
 // Build 是构建期注入的版本信息。留在 main 包里是因为 -ldflags -X 只能改
@@ -191,10 +181,7 @@ type Args struct {
 	Port              int
 	NoDiscovery       bool
 	SelfTest          string
-	Web               bool
-	Serve             bool
 	Smoke             bool
-	Ready             string
 	UpdateHealthFile  string
 	ApplyUpdateHelper string
 }
@@ -233,6 +220,7 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	if e := os.MkdirAll(data, 0700); e != nil {
 		return nil, e
 	}
+	retiredNetworkCleanup := cleanupRetiredNetworkAuth(data, legacyDirs)
 	if base == nil {
 		base = emptyFS{}
 	}
@@ -246,9 +234,7 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 			executable = resolved
 		}
 		installedFrontend := filepath.Join(filepath.Dir(executable), "frontend", "dist")
-		if valid, _ := validFrontendRoot(installedFrontend); valid {
-			_ = assetFS.SetRoot(installedFrontend)
-		}
+		_ = assetFS.SetRoot(installedFrontend)
 	}
 	engine.CleanupStaleStages(data)
 	cfg, e := engine.LoadConfig(data, legacy)
@@ -262,50 +248,28 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	if e != nil {
 		return nil, e
 	}
-	a := &App{outgoing: map[string]engine.JobView{}, data: data, legacy: legacy, cfg: cfg, cache: cache, notify: make(chan struct{}, 1), subscribers: map[chan []byte]bool{}, args: args, build: build, retries: []engine.RetryView{}, frontendAssets: assetFS, links: map[string]*peerLink{},
+	a := &App{outgoing: map[string]engine.JobView{}, data: data, legacy: legacy, cfg: cfg, cache: cache, notify: make(chan struct{}, 1), args: args, build: build, retries: []engine.RetryView{}, frontendAssets: assetFS, links: map[string]*peerLink{},
 		autoWatchers: map[string]context.CancelFunc{}, autoPending: map[string]*time.Timer{}, autoSuppress: map[string]time.Time{}}
 	if removed := cleanupLegacySnapshots(data); len(removed) > 0 {
 		a.Log("已清理旧版暂存副本记录：" + strings.Join(removed, "、"))
 	}
-	a.remoteDesktop = newRemoteDesktopRuntime(filepath.Join(data, "remote-desktop"), a.emitRemoteDesktopEvent)
-	asst, e := assistant.New(filepath.Join(data, "assistant"), assistantRoots(cfg), a.changed)
-	if e != nil {
-		cache.Close()
-		return nil, fmt.Errorf("初始化智能助手失败：%w", e)
-	}
-	a.assistant = asst
 	a.loadConflicts()
 	a.retries = engine.ListRetryViews(data)
 	a.retriesAt = time.Now()
 	a.resumeFile = filepath.Join(data, "transfer-resumes.json")
 	a.loadResumes()
-	a.networkAuth = campus.New(data)
 	migrationNotice := ""
-	migrationCleanupReady := false
-	if migrationPending {
-		executable, err := os.Executable()
-		if err == nil {
-			err = campus.RelocateScheduledTask(legacyDirs, data, executable)
-		}
-		if err != nil {
-			migrationNotice = "网络认证定时任务未能切换到 GeneralStore；仍存在的旧目录暂不清理，已迁入的数据保留在新目录：" + err.Error()
-		} else {
-			migrationCleanupReady = true
-		}
-	}
 	ctx, stop := context.WithCancel(context.Background())
 	a.task = ctx
 	a.stop = stop
-	a.networkAuth.Start(ctx, a.changed)
 	a.ayakaleaf = ayakaleaf.New(data, a.changed)
 	s, e := engine.NewService(data, &a.cfg, cache, cfg.Port, !args.NoDiscovery, a.onEngine)
 	if e != nil {
-		a.assistant.Close()
 		a.stop()
 		cache.Close()
 		return nil, e
 	}
-	if migrationPending && migrationCleanupReady {
+	if migrationPending {
 		if err := cleanupLegacyData(local, data, legacyDirs); err != nil {
 			migrationNotice = "数据已迁移，但有旧版目录未能清理：" + err.Error()
 		} else {
@@ -316,7 +280,6 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	a.service = s
 	a.netbird = netbirdclient.New(data, a.changed)
 	if e = a.initTerminals(); e != nil {
-		a.assistant.Close()
 		a.netbird.Close()
 		a.stop()
 		s.Close()
@@ -334,7 +297,6 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 		return updater.Sources(peers, code)
 	}
 	a.updates = updater.NewManager(data, build.Version, build.Sequence, build.PublicKey, peers, a.changed)
-	a.updates.OnNewVersion = a.promptUpdateInstall
 	s.Updates = a
 	a.updates.Start(ctx)
 	a.history = engine.Backups(data, legacy)
@@ -349,6 +311,7 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	if migrationNotice != "" {
 		a.logs = append(a.logs, migrationNotice)
 	}
+	a.logs = append(a.logs, retiredNetworkCleanup...)
 	if raw, err := os.ReadFile(filepath.Join(data, "outgoing.json")); err == nil {
 		if unmarshalErr := json.Unmarshal(raw, &a.outgoing); unmarshalErr != nil {
 			a.outgoing = map[string]engine.JobView{}
@@ -368,10 +331,7 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 }
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	if a.args.UpdateHealthFile != "" {
-		_ = os.WriteFile(a.args.UpdateHealthFile, []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0600)
-	}
-	a.consumeUpdateResult()
+	a.loadUpdateNotice()
 	a.changed()
 }
 func (a *App) changed() {
@@ -383,19 +343,6 @@ func (a *App) changed() {
 
 func (a *App) save() error { return engine.AtomicJSON(filepath.Join(a.data, "settings.json"), a.cfg) }
 
-func (a *App) OpenBrowser() error {
-	if a.control == nil {
-		control, e := NewControl(a)
-		if e != nil {
-			return e
-		}
-		a.control = control
-	}
-	if a.ctx != nil {
-		wr.BrowserOpenURL(a.ctx, a.control.URL)
-	}
-	return nil
-}
 func (a *App) beforeClose(ctx context.Context) bool {
 	a.mu.Lock()
 	if a.quitting {
@@ -404,7 +351,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	}
 	busy := a.busy
 	a.mu.Unlock()
-	if a.ayakaleaf != nil && a.ayakaleaf.Busy() {
+	if a.ayakaleaf.Busy() {
 		state := a.ayakaleaf.View()
 		_, _ = wr.MessageDialog(ctx, wr.MessageDialogOptions{
 			Type: wr.InfoDialog, Title: "Ayakaleaf Pro 正在处理",
@@ -425,15 +372,13 @@ func (a *App) beforeClose(ctx context.Context) bool {
 
 	hosted := 0
 	names := []string{}
-	if a.terminals != nil {
-		for _, session := range a.terminals.Local().Sessions {
-			if session.State != "running" {
-				continue
-			}
-			hosted++
-			if name := strings.TrimSpace(session.Name); name != "" && len(names) < 3 {
-				names = append(names, name)
-			}
+	for _, session := range a.terminals.Local().Sessions {
+		if session.State != "running" {
+			continue
+		}
+		hosted++
+		if name := strings.TrimSpace(session.Name); name != "" && len(names) < 3 {
+			names = append(names, name)
 		}
 	}
 	transfers := len(pending)
@@ -455,7 +400,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	if transfers > 0 {
 		parts = append(parts, fmt.Sprintf("%d 个传输任务", transfers))
 	}
-	message := fmt.Sprintf("本机有 %s 正在运行\n\n选择“是”：终止任务并退出\n选择“否”：返回程序", strings.Join(parts, "、"))
+	message := fmt.Sprintf("本机有 %s 正在运行\n\n选择“是”：停止任务并退出（已启用续传的任务保留进度）\n选择“否”：返回程序", strings.Join(parts, "、"))
 	choice, err := wr.MessageDialog(ctx, wr.MessageDialogOptions{Type: wr.QuestionDialog, Title: "退出 GeneralStore", Message: message, Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No"})
 	if err != nil || choice != "Yes" {
 		return true
@@ -472,11 +417,11 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	// be able to keep this process alive, and the previous implementation left
 	// these sessions running forever, so Qt/Wails re-entered this handler and the
 	// window never closed.
-	if a.terminals != nil {
-		go a.terminals.EndAllLocal()
-	}
+	go a.terminals.EndAllLocal()
 	for _, id := range pending {
-		a.service.Cancel(id, false)
+		if !a.service.Suspend(id, "程序已关闭，可从历史继续") {
+			a.service.Cancel(id, false)
+		}
 	}
 	a.Log("正在终止任务并退出")
 	go func() {
@@ -493,23 +438,11 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func (a *App) shutdown(ctx context.Context) {
-	if a.remoteDesktop != nil {
-		a.remoteDesktop.Close()
-	}
-	if a.assistant != nil {
-		a.assistant.Close()
-	}
 	a.closeTerminalConnection()
 	a.terminals.Close()
 	a.disconnectAll(true)
-	if a.netbird != nil {
-		a.netbird.Close()
-	}
+	a.netbird.Close()
 	a.stop()
-	if a.control != nil {
-		a.control.Close()
-	}
 	a.service.Close()
 	a.cache.Close()
 }
-func (a *App) Address() string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(a.service.Port())) }

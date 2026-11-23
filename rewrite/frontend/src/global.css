@@ -39,23 +39,18 @@ a { color: inherit; }
 /* Frameless Wails window: only the header drags; controls stay clickable. */
 .app-header { --wails-draggable: drag; user-select: none; }
 .app-header button, .app-header input, .app-header a { --wails-draggable: no-drag; }
-/* Explorer-style two-pane file workspace. */
+/* Two-sided file workspace. */
 .file-pane { container: filepane / inline-size; }
-.file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr) 132px 100px 86px; }
-.file-pane .file-pane-selector { width: 100%; min-width: 0; min-height: 40px; }
-.file-pane-toolbar-scroll { scrollbar-width: none; -ms-overflow-style: none; }
-.file-pane-toolbar-scroll::-webkit-scrollbar { display: none; }
+.file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr) 142px 88px; }
 .file-path-scroll { scrollbar-width: none; -ms-overflow-style: none; }
 .file-path-scroll::-webkit-scrollbar { display: none; }
 @container filepane (max-width: 520px) {
   .file-pane .file-column-modified { display: none; }
-  .file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr) 100px 78px; }
-  .file-pane .fui-Input { width: 140px; }
+  .file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr) 78px; }
 }
 @container filepane (max-width: 390px) {
-  .file-pane .file-column-type { display: none; }
-  .file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr) 78px; }
-  .file-pane .fui-Input { width: 112px; }
+  .file-pane .file-column-size { display: none; }
+  .file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* FluentUI Toaster renders inside the frameless Wails window whose body is

@@ -400,6 +400,50 @@ func TestParallelChunkUploadResumesAndCommits(t *testing.T) {
 	}
 }
 
+func TestOverlayLargeUploadUsesParallelChunksOnItsTunnel(t *testing.T) {
+	source, target, _, service, client := fixture(t)
+	client.overlay = true
+	entry := writeParallelTestFile(t, source, "large.bin", resumeLargeThreshold+Chunk)
+	job, grant := approvedChunkJob(t, service, target, "push", Manifest{"large.bin": entry})
+	paths, err := DiscoverTransferPaths(context.Background(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paths == nil || len(paths.paths) != 1 || paths.paths[0].client != client {
+		t.Fatalf("overlay transfer routes = %+v, want one route on the control tunnel", paths)
+	}
+	defer paths.Close()
+	paths.SetConcurrency(4)
+	if workers := parallelWorkerCount(paths); workers != 4 {
+		t.Fatalf("parallel workers = %d, want 4", workers)
+	}
+
+	var progressMu sync.Mutex
+	var progress int64
+	if err := client.Upload(context.Background(), job.ID, "large.bin", source, entry, grant, false, func(n int64) {
+		progressMu.Lock()
+		progress += n
+		progressMu.Unlock()
+	}, paths); err != nil {
+		t.Fatal(err)
+	}
+	progressMu.Lock()
+	gotProgress := progress
+	progressMu.Unlock()
+	if gotProgress != entry.Size {
+		t.Fatalf("progress = %d, want %d", gotProgress, entry.Size)
+	}
+	if err := service.Commit(job); err != nil {
+		t.Fatal(err)
+	}
+	root := mustOpenRoot(t, target)
+	defer root.Close()
+	actual, err := RootHash(context.Background(), root, "large.bin")
+	if err != nil || actual != entry.Hash() {
+		t.Fatalf("committed file hash mismatch: %q %v", actual, err)
+	}
+}
+
 func TestParallelChunkDownloadWritesAndVerifiesOutOfOrderChunks(t *testing.T) {
 	_, source, _, service, client := fixture(t)
 	entry := writeParallelTestFile(t, source, "large.bin", resumeLargeThreshold+Chunk)

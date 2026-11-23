@@ -30,9 +30,9 @@ export default function HostedTerminalsDialog({ open, onClose }: { open: boolean
     }
   }
 
-  const running = (terminal?.sessions || []).filter((session) => session.state === "running");
-  const grants = terminal?.grants || [];
-  const requests = (terminal?.requests || []).filter((request) => request.state === "waiting");
+  const running = terminal.sessions.filter((session) => session.state === "running");
+  const grants = terminal.grants;
+  const requests = terminal.requests.filter((request) => request.state === "waiting");
 
   return (
     <AppDialog

@@ -362,7 +362,7 @@ func RootWrite(ctx context.Context, root *os.Root, name string, source io.Reader
 		}
 		return closeErr
 	}
-	if err = asUser(func() error { return root.Rename(tmp, local) }); err != nil {
+	if err = asUser(func() error { return renameRoot(root, tmp, local) }); err != nil {
 		_ = root.Remove(tmp)
 		return err
 	}

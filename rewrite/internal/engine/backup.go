@@ -89,11 +89,11 @@ func Backup(ctx context.Context, root string, p Plan, folder string, report Repo
 			}
 			continue
 		}
-		if e = RootCopy(ctx, projectFS, a.Path, oldFS, a.Path); e != nil {
+		hash, e := copyBackupDigest(ctx, projectFS, oldFS, a.Path, a.Before)
+		if e != nil {
 			return e
 		}
-		hash, e := RootHash(ctx, oldFS, a.Path)
-		if e != nil || hash != a.Before.Hash() {
+		if hash != a.Before.Hash() {
 			return fmt.Errorf("备份期间文件发生变化：%s", a.Path)
 		}
 		done++

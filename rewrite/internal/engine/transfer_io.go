@@ -35,9 +35,6 @@ func newSizedBufferPool(size, capacity int) *sizedBufferPool {
 }
 
 func (p *sizedBufferPool) acquire(ctx context.Context) (*[]byte, func(), error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	select {
 	case p.slots <- struct{}{}:
 	case <-ctx.Done():

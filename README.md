@@ -1,6 +1,6 @@
 # GeneralStore
 
-当前版本使用 Go + Wails + React 19 + Fluent UI 2，源码位于 `rewrite`，Windows 客户端内置网页版，不再依赖 Python 运行时
+当前版本使用 Go + Wails + React 19 + Fluent UI 2，源码位于 `rewrite`，桌面界面由嵌入的 React 前端提供，不再依赖 Python 运行时
 
 GeneralStore 是一款面向 Windows 的局域网主机协同工具：用 xTerminal 风格的工作台管理附近设备，直接打开远程终端、查看主机监控、浏览对端文件并同步项目。文件直接在设备之间传输，不经过云端
 
@@ -9,8 +9,8 @@ GeneralStore 是一款面向 Windows 的局域网主机协同工具：用 xTermi
 - **技术栈**：React 19 + TypeScript 5.9 + Vite 7 + Fluent UI React v9（`@fluentui/react-components`）+ Fluent 图标 + Griffel `makeStyles`；不使用 Tailwind、Radix、reka-ui、lucide。
 - **主题**：`src/theme.ts` 用官方品牌色阶生成 `createLightTheme`/`createDarkTheme`，品牌按钮下调一档以保证 WCAG AA；全部组件只引用 Fluent 语义令牌。
 - **外壳**：`src/shell/` 包含顶部栏、左侧导航、单一状态栏（含传输进度与控制）、配对与传输队列、托管终端对话框；页面通过 `src/App.tsx` 的路由状态切换，切换时保留终端会话。
-- **状态**：单个模块仓库 + `useSyncExternalStore`（`src/app/state.ts`），快照稳定化、页面隐藏时暂停合并、任务完成通知；Wails 绑定仍走 `src/api.ts`，浏览器预览自动退回 SSE。
-- **页面**：主机总览、同步、文件工作区（双栏/框选/CodeMirror/传输队列）、接收审批、历史、网络认证、终端工作区、智能助手、论文写作、设置。
+- **状态**：单个模块仓库 + `useSyncExternalStore`（`src/app/state.ts`），快照稳定化、页面隐藏时暂停合并、任务完成通知；Wails 绑定和桌面事件走 `src/api.ts`。
+- **页面**：主机总览、同步、文件工作区（双栏/框选/CodeMirror/传输队列）、接收审批、历史、终端工作区、论文写作、设置。
 - **终端**：`src/terminal/` 管理会话列表、窗格和屏幕轮询；xterm 6 + Fit/Search addon，支持分屏、快捷命令、主机监视、复制粘贴、查找和 6 套主题。
 - **测试**：纯函数单测 + Playwright 冒烟（`e2e/app.spec.ts`，Wails 桥接用桩替换）；`scripts/contrast.mjs` 从真实的 Fluent 主题对象检查明暗两套对比度。
 - **开发**：`cd rewrite/frontend && npm install && npm run dev`；构建 `npm run build`；单测 `npm run test:unit`；E2E `npm run test:e2e`（需先构建）。
@@ -28,14 +28,6 @@ GeneralStore 是一款面向 Windows 的局域网主机协同工具：用 xTermi
 - 文件面板支持鼠标框选多选；常用操作集中在右键菜单，主界面只保留搜索框
 - 实时主机监控：CPU（总体/每核）、内存、网络、磁盘、进程；前台 4 秒刷新，后台自动降频
 - Fluent 系统图标与 6 套终端主题；界面与终端主题独立可调；设置集中在左侧导航与顶部齿轮
-
-### 智能助手
-
-- 内置“智能助手”面板，左侧工作区绑定本地目录并在其下管理对话，支持**网页版 DeepSeek**（默认，专用 Edge/Chrome 登录窗口）和 **OpenAI 兼容 API** 两种通道，在工作区里分析、修改和运行 PowerShell
-- 只读工具自动执行；写文件、命令和网页读取默认逐次确认，可切换只读/自动模式
-- 网页版登录态保存在本机专用浏览器配置中；API Key 用 Windows DPAPI 保存在本机；命令环境变量自动去除 Key/Token/密码类变量
-- 上下文按预算压缩，长对话生成摘要；会话和工具记录保存在本机
-- 详细的安全边界、限制和手工验收见 [docs/ASSISTANT.md](docs/ASSISTANT.md)
 
 ### 论文写作（Ayakaleaf Pro）
 
@@ -80,8 +72,6 @@ GeneralStore 是一款面向 Windows 的局域网主机协同工具：用 xTermi
 - 单个大文本文件自动 gzip；纯文本小文件批次在 `batch_gzip` 协商且确实节省空间时才 gzip，混合文本/二进制保持原样
 - 可选超大文件压力测试（默认跳过）：`cd rewrite; $env:LPS_STRESS='1'; $env:LPS_STRESS_MB='1024'; go test ./internal/engine -run TestHugeFileTransferStress -v -timeout 30m`
 - 远程终端：对端授权后，可以其 Windows 用户身份执行命令
-- 校园网自动认证：默认无线，每天 06:05 断开重连指定 Wi-Fi 并走一遍门户登录；也支持有线网页认证
-- 浏览器版：从设置中打开，与桌面版共用同一套发送与同步能力
 - 局域网自动更新：优先从附近设备获取签名版本，Gitee 作为兜底；也可显式回退到 Gitee 权威版本
 - 更新替换带重试、超时和回滚，减少部分主机卡住/替换过慢
 - 目标文件被其他程序占用时不再中止整次同步：已就绪文件继续应用，失败文件保留暂存副本，可在历史页关闭占用程序后重试
@@ -97,11 +87,11 @@ GeneralStore 是一款面向 Windows 的局域网主机协同工具：用 xTermi
 3. 在同步页选择本机项目，再选择附近设备；设备未出现时可手动连接
 4. 选择“发送到另一台”或“从另一台取回”，并按需选择整个项目或指定文件、文件夹
 5. 点击“检查并同步”，核对变更清单；另一台设备批准后开始传输
-6. 在“终端”页申请远程终端访问；在“网络”页配置校园网自动认证
+6. 在“终端”页申请远程终端访问
 
 镜像模式会删除目标端中所选范围内多出的内容。删除项会列入清单，并且仍需接收端批准
 
-默认数据目录为 `%LOCALAPPDATA%\GeneralStore`，也可用 `--data` 指定独立目录；显式指定 `--data` 时不迁移默认目录。首次启动会兼容迁移 `%LOCALAPPDATA%\LanProjectSync-Go` 和 `%LOCALAPPDATA%\LanProjectSync`：新目录中的有效设置和设备证书优先，旧目录缺少的文件会补入；可重建的旧版 SQLite 扫描缓存不会搬入。确认新目录完整并切换网络认证计划任务后，旧目录会自动清理。`LanProjectSync-Signing` 中的发布签名密钥不属于运行数据，迁移不会触碰它。清理同步备份或重置软件数据不会删除已经同步的项目文件
+默认数据目录为 `%LOCALAPPDATA%\GeneralStore`，也可用 `--data` 指定独立目录；显式指定 `--data` 时不迁移默认目录。首次启动会兼容迁移 `%LOCALAPPDATA%\LanProjectSync-Go` 和 `%LOCALAPPDATA%\LanProjectSync`：新目录中的有效设置和设备证书优先，旧目录缺少的文件会补入；可重建的旧版 SQLite 扫描缓存不会搬入。数据迁移成功后，旧目录会自动清理。`LanProjectSync-Signing` 中的发布签名密钥不属于运行数据，迁移不会触碰它。清理同步备份或重置软件数据不会删除已经同步的项目文件
 
 备份默认关闭。需要在覆盖前保留旧版本时，在设置中开启“保留历史备份”；开启后每次事务的旧文件会保留，可在历史页恢复或清理
 

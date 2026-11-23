@@ -241,7 +241,7 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 			s.reply(w, r, 400, map[string]string{"error": statErr.Error()})
 			return
 		}
-		if err := asUser(func() error { return root.Rename(rel, target) }); err != nil {
+		if err := asUser(func() error { return renameRoot(root, rel, target) }); err != nil {
 			s.reply(w, r, 400, map[string]string{"error": err.Error()})
 			return
 		}
@@ -277,7 +277,7 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 			return
 		}
 		if req.Op == "move" {
-			if err := asUser(func() error { return root.Rename(rel, target) }); err != nil {
+			if err := asUser(func() error { return renameRoot(root, rel, target) }); err != nil {
 				s.reply(w, r, 400, map[string]string{"error": err.Error()})
 				return
 			}

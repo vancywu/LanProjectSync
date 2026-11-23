@@ -18,15 +18,15 @@ func TestParseVersionFileReadsEveryField(t *testing.T) {
 
 func TestParseVersionFileRejectsBrokenInput(t *testing.T) {
 	cases := map[string]string{
-		"缺少序号":       "version = 1.0.0\n",
-		"缺少版本":       "sequence = 1\n",
+		"缺少序号":     "version = 1.0.0\n",
+		"缺少版本":     "sequence = 1\n",
 		"序号不是整数":   "version = 1.0.0\nsequence = 1.5\n",
-		"序号为零":       "version = 1.0.0\nsequence = 0\n",
-		"值为空":         "version = \nsequence = 1\n",
-		"没有等号":       "version = 1.0.0\nsequence 1\n",
-		"未知字段":       "version = 1.0.0\nsequence = 1\nextra = x\n",
-		"只有注释":       "# 只有注释\n",
-		"空输入":         "",
+		"序号为零":     "version = 1.0.0\nsequence = 0\n",
+		"值为空":      "version = \nsequence = 1\n",
+		"没有等号":     "version = 1.0.0\nsequence 1\n",
+		"未知字段":     "version = 1.0.0\nsequence = 1\nextra = x\n",
+		"只有注释":     "# 只有注释\n",
+		"空输入":      "",
 		"序号带空格与零宽": "version = 1.0.0\nsequence = 0042\n",
 	}
 	for name, text := range cases {

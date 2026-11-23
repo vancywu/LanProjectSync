@@ -72,11 +72,11 @@ func (h *handleIO) Close() error {
 }
 
 type ConPty struct {
-	hpc                          _HPCON
-	pi                           *windows.ProcessInformation
-	ptyIn, ptyOut, cmdIn, cmdOut *handleIO
-	shutdownOnce, closeOnce      sync.Once
-	closeErr                     error
+	hpc                     _HPCON
+	pi                      *windows.ProcessInformation
+	cmdIn, cmdOut           *handleIO
+	shutdownOnce, closeOnce sync.Once
+	closeErr                error
 }
 
 func win32ClosePseudoConsole(hPc _HPCON) {
@@ -245,16 +245,15 @@ func (cpty *ConPty) Close() error {
 		cpty.closeErr = closeHandles(
 			cpty.pi.Process,
 			cpty.pi.Thread,
-			cpty.ptyIn.handle,
-			cpty.ptyOut.handle,
 			cpty.cmdIn.handle,
 			cpty.cmdOut.handle)
 	})
 	return cpty.closeErr
 }
 
-// Shutdown closes the pseudo-console while leaving its pipe handles available
-// so a pending reader can finish before Close releases the handles.
+// Shutdown closes the pseudo-console. The pipe ends passed to CreatePseudoConsole
+// are released as soon as the attached process is created, so closing the
+// pseudo-console breaks both command streams and wakes the session goroutines.
 func (cpty *ConPty) Shutdown() {
 	cpty.shutdownOnce.Do(func() { win32ClosePseudoConsole(cpty.hpc) })
 }
@@ -360,12 +359,15 @@ func Start(commandLine string, options ...ConPtyOption) (*ConPty, error) {
 		win32ClosePseudoConsole(hPc)
 		return nil, fmt.Errorf("Failed to create console process: %v", err)
 	}
+	if err = closeHandles(ptyIn, ptyOut); err != nil {
+		win32ClosePseudoConsole(hPc)
+		closeHandles(pi.Process, pi.Thread, cmdIn, cmdOut)
+		return nil, fmt.Errorf("Failed to close pseudoconsole pipe handles: %w", err)
+	}
 
 	cpty := &ConPty{
 		hpc:    hPc,
 		pi:     pi,
-		ptyIn:  &handleIO{ptyIn},
-		ptyOut: &handleIO{ptyOut},
 		cmdIn:  &handleIO{cmdIn},
 		cmdOut: &handleIO{cmdOut},
 	}

@@ -33,13 +33,14 @@ $manifest = Join-Path $destinationPath 'update-manifest.json'
 $notesPath = Join-Path $destinationPath 'RELEASE-NOTES.md'
 $zip = Join-Path $destinationPath ("GeneralStore-$Version-win64.zip")
 $installer = Join-Path $destinationPath 'GeneralStore-Setup.exe'
+Remove-Item -LiteralPath (Join-Path $destinationPath 'engine') -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $destinationPath 'SubnetDesk-LICENCE.txt') -Force -ErrorAction SilentlyContinue
 
 if (-not $SkipBuild) {
     & (Join-Path $repo 'build.ps1') -Version $Version -ReleaseSequence $Sequence -UpdatePublicKeyPath $PublicKeyPath -Destination $destinationPath -SkipChecks:$SkipChecks -SkipTests:$SkipTests -SkipFrontendBuild:$SkipFrontendBuild -CodeSignThumbprint $CodeSignThumbprint -TimestampUrl $TimestampUrl
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 }
 if (-not (Test-Path -LiteralPath $exe)) { throw "missing $exe" }
-if (-not (Test-Path -LiteralPath (Join-Path $destinationPath 'engine\librustdesk.dll'))) { throw 'native remote desktop engine is missing' }
 if (-not (Test-Path -LiteralPath (Join-Path $rewrite 'frontend\dist\index.html'))) { throw 'frontend build output is missing' }
 if ($Notes) {
     # 每次打包都以当前发行说明为准，避免复用目录里的旧说明文件。
@@ -61,7 +62,7 @@ try {
 } finally {
     Pop-Location
 }
-Compress-Archive -Path $exe, $installer, (Join-Path $destinationPath 'engine'), (Join-Path $destinationPath 'frontend'), (Join-Path $destinationPath 'SubnetDesk-LICENCE.txt'), $manifest, $notesPath, (Join-Path $PSScriptRoot 'install.ps1'), (Join-Path $PSScriptRoot 'uninstall.ps1'), (Join-Path $destinationPath 'app-version.txt') -DestinationPath $zip -CompressionLevel Optimal -Force
+Compress-Archive -Path $exe, $installer, (Join-Path $destinationPath 'frontend'), $manifest, $notesPath, (Join-Path $PSScriptRoot 'install.ps1'), (Join-Path $PSScriptRoot 'uninstall.ps1'), (Join-Path $destinationPath 'app-version.txt') -DestinationPath $zip -CompressionLevel Optimal -Force
 # 校验和清单落盘。以前只 Write-Host 打印，SHA256SUMS.txt 是手工生成的，
 # 所以漏掉了 install/uninstall/RELEASE-NOTES，而且行尾是 CRLF，sha256sum -c 会全部失败。
 # 现在：对发布目录里的全部产物求哈希，使用 LF 行尾与小写文件名相对路径，
@@ -70,8 +71,6 @@ $sumsPath = Join-Path $destinationPath 'SHA256SUMS.txt'
 $expectedNames = @((
     (Split-Path -Leaf $zip),
     'GeneralStore.exe',
-    'engine/librustdesk.dll',
-    'SubnetDesk-LICENCE.txt',
     'update-manifest.json',
     'RELEASE-NOTES.md',
     'install.ps1',

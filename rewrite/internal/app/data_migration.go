@@ -256,7 +256,6 @@ func mergeLegacyDirectoryLevel(source, destination string, dataRoot bool) error 
 	}
 	return nil
 }
-
 func moveFile(source, destination string, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
 		return err

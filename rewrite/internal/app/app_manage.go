@@ -309,22 +309,14 @@ func (a *App) manageRestore(ctx context.Context, cmd Command) error {
 
 // reset-data
 func (a *App) manageResetData(ctx context.Context, cmd Command) error {
-	if e := a.networkAuth.RemoveSchedule(); e != nil {
-		return e
-	}
 	if e := validDataRoot(a.data); e != nil {
 		return e
 	}
-	if a.netbird != nil {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		stopCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		err := a.netbird.Stop(stopCtx)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("清理数据前无法停止异地组网：%w", err)
-		}
+	stopCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	err := a.netbird.Stop(stopCtx)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("清理数据前无法停止异地组网：%w", err)
 	}
 	a.terminals.Close()
 	a.disconnectAll(true)
@@ -371,12 +363,9 @@ func (a *App) manageResetData(ctx context.Context, cmd Command) error {
 	if e := a.initTerminals(); e != nil {
 		return e
 	}
-	if a.netbird != nil {
-		if e := a.netbird.Reload(); e != nil {
-			return e
-		}
+	if e := a.netbird.Reload(); e != nil {
+		return e
 	}
-	a.networkAuth.Reload()
 	a.refreshAutoWatchers()
 	a.mu.Lock()
 	a.preview = nil

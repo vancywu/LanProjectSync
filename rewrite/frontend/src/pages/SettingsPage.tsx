@@ -1,16 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Badge, Button, Field, Input, MessageBar, Select, Switch, Text, makeStyles, tokens,
 } from "@/ui/fluent";
 import {
   Add24Regular, ArrowDownload24Regular, ArrowSync24Regular, Copy24Regular, Delete24Regular, Desktop24Regular, DocumentText24Regular,
-  Eye24Regular, EyeOff24Regular, FolderOpen24Regular, Open24Regular, WindowConsole20Regular,
+  Eye24Regular, EyeOff24Regular, FolderOpen24Regular, WindowConsole20Regular,
 } from "@fluentui/react-icons";
 import * as api from "@/api";
 import type { Project } from "@/api";
 import { runCommand, useAppState } from "@/app/state";
 import PageShell from "@/app/PageShell";
-import { PageColumns, PageStack } from "@/app/PageLayout";
 import { useShell } from "@/app/AppProvider";
 import { monoFontOptions, saveTerminalSettings, useTerminalSettings } from "@/terminal/settings";
 import { terminalThemes } from "@/terminal/themes";
@@ -20,22 +19,60 @@ import ProjectDialog from "@/pages/settings/ProjectDialog";
 import UpdateChannel from "@/pages/settings/UpdateChannel";
 import ACLRepairDialog from "@/pages/settings/ACLRepairDialog";
 
+const SETTINGS_SECTIONS = [
+  { id: "device", label: "设备", description: "设备名称、配对码与身份信息", icon: <Desktop24Regular /> },
+  { id: "sync", label: "同步", description: "传输并行度、校验、续传与端口", icon: <ArrowSync24Regular /> },
+  { id: "projects", label: "项目", description: "管理本机共享与同步项目", icon: <FolderOpen24Regular /> },
+  { id: "updates", label: "更新", description: "更新来源、自动检查与安装", icon: <ArrowDownload24Regular /> },
+  { id: "terminal", label: "终端", description: "终端字体、外观与默认 Shell", icon: <WindowConsole20Regular /> },
+  { id: "access", label: "权限", description: "自动批准授权与本机文件权限", icon: <FolderOpen24Regular /> },
+  { id: "maintenance", label: "数据维护", description: "清理备份或恢复初始设置", icon: <Delete24Regular /> },
+  { id: "logs", label: "日志", description: "查看活动记录并导出诊断信息", icon: <DocumentText24Regular /> },
+] as const;
+type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"];
+
 const useStyles = makeStyles({
-  row: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "14px", "@media (max-width: 640px)": { gridTemplateColumns: "1fr" } },
-  fingerprint: { fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200, color: tokens.colorNeutralForeground3, overflowWrap: "anywhere" },
-  spacer: { flex: 1 },
-  codeActions: { display: "flex", alignItems: "center", gap: "2px" },
-  delete: { width: "40px", height: "40px", minWidth: "40px", minHeight: "40px", padding: 0 },
-  manage: { minWidth: "56px" },
-  logs: {
-    whiteSpace: "pre-wrap", maxHeight: "280px", overflow: "auto", scrollbarGutter: "stable", fontFamily: tokens.fontFamilyMonospace,
-    fontSize: tokens.fontSizeBase200, backgroundColor: tokens.colorNeutralBackground3,
-    padding: "14px", borderRadius: tokens.borderRadiusMedium, margin: 0, lineHeight: "20px",
+  layout: {
+    display: "grid", gridTemplateColumns: "184px minmax(0, 1fr)", gap: "18px", alignItems: "start", minWidth: 0,
+    "@media (max-width: 900px)": { gridTemplateColumns: "minmax(0, 1fr)", gap: "12px" },
   },
+  sectionNav: {
+    position: "sticky", top: "12px", display: "flex", flexDirection: "column", gap: "4px", minWidth: 0,
+    padding: "8px", border: "1px solid " + tokens.colorNeutralStroke2, borderRadius: "14px", backgroundColor: tokens.colorNeutralBackground1,
+    "@media (max-width: 900px)": { position: "static", flexDirection: "row", overflowX: "auto", scrollbarWidth: "none" },
+  },
+  navHeading: {
+    padding: "7px 10px 9px", color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200,
+    fontWeight: tokens.fontWeightSemibold, "@media (max-width: 900px)": { display: "none" },
+  },
+  navButton: {
+    width: "100%", minWidth: 0, minHeight: "40px", justifyContent: "flex-start", borderRadius: "9px",
+    "&[aria-current='page']": { color: tokens.colorBrandForeground1, backgroundColor: tokens.colorBrandBackground2, fontWeight: tokens.fontWeightSemibold },
+    "&:hover[aria-current='page']": { color: tokens.colorBrandForeground1 },
+    "@media (max-width: 900px)": { width: "auto", flex: "0 0 auto" },
+  },
+  navLabel: { whiteSpace: "nowrap" },
+  navBadge: { marginInlineStart: "auto" },
+  content: { display: "flex", flexDirection: "column", gap: "14px", minWidth: 0 },
+  sectionHeading: { display: "grid", gap: "3px", padding: "2px 2px 3px" },
+  sectionTitle: { fontSize: tokens.fontSizeBase400, lineHeight: tokens.lineHeightBase400, fontWeight: tokens.fontWeightSemibold },
+  sectionDescription: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
+  row: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "14px", "@media (max-width: 640px)": { gridTemplateColumns: "1fr" } },
+  wide: { gridColumn: "1 / -1" },
+  fingerprint: { fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200, color: tokens.colorNeutralForeground3, overflowWrap: "anywhere" },
+  codeActions: { display: "flex", alignItems: "center", gap: "2px" },
+  spacer: { flex: 1 },
+  manage: { minWidth: "56px" },
+  delete: { width: "40px", height: "40px", minWidth: "40px", minHeight: "40px", padding: 0 },
   switches: { display: "flex", alignItems: "center", gap: "20px", flexWrap: "wrap" },
   hint: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   danger: { color: tokens.colorPaletteRedForeground1 },
   projectRow: { paddingInline: "2px" },
+  logs: {
+    whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "min(58vh, 620px)", minHeight: "180px", overflow: "auto",
+    scrollbarGutter: "stable", fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200,
+    backgroundColor: tokens.colorNeutralBackground3, padding: "14px", borderRadius: tokens.borderRadiusMedium, margin: 0, lineHeight: "20px",
+  },
 });
 
 export default function SettingsPage() {
@@ -43,28 +80,43 @@ export default function SettingsPage() {
   const state = useAppState();
   const terminalSettings = useTerminalSettings();
   const { notify, ask } = useShell();
-  // Native Go slices that are empty may serialize as null; never assume arrays.
-  const projects = Array.isArray(state.projects) ? state.projects : [];
-  const syncAuthorizations = Array.isArray(state.sync_authorizations) ? state.sync_authorizations : [];
-  const safeLogs = Array.isArray(state.logs) ? state.logs : [];
+  const projects = state.projects;
+  const syncAuthorizations = state.sync_authorizations;
+  const [section, setSection] = useState<SettingsSection>("device");
   const [form, setForm] = useState({ name: state.name, code: state.code, parallel: state.parallel, backup_enabled: state.backup_enabled, full_check: state.full_check, resume_enabled: state.resume_enabled, port: state.port });
   const [dirty, setDirty] = useState(false);
   const [showCode, setShowCode] = useState(false);
-  const [logs, setLogs] = useState<string[]>(safeLogs);
   const [backupProject, setBackupProject] = useState("");
   const [project, setProject] = useState<Project | null>(null);
   const [aclOpen, setACLOpen] = useState(false);
+  const [logs, setLogs] = useState<string[] | null>(null);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState("");
 
   useEffect(() => {
     if (!dirty) setForm({ name: state.name, code: state.code, parallel: state.parallel, backup_enabled: state.backup_enabled, full_check: state.full_check, resume_enabled: state.resume_enabled, port: state.port });
   }, [state.name, state.code, state.parallel, state.backup_enabled, state.full_check, state.resume_enabled, state.port, dirty]);
 
-  useEffect(() => { void api.logs().then((list) => setLogs(Array.isArray(list) ? list : [])).catch(() => {}); }, []);
-  useEffect(() => { if (!dirty) setLogs(safeLogs); }, [safeLogs, dirty]);
+  const loadLogs = useCallback(async () => {
+    setLogsLoading(true);
+    setLogsError("");
+    try {
+      setLogs(await api.logs());
+    } catch (error) {
+      setLogsError(String(error));
+    } finally {
+      setLogsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (section === "logs" && logs === null && !logsError) void loadLogs();
+  }, [section, logs, logsError, loadLogs]);
 
   const parallelOptions = useMemo(() => Array.from({ length: 32 }, (_, index) => index + 1), []);
   const busy = state.busy || state.receiving;
-  const runningTerminals = (state.terminal?.sessions || []).some((session) => session.state === "running");
+  const runningTerminals = state.terminal.sessions.some((session) => session.state === "running");
+  const sectionInfo = SETTINGS_SECTIONS.find((item) => item.id === section)!;
 
   async function save() {
     try {
@@ -76,189 +128,236 @@ export default function SettingsPage() {
     }
   }
 
+  function discardChanges() {
+    setForm({ name: state.name, code: state.code, parallel: state.parallel, backup_enabled: state.backup_enabled, full_check: state.full_check, resume_enabled: state.resume_enabled, port: state.port });
+    setDirty(false);
+  }
+
   async function copyCode() {
     if (!navigator.clipboard?.writeText) { void runCommand({ action: "copy-code" }); return; }
     try { await navigator.clipboard.writeText(state.code); notify("配对码已复制", "success"); } catch { void runCommand({ action: "copy-code" }); }
   }
 
+  async function clearLogs() {
+    try {
+      await api.action({ action: "clear-logs" });
+      setLogs([]);
+      setLogsError("");
+      notify("日志已清空", "success");
+    } catch (error) {
+      notify(String(error), "error");
+    }
+  }
+
   return (
     <PageShell
       title="设置"
-      actions={<Button icon={<Open24Regular />} onClick={() => void runCommand({ action: "open-browser" })}>打开网页版</Button>}
+      subtitle="按类别管理设备、传输、项目、权限与维护操作"
+      actions={dirty ? <>
+        <Text className={styles.hint}>有未保存的修改</Text>
+        <Button appearance="secondary" disabled={busy} onClick={discardChanges}>取消</Button>
+        <Button appearance="primary" disabled={busy} onClick={() => void save()}>保存更改</Button>
+      </> : null}
     >
-      <PageColumns>
-        <PageStack>
-          <Panel title="设备" icon={<Desktop24Regular />} badge={<Badge appearance="tint" color="brand">v{state.version || "—"}</Badge>}>
-            <Field label="设备名称">
-              <Input value={form.name} onChange={(_, data) => { setForm({ ...form, name: data.value }); setDirty(true); }} />
-            </Field>
-            <Field label="配对码" hint="对端首次连接时输入">
-              <Input
-                value={form.code}
-                type={showCode ? "text" : "password"}
-                onChange={(_, data) => { setForm({ ...form, code: data.value }); setDirty(true); }}
-                contentAfter={
-                  <span className={styles.codeActions}>
-                    <Button appearance="transparent" size="small" icon={showCode ? <EyeOff24Regular /> : <Eye24Regular />} onClick={() => setShowCode((value) => !value)} aria-label={showCode ? "隐藏配对码" : "显示配对码"} />
-                    <Button appearance="transparent" size="small" icon={<Copy24Regular />} onClick={() => void copyCode()} aria-label="复制配对码" />
-                  </span>
-                }
-              />
-            </Field>
-            <Field label="本机证书指纹">
-              <Text className={styles.fingerprint}>{state.fingerprint || "尚未生成"}</Text>
-            </Field>
-          </Panel>
+      <div className={styles.layout}>
+        <nav className={styles.sectionNav} aria-label="设置类别">
+          <Text className={styles.navHeading}>设置类别</Text>
+          {SETTINGS_SECTIONS.map((item) => (
+            <Button
+              key={item.id}
+              type="button"
+              appearance="transparent"
+              icon={item.icon}
+              className={styles.navButton}
+              aria-current={section === item.id ? "page" : undefined}
+              onClick={() => setSection(item.id)}
+            >
+              <span className={styles.navLabel}>{item.label}</span>
+              {item.id === "access" && syncAuthorizations.length > 0 ? <Badge className={styles.navBadge} appearance="tint" color="informative">{syncAuthorizations.length}</Badge> : null}
+            </Button>
+          ))}
+        </nav>
 
-          <Panel
-            title="同步与传输"
-            icon={<ArrowSync24Regular />}
-            footer={<>
-              {dirty ? <Text className={styles.hint}>有未保存的修改</Text> : null}
-              <span className={styles.spacer} />
-              <Button appearance="primary" disabled={busy || !dirty} onClick={() => void save()}>保存设置</Button>
-            </>}
-          >
-            <div className={styles.row}>
-              <Field label="历史备份">
-                <Select value={String(form.backup_enabled)} onChange={(event) => { setForm({ ...form, backup_enabled: event.target.value === "true" }); setDirty(true); }}>
-                  <option value="false">关闭</option><option value="true">开启</option>
-                </Select>
-              </Field>
-              <Field label="同步检查">
-                <Select value={String(form.full_check)} onChange={(event) => { setForm({ ...form, full_check: event.target.value === "true" }); setDirty(true); }}>
-                  <option value="false">快速检查</option><option value="true">完整校验</option>
-                </Select>
-              </Field>
-              <Field label="断点续传" hint="默认关闭；关闭后取消或失败不再保留续传记录">
-                <Select value={String(form.resume_enabled)} onChange={(event) => { setForm({ ...form, resume_enabled: event.target.value === "true" }); setDirty(true); }}>
-                  <option value="false">关闭</option><option value="true">开启</option>
-                </Select>
-              </Field>
-              <Field label="并行传输">
-                <Select value={String(form.parallel)} onChange={(event) => { setForm({ ...form, parallel: Number(event.target.value) }); setDirty(true); }}>
-                  {parallelOptions.map((value) => <option key={value} value={value}>{value}</option>)}
-                </Select>
-              </Field>
-              <Field label="传输端口">
-                <Input type="number" value={String(form.port)} onChange={(_, data) => { setForm({ ...form, port: Number(data.value) }); setDirty(true); }} />
-              </Field>
-            </div>
-          </Panel>
+        <div className={styles.content}>
+          <header className={styles.sectionHeading}>
+            <Text className={styles.sectionTitle}>{sectionInfo.label}</Text>
+            <Text className={styles.sectionDescription}>{sectionInfo.description}</Text>
+          </header>
 
-          <Panel
-            title="项目"
-            icon={<FolderOpen24Regular />}
-            actions={<Button size="small" icon={<Add24Regular />} disabled={busy} onClick={() => void runCommand({ action: "add-project" })}>添加项目</Button>}
-          >
-            <List>
-              {projects.length === 0 ? <Text className={styles.hint}>还没有添加项目</Text> : projects.map((item) => (
-                <ListRow
-                  key={item.id}
-                  className={styles.projectRow}
-                  title={item.name}
-                  subtitle={item.path}
-                  mono
-                  badge={item.file_write ? <Badge appearance="tint" color="warning">可写</Badge> : <Badge appearance="tint" color="informative">只读</Badge>}
-                  actions={<>
-                    <Button size="small" className={styles.manage} disabled={busy} onClick={() => setProject(item)}>管理</Button>
-                    <Button size="small" className={styles.delete} icon={<Delete24Regular />} disabled={busy} aria-label="移除项目"
-                      onClick={() => ask("移除项目", "仅移除同步配置，项目文件保留", () => { void runCommand({ action: "remove-project", id: item.id }); })} />
-                  </>}
-                />
-              ))}
-            </List>
-          </Panel>
-        </PageStack>
-
-        <PageStack>
-          <Panel
-            title="软件更新"
-            icon={<ArrowDownload24Regular />}
-            description={state.version || "—"}
-          >
-            {state.update ? (
-              <UpdateChannel
-                label="软件"
-                currentVersion={state.version}
-                channel={state.update}
-                installLabel="安装并重启"
-                busy={busy}
-                onCheck={() => void runCommand({ action: "check-updates" })}
-                onDownload={() => void runCommand({ action: "download-update" })}
-                onInstall={() => void runCommand({ action: "install-update" })}
-                onCancel={() => void runCommand({ action: "cancel-update" })}
-                onUseGitee={() => void runCommand({ action: "use-gitee-update" })}
-              />
-            ) : null}
-            {state.update ? (
-              <div className={styles.switches}>
-                <Switch checked={state.update.preferences.auto_check} label="自动检查" onChange={(_, data) => { void api.action({ action: "update-preferences", auto_check: data.checked, auto_download: state.update!.preferences.auto_download }); }} />
-                <Switch checked={state.update.preferences.auto_download} label="自动下载" onChange={(_, data) => { void api.action({ action: "update-preferences", auto_check: state.update!.preferences.auto_check, auto_download: data.checked }); }} />
+          {section === "device" ? (
+            <Panel title="设备身份" icon={<Desktop24Regular />} description="这些信息用于识别设备和建立首次连接">
+              <div className={styles.row}>
+                <Field label="设备名称">
+                  <Input value={form.name} onChange={(_, data) => { setForm({ ...form, name: data.value }); setDirty(true); }} />
+                </Field>
+                <Field label="配对码" hint="对端首次连接时输入">
+                  <Input
+                    value={form.code}
+                    type={showCode ? "text" : "password"}
+                    onChange={(_, data) => { setForm({ ...form, code: data.value }); setDirty(true); }}
+                    contentAfter={<span className={styles.codeActions}>
+                      <Button appearance="transparent" size="small" icon={showCode ? <EyeOff24Regular /> : <Eye24Regular />} onClick={() => setShowCode((value) => !value)} aria-label={showCode ? "隐藏配对码" : "显示配对码"} />
+                      <Button appearance="transparent" size="small" icon={<Copy24Regular />} onClick={() => void copyCode()} aria-label="复制配对码" />
+                    </span>}
+                  />
+                </Field>
+                <Field className={styles.wide} label="本机证书指纹">
+                  <Text className={styles.fingerprint}>{state.fingerprint || "尚未生成"}</Text>
+                </Field>
               </div>
-            ) : null}
-          </Panel>
+            </Panel>
+          ) : null}
 
-          <Panel title="终端" icon={<WindowConsole20Regular />}>
-            <div className={styles.row}>
-              <Field label="字体"><Select value={terminalSettings.fontFamily} onChange={(event) => saveTerminalSettings({ fontFamily: event.target.value })}>{monoFontOptions.map((font) => <option key={font.value} value={font.value}>{font.label}</option>)}</Select></Field>
-              <Field label="字号"><Input type="number" min={10} max={24} value={String(terminalSettings.fontSize)} onChange={(_, data) => { const value = Number(data.value); if (value >= 10 && value <= 24) saveTerminalSettings({ fontSize: value }); }} /></Field>
-              <Field label="主题"><Select value={terminalSettings.theme} onChange={(event) => saveTerminalSettings({ theme: event.target.value })}>{Object.values(terminalThemes).map((theme) => <option key={theme.name} value={theme.name}>{theme.label}</option>)}</Select></Field>
-              <Field label="默认 Shell"><Select value={terminalSettings.shell} onChange={(event) => saveTerminalSettings({ shell: event.target.value as "powershell" | "cmd" })}><option value="powershell">PowerShell</option><option value="cmd">命令提示符</option></Select></Field>
-            </div>
-            <Switch checked={terminalSettings.cursorBlink} label="光标闪烁" onChange={(_, data) => saveTerminalSettings({ cursorBlink: data.checked })} />
-          </Panel>
+          {section === "sync" ? (
+            <Panel title="同步与传输" icon={<ArrowSync24Regular />} description="修改后使用页面右上角的保存按钮统一应用">
+              <div className={styles.row}>
+                <Field label="历史备份">
+                  <Select value={String(form.backup_enabled)} onChange={(event) => { setForm({ ...form, backup_enabled: event.target.value === "true" }); setDirty(true); }}>
+                    <option value="false">关闭</option><option value="true">开启</option>
+                  </Select>
+                </Field>
+                <Field label="同步检查">
+                  <Select value={String(form.full_check)} onChange={(event) => { setForm({ ...form, full_check: event.target.value === "true" }); setDirty(true); }}>
+                    <option value="false">快速检查</option><option value="true">完整校验</option>
+                  </Select>
+                </Field>
+                <Field label="断点续传" hint="关闭后，取消或失败的传输不会保留续传记录">
+                  <Select value={String(form.resume_enabled)} onChange={(event) => { setForm({ ...form, resume_enabled: event.target.value === "true" }); setDirty(true); }}>
+                    <option value="false">关闭</option><option value="true">开启</option>
+                  </Select>
+                </Field>
+                <Field label="并行传输">
+                  <Select value={String(form.parallel)} onChange={(event) => { setForm({ ...form, parallel: Number(event.target.value) }); setDirty(true); }}>
+                    {parallelOptions.map((value) => <option key={value} value={value}>{value}</option>)}
+                  </Select>
+                </Field>
+                <Field label="传输端口">
+                  <Input type="number" value={String(form.port)} onChange={(_, data) => { setForm({ ...form, port: Number(data.value) }); setDirty(true); }} />
+                </Field>
+              </div>
+            </Panel>
+          ) : null}
 
-          {syncAuthorizations.length ? (
-            <Panel title="项目自动批准" icon={<FolderOpen24Regular />} badge={<Badge appearance="tint" color="informative">{syncAuthorizations.length} 项</Badge>}>
+          {section === "projects" ? (
+            <Panel
+              title="同步项目"
+              icon={<FolderOpen24Regular />}
+              description="管理可共享的项目目录"
+              actions={<Button size="small" icon={<Add24Regular />} disabled={busy} onClick={() => void runCommand({ action: "add-project" })}>添加项目</Button>}
+            >
               <List>
-                {syncAuthorizations.map((grant) => (
+                {projects.length === 0 ? <Text className={styles.hint}>还没有添加项目</Text> : projects.map((item) => (
                   <ListRow
-                    key={grant.id}
-                    title={grant.name}
-                    subtitle={grant.project}
-                    actions={<Button size="small" onClick={() => ask("撤销自动批准", "此设备之后需要手动批准", () => { void runCommand({ action: "revoke-sync-authorization", id: grant.id }); })}>撤销</Button>}
+                    key={item.id}
+                    className={styles.projectRow}
+                    title={item.name}
+                    subtitle={item.path}
+                    mono
+                    badge={item.file_write ? <Badge appearance="tint" color="warning">可写</Badge> : <Badge appearance="tint" color="informative">只读</Badge>}
+                    actions={<>
+                      <Button size="small" className={styles.manage} disabled={busy} onClick={() => setProject(item)}>管理</Button>
+                      <Button size="small" className={styles.delete} icon={<Delete24Regular />} disabled={busy} aria-label="移除项目"
+                        onClick={() => ask("移除项目", "仅移除同步配置，项目文件保留", () => { void runCommand({ action: "remove-project", id: item.id }); })} />
+                    </>}
                   />
                 ))}
               </List>
             </Panel>
           ) : null}
 
-          <Panel title="文件权限" icon={<FolderOpen24Regular />} badge={<Badge appearance="tint" color="warning">临时</Badge>}>
-            <Text className={styles.hint}>管理员创建的文件可能无法访问，可扫描并修复全部项目</Text>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <Button icon={<FolderOpen24Regular />} disabled={busy} onClick={() => setACLOpen(true)}>检查并修复文件权限</Button>
-            </div>
-          </Panel>
+          {section === "updates" ? (
+            <Panel title="软件更新" icon={<ArrowDownload24Regular />} description={state.version || "当前版本未知"}>
+              {state.update ? (
+                <UpdateChannel
+                  label="软件"
+                  currentVersion={state.version}
+                  channel={state.update}
+                  installLabel="安装并重启"
+                  busy={busy}
+                  onCheck={() => void runCommand({ action: "check-updates" })}
+                  onDownload={() => void runCommand({ action: "download-update" })}
+                  onInstall={() => void runCommand({ action: "install-update" })}
+                  onCancel={() => void runCommand({ action: "cancel-update" })}
+                  onUseGitee={() => void runCommand({ action: "use-gitee-update" })}
+                />
+              ) : null}
+              {state.update ? (
+                <div className={styles.switches}>
+                  <Switch checked={state.update.preferences.auto_check} label="自动检查" onChange={(_, data) => { void api.action({ action: "update-preferences", auto_check: data.checked, auto_download: state.update!.preferences.auto_download }); }} />
+                  <Switch checked={state.update.preferences.auto_download} label="自动下载" onChange={(_, data) => { void api.action({ action: "update-preferences", auto_check: state.update!.preferences.auto_check, auto_download: data.checked }); }} />
+                </div>
+              ) : null}
+            </Panel>
+          ) : null}
 
-          <Panel title="数据清理" icon={<Delete24Regular />}>
-            <Field label="清理范围">
-              <Select value={backupProject} onChange={(event) => setBackupProject(event.target.value)}>
-                <option value="">所有项目</option>
-                {projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-              </Select>
-            </Field>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <Button icon={<Delete24Regular />} disabled={busy} onClick={() => ask("清理备份", "清理后无法恢复旧版本", () => { void runCommand({ action: "clear-backups", project: backupProject }); })}>清理备份</Button>
-              <span className={styles.spacer} />
-              <Button appearance="outline" className={styles.danger} disabled={busy}
-                onClick={() => ask("恢复初始状态", runningTerminals ? "结束本机终端并清除设置和历史，保留项目文件" : "清除设置、终端授权和历史，保留项目文件", () => { void runCommand({ action: "reset-data" }); })}>恢复初始状态</Button>
-            </div>
-          </Panel>
-        </PageStack>
-      </PageColumns>
+          {section === "terminal" ? (
+            <Panel title="终端外观" icon={<WindowConsole20Regular />} description="调整本机终端的字体、主题和默认 Shell">
+              <div className={styles.row}>
+                <Field label="字体"><Select value={terminalSettings.fontFamily} onChange={(event) => saveTerminalSettings({ fontFamily: event.target.value })}>{monoFontOptions.map((font) => <option key={font.value} value={font.value}>{font.label}</option>)}</Select></Field>
+                <Field label="字号"><Input type="number" min={10} max={24} value={String(terminalSettings.fontSize)} onChange={(_, data) => { const value = Number(data.value); if (value >= 10 && value <= 24) saveTerminalSettings({ fontSize: value }); }} /></Field>
+                <Field label="主题"><Select value={terminalSettings.theme} onChange={(event) => saveTerminalSettings({ theme: event.target.value })}>{Object.values(terminalThemes).map((theme) => <option key={theme.name} value={theme.name}>{theme.label}</option>)}</Select></Field>
+                <Field label="默认 Shell"><Select value={terminalSettings.shell} onChange={(event) => saveTerminalSettings({ shell: event.target.value as "powershell" | "cmd" })}><option value="powershell">PowerShell</option><option value="cmd">命令提示符</option></Select></Field>
+              </div>
+              <Switch checked={terminalSettings.cursorBlink} label="光标闪烁" onChange={(_, data) => saveTerminalSettings({ cursorBlink: data.checked })} />
+            </Panel>
+          ) : null}
 
-      <Panel
-        title="日志"
-        icon={<DocumentText24Regular />}
-        badge={<Badge appearance="tint" color="subtle">{logs.length}</Badge>}
-        actions={<>
-          <Button size="small" icon={<DocumentText24Regular />} disabled={busy} onClick={() => void runCommand({ action: "export-diagnostics" })}>导出诊断</Button>
-          <Button size="small" onClick={() => ask("清空日志", "清除已保存的活动日志", () => { void api.action({ action: "clear-logs" }).then(() => { setLogs([]); notify("日志已清空", "success"); }).catch((error) => notify(String(error), "error")); })}>清空日志</Button>
-        </>}
-      >
-        <pre className={styles.logs}>{logs.length ? logs.join("\n") : "暂无日志"}</pre>
-      </Panel>
+          {section === "access" ? (
+            <>
+              <Panel title="项目自动批准" icon={<FolderOpen24Regular />} badge={<Badge appearance="tint" color="informative">{syncAuthorizations.length} 项</Badge>} description="已授权的设备可跳过对应项目的手动审批">
+                <List>
+                  {syncAuthorizations.length === 0 ? <Text className={styles.hint}>尚未设置自动批准授权</Text> : syncAuthorizations.map((grant) => (
+                    <ListRow
+                      key={grant.id}
+                      title={grant.name}
+                      subtitle={grant.project}
+                      actions={<Button size="small" onClick={() => ask("撤销自动批准", "此设备之后需要手动批准", () => { void runCommand({ action: "revoke-sync-authorization", id: grant.id }); })}>撤销</Button>}
+                    />
+                  ))}
+                </List>
+              </Panel>
+              <Panel title="本机文件权限" icon={<FolderOpen24Regular />} badge={<Badge appearance="tint" color="warning">管理员创建的文件</Badge>} description="扫描并修复项目目录中当前账户无法访问的文件">
+                <Button icon={<FolderOpen24Regular />} disabled={busy} onClick={() => setACLOpen(true)}>检查并修复文件权限</Button>
+              </Panel>
+            </>
+          ) : null}
+
+          {section === "maintenance" ? (
+            <>
+              <Panel title="清理历史备份" icon={<Delete24Regular />} description="只删除 GeneralStore 保存的历史副本，不会删除项目文件">
+                <Field label="清理范围">
+                  <Select value={backupProject} onChange={(event) => setBackupProject(event.target.value)}>
+                    <option value="">所有项目</option>
+                    {projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                  </Select>
+                </Field>
+                <Button icon={<Delete24Regular />} disabled={busy} onClick={() => ask("清理备份", "清理后无法恢复旧版本", () => { void runCommand({ action: "clear-backups", project: backupProject }); })}>清理备份</Button>
+              </Panel>
+              <Panel title="恢复初始状态" icon={<Delete24Regular />} description="清除软件设置、授权和历史记录，保留已同步的项目文件">
+                <Button appearance="outline" className={styles.danger} disabled={busy}
+                  onClick={() => ask("恢复初始状态", runningTerminals ? "结束本机终端并清除设置和历史，保留项目文件" : "清除设置、终端授权和历史，保留项目文件", () => { void runCommand({ action: "reset-data" }); })}>恢复初始状态</Button>
+              </Panel>
+            </>
+          ) : null}
+
+          {section === "logs" ? (
+            <Panel
+              title="活动日志"
+              icon={<DocumentText24Regular />}
+              description="记录应用运行和传输过程中的状态"
+              badge={<Badge appearance="tint" color="subtle">{logs === null ? "—" : logs.length}</Badge>}
+              actions={<>
+                <Button size="small" icon={<ArrowSync24Regular />} disabled={logsLoading} onClick={() => void loadLogs()}>刷新</Button>
+                <Button size="small" icon={<DocumentText24Regular />} onClick={() => void runCommand({ action: "export-diagnostics" })}>导出诊断</Button>
+                <Button size="small" icon={<Delete24Regular />} disabled={logsLoading || !logs?.length} onClick={() => ask("清空日志", "清除已保存的活动日志", () => { void clearLogs(); })}>清空日志</Button>
+              </>}
+            >
+              {logsError ? <MessageBar intent="error">日志读取失败：{logsError}</MessageBar> : null}
+              <pre className={styles.logs}>{logsLoading && logs === null ? "正在加载日志…" : logs?.length ? logs.join("\n") : logs === null ? "日志尚未加载" : "暂无日志"}</pre>
+            </Panel>
+          ) : null}
+        </div>
+      </div>
 
       <ProjectDialog project={project} onClose={() => setProject(null)} />
       <ACLRepairDialog open={aclOpen} onClose={() => setACLOpen(false)} />

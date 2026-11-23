@@ -13,8 +13,6 @@ if (-not $Version) {
     $Version = (Get-Content -LiteralPath $versionPath -Raw).Trim()
 }
 if (-not (Test-Path -LiteralPath (Join-Path $source 'GeneralStore.exe'))) { throw 'application files are missing' }
-if (-not (Test-Path -LiteralPath (Join-Path $source 'engine\librustdesk.dll') -PathType Leaf)) { throw 'native remote desktop engine is missing' }
-if (-not (Test-Path -LiteralPath (Join-Path $source 'SubnetDesk-LICENCE.txt') -PathType Leaf)) { throw 'SubnetDesk license file is missing' }
 if (-not (Test-Path -LiteralPath (Join-Path $source 'frontend\dist\index.html'))) { throw 'external frontend files are missing' }
 $compilerPath = $Compiler
 if (-not $compilerPath -and $env:ISCC_PATH) { $compilerPath = $env:ISCC_PATH }

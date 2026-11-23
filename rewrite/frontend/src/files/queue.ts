@@ -4,7 +4,7 @@ import { cancelFileTransfer } from "@/api";
 export type QueueTask = {
   id: number;
   label: string;
-  status: "pending" | "running" | "done" | "failed";
+  status: "pending" | "running" | "done" | "failed" | "cancelled";
   error?: string;
   run: () => Promise<void>;
 };
@@ -21,6 +21,7 @@ class FileQueue {
   private listeners = new Set<() => void>();
   private seq = 0;
   private draining = false;
+  private cancelRequested = new Set<number>();
 
   private emit() { this.state = { ...this.state, tasks: [...this.state.tasks] }; for (const listener of this.listeners) listener(); }
 
@@ -48,9 +49,10 @@ class FileQueue {
           await task.run();
           task.status = "done";
         } catch (error) {
-          task.status = "failed";
-          task.error = String(error);
+          task.status = this.cancelRequested.has(task.id) ? "cancelled" : "failed";
+          if (task.status === "failed") task.error = String(error);
         }
+        this.cancelRequested.delete(task.id);
         this.emit();
       }
     } finally {
@@ -62,13 +64,19 @@ class FileQueue {
 
   pause() { this.state.paused = true; this.emit(); }
   resume() { this.state.paused = false; this.emit(); void this.drain(); }
-  async cancelCurrent() { this.state.paused = true; this.emit(); await cancelFileTransfer().catch(() => undefined); }
+  async cancelCurrent() {
+    const task = this.state.tasks.find((item) => item.status === "running");
+    if (!task) return;
+    this.cancelRequested.add(task.id);
+    await cancelFileTransfer();
+  }
   async cancelAll() {
     this.state.paused = true;
+    const running = this.state.tasks.find((task) => task.status === "running");
+    this.state.tasks = this.state.tasks.map((task): QueueTask => task.status === "pending" ? { ...task, status: "cancelled" } : task);
+    if (running) this.cancelRequested.add(running.id);
     this.emit();
-    await cancelFileTransfer().catch(() => undefined);
-    this.state.tasks = this.state.tasks.filter((task) => task.status === "running");
-    this.emit();
+    if (running) await cancelFileTransfer();
   }
   clear() { this.state.tasks = this.state.tasks.filter((task) => task.status === "pending" || task.status === "running"); this.emit(); }
   retry(task: QueueTask) { task.status = "pending"; task.error = undefined; this.state.paused = false; this.emit(); void this.drain(); }

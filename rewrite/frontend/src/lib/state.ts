@@ -16,7 +16,6 @@ export const STABLE_STATE_KEYS = [
   "progress",
   "update",
   "ayakaleaf",
-  "network_auth",
   "pairing",
   "peer",
   "active_job",
@@ -33,12 +32,8 @@ export function stabilizeSnapshot(previous: State, next: State): void {
     const before = previous[key];
     const after = next[key];
     if (before === after) continue;
-    try {
-      if (JSON.stringify(before) === JSON.stringify(after)) {
-        (next as unknown as Record<string, unknown>)[key] = before;
-      }
-    } catch {
-      // 形状异常、无法比较时保留新值，宁可多渲染一次也不要丢更新。
+    if (JSON.stringify(before) === JSON.stringify(after)) {
+      (next as unknown as Record<string, unknown>)[key] = before;
     }
   }
 }

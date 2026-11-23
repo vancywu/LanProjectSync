@@ -103,7 +103,7 @@ export default function TerminalPage() {
 
   function openPicker() {
     setPickerHost(devices[0]?.key || state.peer?.id || "");
-    setPickerProject(state.peer?.projects?.[0]?.id || "");
+    setPickerProject(state.peer?.projects[0]?.id || "");
     setPickerDir("");
     setPickerOpen(true);
   }
@@ -112,7 +112,7 @@ export default function TerminalPage() {
     const device = devices.find((item) => item.key === pickerHost);
     if (!device) { notify("请选择已连接的设备", "warning"); return; }
     setPickerOpen(false);
-    void openTerminal({ hostKey: device.key, hostName: device.name, address: device.address, project: pickerProject, projectName: state.peer?.projects?.find((project) => project.id === pickerProject)?.name, dir: pickerDir, newTab: true });
+    void openTerminal({ hostKey: device.key, hostName: device.name, address: device.address, project: pickerProject, projectName: state.peer?.projects.find((project) => project.id === pickerProject)?.name, dir: pickerDir, newTab: true });
   }
 
   function requestClose(id: string) {
@@ -263,7 +263,7 @@ export default function TerminalPage() {
         <Field label="项目（可选）">
           <Select value={pickerProject} onChange={(event) => setPickerProject(event.target.value)}>
             <option value="">不指定项目</option>
-            {(state.peer?.projects || []).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+            {(state.peer?.projects ?? []).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
           </Select>
         </Field>
         <Field label="项目内目录（可选）"><Input value={pickerDir} placeholder="src/components" onChange={(_, data) => setPickerDir(data.value)} /></Field>

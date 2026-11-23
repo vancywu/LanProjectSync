@@ -1,0 +1,77 @@
+import { useState } from "react";
+import { Button, MessageBar, ProgressBar, Text, makeStyles, tokens } from "@/ui/fluent";
+import type { UpdateNotice, UpdateState } from "@/api";
+import { runCommand } from "@/app/state";
+import { formatBytes } from "@/lib/format";
+import AppDialog from "@/ui/AppDialog";
+
+const useStyles = makeStyles({
+  intro: { display: "grid", gap: "4px" },
+  version: { fontSize: tokens.fontSizeBase500, fontWeight: tokens.fontWeightSemibold },
+  detail: { color: tokens.colorNeutralForeground3 },
+  notes: { whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "240px", overflowY: "auto", padding: "12px", borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground2, lineHeight: tokens.lineHeightBase300 },
+  progress: { display: "grid", gap: "6px" },
+  progressDetail: { display: "flex", justifyContent: "space-between", gap: "8px", color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
+  footer: { display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "8px", width: "100%" },
+});
+
+interface Props {
+  open: boolean;
+  update: UpdateState;
+  notice: UpdateNotice;
+  onClose: () => void;
+}
+
+export default function UpdateDialog({ open, update, notice, onClose }: Props) {
+  const styles = useStyles();
+  const [installing, setInstalling] = useState(false);
+  const downloading = update.status.includes("正在下载");
+  const checking = update.status.includes("正在检查");
+
+  async function primaryAction() {
+    if (update.can_install) {
+      setInstalling(true);
+      if (!await runCommand({ action: "install-update" })) setInstalling(false);
+      return;
+    }
+    void runCommand({ action: "download-update" });
+  }
+
+  return (
+    <AppDialog
+      open={open}
+      onClose={onClose}
+      title={notice ? "更新未完成" : "发现新版本"}
+      size="medium"
+      footer={(
+        <div className={styles.footer}>
+          {downloading ? <Button appearance="subtle" onClick={() => void runCommand({ action: "cancel-update" })}>取消下载</Button> : null}
+          <Button onClick={onClose}>{notice ? "知道了" : "稍后"}</Button>
+          {update.available ? (
+            <Button appearance="primary" disabled={checking || installing || downloading} onClick={() => void primaryAction()}>
+              {installing ? "正在重启…" : update.can_install ? "安装并重启" : "下载更新"}
+            </Button>
+          ) : null}
+        </div>
+      )}
+    >
+      {notice ? <MessageBar intent="error">{notice.message}</MessageBar> : null}
+      {update.available ? (
+        <>
+          <div className={styles.intro}>
+            <Text className={styles.version}>{update.latest_version}</Text>
+            <Text className={styles.detail}>当前版本 {update.current_version || "未知"}{update.source_name ? ` · 来源 ${update.source_name}` : ""}</Text>
+          </div>
+          {downloading && update.total > 0 ? (
+            <div className={styles.progress}>
+              <ProgressBar value={Math.min(1, update.progress / update.total)} />
+              <div className={styles.progressDetail}><span>{update.status}</span><span>{formatBytes(update.progress)} / {formatBytes(update.total)}</span></div>
+            </div>
+          ) : <Text className={styles.detail}>{update.status}</Text>}
+          {update.notes ? <div className={styles.notes}>{update.notes}</div> : null}
+        </>
+      ) : !notice ? <Text className={styles.detail}>正在获取更新信息…</Text> : null}
+      {update.error ? <MessageBar intent="error">{update.error}</MessageBar> : null}
+    </AppDialog>
+  );
+}

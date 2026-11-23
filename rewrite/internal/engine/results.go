@@ -64,10 +64,7 @@ func CountResults(results []ActionResult, total int, complete bool) ResultCounts
 }
 
 func fatalTransferError(err error, ctx context.Context) bool {
-	if err == nil {
-		return false
-	}
-	if ctx != nil && ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return true
 	}
 	if errors.Is(err, ErrCancelled) || errors.Is(err, context.Canceled) || errors.Is(err, ErrPairingRequired) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {

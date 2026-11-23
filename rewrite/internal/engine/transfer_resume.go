@@ -53,6 +53,9 @@ func (s *Service) Interrupt(j *Job, message string) {
 	j.Message = message
 	j.Touched = time.Now()
 	j.Cancel()
+	if j.Busy == 0 && !j.Applying {
+		s.releaseLocksLocked(j)
+	}
 	cancels := make([]context.CancelFunc, 0, len(j.Cancels))
 	for _, cancel := range j.Cancels {
 		cancels = append(cancels, cancel)
@@ -169,9 +172,27 @@ func (s *Service) ApproveResume(id string) error {
 		s.ResumeStoreMu.Unlock()
 		return fmt.Errorf("续传申请已失效")
 	}
+	if j.Busy > 0 || j.Applying {
+		s.Mu.Unlock()
+		s.ResumeStoreMu.Unlock()
+		return fmt.Errorf("上一轮传输仍在结束，请稍后重试")
+	}
+	s.releaseLocksLocked(j)
+	locks := s.PathLocksForSelections(j.Root, j.Req.Plan.Selections)
+	for _, key := range locks {
+		if s.PathLocked(key) {
+			s.Mu.Unlock()
+			s.ResumeStoreMu.Unlock()
+			return errPathInUse
+		}
+	}
+	for _, key := range locks {
+		s.Locks[key] = true
+	}
+	j.Locks = locks
 	oldCtx, oldCancel := j.Ctx, j.Cancel
 	oldGrant, oldResumeGrant := j.Grant, j.ResumeGrant
-	oldState, oldMessage, oldTouched := j.State, j.Message, j.Touched
+	oldState, oldMessage, oldTouched, oldPausedBy := j.State, j.Message, j.Touched, j.PausedBy
 	ctx, cancel := context.WithCancel(s.ctx)
 	j.Ctx = ctx
 	j.Cancel = cancel
@@ -179,16 +200,18 @@ func (s *Service) ApproveResume(id string) error {
 	j.Grant = ID() + ID()
 	j.State = "approved"
 	j.Message = "已同意续传"
+	j.PausedBy = ""
 	j.Touched = time.Now()
 	// Persist the rotated grant before the sender can observe it. Holding the
 	// state lock across one small per-job write also means a failed write can
 	// roll back cleanly instead of leaving an approval that disappears on the
 	// next restart.
 	if err := s.writeInterruptedRecordLocked(interruptedRecord(j)); err != nil {
+		s.releaseLocksLocked(j)
 		cancel()
 		j.Ctx, j.Cancel = oldCtx, oldCancel
 		j.Grant, j.ResumeGrant = oldGrant, oldResumeGrant
-		j.State, j.Message, j.Touched = oldState, oldMessage, oldTouched
+		j.State, j.Message, j.Touched, j.PausedBy = oldState, oldMessage, oldTouched, oldPausedBy
 		s.Mu.Unlock()
 		s.ResumeStoreMu.Unlock()
 		return fmt.Errorf("保存续传授权失败：%w", err)
@@ -200,15 +223,104 @@ func (s *Service) ApproveResume(id string) error {
 }
 
 func (s *Service) ResumeInfo(id, grant string) (ResumeReply, error) {
+	return s.ResumeInfoContext(context.Background(), id, grant)
+}
+
+func (s *Service) ResumeInfoContext(ctx context.Context, id, grant string) (ResumeReply, error) {
 	s.Mu.Lock()
-	defer s.Mu.Unlock()
 	j := s.Jobs[id]
 	if j == nil || (j.State != "approved" && j.State != "transferring" && j.State != "paused") || !hmac.Equal([]byte(grant), []byte(j.Grant)) {
+		s.Mu.Unlock()
 		return ResumeReply{}, fmt.Errorf("续传授权已失效")
 	}
-	completed := make([]string, 0, len(j.Verified))
-	for name := range j.Verified {
-		completed = append(completed, name)
+	rootPath, err := StageDir(j.Root, j.ID)
+	if err != nil {
+		s.Mu.Unlock()
+		return ResumeReply{}, err
 	}
-	return ResumeReply{Grant: j.Grant, Completed: completed}, nil
+	verified := make(map[string]string, len(j.Verified))
+	copies := make(map[string]Entry, len(j.Verified))
+	for name, stamp := range j.Verified {
+		verified[name] = stamp
+		if entry := j.Copy[name]; entry != nil {
+			copies[name] = *entry
+		}
+	}
+	activeGrant := j.Grant
+	s.Mu.Unlock()
+	if len(verified) == 0 {
+		return ResumeReply{Grant: activeGrant, Completed: []string{}}, nil
+	}
+
+	stage, err := OpenSafeRoot(rootPath)
+	if err != nil {
+		return ResumeReply{}, fmt.Errorf("续传暂存目录不可用：%w", err)
+	}
+	defer stage.Close()
+	completed := make([]string, 0, len(verified))
+	refreshed := make(map[string]string)
+	stale := make(map[string]string)
+	for name, oldStamp := range verified {
+		if err := ContextError(ctx); err != nil {
+			return ResumeReply{}, err
+		}
+		entry, exists := copies[name]
+		if !exists {
+			stale[name] = oldStamp
+			continue
+		}
+		stamp, stampErr := rootEntryIdentity(stage, name)
+		if stampErr == nil && stamp == oldStamp {
+			completed = append(completed, name)
+			continue
+		}
+		if stampErr == nil && entry.SHA != nil {
+			hash, hashErr := RootHash(ctx, stage, name)
+			if hashErr != nil && ctx.Err() != nil {
+				return ResumeReply{}, ContextError(ctx)
+			}
+			if hashErr == nil && hash == entry.Hash() {
+				completed = append(completed, name)
+				refreshed[name] = stamp
+				continue
+			}
+		}
+		stale[name] = oldStamp
+	}
+
+	if len(stale)+len(refreshed) > 0 {
+		s.ResumeStoreMu.Lock()
+		s.Mu.Lock()
+		if s.Jobs[id] != j || !hmac.Equal([]byte(activeGrant), []byte(j.Grant)) || Terminal(j.State) {
+			s.Mu.Unlock()
+			s.ResumeStoreMu.Unlock()
+			return ResumeReply{}, fmt.Errorf("续传授权已失效")
+		}
+		original := make(map[string]string, len(stale)+len(refreshed))
+		for name, stamp := range stale {
+			if j.Verified[name] == stamp {
+				original[name] = stamp
+				delete(j.Verified, name)
+			}
+		}
+		for name, stamp := range refreshed {
+			if current, ok := j.Verified[name]; ok && current == verified[name] {
+				original[name] = current
+				j.Verified[name] = stamp
+			}
+		}
+		if j.Resumable && resumableStoreState(j.State) {
+			if err := s.writeInterruptedRecordLocked(interruptedRecord(j)); err != nil {
+				for name, stamp := range original {
+					j.Verified[name] = stamp
+				}
+				s.Mu.Unlock()
+				s.ResumeStoreMu.Unlock()
+				return ResumeReply{}, fmt.Errorf("保存续传校验状态失败：%w", err)
+			}
+		}
+		s.Mu.Unlock()
+		s.ResumeStoreMu.Unlock()
+	}
+	return ResumeReply{Grant: activeGrant, Completed: completed}, nil
 }

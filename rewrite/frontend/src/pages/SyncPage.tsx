@@ -58,7 +58,8 @@ export default function SyncPage() {
   const [auto, setAuto] = useState({ enabled: false, watch: false, schedule: "off", time: "09:00", direction: "push", conflict_keep: true });
   const [autoOpen, setAutoOpen] = useState(false);
 
-  const autoForLocal: AutoSyncProfile | null = (state.auto_sync || []).find((profile) => profile.project === local) || null;
+  const autoForLocal: AutoSyncProfile | null = state.auto_sync.find((profile) => profile.project === local) || null;
+  const peerProjects = state.peer?.projects ?? [];
   const active = state.busy || state.receiving;
 
   useEffect(() => {
@@ -66,13 +67,12 @@ export default function SyncPage() {
   }, [state.projects, local]);
 
   useEffect(() => {
-    const peerProjects = state.peer?.projects || [];
     const saved = state.mappings?.[local];
     if (saved && peerProjects.some((project) => project.id === saved)) { setRemote(saved); return; }
     const project = state.projects.find((item) => item.id === local);
     const matches = peerProjects.filter((item) => item.name === project?.name);
     setRemote(matches.length === 1 ? matches[0].id : peerProjects.length === 1 ? peerProjects[0].id : "");
-  }, [local, state.peer?.id, state.mappings]);
+  }, [local, state.peer?.id, state.peer?.projects, state.mappings]);
 
   useEffect(() => {
     const profile = autoForLocal;
@@ -83,16 +83,16 @@ export default function SyncPage() {
     }
   }, [autoForLocal, direction]);
 
-  const ready = !!state.peer && state.projects.some((project) => project.id === local) && (state.peer?.projects || []).some((project) => project.id === remote) && !active;
+  const ready = !!state.peer && state.projects.some((project) => project.id === local) && state.peer.projects.some((project) => project.id === remote) && !active;
   const localProject = state.projects.find((project) => project.id === local);
-  const showPeerProjectEmpty = !!state.peer && !(state.peer.projects || []).length;
+  const showPeerProjectEmpty = !!state.peer && state.peer.projects.length === 0;
 
   const localOptions = useMemo(() => state.projects.map((project) => ({
     value: project.id,
     label: state.projects.filter((item) => item.name === project.name).length > 1 ? project.name + " · " + project.path : project.name,
   })), [state.projects]);
-  const remoteOptions = useMemo(() => (state.peer?.projects || []).map((project) => {
-    const peers = (state.peer?.projects || []).filter((item) => item.name === project.name);
+  const remoteOptions = useMemo(() => peerProjects.map((project) => {
+    const peers = peerProjects.filter((item) => item.name === project.name);
     return { value: project.id, label: peers.length > 1 ? project.name + " · 项目 " + (peers.findIndex((item) => item.id === project.id) + 1) : project.name };
   }), [state.peer?.projects]);
 

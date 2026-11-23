@@ -1,8 +1,7 @@
 import { createDarkTheme, createLightTheme } from "@/ui/fluent";
 import type { BrandVariants, Theme } from "@/ui/fluent";
 
-// Cool blue surfaces and a clear LAN-blue accent, following SubnetDesk's
-// discovery-first visual language while keeping GeneralStore's own components.
+// Cool blue surfaces and a clear LAN-blue accent for GeneralStore.
 export const brand: BrandVariants = {
   10: "#071A33",
   20: "#0B2A52",

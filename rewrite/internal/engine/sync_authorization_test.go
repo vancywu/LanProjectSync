@@ -181,7 +181,7 @@ func TestRevokeAndLegacyRequestsRequireApproval(t *testing.T) {
 		t.Fatal("revocation not saved")
 	}
 }
-func TestAuthorizationDoesNotBypassProjectLocks(t *testing.T) {
+func TestAuthorizationDoesNotBypassSelectedPathLocks(t *testing.T) {
 	s, _, req := approvalFixture(t)
 	id, err := s.Request(req)
 	if err != nil {
@@ -192,7 +192,8 @@ func TestAuthorizationDoesNotBypassProjectLocks(t *testing.T) {
 	}
 	s.Cancel(id, false)
 	s.Mu.Lock()
-	s.Locks["project"] = true
+	lock := s.PathLocksForSelections(s.Config.Projects[req.Project].Path, req.Plan.Selections)[0]
+	s.Locks[lock] = true
 	s.Mu.Unlock()
 	req.RequestID = ID()
 	id, err = s.Request(req)
@@ -200,22 +201,42 @@ func TestAuthorizationDoesNotBypassProjectLocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(time.Second)
+	waiting := false
 	for {
-		s.Mu.Lock()
-		j := s.Jobs[id]
-		waiting := !j.AutoApproved && j.State == "waiting"
-		s.Mu.Unlock()
-		if waiting {
+		status, statusErr := s.Status(id)
+		if statusErr != nil {
+			t.Fatal(statusErr)
+		}
+		if status["state"] == "waiting" && status["auto_approved"] == true && status["message"] == "自动批准等待所选路径释放" {
+			waiting = true
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("busy project did not return to manual approval")
+			t.Fatalf("busy project lost its automatic approval: %+v", status)
 		}
 		time.Sleep(time.Millisecond)
 	}
+	if !waiting {
+		t.Fatal("automatic approval did not wait on the project lock")
+	}
 	s.Mu.Lock()
-	delete(s.Locks, "project")
+	delete(s.Locks, lock)
 	s.Mu.Unlock()
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		status, statusErr := s.Status(id)
+		if statusErr != nil {
+			t.Fatal(statusErr)
+		}
+		if status["state"] == "approved" {
+			break
+		}
+		if status["state"] == "failed" || time.Now().After(deadline) {
+			t.Fatalf("automatic approval did not continue after lock release: %+v", status)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	s.Cancel(id, false)
 }
 func TestStandaloneCannotReceiveProjectAuthorization(t *testing.T) {
 	s, _, req := approvalFixture(t)

@@ -339,9 +339,6 @@ func RepairACLs(ctx context.Context, candidates []ACLCandidate, report Reporter)
 	if len(candidates) == 0 {
 		return result
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if err := ContextError(ctx); err != nil {
 		result.Cancelled = len(candidates)
 		return result

@@ -8,6 +8,31 @@ import (
 	"time"
 )
 
+func completedStageFixture(t *testing.T, root, id, name, content string) (*Entry, string) {
+	t.Helper()
+	stagePath, err := StageDir(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stagePath, filepath.Dir(filepath.FromSlash(name))), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stagePath, filepath.FromSlash(name)), []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(stagePath, filepath.FromSlash(name)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := &Entry{Kind: "file", Size: info.Size(), MTime: info.ModTime().UnixNano(), SHA: HashPtr(Digest([]byte(content)))}
+	stage := mustOpenRoot(t, stagePath)
+	stamp, err := rootEntryIdentity(stage, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entry, stamp
+}
+
 func TestUserCancelSuspendsTransferJob(t *testing.T) {
 	service, err := NewService(t.TempDir(), &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", ResumeEnabled: true, Parallel: 32, Projects: map[string]Project{}}, nil, 0, false, nil)
 	if err != nil {
@@ -47,11 +72,15 @@ func TestInterruptedTransferJobSurvivesServiceRestart(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	root := t.TempDir()
+	id := ID()
+	entry, stamp := completedStageFixture(t, root, id, "done.txt", "done")
 	job := &Job{
-		ID: ID(), State: "transferring", Resumable: true, Grant: "old-grant",
+		ID: id, State: "transferring", Resumable: true, Grant: "old-grant", Root: root,
 		Ctx: ctx, Cancel: cancel, Touched: time.Now(),
-		Req:      Request{Plan: Plan{Actions: []Action{{Path: "a.txt", Op: "copy", After: &Entry{Kind: "file", Size: 1}}}}, PlanFormat: "json"},
-		Verified: map[string]string{"done.txt": "stamp"},
+		Req:      Request{Plan: Plan{Actions: []Action{{Path: "done.txt", Op: "copy", After: entry}}}, PlanFormat: "json"},
+		Copy:     map[string]*Entry{"done.txt": entry},
+		Verified: map[string]string{"done.txt": stamp},
 	}
 	service.Mu.Lock()
 	service.Jobs[job.ID] = job
@@ -254,10 +283,15 @@ func TestSnapshotTransferInterruptCanResume(t *testing.T) {
 	defer service.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	root := t.TempDir()
+	id := ID()
+	entry, stamp := completedStageFixture(t, root, id, "done.txt", "done")
 	job := &Job{
-		ID: ID(), State: "transferring", Resumable: true, Grant: "old-grant",
+		ID: id, State: "transferring", Resumable: true, Grant: "old-grant", Root: root,
 		Ctx: ctx, Cancel: cancel, Touched: time.Now(),
-		Verified: map[string]string{"done.txt": "stamp"},
+		Req:      Request{Plan: Plan{Actions: []Action{{Path: "done.txt", Op: "copy", After: entry}}}},
+		Copy:     map[string]*Entry{"done.txt": entry},
+		Verified: map[string]string{"done.txt": stamp},
 	}
 	service.Mu.Lock()
 	service.Jobs[job.ID] = job
@@ -369,7 +403,7 @@ func TestApproveResumeRollsBackWhenStoreWriteFails(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	job := &Job{ID: ID(), State: "resume-waiting", Resumable: true, Grant: "old-grant", ResumeGrant: "previous-grant", Ctx: ctx, Cancel: cancel, Touched: time.Now()}
-	service := &Service{Data: data, Jobs: map[string]*Job{job.ID: job}, ctx: context.Background()}
+	service := &Service{Data: data, Jobs: map[string]*Job{job.ID: job}, Locks: map[string]bool{}, ctx: context.Background()}
 	if err := service.ApproveResume(job.ID); err == nil {
 		t.Fatal("approval unexpectedly succeeded when the resume store could not be written")
 	}
@@ -424,10 +458,15 @@ func TestPausedResumeIsRetryableAndInspectable(t *testing.T) {
 	defer service.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	root := t.TempDir()
+	id := ID()
+	entry, stamp := completedStageFixture(t, root, id, "done.txt", "done")
 	job := &Job{
-		ID: ID(), State: "paused", Resumable: true, Grant: "old-grant",
+		ID: id, State: "paused", Resumable: true, Grant: "old-grant", Root: root,
 		Ctx: ctx, Cancel: cancel, Touched: time.Now(),
-		Verified: map[string]string{"done.txt": "stamp"},
+		Req:      Request{Plan: Plan{Actions: []Action{{Path: "done.txt", Op: "copy", After: entry}}}},
+		Copy:     map[string]*Entry{"done.txt": entry},
+		Verified: map[string]string{"done.txt": stamp},
 	}
 	service.Mu.Lock()
 	service.Jobs[job.ID] = job

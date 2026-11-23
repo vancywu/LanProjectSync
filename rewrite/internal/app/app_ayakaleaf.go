@@ -36,9 +36,6 @@ func (a *App) actionAyakaleafOpen(Command) error {
 	if !state.Running {
 		return errors.New("Ayakaleaf Pro 当前没有运行，请先启动服务")
 	}
-	if a.ctx == nil {
-		return errors.New("当前运行模式不能打开桌面浏览器")
-	}
 	wr.BrowserOpenURL(a.ctx, strings.TrimSpace(state.URL))
 	return nil
 }

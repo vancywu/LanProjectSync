@@ -120,9 +120,6 @@ func hashStableScanItem(ctx context.Context, rootFS *os.Root, item *scanItem) ([
 }
 
 func Scan(ctx context.Context, root string, rules []string, metadata bool, workers int, cache *Cache, report Reporter) (Manifest, []string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	select {
 	case scanSlots <- struct{}{}:
 		defer func() { <-scanSlots }()
@@ -525,9 +522,6 @@ func ScanSelectedMode(ctx context.Context, root, name string, rules []string, ca
 }
 
 func ScanSelectedModeSkipped(ctx context.Context, root, name string, rules []string, cache *Cache, report Reporter, metadata bool) (Manifest, []string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	select {
 	case scanSlots <- struct{}{}:
 		defer func() { <-scanSlots }()

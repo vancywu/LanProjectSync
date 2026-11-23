@@ -9,7 +9,7 @@
 - Windows PowerShell 5.1 或 PowerShell 7（脚本命令以 `powershell` 为例，7 可换成 `pwsh`）
 - 可选：Python 3.11+（仅用于旧协议互通测试）
 
-项目是 Windows-only：`internal/engine` 的发现、`internal/terminal` 的 ConPTY、`internal/campus` 的 WLAN/DPAPI/计划任务，以及更新安装器都依赖 Windows API。Linux 或 macOS 上无法完成完整编译。
+项目是 Windows-only：同步发现、终端与更新安装器依赖 Windows API。Linux 或 macOS 上无法完成完整编译。
 
 ## 获取工具链
 
@@ -96,6 +96,6 @@ Windows 会为每个新出现的、监听非回环地址的未签名可执行文
 
 1. 删掉 `*.test.exe` 与试验版 EXE 的遗留规则；
 2. 删掉旧的 `lanprojectsync.exe` 程序规则；
-3. 建立 5 条端口规则：传输 TCP 47831、发现 UDP 47832（都只对局域网段），测试回环 TCP/UDP 49152-65535 与浏览器模式控制服务 TCP 49152-65535（都只对 127.0.0.1）。
+3. 建立 4 条端口规则：传输 TCP 47831、发现 UDP 47832（都只对局域网段），测试回环 TCP/UDP 49152-65535（都只对 127.0.0.1）。
 
 端口规则不绑定程序路径，所以换目录、换版本、重新构建都不再弹窗。局域网段默认从本机私有网段推断并跳过 WSL/Hyper-V/VPN 虚拟接口，实验室网段不在结果里时用 `-LanSubnets 192.168.3.0/24` 显式指定。

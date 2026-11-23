@@ -2,12 +2,15 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 )
+
+var errBulkSwapOutOfDate = errors.New("接收目录已变化")
 
 // bulkSwapEligible reports whether candidate can be replaced as one directory
 // tree without losing any destination content. It is intentionally strict:
@@ -91,11 +94,15 @@ func bulkSwapEligible(ctx context.Context, projectFS *os.Root, candidate string,
 					if _, sourceHas := p.Source[name]; !sourceHas || p.Source[name].Kind != "file" {
 						return false, nil
 					}
-					current, err := CurrentFastAt(ctx, projectFS, name)
+					current, err := CurrentMetadataFastAt(projectFS, name)
 					if err != nil {
 						return false, err
 					}
-					if !sameForPlan(current, action.Before, p.Quick) {
+					matches, compareErr := currentMatchesPlan(ctx, projectFS, name, current, action.Before, p.Quick)
+					if compareErr != nil {
+						return false, compareErr
+					}
+					if !matches {
 						return false, nil
 					}
 					continue
@@ -236,12 +243,15 @@ func prepareBulkSwapStage(ctx context.Context, projectFS, stageFS *os.Root, stag
 		}
 		target, ok := p.Target[name]
 		if !ok || target.Kind != "file" || target.Size != entry.Size {
-			return fmt.Errorf("无法保留未变更的目标文件：%s", name)
+			return errBulkSwapOutOfDate
 		}
 		targetAbs := filepath.Join(projectFS.Name(), filepath.FromSlash(name))
 		stageAbs := filepath.Join(projectFS.Name(), filepath.FromSlash(filepath.Join(stageRootName, name)))
 		if linkErr := os.Link(longPath(targetAbs), longPath(stageAbs)); linkErr != nil {
 			if copyErr := RootCopy(ctx, projectFS, name, projectFS, filepath.ToSlash(filepath.Join(stageRootName, name))); copyErr != nil {
+				if os.IsNotExist(copyErr) {
+					return errBulkSwapOutOfDate
+				}
 				return copyErr
 			}
 		}
@@ -258,7 +268,7 @@ func commitBulkSwap(ctx context.Context, projectFS, stageFS *os.Root, stageRootN
 		return err
 	}
 	if !eligible {
-		return fmt.Errorf("接收目录已变化，请重新申请")
+		return errBulkSwapOutOfDate
 	}
 	to, err := RootName(candidate)
 	if err != nil {
@@ -307,13 +317,13 @@ func commitBulkSwap(ctx context.Context, projectFS, stageFS *os.Root, stageRootN
 	if err != nil {
 		return err
 	}
-	if err := asUser(func() error { return projectFS.Rename(to, rollback) }); err != nil {
+	if err := asUser(func() error { return renameRoot(projectFS, to, rollback) }); err != nil {
 		return err
 	}
-	if err := asUser(func() error { return projectFS.Rename(from, to) }); err != nil {
+	if err := asUser(func() error { return renameRoot(projectFS, from, to) }); err != nil {
 		// Put the old tree back immediately; Restore remains the final safety
 		// net if this restore rename also fails.
-		_ = asUser(func() error { return projectFS.Rename(rollback, to) })
+		_ = asUser(func() error { return renameRoot(projectFS, rollback, to) })
 		return err
 	}
 	j.Applied = len(p.Actions)
@@ -330,7 +340,12 @@ func preserveBulkSwapACLs(projectFS, stageFS *os.Root, candidate string, p Plan)
 		}
 		target := filepath.Join(projectFS.Name(), filepath.FromSlash(name))
 		stage := filepath.Join(stageFS.Name(), filepath.FromSlash(name))
-		if _, err := os.Lstat(stage); err != nil {
+		targetInfo, targetErr := os.Lstat(target)
+		stageInfo, stageErr := os.Lstat(stage)
+		if targetErr != nil || stageErr != nil {
+			continue
+		}
+		if entry.Kind == "file" && os.SameFile(targetInfo, stageInfo) {
 			continue
 		}
 		_ = copyWindowsACL(target, stage)
@@ -402,7 +417,7 @@ func moveProjectTreeToDiscard(rootFS *os.Root, target, id string) (string, error
 		if !os.IsNotExist(statErr) {
 			return "", statErr
 		}
-		if err := asUser(func() error { return rootFS.Rename(target, discard) }); err != nil {
+		if err := asUser(func() error { return renameRoot(rootFS, target, discard) }); err != nil {
 			return "", err
 		}
 		return discard, nil
@@ -484,9 +499,9 @@ func restoreBulkSwap(ctx context.Context, record string, rootFS *os.Root, j *Jou
 				return record, fmt.Errorf("旧目录备份已变化，无法安全恢复")
 			}
 		}
-		if err := asUser(func() error { return rootFS.Rename(rollback, target) }); err != nil {
+		if err := asUser(func() error { return renameRoot(rootFS, rollback, target) }); err != nil {
 			if discard != "" {
-				_ = asUser(func() error { return rootFS.Rename(discard, target) })
+				_ = asUser(func() error { return renameRoot(rootFS, discard, target) })
 			}
 			return record, err
 		}

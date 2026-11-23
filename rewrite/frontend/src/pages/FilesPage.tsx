@@ -5,49 +5,83 @@ import PromptDialog from "@/ui/PromptDialog";
 import { useEffect, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent } from "react";
 import {
-  Badge, Button, MenuDivider, MenuItem, MenuList, MessageBar, Select, Spinner,
-  Text, makeStyles, tokens,
+  Badge, Button, Input, MenuDivider, MenuItem, MenuList, MessageBar, ProgressBar,
+  Select, Spinner, Text, Tooltip, makeStyles, tokens,
 } from "@/ui/fluent";
 import {
-  ArrowClockwise24Regular, ArrowDownload24Regular, ArrowUpload24Regular,
-  ClipboardPaste24Regular, Copy24Regular, Delete24Regular, DocumentText24Regular, FolderAdd24Regular,
-  FolderOpen24Regular, Rename24Regular, Save24Regular,
+  ArrowClockwise24Regular, ArrowDownload24Regular, ArrowUpload24Regular, ClipboardPaste24Regular,
+  Copy24Regular, Delete24Regular, Dismiss24Regular, DocumentText24Regular,
+  FolderAdd24Regular, FolderOpen24Regular, Pause24Regular, Play24Regular,
+  Rename24Regular, Save24Regular, Search24Regular,
 } from "@fluentui/react-icons";
 import * as api from "@/api";
-import type { FileEntry, FileListing, FileRoot } from "@/api";
-import { useAppState } from "@/app/state";
-import { fileQueue } from "@/files/queue";
+import type { FileEntry, FileListing, FileRoot, Peer } from "@/api";
+import { runCommand, useAppState } from "@/app/state";
 import { useShell } from "@/app/AppProvider";
-import { formatBytes } from "@/lib/format";
+import { fileQueue, useFileQueue } from "@/files/queue";
+import { formatBytes, formatShortDateTime } from "@/lib/format";
 import { isTextFile, parentRemotePath, sortEntries } from "@/lib/explorer";
 import FilePane from "@/files/FilePane";
 import type { Crumb } from "@/files/FilePane";
 import CodeEditor from "@/files/CodeEditor";
-import { STORAGE_KEYS } from "@/lib/constants";
 
 const useStyles = makeStyles({
   root: { display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "hidden" },
-  panes: { flex: 1, display: "flex", minHeight: 0, minWidth: 0, padding: "14px 18px", alignItems: "stretch", overflowX: "auto", overflowY: "hidden" },
-  paneWrap: { minWidth: "380px", minHeight: 0, flexShrink: 0, display: "flex", flexDirection: "column", height: "100%" },
-  splitter: {
-    width: "5px", minWidth: "5px", flexShrink: 0, cursor: "col-resize", touchAction: "none", backgroundColor: tokens.colorNeutralBackground3,
-    borderLeft: "1px solid " + tokens.colorNeutralStroke3, borderRight: "1px solid " + tokens.colorNeutralStroke3,
-    ":hover": { backgroundColor: tokens.colorBrandBackground2 },
+  toolbar: {
+    display: "flex", alignItems: "center", gap: "12px", padding: "10px 14px", flexShrink: 0,
+    borderBottom: "1px solid " + tokens.colorNeutralStroke3, backgroundColor: tokens.colorNeutralBackground1,
   },
+  group: { display: "flex", alignItems: "center", gap: "7px", minWidth: 0, flexShrink: 0 },
+  groupLabel: { color: tokens.colorNeutralForeground2, fontSize: tokens.fontSizeBase200, whiteSpace: "nowrap" },
+  rootSelect: { width: "180px", minWidth: "150px" },
+  deviceSelect: { width: "175px", minWidth: "145px" },
+  projectSelect: { width: "165px", minWidth: "130px" },
+  search: { width: "min(220px, 22vw)", minWidth: "150px", marginInlineStart: "auto" },
+  actionBar: {
+    display: "flex", alignItems: "center", justifyContent: "center", gap: "12px", padding: "8px 12px",
+    minHeight: "52px", flexShrink: 0, borderBottom: "1px solid " + tokens.colorNeutralStroke3,
+    backgroundColor: tokens.colorNeutralBackground2,
+  },
+  actionButton: { minWidth: "150px" },
+  actionHint: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
+  panes: { flex: 1, display: "flex", gap: "10px", minHeight: 0, minWidth: 0, padding: "10px 12px", overflow: "hidden" },
+  paneWrap: { flex: 1, minWidth: 0, minHeight: 0, display: "flex" },
+  remoteEmpty: {
+    flex: 1, minWidth: 0, minHeight: 0, display: "grid", placeItems: "center",
+    border: "1px solid " + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusLarge,
+    backgroundColor: tokens.colorNeutralBackground1,
+  },
+  queue: {
+    display: "flex", flexDirection: "column", gap: "6px", flexShrink: 0, maxHeight: "172px", minHeight: "82px",
+    padding: "8px 14px 10px", borderTop: "1px solid " + tokens.colorNeutralStroke3,
+    backgroundColor: tokens.colorNeutralBackground1,
+  },
+  queueHead: { display: "flex", alignItems: "center", gap: "8px", minHeight: "28px", flexShrink: 0 },
+  queueTitle: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase300 },
+  queueMeta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
+  queueActions: { display: "flex", alignItems: "center", gap: "4px", marginInlineStart: "auto" },
+  queueBody: { display: "grid", gap: "5px", minHeight: 0, overflowY: "auto", scrollbarGutter: "stable" },
+  progressLine: { display: "grid", gap: "4px", padding: "1px 0 4px" },
+  progressMeta: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, fontSize: tokens.fontSizeBase200, color: tokens.colorNeutralForeground2 },
+  progressName: { minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  task: { display: "flex", alignItems: "center", gap: "8px", minHeight: "28px", padding: "2px 0", borderTop: "1px solid " + tokens.colorNeutralStroke3 },
+  taskName: { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: tokens.fontSizeBase200 },
+  taskError: { minWidth: 0, maxWidth: "38%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: tokens.colorPaletteRedForeground1, fontSize: tokens.fontSizeBase200 },
   editor: { height: "58vh", minHeight: "300px" },
-  meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
+  editorMeta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
+  grow: { flex: 1 },
 });
 
 type Side = "local" | "remote";
-type Clip = { side: Side; entries: FileEntry[]; mode: "copy" | "cut"; project?: string };
+type Clip = { side: Side; entries: FileEntry[]; mode: "copy" | "cut"; project?: string; hostId?: string };
 type MenuState = { x: number; y: number; side: Side; entry: FileEntry | null } | null;
-type Prompt = { side: Side; kind: "folder" | "rename"; path?: string; name?: string } | null;
+type Prompt = { side: Side; kind: "folder" | "rename"; path?: string; name?: string; project?: string } | null;
 type EditorState = {
-  open: boolean; side: Side; entry: FileEntry | null; content: string; hash: string; size: number;
+  open: boolean; side: Side; project: string; entry: FileEntry | null; content: string; hash: string; size: number;
   loading: boolean; saving: boolean; error: string;
 };
-
-const MIN_PANE_WIDTH = 380;
+type PathHistory = { items: string[]; index: number };
+type DeviceOption = Pick<Peer, "id" | "name" | "address" | "connected" | "verified">;
 
 const SAFE = (name: string) => !!name && name !== "." && name !== ".." && !/[\\/:*?"<>|]/.test(name) && !/[ .]$/.test(name);
 
@@ -59,10 +93,9 @@ function joinPath(side: Side, dir: string, name: string): string {
 function localCrumbs(path: string): Crumb[] {
   const normalized = (path || "").replace(/\//g, "\\").replace(/\\+$/, "");
   if (!normalized) return [];
-  const parts = normalized.split("\\").filter(Boolean);
   const crumbs: Crumb[] = [];
   let current = "";
-  for (const part of parts) {
+  for (const part of normalized.split("\\").filter(Boolean)) {
     current = current ? current + "\\" + part : part + "\\";
     crumbs.push({ label: part, path: current });
   }
@@ -81,6 +114,16 @@ function remoteCrumbs(path: string): Crumb[] {
   return crumbs;
 }
 
+function durationText(seconds: number): string {
+  if (seconds < 60) return seconds + " 秒";
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  if (minutes < 60) return rest ? minutes + " 分 " + rest + " 秒" : minutes + " 分";
+  const hours = Math.floor(minutes / 60);
+  const restMinutes = minutes % 60;
+  return restMinutes ? hours + " 小时 " + restMinutes + " 分" : hours + " 小时";
+}
+
 interface Props {
   onOpenTerminal?: (hostKey: string, project: string, dir: string) => void;
 }
@@ -88,38 +131,36 @@ interface Props {
 export default function FilesPage({ onOpenTerminal }: Props) {
   const styles = useStyles();
   const state = useAppState();
+  const queue = useFileQueue();
   const { notify, ask } = useShell();
 
   const [roots, setRoots] = useState<FileRoot[]>([]);
   const [localPath, setLocalPath] = useState("");
   const [localListing, setLocalListing] = useState<FileListing | null>(null);
   const [loadingLocal, setLoadingLocal] = useState(false);
+  const [localError, setLocalError] = useState("");
   const [remotePath, setRemotePath] = useState("");
   const [remoteListing, setRemoteListing] = useState<FileListing | null>(null);
   const [loadingRemote, setLoadingRemote] = useState(false);
+  const [remoteError, setRemoteError] = useState("");
   const [remoteProject, setRemoteProject] = useState("");
-  const [remoteHost, setRemoteHost] = useState("");
+  const [selectedDevice, setSelectedDevice] = useState("");
+  const [connecting, setConnecting] = useState(false);
+  const [search, setSearch] = useState("");
   const [selection, setSelection] = useState<Record<Side, string[]>>({ local: [], remote: [] });
-  const [history, setHistory] = useState<Record<Side, { items: string[]; index: number }>>({ local: { items: [], index: -1 }, remote: { items: [], index: -1 } });
-  const [split, setSplit] = useState(() => {
-    try {
-      const saved = Number(localStorage.getItem(STORAGE_KEYS.filesSplit));
-      return Number.isFinite(saved) && saved > 0 && saved < 1 ? saved : 0.5;
-    } catch { return 0.5; }
-  });
+  const [history, setHistory] = useState<Record<Side, PathHistory>>({ local: { items: [], index: -1 }, remote: { items: [], index: -1 } });
   const [menu, setMenu] = useState<MenuState>(null);
   const [prompt, setPrompt] = useState<Prompt>(null);
   const [clip, setClip] = useState<Clip | null>(null);
   const [dropTarget, setDropTarget] = useState("");
-  const [editor, setEditor] = useState<EditorState>({ open: false, side: "local", entry: null, content: "", hash: "", size: 0, loading: false, saving: false, error: "" });
+  const [editor, setEditor] = useState<EditorState>({ open: false, side: "local", project: "", entry: null, content: "", hash: "", size: 0, loading: false, saving: false, error: "" });
 
-  const drag = useRef<{ side: Side; entries: FileEntry[]; project?: string; copy: boolean } | null>(null);
-  const panesRef = useRef<HTMLDivElement>(null);
-  const splitterRef = useRef<HTMLDivElement>(null);
-  const [paneAvailableWidth, setPaneAvailableWidth] = useState(0);
+  const drag = useRef<{ side: Side; entries: FileEntry[]; project?: string; hostId?: string; copy: boolean } | null>(null);
   const last = useRef<Record<Side, string | null>>({ local: null, remote: null });
   const seqLocal = useRef(0);
   const seqRemote = useRef(0);
+  const routeRef = useRef({ localPath, remotePath, remoteProject, peerId: state.peer?.id || "" });
+  routeRef.current = { localPath, remotePath, remoteProject, peerId: state.peer?.id || "" };
 
   const localEntries = sortEntries(localListing);
   const remoteEntries = sortEntries(remoteListing);
@@ -130,46 +171,48 @@ export default function FilesPage({ onOpenTerminal }: Props) {
       return normalizedLocalPath === rootPath || normalizedLocalPath.startsWith(rootPath + "\\");
     })
     .sort((left, right) => right.path.length - left.path.length)[0] || roots[0];
-  const peerProjects = state.peer?.projects || [];
+  const localWritable = activeLocalRoot?.writable ?? true;
+  const peerProjects = state.peer?.projects ?? [];
   const activeRemoteProject = peerProjects.find((project) => project.id === remoteProject);
-  const remoteWritable = !!activeRemoteProject?.file_write;
-
-  useEffect(() => {
-    const element = panesRef.current;
-    if (!element) return;
-    const measure = () => {
-      const rect = element.getBoundingClientRect();
-      const style = window.getComputedStyle(element);
-      const padding = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
-      const splitterWidth = splitterRef.current?.getBoundingClientRect().width || 5;
-      const width = Math.max(0, Math.floor(rect.width - padding - splitterWidth));
-      setPaneAvailableWidth((current) => current === width ? current : width);
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-
-  const leftPaneWidth = paneAvailableWidth >= MIN_PANE_WIDTH * 2
-    ? Math.max(MIN_PANE_WIDTH, Math.min(paneAvailableWidth - MIN_PANE_WIDTH, paneAvailableWidth * split))
-    : MIN_PANE_WIDTH;
+  const remoteWritable = !!activeRemoteProject?.file_write && !!remoteListing && !remoteListing.read_only;
+  const remoteReady = !!state.peer && !!activeRemoteProject;
+  const deviceOptions: DeviceOption[] = state.devices.map(({ id, name, address, connected, verified }) => ({ id, name, address, connected, verified }));
+  if (state.peer && !deviceOptions.some((device) => device.id === state.peer?.id)) {
+    deviceOptions.unshift({ id: state.peer.id, name: state.peer.name, address: "", connected: true, verified: true });
+  }
 
   useEffect(() => {
     void api.fileRoots().then((list) => {
       setRoots(list);
       const preferred = list.find((root) => root.kind === "project") || list[0];
       if (preferred) void loadLocal(preferred.path);
-    }).catch((error) => notify(String(error), "error"));
+    }).catch((error) => setLocalError(String(error)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (!state.peer) { setRemoteListing(null); setRemoteProject(""); return; }
-    setRemoteHost(state.peer.id);
-    const first = state.peer.projects?.[0]?.id || "";
+    if (!state.peer) {
+      seqRemote.current += 1;
+      setMenu(null);
+      setRemoteListing(null);
+      setRemotePath("");
+      setRemoteProject("");
+      setRemoteError("");
+      setSelection((current) => ({ ...current, remote: [] }));
+      setHistory((current) => ({ ...current, remote: { items: [], index: -1 } }));
+      setEditor((current) => current.side === "remote" ? { ...current, open: false } : current);
+      return;
+    }
+    setSelectedDevice(state.peer.id);
+    const first = state.peer.projects[0]?.id || "";
     setRemoteProject(first);
-    if (first) void loadRemote(first, "", true);
+    setRemotePath("");
+    setRemoteListing(null);
+    setRemoteError("");
+    setMenu(null);
+    setSelection((current) => ({ ...current, remote: [] }));
+    setHistory((current) => ({ ...current, remote: { items: [], index: -1 } }));
+    if (first) void loadRemote(first, "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.peer?.id]);
 
@@ -187,18 +230,33 @@ export default function FilesPage({ onOpenTerminal }: Props) {
     last.current[side] = null;
   }
 
+  function keepListedSelection(side: Side, entries: FileEntry[]) {
+    const paths = new Set(entries.map((entry) => entry.path));
+    setSelection((current) => ({ ...current, [side]: current[side].filter((path) => paths.has(path)) }));
+    const lastPath = last.current[side];
+    if (lastPath && !paths.has(lastPath)) last.current[side] = null;
+  }
+
   async function loadLocal(path: string, record = true) {
     const seq = ++seqLocal.current;
+    const changedPath = path !== localPath;
     setLoadingLocal(true);
+    setLocalError("");
+    setLocalPath(path);
+    if (changedPath) { setLocalListing(null); resetSelection("local"); }
     try {
       const listing = await api.localFiles(path);
       if (seq !== seqLocal.current) return;
       setLocalListing(listing);
       setLocalPath(listing.path);
+      setLocalError("");
+      keepListedSelection("local", listing.entries);
       if (record) pushHistory("local", listing.path);
-      resetSelection("local");
     } catch (error) {
-      if (seq === seqLocal.current) notify(String(error), "error");
+      if (seq === seqLocal.current) {
+        if (changedPath) setLocalListing(null);
+        setLocalError(String(error));
+      }
     } finally {
       if (seq === seqLocal.current) setLoadingLocal(false);
     }
@@ -207,16 +265,24 @@ export default function FilesPage({ onOpenTerminal }: Props) {
   async function loadRemote(project: string, path: string, record = true) {
     if (!project) { setRemoteListing(null); return; }
     const seq = ++seqRemote.current;
+    const changedPath = path !== remotePath || project !== remoteProject;
     setLoadingRemote(true);
+    setRemoteError("");
+    setRemotePath(path);
+    if (changedPath) { setRemoteListing(null); resetSelection("remote"); }
     try {
       const listing = await api.remoteFiles(project, path);
       if (seq !== seqRemote.current) return;
       setRemoteListing(listing);
       setRemotePath(listing.path);
+      setRemoteError("");
+      keepListedSelection("remote", listing.entries);
       if (record) pushHistory("remote", listing.path);
-      resetSelection("remote");
     } catch (error) {
-      if (seq === seqRemote.current) notify(String(error), "error");
+      if (seq === seqRemote.current) {
+        if (changedPath) setRemoteListing(null);
+        setRemoteError(String(error));
+      }
     } finally {
       if (seq === seqRemote.current) setLoadingRemote(false);
     }
@@ -227,22 +293,28 @@ export default function FilesPage({ onOpenTerminal }: Props) {
     else void loadRemote(remoteProject, path, record);
   }
 
+  function moveHistory(side: Side, direction: -1 | 1) {
+    const current = history[side];
+    const index = current.index + direction;
+    const path = current.items[index];
+    if (path === undefined) return;
+    setHistory((value) => ({ ...value, [side]: { ...value[side], index } }));
+    navigate(side, path, false);
+  }
+
   function selectEntry(side: Side, entry: FileEntry, event: ReactMouseEvent, visiblePaths: string[]) {
-    const paths = visiblePaths;
     const chosen = entry.path;
     const previous = last.current[side];
     setSelection((current) => {
       const selected = current[side];
       let next: string[];
       if (event.shiftKey && previous) {
-        const start = paths.indexOf(previous);
-        const end = paths.indexOf(chosen);
-        next = start >= 0 && end >= 0 ? paths.slice(Math.min(start, end), Math.max(start, end) + 1) : [chosen];
+        const start = visiblePaths.indexOf(previous);
+        const end = visiblePaths.indexOf(chosen);
+        next = start >= 0 && end >= 0 ? visiblePaths.slice(Math.min(start, end), Math.max(start, end) + 1) : [chosen];
       } else if (event.ctrlKey || event.metaKey) {
         next = selected.includes(chosen) ? selected.filter((path) => path !== chosen) : [...selected, chosen];
-      } else {
-        next = [chosen];
-      }
+      } else next = [chosen];
       return { ...current, [side]: next };
     });
     last.current[side] = chosen;
@@ -262,9 +334,10 @@ export default function FilesPage({ onOpenTerminal }: Props) {
     if (entry.dir) { navigate(side, entry.path); return; }
     if (!isTextFile(entry)) { notify("该文件不是支持的文本类型，可下载后用外部编辑器打开"); return; }
     if (entry.size > 2 * 1024 * 1024) { notify("文本文件超过 2 MiB，请下载后编辑"); return; }
-    setEditor({ open: true, side, entry, content: "", hash: "", size: entry.size, loading: true, saving: false, error: "" });
+    const project = side === "remote" ? remoteProject : "";
+    setEditor({ open: true, side, project, entry, content: "", hash: "", size: entry.size, loading: true, saving: false, error: "" });
     try {
-      const file = side === "local" ? await api.readLocalText(entry.path) : await api.readRemoteText(remoteProject, entry.path);
+      const file = side === "local" ? await api.readLocalText(entry.path) : await api.readRemoteText(project, entry.path);
       setEditor((current) => ({ ...current, content: file.content, hash: file.hash, loading: false }));
     } catch (error) {
       setEditor((current) => ({ ...current, loading: false, error: String(error) }));
@@ -277,62 +350,73 @@ export default function FilesPage({ onOpenTerminal }: Props) {
     setEditor({ ...current, saving: true, error: "" });
     try {
       if (current.side === "local") await api.writeLocalText(current.entry.path, current.content, current.hash);
-      else await api.writeRemoteText(remoteProject, current.entry.path, current.content, current.hash);
+      else await api.writeRemoteText(current.project, current.entry.path, current.content, current.hash);
       notify("已保存 " + current.entry.name, "success");
       setEditor({ ...current, saving: false, open: false });
-      if (current.side === "local") void loadLocal(localPath, false); else void loadRemote(remoteProject, remotePath, false);
+      if (current.side === "local") void loadLocal(localPath, false);
+      else if (current.project === routeRef.current.remoteProject) void loadRemote(current.project, remotePath, false);
     } catch (error) {
       setEditor({ ...current, saving: false, error: String(error) });
     }
   }
 
-  function canWrite(_side: Side) { return true; } // Server enforces file_write permission; UI stays available so users get clear error messages instead of mysteriously disabled buttons.
+  function canWrite(side: Side) { return side === "local" ? localWritable : remoteWritable; }
+
+  function changeSearch(value: string) {
+    setSearch(value);
+    setSelection({ local: [], remote: [] });
+    last.current = { local: null, remote: null };
+  }
 
   async function submitPrompt(value: string) {
     const current = prompt;
     setPrompt(null);
     if (!current) return;
     const side = current.side;
+    const project = current.project || remoteProject;
     try {
       if (current.kind === "rename" && current.path) {
-        if (current.side === "local") await api.localRename(current.path, value);
-        else await api.remoteFileOp(remoteProject, "rename", current.path, value);
+        if (side === "local") await api.localRename(current.path, value);
+        else await api.remoteFileOp(project, "rename", current.path, value);
       } else {
         const base = side === "local" ? localPath : remotePath;
         if (side === "local") await api.localMkdir(base, value);
-        else await api.remoteFileOp(remoteProject, "mkdir", base ? base + "/" + value : value);
+        else await api.remoteFileOp(project, "mkdir", base ? base + "/" + value : value);
       }
-      if (side === "local") void loadLocal(localPath, false); else void loadRemote(remoteProject, remotePath, false);
+      if (side === "local") void loadLocal(localPath, false);
+      else if (project === routeRef.current.remoteProject) void loadRemote(project, remotePath, false);
     } catch (error) {
       notify(String(error).includes("Access is denied") ? "操作失败：文件被占用或没有权限" : String(error), "error");
     }
   }
 
   function startRename(side: Side, entry: FileEntry) {
-    if (!canWrite(side)) { notify("该共享目录不可写，不能写入"); return; }
+    if (!canWrite(side)) { notify("该共享目录为只读"); return; }
     setMenu(null);
-    setPrompt({ side, kind: "rename", path: entry.path, name: entry.name });
+    setPrompt({ side, kind: "rename", path: entry.path, name: entry.name, project: side === "remote" ? remoteProject : undefined });
   }
 
   function createFolder(side: Side) {
-    if (!canWrite(side)) { notify("该共享目录不可写，不能写入"); return; }
+    if (!canWrite(side)) { notify("该共享目录为只读"); return; }
     setMenu(null);
-    setPrompt({ side, kind: "folder" });
+    setPrompt({ side, kind: "folder", project: side === "remote" ? remoteProject : undefined });
   }
 
   function deleteSelected(side: Side) {
     const entries = selectedEntries(side);
     if (!entries.length) return;
-    if (!canWrite(side)) { notify("该共享目录不可写，不能写入"); return; }
+    if (!canWrite(side)) { notify("该共享目录为只读"); return; }
+    const project = remoteProject;
     const message = side === "local" ? "将 " + entries.length + " 项移到回收站？" : "永久删除对端的 " + entries.length + " 项？此操作不可撤销";
     ask("删除", message, () => {
       void (async () => {
         try {
           for (const entry of entries) {
             if (side === "local") await api.localDelete(entry.path);
-            else await api.remoteFileOp(remoteProject, "delete", entry.path);
+            else await api.remoteFileOp(project, "delete", entry.path);
           }
-          if (side === "local") void loadLocal(localPath, false); else void loadRemote(remoteProject, remotePath, false);
+          if (side === "local") void loadLocal(localPath, false);
+          else if (project === routeRef.current.remoteProject) void loadRemote(project, remotePath, false);
           notify("已删除 " + entries.length + " 项", "success");
         } catch (error) { notify(String(error), "error"); }
       })();
@@ -342,85 +426,125 @@ export default function FilesPage({ onOpenTerminal }: Props) {
   function copySelection(side: Side, mode: "copy" | "cut") {
     const entries = selectedEntries(side);
     if (!entries.length) return;
-    setClip({ side, entries, mode, project: side === "remote" ? remoteProject : undefined });
+    setClip({ side, entries, mode, project: side === "remote" ? remoteProject : undefined, hostId: side === "remote" ? state.peer?.id : undefined });
     setMenu(null);
     notify("已" + (mode === "cut" ? "剪切" : "复制") + " " + entries.length + " 项", "success");
   }
 
-  async function runTransferEntry(sourceSide: Side, mode: "copy" | "cut", entry: FileEntry, targetSide: Side, targetDir: string, targetProject: string, sourceProject?: string) {
+  async function runTransferEntry(
+    sourceSide: Side, mode: "copy" | "cut", entry: FileEntry, targetSide: Side, targetDir: string,
+    targetProject: string, sourceProject: string, overwrite: boolean,
+  ) {
     const destination = joinPath(targetSide, targetDir, entry.name);
     if (sourceSide === targetSide) {
       if (targetSide === "local") {
-        if (mode === "cut") await api.localMove(entry.path, destination); else await api.localCopy(entry.path, destination);
+        if (mode === "cut") await api.localMove(entry.path, destination);
+        else await api.localCopy(entry.path, destination);
       } else if (sourceProject && sourceProject !== targetProject) {
         await api.remoteTransfer(sourceProject, entry.path, targetProject, destination, mode === "cut");
       } else if (mode === "cut") await api.remoteMove(targetProject, entry.path, destination);
       else await api.remoteCopy(targetProject, entry.path, destination);
     } else if (sourceSide === "local") {
-      if (entry.dir) await api.uploadPath(targetProject, targetDir, entry.path, true);
-      else await api.uploadFile(targetProject, destination, entry.path, true);
+      if (entry.dir) await api.uploadPath(targetProject, targetDir, entry.path, overwrite);
+      else await api.uploadFile(targetProject, destination, entry.path, overwrite);
       if (mode === "cut") await api.localDelete(entry.path);
     } else {
       const remoteSource = sourceProject || targetProject;
-      if (entry.dir) await api.downloadPath(remoteSource, entry.path, targetDir, true, true);
-      else await api.downloadFile(remoteSource, entry.path, destination, true);
+      if (entry.dir) await api.downloadPath(remoteSource, entry.path, targetDir, true, overwrite);
+      else await api.downloadFile(remoteSource, entry.path, destination, overwrite);
       if (mode === "cut") await api.remoteFileOp(remoteSource, "delete", entry.path);
     }
   }
 
-  function transferItems(sourceSide: Side, mode: "copy" | "cut", entries: FileEntry[], targetSide: Side, targetDir: string, sourceProject?: string) {
-    if (!entries.length) return;
-    if (targetSide === "remote" && !remoteProject) { notify("请先连接设备"); return; }
-    if (targetSide === "remote" && !remoteWritable) { notify("该共享目录不可写，不能写入"); return; }
+  function refreshAfterTransfer(sourceSide: Side, mode: "copy" | "cut", sourceProject: string, sourcePath: string, targetSide: Side, targetProject: string, targetPath: string) {
+    const route = routeRef.current;
+    if ((sourceSide === "local" && (mode === "cut" || targetSide === "local") && route.localPath === sourcePath) || (targetSide === "local" && route.localPath === targetPath)) {
+      void loadLocal(route.localPath, false);
+    }
+    if ((sourceSide === "remote" && (mode === "cut" || targetSide === "remote") && sourceProject === route.remoteProject && route.remotePath === sourcePath)
+      || (targetSide === "remote" && targetProject === route.remoteProject && route.remotePath === targetPath)) {
+      void loadRemote(route.remoteProject, route.remotePath, false);
+    }
+  }
+
+  function enqueueTransfers(
+    sourceSide: Side, mode: "copy" | "cut", entries: FileEntry[], targetSide: Side, targetDir: string,
+    targetProject: string, sourceProject: string, overwrite: boolean,
+  ) {
+    const sourcePath = sourceSide === "local" ? localPath : remotePath;
+    const peerId = state.peer?.id || "";
+    const usesRemote = sourceSide === "remote" || targetSide === "remote";
     for (const entry of entries) {
-      fileQueue.enqueue((mode === "cut" ? "移动 " : "复制 ") + entry.name, async () => {
-        await runTransferEntry(sourceSide, mode, entry, targetSide, targetDir, remoteProject, sourceProject);
-        if (sourceSide === "local" || targetSide === "local") void loadLocal(localPath, false);
-        if (sourceSide === "remote" || targetSide === "remote") void loadRemote(remoteProject, remotePath, false);
+      const verb = sourceSide !== targetSide ? (sourceSide === "local" ? "上传" : "下载") : mode === "cut" ? "移动" : "复制";
+      fileQueue.enqueue(verb + " · " + entry.name, async () => {
+        if (usesRemote && routeRef.current.peerId !== peerId) throw new Error("当前连接的设备已更换，请切回原设备后重试");
+        await runTransferEntry(sourceSide, mode, entry, targetSide, targetDir, targetProject, sourceProject, overwrite);
+        refreshAfterTransfer(sourceSide, mode, sourceProject, sourcePath, targetSide, targetProject, targetDir);
       });
     }
-    if (entries.length) notify("已加入文件任务", "success");
+    notify("已加入 " + entries.length + " 项文件任务", "success");
+  }
+
+  async function transferItems(sourceSide: Side, mode: "copy" | "cut", entries: FileEntry[], targetSide: Side, targetDir: string, sourceProject = "") {
+    if (!entries.length) return;
+    const targetProject = remoteProject;
+    if (targetSide === "remote" && !targetProject) { notify("请先连接设备并选择共享项目"); return; }
+    if (targetSide === "remote" && !remoteWritable) { notify("该共享项目为只读"); return; }
+
+    if (sourceSide !== targetSide) {
+      try {
+        const targetListing = targetSide === "local"
+          ? targetDir === localPath && localListing ? localListing : await api.localFiles(targetDir)
+          : targetProject === remoteProject && targetDir === remotePath && remoteListing ? remoteListing : await api.remoteFiles(targetProject, targetDir);
+        if (targetSide === "remote" && targetListing.read_only) { notify("目标目录为只读"); return; }
+        const key = (name: string) => targetSide === "local" ? name.toLocaleLowerCase() : name;
+        const names = new Set(targetListing.entries.map((entry) => key(entry.name)));
+        const conflicts = entries.filter((entry) => names.has(key(entry.name)));
+        if (conflicts.length || targetListing.truncated) {
+          const detail = conflicts.length
+            ? conflicts.slice(0, 5).map((entry) => entry.name).join("、") + (conflicts.length > 5 ? " 等" : "")
+            : "目标目录包含较多项目，列表无法确认是否存在同名文件";
+          ask("替换同名文件", detail + "。继续后会替换这些目标文件。", () => enqueueTransfers(sourceSide, mode, entries, targetSide, targetDir, targetProject, sourceProject, true));
+          return;
+        }
+      } catch (error) {
+        notify("无法读取目标目录：" + String(error), "error");
+        return;
+      }
+    }
+    enqueueTransfers(sourceSide, mode, entries, targetSide, targetDir, targetProject, sourceProject, false);
   }
 
   function pasteClipboard(side: Side) {
     const current = clip;
     setMenu(null);
     if (!current || !current.entries.length) return;
+    if (current.side === "remote" && current.hostId !== state.peer?.id) { notify("剪贴板来源设备已切换，请先重新连接来源设备"); return; }
     const targetDir = side === "local" ? localPath : remotePath;
-    ask(current.mode === "cut" ? "移动" : "复制", (current.mode === "cut" ? "移动 " : "复制 ") + current.entries.length + " 项到当前目录？同名项会报错", () => {
-      if (current.side === "remote" && side === "remote" && current.project && current.project !== remoteProject) {
-        if (!remoteWritable) { notify("该共享目录不可写，不能写入"); return; }
-        for (const entry of current.entries) {
-          const destination = targetDir ? targetDir + "/" + entry.name : entry.name;
-          fileQueue.enqueue((current.mode === "cut" ? "移动 " : "复制 ") + entry.name, async () => {
-            await api.remoteTransfer(current.project || "", entry.path, remoteProject, destination, current.mode === "cut");
-            void loadRemote(remoteProject, remotePath, false);
-          });
-        }
-        if (current.mode === "cut") setClip(null);
-        return;
-      }
-      transferItems(current.side, current.mode, current.entries, side, targetDir, current.project);
+    const submit = () => {
+      void transferItems(current.side, current.mode, current.entries, side, targetDir, current.project);
       if (current.mode === "cut") setClip(null);
-    });
+    };
+    if (current.mode === "cut") ask("移动文件", "移动 " + current.entries.length + " 项到当前目录？", submit);
+    else submit();
   }
 
   function uploadSelection() {
     const entries = selectedEntries("local");
-    if (!entries.length) { notify("请先选择要上传的文件"); return; }
-    transferItems("local", "copy", entries, "remote", remotePath);
+    if (!entries.length) { notify("先在本机面板选择要上传的文件"); return; }
+    void transferItems("local", "copy", entries, "remote", remotePath);
   }
 
   function downloadSelection() {
     const entries = selectedEntries("remote");
-    if (!entries.length) { notify("请先选择要下载的文件"); return; }
-    transferItems("remote", "copy", entries, "local", localPath);
+    if (!entries.length) { notify("先在对端面板选择要下载的文件"); return; }
+    void transferItems("remote", "copy", entries, "local", localPath, remoteProject);
   }
 
   function startDrag(side: Side, entry: FileEntry, event: ReactDragEvent) {
     let entries = selectedEntries(side);
     if (!entries.some((item) => item.path === entry.path)) entries = [entry];
-    drag.current = { side, entries, project: side === "remote" ? remoteProject : undefined, copy: event.ctrlKey };
+    drag.current = { side, entries, project: side === "remote" ? remoteProject : undefined, hostId: side === "remote" ? state.peer?.id : undefined, copy: event.ctrlKey };
     event.dataTransfer.effectAllowed = "copyMove";
     event.dataTransfer.setData("text/plain", entry.name);
   }
@@ -429,12 +553,14 @@ export default function FilesPage({ onOpenTerminal }: Props) {
     const current = drag.current;
     setDropTarget("");
     if (!current) return;
-    if (entry && !entry.dir) { notify("请拖到目录或空白处"); return; }
+    if (current.side === "remote" && current.hostId !== state.peer?.id) { drag.current = null; notify("来源设备已切换，请重新选择文件"); return; }
+    if (entry && !entry.dir) { notify("请拖到文件夹或空白处"); return; }
     const targetDir = entry ? entry.path : side === "local" ? localPath : remotePath;
     const mode = current.side === side ? (current.copy ? "copy" : "cut") : "copy";
     drag.current = null;
-    if (mode === "cut" && current.side === side) ask("移动", "移动 " + current.entries.length + " 项到 " + targetDir + "？", () => transferItems(current.side, mode, current.entries, side, targetDir, current.project));
-    else transferItems(current.side, mode, current.entries, side, targetDir, current.project);
+    const submit = () => { void transferItems(current.side, mode, current.entries, side, targetDir, current.project); };
+    if (mode === "cut" && current.side === side) ask("移动文件", "移动 " + current.entries.length + " 项到所选目录？", submit);
+    else submit();
   }
 
   function contextItems() {
@@ -448,8 +574,8 @@ export default function FilesPage({ onOpenTerminal }: Props) {
       <MenuList>
         {entry ? <MenuItem onClick={() => { setMenu(null); void openEntry(entry, side); }}>{entry.dir ? "打开文件夹" : "编辑文本"}</MenuItem> : null}
         {entry ? <MenuDivider /> : null}
-        {side === "local" ? <MenuItem icon={<ArrowUpload24Regular />} disabled={!remoteProject || !remoteWritable || !entries.length} onClick={() => { setMenu(null); transferItems("local", "copy", entries, "remote", remotePath); }}>上传到对端</MenuItem> : null}
-        {side === "remote" ? <MenuItem icon={<ArrowDownload24Regular />} disabled={!entries.length} onClick={() => { setMenu(null); transferItems("remote", "copy", entries, "local", localPath); }}>下载到本机</MenuItem> : null}
+        {side === "local" ? <MenuItem icon={<ArrowUpload24Regular />} disabled={!remoteReady || !remoteWritable || !entries.length} onClick={() => { setMenu(null); void transferItems("local", "copy", entries, "remote", remotePath); }}>上传到对端</MenuItem> : null}
+        {side === "remote" ? <MenuItem icon={<ArrowDownload24Regular />} disabled={!entries.length} onClick={() => { setMenu(null); void transferItems("remote", "copy", entries, "local", localPath, remoteProject); }}>下载到本机</MenuItem> : null}
         {entry ? <MenuItem icon={<Copy24Regular />} onClick={() => copySelection(side, "copy")}>复制</MenuItem> : null}
         {entry ? <MenuItem onClick={() => copySelection(side, "cut")}>剪切</MenuItem> : null}
         <MenuItem icon={<ClipboardPaste24Regular />} disabled={!clip || !writable} onClick={() => pasteClipboard(side)}>粘贴</MenuItem>
@@ -457,177 +583,192 @@ export default function FilesPage({ onOpenTerminal }: Props) {
         <MenuItem icon={<FolderAdd24Regular />} disabled={!writable} onClick={() => createFolder(side)}>新建文件夹</MenuItem>
         {entry ? <MenuItem icon={<Rename24Regular />} disabled={!writable} onClick={() => startRename(side, entry)}>重命名</MenuItem> : null}
         {entry ? <MenuItem icon={<Delete24Regular />} disabled={!writable} onClick={() => { setMenu(null); deleteSelected(side); }}>删除</MenuItem> : null}
-        {entry && onOpenTerminal ? <MenuItem icon={<DocumentText24Regular />} onClick={() => { setMenu(null); onOpenTerminal(state.peer?.id || remoteHost, remoteProject, entry.dir ? entry.path : parentRemotePath(entry.path)); }}>在终端中打开</MenuItem> : null}
+        {entry && side === "remote" && onOpenTerminal ? <MenuItem icon={<DocumentText24Regular />} onClick={() => { setMenu(null); onOpenTerminal(state.peer?.id || selectedDevice, remoteProject, entry.dir ? entry.path : parentRemotePath(entry.path)); }}>在终端中打开</MenuItem> : null}
         <MenuDivider />
         <MenuItem icon={<ArrowClockwise24Regular />} onClick={() => { setMenu(null); if (side === "local") void loadLocal(localPath, false); else void loadRemote(remoteProject, remotePath, false); }}>刷新</MenuItem>
       </MenuList>
     );
   }
 
-  const remoteReady = !!remoteProject && !!state.peer;
+  async function connectSelectedDevice() {
+    const device = deviceOptions.find((item) => item.id === selectedDevice);
+    if (!device?.address || device.id === state.peer?.id) return;
+    setConnecting(true);
+    try { await runCommand({ action: "connect", address: device.address }); }
+    finally { setConnecting(false); }
+  }
+
   const localCanBack = history.local.index > 0;
   const localCanForward = history.local.index < history.local.items.length - 1;
   const remoteCanBack = history.remote.index > 0;
   const remoteCanForward = history.remote.index < history.remote.items.length - 1;
+  const localSelectedCount = selectedEntries("local").length;
+  const remoteSelectedCount = selectedEntries("remote").length;
+  const activeTask = queue.tasks.find((task) => task.status === "running");
+  const activeQueueCount = queue.tasks.filter((task) => task.status === "running" || task.status === "pending").length;
+  const queueBusy = activeQueueCount > 0;
+  const currentProgress = state.file_transfer;
+  const currentFileProgress = currentProgress.file_total > 0 ? currentProgress.file_done / currentProgress.file_total : 0;
+  const progress = currentProgress.total > 0
+    ? Math.min(1, (currentProgress.done + currentFileProgress) / currentProgress.total)
+    : currentProgress.file_total > 0 ? Math.min(1, currentFileProgress) : undefined;
+  const queueTasks = queue.tasks.filter((task) => task.status !== "done").slice(-6).reverse();
+
   return (
     <div className={styles.root}>
-      <div ref={panesRef} className={styles.panes}>
-        <div className={styles.paneWrap} style={{ flex: "0 0 " + leftPaneWidth + "px" }}>
+      <div className={styles.toolbar}>
+        <div className={styles.group}>
+          <span className={styles.groupLabel}>本机</span>
+          <Select className={styles.rootSelect} value={activeLocalRoot?.path || ""} onChange={(event) => navigate("local", event.target.value)} aria-label="本机目录">
+            {roots.map((root) => <option key={root.id} value={root.path}>{root.kind === "project" ? "项目 · " + root.name : root.name}</option>)}
+          </Select>
+        </div>
+        <div className={styles.group}>
+          <span className={styles.groupLabel}>对端</span>
+          <Select className={styles.deviceSelect} value={selectedDevice} disabled={queueBusy} onChange={(event) => {
+            const id = event.target.value;
+            setSelectedDevice(id);
+            const device = deviceOptions.find((item) => item.id === id);
+            if (device?.address && device.id !== state.peer?.id) {
+              setConnecting(true);
+              void runCommand({ action: "connect", address: device.address }).finally(() => setConnecting(false));
+            }
+          }} aria-label="远程设备">
+            <option value="">选择设备</option>
+            {deviceOptions.map((device) => <option key={device.id} value={device.id}>{device.name}{device.connected ? " · 在线" : device.verified ? " · 已配对" : " · 未配对"}</option>)}
+          </Select>
+          {state.peer && selectedDevice === state.peer.id ? <Badge size="small" appearance="tint" color="success">已连接</Badge>
+            : <Button size="small" appearance="secondary" disabled={!selectedDevice || connecting} onClick={() => void connectSelectedDevice()}>{connecting ? "连接中" : "连接"}</Button>}
+          <Select className={styles.projectSelect} value={remoteProject} disabled={!state.peer || queueBusy} onChange={(event) => {
+            const project = event.target.value;
+            setRemoteProject(project);
+            setRemotePath("");
+            setRemoteListing(null);
+            setRemoteError("");
+            setMenu(null);
+            setSelection((current) => ({ ...current, remote: [] }));
+            setHistory((current) => ({ ...current, remote: { items: [], index: -1 } }));
+            void loadRemote(project, "");
+          }} aria-label="对端共享项目">
+            {!peerProjects.length ? <option value="">暂无共享项目</option> : null}
+            {peerProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+          </Select>
+        </div>
+        <Input className={styles.search} value={search} contentBefore={<Search24Regular />} placeholder="筛选两侧当前目录" aria-label="筛选文件"
+          onChange={(_, data) => changeSearch(data.value)} />
+      </div>
+
+      <div className={styles.actionBar}>
+        <Button className={styles.actionButton} appearance="primary" icon={<ArrowUpload24Regular />} disabled={!remoteReady || !remoteWritable || localSelectedCount === 0}
+          onClick={uploadSelection}>上传 {localSelectedCount ? localSelectedCount + " 项" : "所选文件"}　→</Button>
+        <Button className={styles.actionButton} appearance="secondary" icon={<ArrowDownload24Regular />} disabled={!remoteReady || remoteSelectedCount === 0}
+          onClick={downloadSelection}>←　下载 {remoteSelectedCount ? remoteSelectedCount + " 项" : "所选文件"}</Button>
+        <Text className={styles.actionHint}>也可拖动文件到另一侧；双击文件夹进入</Text>
+      </div>
+
+      <div className={styles.panes}>
+        <div className={styles.paneWrap}>
           <FilePane
-            side="local" label="本机" listing={localListing} entries={localEntries} selection={selection.local}
-            loading={loadingLocal}
-            crumbs={localCrumbs(localPath)} onCrumb={(path) => navigate("local", path)}
-            onBack={() => { const target = history.local.items[history.local.index - 1]; if (target !== undefined) { setHistory((current) => ({ ...current, local: { ...current.local, index: current.local.index - 1 } })); navigate("local", target, false); } }}
-            onForward={() => { const target = history.local.items[history.local.index + 1]; if (target !== undefined) { setHistory((current) => ({ ...current, local: { ...current.local, index: current.local.index + 1 } })); navigate("local", target, false); } }}
+            side="local" label={activeLocalRoot ? "本机 · " + activeLocalRoot.name : "本机文件"}
+            listing={localListing} entries={localEntries} selection={selection.local} loading={loadingLocal} error={localError}
+            search={search} crumbs={localCrumbs(localPath)} canWrite={localWritable} canBack={localCanBack} canForward={localCanForward}
+            onCrumb={(path) => navigate("local", path)} onBack={() => moveHistory("local", -1)} onForward={() => moveHistory("local", 1)}
             onUp={() => { if (localListing?.parent) navigate("local", localListing.parent); }}
-            canBack={localCanBack} canForward={localCanForward}
-            onRefresh={() => void loadLocal(localPath, false)}
-            canWrite canPaste={!!clip}
-            onNewFolder={() => createFolder("local")}
-            onPaste={() => pasteClipboard("local")}
-            onUpload={uploadSelection} transferCount={selectedEntries("local").length}
+            onRefresh={() => void loadLocal(localPath, false)} onNewFolder={() => createFolder("local")}
             onSelect={(entry, event, paths) => selectEntry("local", entry, event, paths)}
             onSelectPaths={(paths, additive) => selectPaths("local", paths, additive)}
             onOpen={(entry) => void openEntry(entry, "local")}
             onContextMenu={(entry, event) => setMenu({ x: event.clientX, y: event.clientY, side: "local", entry })}
-            onDragStart={(entry, event) => startDrag("local", entry, event)}
-            onDrop={(entry) => dropOn("local", entry)}
-            onFolderHover={(path) => setDropTarget(path)}
-            dropTarget={dropTarget}
-            emptyHint="双击进入目录，或把文件拖到对端"
-            headerExtra={
-              roots.length ? (
-                <Select className="file-pane-selector" value={activeLocalRoot?.path || ""} onChange={(event) => navigate("local", event.target.value)} aria-label="本机根目录">
-                  {roots.map((root) => <option key={root.id} value={root.path}>{root.kind === "project" ? "项目 · " + root.name : root.name}</option>)}
-                </Select>
-              ) : null
-            }
-          />
+            onDragStart={(entry, event) => startDrag("local", entry, event)} onDrop={(entry) => dropOn("local", entry)}
+            onFolderHover={setDropTarget} dropTarget={dropTarget} emptyHint="选择本机目录，或把文件拖到对端上传" />
         </div>
-
-        <div
-          ref={splitterRef}
-          className={styles.splitter}
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="调整本机与对端文件区域宽度"
-          tabIndex={0}
-          aria-disabled={paneAvailableWidth < MIN_PANE_WIDTH * 2}
-          onKeyDown={(event) => {
-            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-            event.preventDefault();
-            if (paneAvailableWidth < MIN_PANE_WIDTH * 2) return;
-            const delta = event.key === "ArrowLeft" ? -24 : 24;
-            const next = Math.max(MIN_PANE_WIDTH, Math.min(paneAvailableWidth - MIN_PANE_WIDTH, leftPaneWidth + delta));
-            const ratio = next / paneAvailableWidth;
-            setSplit(ratio);
-            try { localStorage.setItem(STORAGE_KEYS.filesSplit, String(ratio)); } catch { /* preference is optional */ }
-          }}
-          onPointerDown={(event) => {
-            event.preventDefault();
-            const container = (event.currentTarget.parentElement as HTMLElement | null);
-            if (!container) return;
-            const rect = container.getBoundingClientRect();
-            const style = window.getComputedStyle(container);
-            const paddingLeft = Number.parseFloat(style.paddingLeft) || 0;
-            const paddingRight = Number.parseFloat(style.paddingRight) || 0;
-            const available = rect.width - paddingLeft - paddingRight - event.currentTarget.getBoundingClientRect().width;
-            if (available < MIN_PANE_WIDTH * 2) return;
-            const contentLeft = rect.left + paddingLeft;
-            let finalRatio = split;
-            const move = (moveEvent: PointerEvent) => {
-              const left = Math.max(MIN_PANE_WIDTH, Math.min(available - MIN_PANE_WIDTH, moveEvent.clientX - contentLeft + container.scrollLeft));
-              finalRatio = left / available;
-              setSplit(finalRatio);
-            };
-            const up = () => {
-              window.removeEventListener("pointermove", move);
-              window.removeEventListener("pointerup", up);
-              window.removeEventListener("pointercancel", up);
-              document.body.style.cursor = "";
-              document.body.style.userSelect = "";
-              try { localStorage.setItem(STORAGE_KEYS.filesSplit, String(finalRatio)); } catch { /* preference is optional */ }
-            };
-            document.body.style.cursor = "col-resize";
-            document.body.style.userSelect = "none";
-            window.addEventListener("pointermove", move);
-            window.addEventListener("pointerup", up);
-            window.addEventListener("pointercancel", up);
-          }}
-        />
-
-        <div className={styles.paneWrap} style={{ flex: "1 0 " + MIN_PANE_WIDTH + "px" }}>
+        <div className={styles.paneWrap}>
           {remoteReady ? (
             <FilePane
-              side="remote" label="对端" listing={remoteListing} entries={remoteEntries} selection={selection.remote}
-              loading={loadingRemote}
-              crumbs={remoteCrumbs(remotePath)} onCrumb={(path) => navigate("remote", path)}
-              onBack={() => { const target = history.remote.items[history.remote.index - 1]; if (target !== undefined) { setHistory((current) => ({ ...current, remote: { ...current.remote, index: current.remote.index - 1 } })); navigate("remote", target, false); } }}
-              onForward={() => { const target = history.remote.items[history.remote.index + 1]; if (target !== undefined) { setHistory((current) => ({ ...current, remote: { ...current.remote, index: current.remote.index + 1 } })); navigate("remote", target, false); } }}
+              side="remote" label={state.peer!.name + " · " + activeRemoteProject!.name}
+              listing={remoteListing} entries={remoteEntries} selection={selection.remote} loading={loadingRemote} error={remoteError}
+              search={search} crumbs={remoteCrumbs(remotePath)} canWrite={remoteWritable} canBack={remoteCanBack} canForward={remoteCanForward}
+              onCrumb={(path) => navigate("remote", path)} onBack={() => moveHistory("remote", -1)} onForward={() => moveHistory("remote", 1)}
               onUp={() => { if (remoteListing?.parent !== undefined && remoteListing.parent !== "") navigate("remote", remoteListing.parent); }}
-              canBack={remoteCanBack} canForward={remoteCanForward}
-              onRefresh={() => void loadRemote(remoteProject, remotePath, false)}
-              canWrite={remoteWritable} canPaste={!!clip}
-              onNewFolder={() => createFolder("remote")}
-              onPaste={() => pasteClipboard("remote")}
-              onDownload={downloadSelection} transferCount={selectedEntries("remote").length}
+              onRefresh={() => void loadRemote(remoteProject, remotePath, false)} onNewFolder={() => createFolder("remote")}
               onSelect={(entry, event, paths) => selectEntry("remote", entry, event, paths)}
               onSelectPaths={(paths, additive) => selectPaths("remote", paths, additive)}
               onOpen={(entry) => void openEntry(entry, "remote")}
               onContextMenu={(entry, event) => setMenu({ x: event.clientX, y: event.clientY, side: "remote", entry })}
-              onDragStart={(entry, event) => startDrag("remote", entry, event)}
-              onDrop={(entry) => dropOn("remote", entry)}
-              onFolderHover={(path) => setDropTarget(path)}
-              dropTarget={dropTarget}
-              emptyHint={remoteWritable ? "把本机文件拖到这里即可上传" : "该共享目录为只读，可下载但不可写入"}
-              headerExtra={
-                <Select className="file-pane-selector" value={remoteProject} onChange={(event) => { setRemoteProject(event.target.value); void loadRemote(event.target.value, "", true); }} aria-label="对端项目">
-                  {peerProjects.map((project) => <option key={project.id} value={project.id}>{project.name}{project.file_write ? " · 可写" : ""}</option>)}
-                </Select>
-              }
-            />
+              onDragStart={(entry, event) => startDrag("remote", entry, event)} onDrop={(entry) => dropOn("remote", entry)}
+              onFolderHover={setDropTarget} dropTarget={dropTarget}
+              emptyHint={remoteWritable ? "把本机文件拖到这里即可上传" : "该共享项目为只读，可浏览和下载"} />
           ) : (
-            <EmptyState icon={<FolderOpen24Regular />} title="未连接对端" text="先在主机总览连接设备，再回来浏览对端文件" />
+            <div className={styles.remoteEmpty}>
+              <EmptyState icon={<FolderOpen24Regular />} title={state.peer ? "此设备没有共享项目" : "选择或连接一台设备"}
+                text={state.peer ? "当前设备未共享可浏览的项目目录" : "可在上方选择设备并连接，无需离开文件管理"}
+                action={connecting ? <Spinner size="small" label="正在连接" /> : undefined} />
+            </div>
           )}
         </div>
       </div>
 
+      <section className={styles.queue} aria-label="文件传输队列">
+        <div className={styles.queueHead}>
+          <Text className={styles.queueTitle}>文件传输</Text>
+          {activeQueueCount ? <Badge size="small" appearance="tint">{activeQueueCount} 项进行中或等待</Badge> : <Text className={styles.queueMeta}>{queue.tasks.filter((task) => task.status === "done").length ? "最近任务已完成" : "空闲"}</Text>}
+          {queue.paused ? <Badge size="small" appearance="tint" color="warning">队列已暂停</Badge> : null}
+          <span className={styles.grow} />
+          <div className={styles.queueActions}>
+            <Tooltip content={queue.paused ? "继续排队任务" : "暂停后续任务"} relationship="label">
+              <Button size="small" appearance="subtle" icon={queue.paused ? <Play24Regular /> : <Pause24Regular />}
+                disabled={activeQueueCount === 0 && !queue.paused} onClick={() => queue.paused ? fileQueue.resume() : fileQueue.pause()} aria-label={queue.paused ? "继续队列" : "暂停队列"} />
+            </Tooltip>
+            <Button size="small" appearance="subtle" icon={<Dismiss24Regular />} disabled={!activeTask} onClick={() => void fileQueue.cancelCurrent()}>取消当前</Button>
+            <Button size="small" appearance="subtle" disabled={activeQueueCount === 0} onClick={() => void fileQueue.cancelAll()}>取消全部</Button>
+            <Button size="small" appearance="subtle" disabled={!queue.tasks.some((task) => task.status === "done" || task.status === "failed" || task.status === "cancelled")} onClick={() => fileQueue.clear()}>清理已结束</Button>
+          </div>
+        </div>
+        <div className={styles.queueBody}>
+          {currentProgress.active ? (
+            <div className={styles.progressLine}>
+              <div className={styles.progressMeta}>
+                <Text className={styles.progressName}>{currentProgress.op} · {currentProgress.current || activeTask?.label || "正在传输"}</Text>
+                {currentProgress.total > 0 ? <span>{currentProgress.done} / {currentProgress.total} 个文件</span> : null}
+                {currentProgress.file_total > 0 ? <span>{formatBytes(currentProgress.file_done)} / {formatBytes(currentProgress.file_total)}</span> : null}
+                {currentProgress.speed > 0 ? <span>{formatBytes(currentProgress.speed)}/秒</span> : null}
+                {currentProgress.remaining > 0 ? <span>剩余 {durationText(currentProgress.remaining)}</span> : null}
+              </div>
+              {progress !== undefined ? <ProgressBar value={progress} thickness="medium" /> : <ProgressBar thickness="medium" />}
+            </div>
+          ) : null}
+          {queueTasks.length ? queueTasks.map((task) => (
+            <div className={styles.task} key={task.id}>
+              <Text className={styles.taskName}>{task.label}</Text>
+              <Badge size="small" appearance="tint" color={task.status === "failed" ? "danger" : task.status === "done" ? "success" : task.status === "cancelled" ? "subtle" : "informative"}>
+                {task.status === "running" ? "正在传输" : task.status === "pending" ? "等待中" : task.status === "failed" ? "失败" : task.status === "cancelled" ? "已取消" : "已完成"}
+              </Badge>
+              {task.error ? <Text className={styles.taskError} title={task.error}>{task.error}</Text> : null}
+              {task.status === "failed" ? <Button size="small" appearance="subtle" onClick={() => fileQueue.retry(task)}>重试</Button> : null}
+            </div>
+          )) : !currentProgress.active ? <Text className={styles.queueMeta}>选择文件后，上传和下载进度会显示在这里。</Text> : null}
+        </div>
+      </section>
+
       <ContextMenu at={menu} onClose={() => setMenu(null)}>{contextItems()}</ContextMenu>
 
-      <PromptDialog
-        open={!!prompt}
-        title={prompt?.kind === "rename" ? "重命名" : "新建文件夹"}
-        label="名称"
-        initialValue={prompt?.name || "新建文件夹"}
-        submitLabel={prompt?.kind === "rename" ? "保存" : "创建"}
-        onClose={() => setPrompt(null)}
-        onSubmit={(value) => void submitPrompt(value)}
-      />
+      <PromptDialog open={!!prompt} title={prompt?.kind === "rename" ? "重命名" : "新建文件夹"} label="名称"
+        initialValue={prompt?.name || "新建文件夹"} submitLabel={prompt?.kind === "rename" ? "保存" : "创建"}
+        onClose={() => setPrompt(null)} onSubmit={(value) => void submitPrompt(value)} />
 
-      <AppDialog
-        open={editor.open}
-        onClose={() => setEditor({ ...editor, open: false })}
-        title={<>
-          <span>{editor.entry?.name || "编辑文件"}</span>
-          <Badge size="small" appearance="outline" style={{ marginInlineStart: 8 }}>{editor.side === "local" ? "本机" : "对端"}</Badge>
-        </>}
-        size="xlarge"
-        footer={<>
-          <Text className={styles.meta}>{formatBytes(editor.size)} · Ctrl+S 保存</Text>
-          <span style={{ flex: 1 }} />
+      <AppDialog open={editor.open} onClose={() => setEditor({ ...editor, open: false })}
+        title={<><span>{editor.entry?.name || "编辑文件"}</span><Badge size="small" appearance="outline">{editor.side === "local" ? "本机" : "对端"}</Badge></>}
+        size="xlarge" footer={<>
+          <Text className={styles.editorMeta}>{formatBytes(editor.size)} · Ctrl+S 保存</Text><span className={styles.grow} />
           <Button appearance="secondary" onClick={() => setEditor({ ...editor, open: false })}>关闭</Button>
           <Button appearance="primary" icon={<Save24Regular />} disabled={editor.loading || editor.saving || (editor.side === "remote" && !remoteWritable)} onClick={() => void saveEditor()}>保存</Button>
-        </>}
-      >
-        {editor.loading ? <Spinner label="正在读取文件" /> : (
-          <div className={styles.editor}>
-            <CodeEditor value={editor.content} readOnly={editor.side === "remote" && !remoteWritable} dark={document.documentElement.dataset.theme === "dark"}
-              onChange={(value) => setEditor((current) => ({ ...current, content: value }))} onSave={() => void saveEditor()} />
-          </div>
-        )}
+        </>}>
+        {editor.loading ? <Spinner label="正在读取文件" /> : <div className={styles.editor}>
+          <CodeEditor value={editor.content} readOnly={editor.side === "remote" && !remoteWritable} dark={document.documentElement.dataset.theme === "dark"}
+            onChange={(value) => setEditor((current) => ({ ...current, content: value }))} onSave={() => void saveEditor()} />
+        </div>}
         {editor.error ? <MessageBar intent="error">{editor.error}</MessageBar> : null}
       </AppDialog>
-
     </div>
   );
 }

@@ -86,8 +86,9 @@ func (s *Service) persistInterrupted(id string) error {
 		return nil
 	}
 	record := interruptedRecord(j)
+	err := s.writeInterruptedRecordLocked(record)
 	s.Mu.Unlock()
-	return s.writeInterruptedRecordLocked(record)
+	return err
 }
 
 func (s *Service) removeInterrupted(id string) error {

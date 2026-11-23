@@ -21,9 +21,9 @@ import (
 const (
 	ProductID   = "lan-project-sync"
 	AssetName   = "GeneralStore-Setup.exe"
-	ChunkSize         = int64(1 << 20)
-	MaxAsset          = int64(2 << 30)
-	MaxManifest       = 256 << 10
+	ChunkSize   = int64(1 << 20)
+	MaxAsset    = int64(2 << 30)
+	MaxManifest = 256 << 10
 )
 
 var versionPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$`)

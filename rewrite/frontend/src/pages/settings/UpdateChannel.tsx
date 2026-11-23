@@ -35,6 +35,7 @@ interface Props {
 function statusText(channel: UpdateState): string {
   const latest = channel.latest_version;
   const current = channel.current_version ? "当前 " + channel.current_version : "";
+  const status = channel.status || "";
   const parts: string[] = [];
   if (status.includes("正在")) {
     parts.push(status);

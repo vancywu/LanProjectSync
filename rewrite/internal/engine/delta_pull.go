@@ -193,7 +193,7 @@ func (c *Client) downloadDelta(ctx context.Context, id, name, root, stage string
 	if after, statErr := old.Stat(); statErr != nil || after.Size() != oldInfo.Size() || after.ModTime() != oldInfo.ModTime() {
 		return deltaPullFallback("增量期间旧文件发生变化")
 	}
-	if err := asUser(func() error { return stageRoot.Rename(tmp, stageLocal) }); err != nil {
+	if err := asUser(func() error { return renameRoot(stageRoot, tmp, stageLocal) }); err != nil {
 		return err
 	}
 	if tick != nil && reported < expected.Size {

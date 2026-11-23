@@ -46,16 +46,23 @@ func retryableTransferError(err error) bool {
 	return strings.Contains(message, "连接或传输中断") || strings.Contains(message, "续传分块中断") || strings.Contains(message, "续传位置已变化") || strings.Contains(message, "本地续传位置已变化")
 }
 
+// IsRetryableTransferError reports transport failures and in-flight conflicts
+// that can succeed when the same idempotent operation is retried.
+func IsRetryableTransferError(err error) bool {
+	return retryableTransferError(err)
+}
+
 type Status struct {
-	ID        string         `json:"id"`
-	State     string         `json:"state"`
-	Message   string         `json:"message"`
-	Grant     string         `json:"grant"`
-	PausedBy  string         `json:"paused_by"`
-	Skip      []string       `json:"skip_paths"`
-	CopyPaths []string       `json:"copy_paths"`
-	Results   []ActionResult `json:"results,omitempty"`
-	Progress  Progress       `json:"apply_progress"`
+	ID           string         `json:"id"`
+	State        string         `json:"state"`
+	Message      string         `json:"message"`
+	Grant        string         `json:"grant"`
+	PausedBy     string         `json:"paused_by"`
+	AutoApproved bool           `json:"auto_approved"`
+	Skip         []string       `json:"skip_paths"`
+	CopyPaths    []string       `json:"copy_paths"`
+	Results      []ActionResult `json:"results,omitempty"`
+	Progress     Progress       `json:"apply_progress"`
 }
 
 func Transfer(ctx context.Context, c *Client, id, root, data string, p Plan, direction, grant string, rules []string, workers int, cache *Cache, report Reporter) (Status, error) {
@@ -215,9 +222,7 @@ func transferControlled(req transferRequest) (Status, error) {
 	transferCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var paths *TransferPaths
-	if !c.overlay {
-		paths, _ = DiscoverTransferPaths(transferCtx, c)
-	}
+	paths, _ = DiscoverTransferPaths(transferCtx, c)
 	if paths != nil {
 		limit := workers
 		if limit < 1 {
@@ -841,6 +846,17 @@ type transferFinish struct {
 	remoteErr  func() error
 }
 
+func waitTransferRetry(ctx context.Context) error {
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ContextError(ctx)
+	case <-timer.C:
+		return nil
+	}
+}
+
 func (f *transferFinish) pull() (Status, error) {
 	if e := f.control.Wait(f.ctx); e != nil {
 		return f.fail(e)
@@ -857,36 +873,8 @@ func (f *transferFinish) pull() (Status, error) {
 	if e := f.remoteErr(); e != nil {
 		return Status{}, e
 	}
-	for {
-		if e = f.control.Wait(f.ctx); e != nil {
-			return f.fail(e)
-		}
-		var result Status
-		e = f.c.Call(f.ctx, "POST", "/jobs/"+f.id+"/finish", nil, &result, f.grant)
-		if e == nil {
-			break
-		}
-		q, cn := context.WithTimeout(f.ctx, 5*time.Second)
-		var state Status
-		statusErr := f.c.Call(q, "GET", "/jobs/"+f.id, nil, &state, "")
-		cn()
-		if statusErr == nil && state.State == "paused" {
-			f.control.Observe(state.PausedBy)
-			continue
-		}
-		if statusErr == nil && state.State == "complete" {
-			break
-		}
-		if statusErr == nil && (state.State == "failed" || state.State == "cancelled" || state.State == "rejected" || state.State == "expired") {
-			if state.State == "cancelled" {
-				return Status{}, ErrCancelled
-			}
-			if state.Message != "" {
-				return Status{}, fmt.Errorf("%s", state.Message)
-			}
-			return Status{}, ErrCancelled
-		}
-		return Status{State: "complete", Message: "本机已完成，对端回执未送达"}, nil
+	if e := f.finishPull(); e != nil {
+		return Status{}, e
 	}
 	message := "同步完成"
 	if f.backup {
@@ -904,52 +892,179 @@ func (f *transferFinish) pull() (Status, error) {
 	return Status{State: "complete", Message: message, Results: nonOKResults(results)}, nil
 }
 
+func (f *transferFinish) finishPull() error {
+	finished := false
+	for !finished {
+		if e := f.control.Wait(f.ctx); e != nil {
+			_, failErr := f.fail(e)
+			return failErr
+		}
+		callCtx, cancel := context.WithTimeout(f.ctx, 15*time.Second)
+		e := f.c.Call(callCtx, "POST", "/jobs/"+f.id+"/finish", nil, nil, f.grant)
+		cancel()
+		if e == nil {
+			finished = true
+			break
+		}
+		lastErr := e
+		deadline := time.Now().Add(45 * time.Second)
+		paused := false
+		for time.Now().Before(deadline) {
+			if err := ContextError(f.ctx); err != nil {
+				_, failErr := f.fail(err)
+				return failErr
+			}
+			q, cn := context.WithTimeout(f.ctx, 5*time.Second)
+			var state Status
+			statusErr := f.c.Call(q, "GET", "/jobs/"+f.id, nil, &state, "")
+			cn()
+			if statusErr == nil {
+				f.control.Observe(state.PausedBy)
+				switch state.State {
+				case "complete":
+					finished = true
+				case "paused":
+					paused = true
+				case "failed", "cancelled", "rejected", "expired":
+					if state.State == "cancelled" {
+						return ErrCancelled
+					}
+					if state.Message != "" {
+						return fmt.Errorf("%s", state.Message)
+					}
+					return ErrCancelled
+				case "approved", "transferring":
+					callCtx, cancel := context.WithTimeout(f.ctx, 15*time.Second)
+					retryErr := f.c.Call(callCtx, "POST", "/jobs/"+f.id+"/finish", nil, nil, f.grant)
+					cancel()
+					if retryErr == nil {
+						finished = true
+					} else {
+						if !retryableTransferError(retryErr) {
+							_, failErr := f.fail(retryErr)
+							return failErr
+						}
+						lastErr = retryErr
+					}
+				case "applying":
+					deadline = time.Now().Add(45 * time.Second)
+				default:
+					return fmt.Errorf("无法确认对端接收状态：%s", state.State)
+				}
+			} else if !retryableTransferError(statusErr) {
+				return fmt.Errorf("无法确认对端接收状态：%w", statusErr)
+			} else {
+				lastErr = statusErr
+			}
+			if finished || paused {
+				break
+			}
+			if err := waitTransferRetry(f.ctx); err != nil {
+				_, failErr := f.fail(err)
+				return failErr
+			}
+		}
+		if paused {
+			continue
+		}
+		if !finished {
+			if re := f.remoteErr(); re != nil {
+				return re
+			}
+			return fmt.Errorf("无法确认对端完成回执：%w", lastErr)
+		}
+	}
+	return nil
+}
+
 func (f *transferFinish) push() (Status, error) {
+	var commit any
+	if f.c.Info.Capabilities["commit_skip_bitmap"] && len(f.failedCopy) > 0 {
+		copyCount, skipBits := encodeSkippedCopies(f.plan, f.failedCopy)
+		commit = map[string]any{"copy_count": copyCount, "skip_bits": skipBits}
+	} else {
+		skip := make([]string, 0, len(f.failedCopy))
+		for path := range f.failedCopy {
+			skip = append(skip, path)
+		}
+		commit = map[string]any{"skip": skip}
+	}
 	for {
 		if e := f.control.Wait(f.ctx); e != nil {
 			return f.fail(e)
 		}
 		var result Status
-		var commit any
-		if f.c.Info.Capabilities["commit_skip_bitmap"] && len(f.failedCopy) > 0 {
-			copyCount, skipBits := encodeSkippedCopies(f.plan, f.failedCopy)
-			commit = map[string]any{"copy_count": copyCount, "skip_bits": skipBits}
-		} else {
-			skip := make([]string, 0, len(f.failedCopy))
-			for path := range f.failedCopy {
-				skip = append(skip, path)
-			}
-			commit = map[string]any{"skip": skip}
-		}
 		e := f.c.Call(f.ctx, "POST", "/jobs/"+f.id+"/commit", commit, &result, f.grant)
 		if e == nil {
 			result.Results = mergeResultLists(f.failures, result.Results)
 			return result, nil
 		}
-		q, cn := context.WithTimeout(f.ctx, 5*time.Second)
-		var state Status
-		statusErr := f.c.Call(q, "GET", "/jobs/"+f.id, nil, &state, "")
-		cn()
-		if statusErr == nil {
-			f.control.Observe(state.PausedBy)
-			switch state.State {
-			case "complete":
-				return state, nil
-			case "paused":
-				continue
-			case "failed", "cancelled", "rejected", "expired":
-				if state.State == "cancelled" {
-					return Status{}, ErrCancelled
-				}
-				if state.Message != "" {
-					return Status{}, fmt.Errorf("%s", state.Message)
-				}
-				return Status{}, ErrCancelled
+		lastErr := e
+		deadline := time.Now().Add(45 * time.Second)
+		paused := false
+		for time.Now().Before(deadline) {
+			if err := ContextError(f.ctx); err != nil {
+				return f.fail(err)
 			}
+			q, cn := context.WithTimeout(f.ctx, 5*time.Second)
+			var state Status
+			statusErr := f.c.Call(q, "GET", "/jobs/"+f.id, nil, &state, "")
+			cn()
+			if statusErr == nil {
+				f.control.Observe(state.PausedBy)
+				switch state.State {
+				case "complete":
+					state.Results = mergeResultLists(f.failures, state.Results)
+					return state, nil
+				case "paused":
+					paused = true
+				case "failed", "cancelled", "rejected", "expired":
+					if state.State == "cancelled" {
+						return Status{}, ErrCancelled
+					}
+					if state.Message != "" {
+						return Status{}, fmt.Errorf("%s", state.Message)
+					}
+					return Status{}, ErrCancelled
+				case "applying":
+					deadline = time.Now().Add(45 * time.Second)
+				case "approved", "transferring":
+					var retryResult Status
+					if retryErr := f.c.Call(f.ctx, "POST", "/jobs/"+f.id+"/commit", commit, &retryResult, f.grant); retryErr == nil {
+						retryResult.Results = mergeResultLists(f.failures, retryResult.Results)
+						return retryResult, nil
+					} else {
+						if !retryableTransferError(retryErr) {
+							return f.fail(retryErr)
+						}
+						lastErr = retryErr
+					}
+				case "interrupted":
+					if state.Message != "" {
+						return Status{}, fmt.Errorf("%s", state.Message)
+					}
+					return Status{}, fmt.Errorf("对端已保存传输进度，请重新续传")
+				default:
+					return Status{}, fmt.Errorf("无法确认对端应用状态：%s", state.State)
+				}
+			} else if !retryableTransferError(statusErr) {
+				return Status{}, fmt.Errorf("无法确认对端应用状态：%w", statusErr)
+			} else {
+				lastErr = statusErr
+			}
+			if paused {
+				break
+			}
+			if err := waitTransferRetry(f.ctx); err != nil {
+				return f.fail(err)
+			}
+		}
+		if paused {
+			continue
 		}
 		if re := f.remoteErr(); re != nil {
 			return Status{}, re
 		}
-		return f.fail(e)
+		return Status{}, fmt.Errorf("无法确认对端应用结果：%w", lastErr)
 	}
 }

@@ -12,13 +12,7 @@ function loadWindowsIcon(name: string, isDir: boolean, size: number): Promise<st
   const key = (isDir ? "folder" : extension || "file") + ":" + size;
   const existing = iconRequests.get(key);
   if (existing) return existing;
-  const app = window.go?.main?.App;
-  if (!app || typeof app.ShellFileIcon !== "function") {
-    const empty = Promise.resolve("");
-    iconRequests.set(key, empty);
-    return empty;
-  }
-  const request = Promise.resolve().then(() => app.ShellFileIcon(name, isDir, size)).catch(() => "");
+  const request = window.go.main.App.ShellFileIcon(name, isDir, size).catch(() => "");
   iconRequests.set(key, request);
   return request;
 }

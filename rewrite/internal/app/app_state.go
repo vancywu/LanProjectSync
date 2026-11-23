@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -14,9 +13,7 @@ import (
 
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 
-	"lanprojectsync/internal/campus"
 	"lanprojectsync/internal/engine"
-	netbirdclient "lanprojectsync/internal/netbird"
 )
 
 func (a *App) Log(text string) {
@@ -81,25 +78,6 @@ func (a *App) events(ctx context.Context) {
 			if a.ctx != nil && !a.silent {
 				wr.EventsEmit(a.ctx, "state", state)
 			}
-			a.hubMu.Lock()
-			if len(a.subscribers) > 0 {
-				raw, _ := json.Marshal(state)
-				for channel := range a.subscribers {
-					select {
-					case channel <- raw:
-					default:
-						select {
-						case <-channel:
-						default:
-						}
-						select {
-						case channel <- raw:
-						default:
-						}
-					}
-				}
-			}
-			a.hubMu.Unlock()
 		}
 	}
 }
@@ -186,11 +164,10 @@ func (a *App) onEngine(kind string, value any) {
 		if can {
 			a.background("正在连接设备", func(ctx context.Context) error { return a.connect(ctx, p.Address, false, p.Session) })
 		}
-		// The initial update check may run before LAN discovery has populated
-		// peers. Re-check when a peer becomes available so a local newer
-		// release gets a chance without waiting for the next daily timer.
+		// Queue a check when LAN discovery adds a peer so the initial update
+		// check cannot hide a local release behind the busy state.
 		if autoCheck && a.updates != nil {
-			go func() { _ = a.updates.Check(a.task) }()
+			a.updates.CheckSoon(a.task)
 		}
 	case "peer-disconnected":
 		p, ok := value.(engine.Peer)
@@ -230,14 +207,7 @@ func (a *App) refreshHistory() {
 
 func (a *App) State() map[string]any {
 	a.refreshRetryViewsAsync()
-	var networkView campus.View
-	if a.networkAuth != nil {
-		networkView = a.networkAuth.View()
-	}
-	var netbirdView netbirdclient.View
-	if a.netbird != nil {
-		netbirdView = a.netbird.View()
-	}
+	netbirdView := a.netbird.View()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.service.Mu.Lock()
@@ -335,11 +305,8 @@ func (a *App) State() map[string]any {
 	if len(conflicts) > 200 {
 		conflicts = conflicts[len(conflicts)-200:]
 	}
-	var ayakaleafView any = map[string]any{}
-	if a.ayakaleaf != nil {
-		ayakaleafView = a.ayakaleaf.View()
-	}
-	return map[string]any{"id": a.cfg.ID, "name": a.cfg.Name, "projects": projects, "devices": devices, "connections": connections, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "conflicts": conflicts, "retries": a.retries, "auto_sync": autoSync, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "resume_enabled": a.cfg.ResumeEnabled, "code": a.cfg.Code, "fingerprint": a.service.Fingerprint, "port": a.service.Port(), "version": a.build.Version, "update": a.updates.View(), "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "network_auth": networkView, "netbird": netbirdView, "transfer_result": a.resultViewLocked(), "acl_repair": a.aclRepairViewLocked(), "resumes": a.resumeViews(), "file_transfer": a.fileTransferView(), "ayakaleaf": ayakaleafView, "remote_desktop_auth": a.remoteDesktopAuthView()}
+	ayakaleafView := a.ayakaleaf.View()
+	return map[string]any{"id": a.cfg.ID, "name": a.cfg.Name, "projects": projects, "devices": devices, "connections": connections, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "conflicts": conflicts, "retries": a.retries, "auto_sync": autoSync, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "resume_enabled": a.cfg.ResumeEnabled, "code": a.cfg.Code, "fingerprint": a.service.Fingerprint, "port": a.service.Port(), "version": a.build.Version, "update": a.updates.View(), "update_notice": a.updateNotice, "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "netbird": netbirdView, "transfer_result": a.resultViewLocked(), "acl_repair": a.aclRepairViewLocked(), "resumes": a.resumeViews(), "file_transfer": a.fileTransferView(), "ayakaleaf": ayakaleafView}
 }
 
 // refreshRetryViewsAsync keeps retry-record disk reads out of State's global

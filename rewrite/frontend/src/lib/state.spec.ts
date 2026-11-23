@@ -24,10 +24,10 @@ describe("stabilizeSnapshot", () => {
   });
 
   it("不在稳定键里的字段一律保留新值", () => {
-    const before = state({ logs: ["a"] });
-    const next = state({ logs: ["a"] });
+    const before = state({ jobs: [{ id: "a" }] });
+    const next = state({ jobs: [{ id: "a" }] });
     stabilizeSnapshot(before, next);
-    expect(next.logs).not.toBe(before.logs);
+    expect(next.jobs).not.toBe(before.jobs);
   });
 
   it("同一个引用直接跳过", () => {

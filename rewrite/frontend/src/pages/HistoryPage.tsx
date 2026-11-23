@@ -85,7 +85,7 @@ export default function HistoryPage() {
 
   return (
     <PageShell title="传输历史">
-      {(state.retries || []).length ? (
+      {state.retries.length ? (
         <Panel
           title="未应用文件"
           icon={<Warning24Regular />}
@@ -113,7 +113,7 @@ export default function HistoryPage() {
         </Panel>
       ) : null}
 
-      {(state.resumes || []).length ? (
+      {state.resumes.length ? (
         <Panel
           title="可续传"
           icon={<ArrowDownload24Regular />}
@@ -181,7 +181,7 @@ export default function HistoryPage() {
         )}
       </Panel>
 
-      {(state.conflicts || []).length ? (
+      {state.conflicts.length ? (
         <Panel
           title="冲突版本"
           icon={<DocumentCopy24Regular />}

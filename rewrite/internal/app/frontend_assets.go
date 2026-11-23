@@ -35,36 +35,23 @@ func (a *frontendAssetFS) SetRoot(root string) error {
 }
 
 func (a *frontendAssetFS) Open(name string) (fs.File, error) {
-	if !fs.ValidPath(name) || strings.ContainsAny(name, `:\`) {
+	if !fs.ValidPath(name) || strings.ContainsAny(name, ":\\") {
 		return nil, fs.ErrInvalid
 	}
 	a.mu.RLock()
 	root := a.root
 	a.mu.RUnlock()
-	if root != "" {
-		local := root
-		safe := true
-		for _, part := range strings.Split(name, "/") {
-			local = filepath.Join(local, part)
-			info, err := os.Lstat(local)
-			if err != nil || info.Mode()&os.ModeSymlink != 0 {
-				safe = false
-				break
-			}
+	if root == "" {
+		return a.base.Open(name)
+	}
+
+	file, err := os.Open(filepath.Join(root, filepath.FromSlash(name)))
+	if err == nil {
+		info, statErr := file.Stat()
+		if statErr == nil && info.Mode().IsRegular() {
+			return file, nil
 		}
-		if safe {
-			if info, err := os.Stat(local); err == nil && info.Mode().IsRegular() {
-				return os.Open(local)
-			}
-		}
+		_ = file.Close()
 	}
 	return a.base.Open(name)
-}
-
-func validFrontendRoot(root string) (bool, error) {
-	info, err := os.Lstat(filepath.Join(root, "index.html"))
-	if err != nil {
-		return false, err
-	}
-	return info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0, nil
 }

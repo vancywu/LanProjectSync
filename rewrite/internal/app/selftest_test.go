@@ -8,8 +8,8 @@ import (
 )
 
 // TestSelfTestEndToEnd runs the same isolated self-test the installer and
-// `--self-test` use: two loopback peers, a real sync, browser control and a
-// reconnect. It covers the prepare/submit/apply paths without opening a UI.
+// `--self-test` use: two loopback peers, a real sync and a reconnect. It
+// covers the prepare/submit/apply paths without opening a UI.
 func TestSelfTestEndToEnd(t *testing.T) {
 	if testing.Short() {
 		t.Skip("full loopback self-test skipped in -short")

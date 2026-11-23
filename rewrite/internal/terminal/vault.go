@@ -38,13 +38,40 @@ func OpenVault(data string) (*Vault, error) {
 	return v, nil
 }
 func (v *Vault) Get(pin string) (string, error) {
+	return v.get(pin, "")
+}
+
+func (v *Vault) GetSyncToken(deviceID, pin string) (string, error) {
+	if deviceID == "" {
+		return "", errors.New("对端设备标识无效")
+	}
+	return v.get("sync:device:"+deviceID, "sync:"+pin)
+}
+
+func (v *Vault) get(key, legacy string) (string, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if value := v.values[pin]; validSecret(value) {
+	if value := v.values[key]; validSecret(value) {
+		return value, nil
+	}
+	if value := v.values[legacy]; legacy != "" && validSecret(value) {
+		v.values[key] = value
+		if err := v.saveLocked(); err != nil {
+			delete(v.values, key)
+			return "", err
+		}
 		return value, nil
 	}
 	value := Secret()
-	v.values[pin] = value
+	v.values[key] = value
+	if err := v.saveLocked(); err != nil {
+		delete(v.values, key)
+		return "", err
+	}
+	return value, nil
+}
+
+func (v *Vault) saveLocked() error {
 	raw, err := json.Marshal(v.values)
 	if err == nil {
 		raw, err = protect(raw)
@@ -70,9 +97,5 @@ func (v *Vault) Get(pin string) (string, error) {
 			}
 		}
 	}
-	if err != nil {
-		delete(v.values, pin)
-		return "", err
-	}
-	return value, nil
+	return err
 }

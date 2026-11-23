@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/signal"
 	"path/filepath"
 
 	"github.com/wailsapp/wails/v2"
@@ -15,7 +14,6 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 
 	"lanprojectsync/internal/app"
-	"lanprojectsync/internal/campus"
 	"lanprojectsync/internal/updater"
 )
 
@@ -68,43 +66,14 @@ func main() {
 		os.Exit(1)
 	}
 	args := app.Args{}
-	var networkScheduled, networkNow, networkPortal bool
-	flag.BoolVar(&networkScheduled, "network-check", false, "运行每日网络认证")
-	flag.BoolVar(&networkNow, "network-check-now", false, "立即检查网络并认证")
-	flag.BoolVar(&networkPortal, "network-portal", false, "打开网络认证页")
 	flag.StringVar(&args.Data, "data", "", "独立数据目录")
 	flag.IntVar(&args.Port, "port", 0, "传输端口")
 	flag.BoolVar(&args.NoDiscovery, "no-discovery", false, "停用广播发现")
 	flag.StringVar(&args.SelfTest, "self-test", "", "隔离自检报告")
-	flag.BoolVar(&args.Web, "web", false, "只启动浏览器服务")
-	flag.BoolVar(&args.Serve, "serve", false, "只启动本机控制服务")
 	flag.BoolVar(&args.Smoke, "ui-test", false, "隔离界面测试")
-	flag.StringVar(&args.Ready, "ready", "", "测试就绪信息")
 	flag.StringVar(&args.UpdateHealthFile, "update-health-file", "", "更新启动确认标记")
 	flag.StringVar(&args.ApplyUpdateHelper, "apply-update-helper", "", "运行更新替换助手")
 	flag.Parse()
-	if networkScheduled || networkNow || networkPortal {
-		if args.Data == "" {
-			dataDir, err := app.DefaultDataDir()
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			args.Data = dataDir
-		}
-		mode := "scheduled"
-		if networkNow {
-			mode = "check"
-		}
-		if networkPortal {
-			mode = "open"
-		}
-		if e := campus.Run(args.Data, mode); e != nil {
-			fmt.Fprintln(os.Stderr, e)
-			os.Exit(1)
-		}
-		return
-	}
 	if args.ApplyUpdateHelper != "" {
 		if e := updater.RunInstallHelper(args.ApplyUpdateHelper, updatePublicKey); e != nil {
 			fmt.Fprintln(os.Stderr, e)
@@ -115,9 +84,7 @@ func main() {
 	assets, e := runtimeAssets()
 	if e != nil {
 		fmt.Fprintln(os.Stderr, e)
-		if !args.Serve {
-			app.StartupMessage()
-		}
+		app.StartupMessage()
 		os.Exit(1)
 	}
 	if args.SelfTest != "" {
@@ -128,15 +95,13 @@ func main() {
 	}
 
 	core, e := app.NewApp(args, app.Build{
-		Version:          appVersion,
-		Sequence:         releaseSequence,
-		PublicKey:        updatePublicKey,
+		Version:   appVersion,
+		Sequence:  releaseSequence,
+		PublicKey: updatePublicKey,
 	}, assets)
 	if e != nil {
 		fmt.Fprintln(os.Stderr, e)
-		if !args.Serve {
-			app.StartupMessage()
-		}
+		app.StartupMessage()
 		os.Exit(1)
 		return
 	}
@@ -148,30 +113,10 @@ func main() {
 		}
 		defer closePeer()
 	}
-	if args.Serve {
-		if e = core.OpenBrowser(); e != nil {
-			core.Shutdown(context.Background())
-			return
-		}
-		fmt.Println(core.ControlURL())
-		quit, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		defer stop()
-		select {
-		case <-quit.Done():
-		case <-core.TaskContext().Done():
-		}
-		core.Shutdown(context.Background())
-		return
-	}
 	// 绑定的是 main.App 这层薄壳：Wails 按结构体所在包生成绑定路径，
 	// 前端 wailsjs/go/main/App.js 里的 window.go.main.App.* 因此保持不变。
 	bound := &App{App: core}
-	e = wails.Run(&options.App{Title: "GeneralStore", Frameless: true, Width: 1440, Height: 900, MinWidth: 1040, MinHeight: 700, AssetServer: &assetserver.Options{Assets: core.FrontendAssets()}, Windows: &windows.Options{Theme: windows.Light, DisableWindowIcon: true, WebviewUserDataPath: filepath.Join(core.DataDir(), "webview")}, BackgroundColour: &options.RGBA{R: 243, G: 246, B: 250, A: 255}, StartHidden: args.Web, OnStartup: func(ctx context.Context) {
-		core.Startup(ctx)
-		if args.Web {
-			core.OpenBrowser()
-		}
-	}, OnShutdown: core.Shutdown, OnBeforeClose: core.BeforeClose, Bind: []interface{}{bound}})
+	e = wails.Run(&options.App{Title: "GeneralStore", Frameless: true, Width: 1440, Height: 900, MinWidth: 1040, MinHeight: 700, AssetServer: &assetserver.Options{Assets: core.FrontendAssets()}, Windows: &windows.Options{Theme: windows.Light, DisableWindowIcon: true, WebviewUserDataPath: filepath.Join(core.DataDir(), "webview")}, BackgroundColour: &options.RGBA{R: 243, G: 246, B: 250, A: 255}, OnStartup: core.Startup, OnShutdown: core.Shutdown, OnBeforeClose: core.BeforeClose, Bind: []interface{}{bound}})
 	if e != nil {
 		core.Shutdown(context.Background())
 	}

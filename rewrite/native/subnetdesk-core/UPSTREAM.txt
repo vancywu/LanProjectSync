@@ -1,7 +1,0 @@
-Source: https://github.com/zibo-chen/SubnetDesk
-Commit: 12c9357a4f55aeb4450b38b9b3ec308b99303191
-License: GNU Affero General Public License v3.0
-This vendored component is modified for integration with GeneralStore
-
-The Windows PTY implementation and filedescriptor support are vendored from
-https://github.com/rustdesk-org/wezterm at commit 80174f8009f41565f0fa8c66dab90d4f9211ae16

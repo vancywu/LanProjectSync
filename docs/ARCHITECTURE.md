@@ -4,7 +4,7 @@
 
 ## 目标与约束
 
-- **平台**：Windows 10/11；依赖 ConPTY、WLAN API、DPAPI、计划任务和 WebView2。
+- **平台**：Windows 10/11；依赖 ConPTY、DPAPI 和 WebView2。
 - **部署**：单文件 EXE，前端资源嵌入二进制；不依赖 Python 或外部服务。
 - **网络**：局域网直连，不经过云端；默认 TCP `47831`，UDP 发现 `47832`。
 - **安全边界**：配对码是预共享密钥；覆盖/删除默认需要接收端批准；终端需要单独授权。
@@ -15,13 +15,10 @@
 | 形态 | 入口 | 说明 |
 |---|---|---|
 | 桌面客户端 | 无参数启动 | Wails + WebView2，加载嵌入的 React 界面 |
-| 浏览器模式 | `--web` | 仍启动 Wails（隐藏窗口），自动打开环回控制服务 |
-| 控制服务 | `--serve` | 只启动 `127.0.0.1` 上的本地 HTTP 控制服务 |
 | 自检 | `--self-test <report>` | 隔离环境启动双端内核并执行完整传输 |
-| 校园网认证 | `--network-check`、`--network-check-now`、`--network-portal` | 由计划任务或用户触发 |
 | 更新替换助手 | `--apply-update-helper <args>` | 由更新流程调用，替换正在运行的 EXE |
 
-桌面与浏览器模式共用 [internal/app/app.go](../rewrite/internal/app/app.go) 的状态和命令分发；浏览器模式通过 [internal/app/control.go](../rewrite/internal/app/control.go) 暴露只读状态、动作、文件列表和终端接口。`main` 包只留进程入口、版本注入和一层嵌入了 `*app.App` 的绑定外壳 [bind.go](../rewrite/bind.go)。
+桌面应用通过 [internal/app/app.go](../rewrite/internal/app/app.go) 管理状态和命令分发；`main` 包只留进程入口、版本注入和一层嵌入了 `*app.App` 的绑定外壳 [bind.go](../rewrite/bind.go)。
 
 前端以 [App.tsx](../rewrite/frontend/src/App.tsx) 为外壳（顶部栏、左侧导航、单一状态栏），[app/state.ts](../rewrite/frontend/src/app/state.ts) 用单个模块仓库 + `useSyncExternalStore` 保存 UI 状态/逻辑，`pages/` 下的页面通过路由状态切换并共享同一份上下文；切换时保留终端会话。
 
@@ -29,13 +26,12 @@
 
 ```text
 React 19 + Fluent UI 2 (App.tsx / shell / pages)
-        │ Wails bindings                 │ 浏览器: fetch + SSE
-        ▼                                ▼
-App 编排层 internal/app (app.go, app_state.go, app_peers.go, app_sync.go, app_actions.go, control.go, terminal.go)
+        │ Wails bindings and events
+        ▼
+App 编排层 internal/app (app.go, app_state.go, app_peers.go, app_sync.go, app_actions.go, terminal.go)
         │
         ├── engine.Service   入站 TLS/HTTP 服务：发现、审批、作业、落盘
         ├── engine.Client    出站 TLS 客户端：清单、上传、下载、续传、多路径
-        ├── campus.Manager   校园网门户认证与计划任务
         ├── terminal.Manager ConPTY 会话与终端授权
         └── updater.Manager  签名更新清单、分块下载、安装助手
 ```
@@ -45,10 +41,8 @@ App 编排层 internal/app (app.go, app_state.go, app_peers.go, app_sync.go, app
 | 包 | 职责 | 关键文件 |
 |---|---|---|
 | `main` | 进程入口、Wails 生命周期、CLI 模式与绑定外壳 | [main.go](../rewrite/main.go)、[bind.go](../rewrite/bind.go)、[app_version.go](../rewrite/app_version.go) |
-| `internal/app` | 应用编排：状态、命令分发、连接与同步、控制服务、自检 | [app.go](../rewrite/internal/app/app.go)、[app_state.go](../rewrite/internal/app/app_state.go)、[app_peers.go](../rewrite/internal/app/app_peers.go)、[app_sync.go](../rewrite/internal/app/app_sync.go)、[app_actions.go](../rewrite/internal/app/app_actions.go)、[control.go](../rewrite/internal/app/control.go)、[selftest.go](../rewrite/internal/app/selftest.go) |
-| `internal/assistant` | 内置智能助手：工作区、网页版/API 双通道、模型接入、工具注册表、审批策略、上下文压缩、会话持久化 | [manager.go](../rewrite/internal/assistant/manager.go)、[workspace.go](../rewrite/internal/assistant/workspace.go)、[workspace_store.go](../rewrite/internal/assistant/workspace_store.go)、[web_bridge.go](../rewrite/internal/assistant/web_bridge.go)、[web_cdp.go](../rewrite/internal/assistant/web_cdp.go)、[web_provider.go](../rewrite/internal/assistant/web_provider.go)、[tools.go](../rewrite/internal/assistant/tools.go)、[policy.go](../rewrite/internal/assistant/policy.go)、[context.go](../rewrite/internal/assistant/context.go)、[store.go](../rewrite/internal/assistant/store.go) |
+| `internal/app` | 桌面应用编排：状态、命令分发、连接与同步、自检 | [app.go](../rewrite/internal/app/app.go)、[app_state.go](../rewrite/internal/app/app_state.go)、[app_peers.go](../rewrite/internal/app/app_peers.go)、[app_sync.go](../rewrite/internal/app/app_sync.go)、[app_actions.go](../rewrite/internal/app/app_actions.go)、[selftest.go](../rewrite/internal/app/selftest.go) |
 | `internal/engine` | 协议、扫描、计划、传输、事务、恢复 | [network.go](../rewrite/internal/engine/network.go)、[network_routes.go](../rewrite/internal/engine/network_routes.go)、[client.go](../rewrite/internal/engine/client.go)、[scan.go](../rewrite/internal/engine/scan.go)、[plan.go](../rewrite/internal/engine/plan.go)、[apply.go](../rewrite/internal/engine/apply.go)、[restore.go](../rewrite/internal/engine/restore.go) |
-| `internal/campus` | 校园网门户脚本（vendored CampusConnect 2.1.9）、WLAN 断连重连、有线链路检测、DPAPI、计划任务 | [campus.go](../rewrite/internal/campus/campus.go) |
 | `internal/terminal` | PTY 会话、屏幕仿真、授权与凭据 | [manager.go](../rewrite/internal/terminal/manager.go) |
 | `internal/updater` | 清单验签、分块下载、EXE 替换 | [manager.go](../rewrite/internal/updater/manager.go)、[manifest.go](../rewrite/internal/updater/manifest.go) |
 | `cmd/release` | 生成 Ed25519 签名更新清单 | [main.go](../rewrite/cmd/release/main.go) |
@@ -217,8 +211,6 @@ App 编排层 internal/app (app.go, app_state.go, app_peers.go, app_sync.go, app
 | `activity.log` | 最近 200 条活动日志 |
 | `terminal-permissions.json` | 终端授权（服务端保存哈希） |
 | `terminal-credentials.dat` | 终端客户端凭据（DPAPI 加密） |
-| `network-auth.dat` | 校园网凭据（DPAPI 加密） |
-| `network-status.json` | 最近一次认证结果 |
 | `updates/` | 更新偏好、下载分块、就绪的 EXE、`share-manifest.json` |
 | `retries/` | 未应用文件批次的重试计划与失败列表；暂存文件仍在项目 `.lps-transfer-<job>/` |
 

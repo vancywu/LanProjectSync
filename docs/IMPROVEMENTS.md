@@ -208,7 +208,7 @@ E2E 原来 5 条用例是**过期**的：断言 `三步开始同步`、`清理7�
 - `uploadDirectory` / `downloadDirectory` 补上 `defer a.clearFileTransfer()`；
 - 回归测试：`frontend/src/lib/jobs.spec.ts`（6 个断言）、`transaction_test.go` 断言终态记录 `Phase == "done"`。
 
-## 第三轮：全量测试、校园网上游更新与告警清零
+## 第三轮：全量测试与告警清零
 
 这一轮只做两件事：把默认测试路径里每个包都跑到，以及把构建/测试输出里的告警清掉。
 
@@ -221,7 +221,6 @@ E2E 原来 5 条用例是**过期**的：断言 `三步开始同步`、`清理7�
 | `internal/engine/fs_helpers_test.go` | `Hash`/`CopyFile`（含取消）、`SameRoot`/`ValidateRoot`、`CleanBackups`、`ScanSelectedMode` |
 | `internal/updater/manager_test.go` | 公钥 PEM 解析、过期清单的 `VerifyInstalled`、偏好持久化、Ready* 守卫、坏公钥降级 |
 | `internal/hostinfo/hostinfo_test.go` | 真机快照字段、两次采样走增量分支、CPU/磁盘/内存边界 |
-| `internal/campus/campus_windows_test.go` | 计划任务关闭时直接返回、许可证随包、页面状态映射（含 `authentication-rejected:<code>`）、脚本占位符替换 |
 
 覆盖率变化（`go test ./... -coverprofile`，真实结果）：
 
@@ -231,7 +230,6 @@ E2E 原来 5 条用例是**过期**的：断言 `三步开始同步`、`清理7�
 | `internal/app` | 27.8% | 40.6% |
 | `internal/updater` | 37.0% | 43.3% |
 | `internal/engine` | 68.6% | 69.4% |
-| `internal/campus` | 21.3% | 28.8% |
 
 其余包保持不变：`internal/terminal` 84.7%、根包 45.5%（主要是 `main` 与 `cmd/release`）。
 
@@ -251,13 +249,6 @@ E2E 原来 5 条用例是**过期**的：断言 `三步开始同步`、`清理7�
 
 第一次尝试把 vue/reka-ui/lucide 一起拆，Rollup 报 `Circular chunk: ui -> vue -> ui`；已回退成只拆 xterm 的最小方案，没有新增告警。
 
-### 校园网上游更新
-
-对照 [Ye9137/CampusConnect](https://github.com/Ye9137/CampusConnect) 从 `8d6493f`（1.5.0）检查到 `7761c20`（2.1.9）：
-
-- `PortalTemplate.js`、`PortalBootstrap.js` 更新到 2.1.9；bootstrap 补上了多框架 origin 校验、服务菜单注册/收起和只安装一次的守卫，模板补上 zPortal 成功判定、失败码、提交未确认等状态。
-- 新增 `portalStatus` 映射：`authentication-rejected:<code>` 按前缀识别，新增 `submission-unconfirmed`、`missing-service` 提示；未知状态继续忽略，不打断探测。
-
 ## 第四轮：安全边界与故障恢复（本轮）
 
 本轮没有发布、没有提交，改动保留在工作区供手动验收。
@@ -272,94 +263,12 @@ E2E 原来 5 条用例是**过期**的：断言 `三步开始同步`、`清理7�
 | 指标泄露 | 远程 `/metrics` 返回进程命令行和用户名 | 远程响应删除 `user`/`command`；本地诊断保留完整快照。修复进程 CPU 在缓存刷新后归零的问题。 |
 | 请求处理 | `/jobs` 可无限期占住唯一作业槽；nonce 满后全部拒绝 | 校验通过后给 `/jobs` 设置 5 分钟正文读取期限；nonce 满时先清理过期项。 |
 | 服务器证书信任 | 首次连接后只把指纹留在内存，重启后又接受新证书 | 指纹写入 `settings.json` 的 `peer_pins`；连接前按地址/设备 ID 校验。连接菜单新增“移除设备并清除信任”作为重装后的恢复路径。 |
-| 校园网密码 | HTTP 认证地址会明文发送密码 | 启用账号密码时默认拒绝 HTTP，需显式勾选“允许不安全 HTTP”；配置仍用 DPAPI 保存。 |
 | 配置耐久性 | 设置文件损坏后应用无法启动；写入没有回滚副本 | `settings.json` 写入前保留 `.bak`，解析失败时自动恢复并隔离损坏文件；扫描缓存损坏时隔离后重建。 |
 | 恢复并发 | 备份/冲突恢复可与同步同时改同一项目 | 恢复前占用项目路径锁，与传输作业互斥。 |
 | 重复校验 | pull/push 在 `Apply` 前又整树 `VerifyTarget` 一次 | 删除重复全树校验，保留 `Apply` 内逐个目标写入前的复核。 |
 | 大目录 | 列出目录时一次性物化全部条目 | 分块读取并在 4000 条处停止，前端提示“仅显示前 2000 项”。 |
 
-验证：`go test ./... -count=1` 全绿；`npm run build`（含 `vue-tsc`）通过。新增回归覆盖：终端授权过期/设备绑定、下载路径越界、校园网 HTTP 需显式确认。
-- 上游 2.1.7 起改为**非商业许可证**，历史 MIT 授权保留（LICENSE 第五条）。本项目按非商业使用，已把完整许可证放进 `upstream/LICENSE` 并在 `campus.go` 注明。
-- 未移植：iframe 门户（当前只在顶层 frame 提交）、本地验证码 OCR（13 MiB ONNX 模型）、PPPoE/802.1X/客户端系统认证、登录协议自动勾选、按学校分档的配置。遇到这些页面脚本会退化为手动操作，功能不会坏，只是不自动填；有线网页认证已移植，见下节。
-
-上游真实门户仍需 `LPS_INTEGRATION=1` + 交互式桌面，按你的要求没有实跑。
-
-最终验证（真实命令）：
-
-- `verify.ps1 -Full`：约 126 秒全绿（Vite 构建、129 个 vitest、7 个 Playwright、gofmt、`go mod verify`、`go vet`、`go test ./...` 含自检、`git diff --check`）。
-- `verify.ps1 -Race`：64.5 秒全绿。
-- `go test ./... -shuffle=on` 与 `-coverprofile` 均全绿。
-- `go build ./...`、`go build -tags bindings ./...` 通过。
-
-### 有线网页认证（已移植）
-
-有线是备选，默认仍走无线；上游 2.0 的“连接方式 + 有线网页认证”已经搬过来，PPPoE/802.1X/学校客户端没有动。
-
-- **模式字段**：`Profile.Mode` 为 `wifi` 或 `wired`。旧配置没有该字段时沿用原来的约定——Wi-Fi 名称留空即有线网页认证，不会因为升级突然要求填 Wi-Fi。
-- **链路检测**：`network_windows.go` 用 `GetAdaptersAddresses` 找物理以太网卡（`IfType` 为 Ethernet/FastEthernet/GigabitEthernet）且 `OperStatus == Up`，不要求先拿到 IP，所以插线后 DHCP 还没完成也能开始认证；`ensureNetwork` 最多等 3 秒，刚插线就触发计划任务也能成功。
-- **不误判虚拟网卡**：Hyper-V/WSL vEthernet、VPN、TAP、Bluetooth PAN 等描述会被过滤，避免没插网线却认为有线已连接。
-- **断线停止**：认证窗口的探测循环每秒半检查一次链路，拔线后立即停止自动填写并提示“网线已断开”，不会回退去用 Wi-Fi。
-- **界面**：网络设置里新增“Wi-Fi 无线网络 / 有线网络（以太网）”单选；有线模式隐藏 Wi-Fi 名称、显示说明，保存后生效。新组件测试覆盖旧配置推导、Wi-Fi 模式与切换（`NetworkPanel.spec.ts`，3 个用例）。
-- **测试**：本机实际识别到 Realtek 以太网卡并忽略 WSL 的 vEthernet；`TestProfileConnectionMode` 覆盖显式/旧配置/非法模式与 Wi-Fi 名称校验；`TestWiredProbeIsSafe` 在真实网卡上跑探测。
-
-未移植的部分：**PPPoE 宽带拨号**（需要系统里已建好并保存凭据的宽带连接）、**802.1X 系统认证**（需要先配好 EAP/证书并运行 Wired AutoConfig）、**学校专用客户端启动**。这三类都需要现网和系统预配置才能验证，按“先能用手边的有线网页认证”处理；需要的话可以继续加。
-
-### 每日 06:05 的无线重连（按学校实际流程）
-
-学校的要求是：先连接指定 Wi-Fi；如果已经连着，要先断开再重连，通常系统会自动完成认证；保险起见再由本程序走一遍门户填写。
-
-- **默认无线**：defaults() 的 Mode 改为 wifi，新配置默认无线；旧配置没有 mode 且填了 SSID 的仍按无线处理，只有“SSID 留空”的旧有线配置才继续识别为有线。有线仍可在设置里手动选择。
-- **强制重连**：只有每日计划任务（--network-check）在无线模式下会把 reconnect 传下去。当前 SSID 就是目标时，先调 WlanDisconnect，等关联真正离开目标（最多 5 秒，避免 Windows 自动重连导致误判），再扫描并 WlanConnect；当前不是目标时直接连接，不做多余断开。手动“检查并认证 / 打开认证页”不会断网。
-- **仍然走门户**：计划任务不再因为 online() 已通就提前返回；重连后照常打开认证页并自动填写，给页面 12 秒的填充窗口，之后如果已联网才结束。这样“系统自动认证成功”和“需要脚本登录”两种情况都覆盖。
-- **测试**：TestDefaultsUseWireless、TestForceWifiReconnect 覆盖默认模式和“只有每日无线任务重连”；真实 WLAN 断连/重连仍需在校园网环境验证，单元测试不会动用户的网卡。
-
-## 智能助手（EAgent 行为参考 + DSH 工程化）
-
-新增“智能助手”面板，原生 Go 运行时 + Vue 面板，不依赖 EAgent 的易语言可执行文件。
-
-| 块 | 落地物 | 验证 |
-|---|---|---|
-| 领域模型与持久化 | `internal/assistant/types.go`、`store.go`、`workspace_store.go` | 工作区/配置/密钥/会话分离；工作区绑定本地目录；DPAPI 保存 Key；原子写；损坏文件隔离；单个会话 ≤16 MB |
-| 模型接入 | `provider.go`、`web_provider.go` | 双通道：网页版（文本工具协议 + 浏览器增量会话）/ API（OpenAI 兼容 function calling）；只允许 HTTPS 或本机 HTTP；错误脱敏 |
-| 网页版会话 | `web_bridge.go`、`web_cdp.go`、`web_scripts.go` | 专用 Edge/Chrome + 回环 CDP；登录窗口；会话 Cookie 持久化；新对话/发送/停止/快照脚本 |
-| 工具注册表 | `tools.go`、`shell_windows.go` | 8 个工具；按工作区路径校验；SSRF 防护；PowerShell 新进程/超时/输出截断/UTF-8 |
-| 审批策略 | `policy.go` | 只读自动放行；写入/命令/网络逐次确认；只读模式全拒；高风险命令二次门槛；会话记住仅网络 |
-| 上下文工程 | `context.go`、`prompt.go` | 72% 预算触发；工具输出先压缩；按用户边界裁剪；摘要模型调用 + 确定性回退；分层系统提示词 |
-| Agent 循环 | `manager.go` | 工具结果按 `tool_call_id` 回填；单轮步数上限；停止/取消；审批通道；会话 CRUD |
-| Wails 与 Web API | `app_assistant.go`、`control_assistant.go` | 面板、轮询、浏览器版同一套动作；控制 API 需要本机 token |
-| 前端 | `AssistantPage.vue`、`assistantMarkdown.ts` | Harness 风格工作区树（工作区展开对话、相对时间、搜索、展开其余会话）、新建与切换工作区、通道切换、网页登录卡片、审批/上下文/技能/设置；Markdown 先转义再加标签；134 个前端用例 |
-| 文档 | `docs/ASSISTANT.md` | 使用、安全边界、已知限制、手工验收 |
-
-自动化验证：
-
-- `go test ./internal/assistant`：32 个测试，覆盖工作区创建/切换/旧配置迁移/路径去重、只读往返、写入审批、拒绝回填、只读模式、步数上限、重复调用拦截、中断工具调用清理、未保存设置连通性测试、会话大小上限、持久化、路径穿越、二进制、SSRF、危险命令、上下文边界、技能摘要、端点校验、真实 HTTP 客户端解析工具调用，以及网页版默认模式、无 Key 运行、文本工具解析、增量提示词、网页回复期间状态轮询不阻塞。
-- `go test ./internal/app`：27 秒通过（含原有应用测试）。
-- `npm run test:unit`：134 个用例通过（原有 129 + Markdown 5）。
-- `npm run build`：vue-tsc + Vite 通过，生成 `AssistantPage` 独立 chunk。
-
-设计取舍：
-
-- 工作区取代设置里的“工作目录”：每个工作区绑定一个本地目录，对话归属于工作区；旧配置里的单个 root 会在首次启动时迁移成一个工作区，旧对话自动归入，避免历史丢失。
-- 网页回复期间，`webBridge.Send` 会持有浏览器互斥锁；状态改为原子快照后，`AssistantState` 轮询不再等待这把锁，界面不会在模型思考时冻住。
-- 保留两种通道：网页版默认复用专用 Edge/Chrome 的登录态，API 模式继续走官方 Chat Completions；网页版不是官方接口，页面改版、账号风控和条款风险都在文档与界面中明示。
-- 没有照搬 EAgent 的 GPL 提示词/资源；CDP、工具协议、提示词和代码均为新实现。
-- 没有把 PowerShell 包装成“安全沙箱”；文档明确说明它仍以当前用户权限运行，靠审批和风险规则降低误操作。
-
-### 助手布局与网页版链路复核
-
-用户实测反馈三处问题：中间标签偏移、右侧“工作区/对话”两段割裂、网页版卡在第一步。逐项处理：
-
-- **中间标签**：用户消息的 meta 原来用 `width: min(86%, 640px)` 加 `space-between`，导致“你”贴着左侧、时间贴着右侧；改为内容宽度并整体右对齐。助手 meta 也改为内容宽度，时间紧跟名称。
-- **侧栏溢出**：工作区树的长标题把 flex/grid 子项撑到 402px（侧栏只有 250px），时间和删除按钮被推到中间面板下面。给历史栏、树、节点和会话行补 `min-width: 0`、`overflow-x: hidden` 和 `grid-template-columns: minmax(0, 1fr)`，标题正常省略、时间回到侧栏内。
-- **Harness 布局**：删除独立的“对话”标题和独立列表，改成单一工作区树；当前工作区展开对话，其他工作区折叠；会话显示相对时间，超过 5 条时“展开其余 N 个会话”；标题栏增加搜索、设置、新建工作区三个图标。
-- **网页版第一步卡住**：根因是提交依赖点击圆形发送按钮。DeepSeek 的 React 状态没有及时把按钮从 disabled 变可用时，点击不会提交，桥接层却一直等助手文本。改为和可用的 CDP 参考实现一致的“聚焦输入框 + 回车提交”，并用用户消息节点增加或输入框清空确认已提交；同时加入 `Page.bringToFront`、焦点模拟、后台节流相关浏览器开关，以及 `--app` 专用窗口。
-- **完成判定**：不再要求停止按钮消失（DOM 里可能残留隐藏控件）；助手文本连续约 2 秒不变即完成，和参考实现的稳定判定一致。
-- **回复清洗**：DeepSeek 代码块自带“复制/下载”控件，`innerText` 会把它们带进回复；快照改为克隆节点后移除按钮再取文本，解析器再丢掉单独的 `tool`/`json` 标签，避免工具卡片旁边出现“tool / 复制 / 下载”。
-- **启动方式**：浏览器改由 PowerShell `Start-Process` 启动，避免直接子进程继承应用的控制台/作业对象；调试端口等待延长到 45 秒。
-- **可见进度**：网页版在新建对话、提交消息、等待生成三个阶段分别更新状态，界面不再一直显示“正在分析并规划下一步”；实测从提交到返回约 5 秒，工具任务约 10 秒。
-
-验证：`go test ./internal/assistant` 33 个测试通过；前端 `vue-tsc` 与 134 个 vitest 通过；在真实登录的 Edge 专用配置上，通过应用完成“只回复 OK”和“列出工作区目录并总结”两轮网页版任务，均正常完成并回填工具结果。
-
+验证：`go test ./... -count=1` 全绿；`npm run build`（含 `vue-tsc`）通过。新增回归覆盖：终端授权过期/设备绑定、下载路径越界。
 ## 第五轮：过期测试修复与 ayakaleaf 拆分（本轮）
 
 ### clear-history 的过期断言（已修复）
@@ -382,7 +291,7 @@ E2E 原来 5 条用例是**过期**的：断言 `三步开始同步`、`清理7�
 
 gofmt + `go mod verify` + `go vet` + 完整 `go test ./...`（不带 `-short`），约 2~4 分钟，不等前端构建与 E2E；档位互斥校验已覆盖。
 
-验证（真实命令）：`go build ./...`、`go vet ./...` 通过；完整 `go test ./... -count=1` 全绿——app 30.9s、assistant 0.7s、ayakaleaf 0.1s、campus 0.2s、engine 97.9s、hostinfo 0.8s、netbird 0.1s、terminal 9.4s、updater 0.6s。
+验证（真实命令）：`go build ./...`、`go vet ./...` 通过；完整 `go test ./... -count=1` 全绿——app 30.9s、ayakaleaf 0.1s、engine 97.9s、hostinfo 0.8s、netbird 0.1s、terminal 9.4s、updater 0.6s。
 
 ## 仍然欠着的
 

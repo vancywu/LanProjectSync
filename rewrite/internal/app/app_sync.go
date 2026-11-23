@@ -17,9 +17,6 @@ import (
 )
 
 func (a *App) Pick(kind string) (string, error) {
-	if a.ctx == nil {
-		return "", fmt.Errorf("请从桌面打开网页版以选择文件")
-	}
 	if kind == "file" {
 		return wr.OpenFileDialog(a.ctx, wr.OpenDialogOptions{Title: "选择文件"})
 	}
@@ -338,6 +335,36 @@ func pausedResumeError(direction, message string) error {
 	return fmt.Errorf("对端已暂停续传，请在%s恢复后重试", target)
 }
 
+func waitControlRetry(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return engine.ErrCancelled
+	case <-timer.C:
+		return nil
+	}
+}
+
+func queryJobStatus(ctx context.Context, client *engine.Client, jobID string, state *engine.Status) error {
+	requestCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return client.Call(requestCtx, "GET", "/jobs/"+jobID, nil, state, "")
+}
+
+func retryIdempotentControlCall(ctx context.Context, client *engine.Client, method, route string, obj, out any, grant string) error {
+	delays := [...]time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second}
+	for attempt := 0; ; attempt++ {
+		err := client.Call(ctx, method, route, obj, out, grant)
+		if err == nil || !engine.IsRetryableTransferError(err) || attempt == len(delays) {
+			return err
+		}
+		if err := waitControlRetry(ctx, delays[attempt]); err != nil {
+			return err
+		}
+	}
+}
+
 func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	a.mu.Lock()
 	client := a.client
@@ -368,10 +395,23 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 		if removeErr := a.dropResumeAndArtifacts(resume, client, true); removeErr != nil {
 			a.Log("清理失效续传记录失败：" + removeErr.Error())
 		}
-		return fmt.Errorf("续传的项目目录已不可用，已清理本地续传记录；请重新检查并开始新的同步")
+		return fmt.Errorf("续传源目录已不可用，已清理本地续传记录；请重新检查并开始新的同步")
 	}
+	unlockPaths, err := a.lockTransferPaths(resume.SourceRoot, resume.Plan.Selections)
+	if err != nil {
+		return err
+	}
+	defer unlockPaths()
+	resumeSessionActive := true
+	defer func() {
+		if resumeSessionActive {
+			q, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = client.Call(q, "POST", "/jobs/"+id+"/cancel", nil, nil, "")
+		}
+	}()
 	var reply engine.ResumeReply
-	if err := client.Call(ctx, "POST", "/jobs/"+id+"/resume-request", nil, nil, resume.Grant); err != nil {
+	if err := retryIdempotentControlCall(ctx, client, "POST", "/jobs/"+id+"/resume-request", nil, nil, resume.Grant); err != nil {
 		if isResumeGone(err) {
 			// A record left by a terminal/removed peer job otherwise stays in
 			// the history forever and every retry only produces a delete
@@ -387,12 +427,18 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	approved := false
 	deadline := time.Now().Add(10 * time.Minute)
 	for time.Now().Before(deadline) {
-		if err := client.Call(ctx, "GET", "/jobs/"+id, nil, &state, ""); err != nil {
+		if err := queryJobStatus(ctx, client, id, &state); err != nil {
 			if isResumeGone(err) {
 				if removeErr := a.dropResumeAndArtifacts(resume, client, true); removeErr != nil {
 					a.Log("清理失效续传记录失败：" + removeErr.Error())
 				}
 				return fmt.Errorf("对端续传会话已失效，已清理本地记录；请重新检查并开始新的同步")
+			}
+			if engine.IsRetryableTransferError(err) {
+				if waitErr := waitControlRetry(ctx, time.Second); waitErr != nil {
+					return waitErr
+				}
+				continue
 			}
 			return err
 		}
@@ -411,6 +457,7 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 			// user can click continue after the receiving side resumes. Do not
 			// let this fall into the generic "异常状态" branch, which made the
 			// saved session look unusable.
+			resumeSessionActive = false
 			return pausedResumeError(resume.Direction, state.Message)
 		case "cancelled", "rejected", "expired", "failed":
 			if removeErr := a.dropResumeAndArtifacts(resume, client, true); removeErr != nil {
@@ -431,7 +478,7 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	if state.Grant == "" {
 		return fmt.Errorf("等待对端同意续传超时")
 	}
-	if err := client.Call(ctx, "POST", "/jobs/"+id+"/resume-info", nil, &reply, state.Grant); err != nil {
+	if err := retryIdempotentControlCall(ctx, client, "POST", "/jobs/"+id+"/resume-info", nil, &reply, state.Grant); err != nil {
 		if isResumeGone(err) {
 			if removeErr := a.dropResumeAndArtifacts(resume, client, true); removeErr != nil {
 				a.Log("清理失效续传记录失败：" + removeErr.Error())
@@ -485,6 +532,9 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 			return nil
 		}(),
 	})
+	if err == nil {
+		resumeSessionActive = false
+	}
 	a.mu.Lock()
 	if a.transferID == id {
 		a.transferID = ""
@@ -561,11 +611,12 @@ func (a *App) discardTransferSession(ctx context.Context, id string) error {
 
 // lockPreviewPaths 占住这次预览涉及的路径，返回释放函数。
 func (a *App) lockPreviewPaths(p *Preview) (func(), error) {
+	return a.lockTransferPaths(p.Project.Path, p.Plan.Selections)
+}
+
+func (a *App) lockTransferPaths(root string, selections []string) (func(), error) {
 	a.service.Mu.Lock()
-	locks := append([]string{p.PID}, a.service.PathLocks(p.Project.Path, "")...)
-	if p.SourcePath != "" {
-		locks = a.service.PathLocks(p.Project.Path, filepath.Base(p.SourcePath))
-	}
+	locks := a.service.PathLocksForSelections(root, selections)
 	for _, key := range locks {
 		if a.service.PathLocked(key) {
 			a.service.Mu.Unlock()
@@ -587,47 +638,72 @@ func (a *App) lockPreviewPaths(p *Preview) (func(), error) {
 
 // waitApproval 轮询对端作业状态，直到批准/暂停或超时。
 func waitApproval(ctx context.Context, c *engine.Client, jobID string) (engine.Status, error) {
-	deadline := time.Now().Add(610 * time.Second)
+	var deadline time.Time
 	var state engine.Status
-	var e error
-	for time.Now().Before(deadline) {
-		if e = engine.ContextError(ctx); e != nil {
+	for {
+		if e := engine.ContextError(ctx); e != nil {
 			return state, e
 		}
-		if e = c.Call(ctx, "GET", "/jobs/"+jobID, nil, &state, ""); e != nil {
-			return state, e
+		if e := queryJobStatus(ctx, c, jobID, &state); e != nil {
+			if ctx.Err() != nil {
+				return state, engine.ContextError(ctx)
+			}
+			if !engine.IsRetryableTransferError(e) {
+				return state, e
+			}
+			if !deadline.IsZero() && time.Now().After(deadline) {
+				return state, fmt.Errorf("等待对端批准超时")
+			}
+			if e := waitControlRetry(ctx, time.Second); e != nil {
+				return state, e
+			}
+			continue
 		}
 		if state.State == "approved" || state.State == "paused" {
-			break
+			return state, nil
 		}
 		if engine.Terminal(state.State) {
 			return state, fmt.Errorf("%s", state.Message)
 		}
-		select {
-		case <-ctx.Done():
-			return state, engine.ErrCancelled
-		case <-time.After(time.Second):
+		switch state.State {
+		case "checking":
+			deadline = time.Time{}
+		case "waiting":
+			if state.AutoApproved {
+				deadline = time.Time{}
+			} else if deadline.IsZero() {
+				deadline = time.Now().Add(610 * time.Second)
+			}
+		default:
+			return state, fmt.Errorf("对端申请状态异常：%s", state.State)
+		}
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			return state, fmt.Errorf("等待对端批准超时")
+		}
+		if e := waitControlRetry(ctx, time.Second); e != nil {
+			return state, e
 		}
 	}
-	if state.State != "approved" && state.State != "paused" {
-		return state, fmt.Errorf("等待对端批准超时")
-	}
-	return state, nil
 }
 
-// autoApprovalToken 取出上次保存的对端审批令牌（如果有）。
-func (a *App) autoApprovalToken(p *Preview) string {
-	var token string
+// autoApprovalToken 获取绑定到稳定设备 ID 的自动批准令牌。
+func (a *App) autoApprovalToken(p *Preview) (string, error) {
 	a.mu.Lock()
 	vault := a.terminalVault
 	a.mu.Unlock()
 	if vault == nil {
-		vault, _ = terminal.OpenVault(a.data)
+		opened, err := terminal.OpenVault(a.data)
+		if err != nil {
+			return "", err
+		}
+		a.mu.Lock()
+		if a.terminalVault == nil {
+			a.terminalVault = opened
+		}
+		vault = a.terminalVault
+		a.mu.Unlock()
 	}
-	if vault != nil {
-		token, _ = vault.Get("sync:" + p.Client.Pin())
-	}
-	return token
+	return vault.GetSyncToken(p.Client.Info.ID, p.Client.Pin())
 }
 
 func (a *App) submit(ctx context.Context, id string) error {
@@ -650,12 +726,9 @@ func (a *App) submit(ctx context.Context, id string) error {
 	}
 	defer unlockPaths()
 	a.service.Mu.Lock()
-	requester, requesterID := a.cfg.Name, a.cfg.ID
+	requester, requesterID, resumeEnabled := a.cfg.Name, a.cfg.ID, a.cfg.ResumeEnabled
 	a.service.Mu.Unlock()
-	req := engine.Request{Kind: "project", Direction: p.Direction, Project: p.RID, Requester: requester, RequesterID: requesterID, RequestID: requestID, Plan: p.Plan, Excludes: p.Project.Excludes, Resume: a.cfg.ResumeEnabled && p.Kind == "project"}
-	if p.Kind != "file" && p.Kind != "directory" && p.Client.Info.Capabilities["auto_approval"] {
-		req.AutoToken = a.autoApprovalToken(p)
-	}
+	req := engine.Request{Kind: "project", Direction: p.Direction, Project: p.RID, Requester: requester, RequesterID: requesterID, RequestID: requestID, Plan: p.Plan, Excludes: p.Project.Excludes}
 	if p.Kind == "file" {
 		req.Kind = "single-file"
 		req.Filename = p.Name
@@ -664,6 +737,15 @@ func (a *App) submit(ctx context.Context, id string) error {
 		req.Kind = "single-directory"
 		req.Directory = p.Name
 		req.Fast = p.Client.Info.Capabilities["fast_send"]
+	}
+	resumableKind := req.Kind == "project" || p.Direction == "push" && (req.Kind == "single-file" || req.Kind == "single-directory")
+	req.Resume = resumeEnabled && p.Client.Info.Capabilities["resume_large"] && resumableKind
+	if req.Kind == "project" && p.Client.Info.Capabilities["auto_approval"] {
+		token, tokenErr := a.autoApprovalToken(p)
+		if tokenErr != nil {
+			return fmt.Errorf("读取自动批准凭据失败：%w", tokenErr)
+		}
+		req.AutoToken = token
 	}
 	var response struct {
 		ID string `json:"id"`
@@ -693,6 +775,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 	a.changed()
 	failed := true
 	cancelled := false
+	resumeSaved := false
 	transferStarted := time.Now()
 	var transferStatus engine.Status
 	defer func() {
@@ -742,7 +825,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 		}
 		a.logJobEvent(level, event, out.Message, out.ID, p.PID, p.Direction, out.State, transferStarted, nil)
 		if failed {
-			if !cancelled && a.cfg.ResumeEnabled && p.Kind == "project" {
+			if !cancelled && resumeSaved {
 				// Keep the remote stage and grant so an explicit resume can reuse it.
 				a.changed()
 				return
@@ -765,17 +848,6 @@ func (a *App) submit(ctx context.Context, id string) error {
 	transferCtl.Observe(state.PausedBy)
 	a.mu.Unlock()
 	a.changed()
-	if a.cfg.ResumeEnabled && p.Kind == "project" {
-		if err := a.upsertResume(TransferResume{
-			SchemaVersion: 1,
-			ID:            response.ID, PeerID: p.Client.Info.ID, PeerAddress: p.Client.Address,
-			Project: p.PID, Remote: p.RID, Direction: p.Direction,
-			Grant: state.Grant, SourceRoot: p.Project.Path, Plan: p.Plan,
-			Rules: p.Project.Excludes, Created: engine.Now(), Touched: engine.Now(),
-		}); err != nil {
-			a.Log("保存续传记录失败：" + err.Error())
-		}
-	}
 	plan := p.Plan
 	if p.Kind == "directory" && len(state.Skip) > 0 {
 		skipped := map[string]bool{}
@@ -790,6 +862,22 @@ func (a *App) submit(ctx context.Context, id string) error {
 		}
 		plan.Actions = actions
 	}
+	if req.Resume {
+		resumeName := p.PID
+		if req.Kind != "project" {
+			resumeName = p.Name
+		}
+		if err := a.upsertResume(TransferResume{
+			SchemaVersion: 1,
+			ID:            response.ID, Kind: req.Kind, PeerID: p.Client.Info.ID, PeerAddress: p.Client.Address,
+			Project: resumeName, Remote: p.RID, Direction: p.Direction,
+			Grant: state.Grant, SourceRoot: p.Project.Path, Plan: plan,
+			Rules: p.Project.Excludes, Created: engine.Now(), Touched: engine.Now(),
+		}); err != nil {
+			return fmt.Errorf("保存续传记录失败：%w", err)
+		}
+		resumeSaved = true
+	}
 	out.State = "transferring"
 	out.Message = "正在传输"
 	a.mu.Lock()
@@ -799,14 +887,14 @@ func (a *App) submit(ctx context.Context, id string) error {
 	a.changed()
 	sourceRoot := p.Project.Path
 	parallel, backup := a.transferSettings()
-	result, e := engine.TransferControlled(ctx, p.Client, response.ID, sourceRoot, a.data, plan, p.Direction, state.Grant, p.Project.Excludes, parallel, a.cache, transferCtl, report, engine.TransferOptions{BackupEnabled: backup, KeepStage: p.Direction == "pull" && a.cfg.ResumeEnabled})
+	result, e := engine.TransferControlled(ctx, p.Client, response.ID, sourceRoot, a.data, plan, p.Direction, state.Grant, p.Project.Excludes, parallel, a.cache, transferCtl, report, engine.TransferOptions{BackupEnabled: backup, KeepStage: p.Direction == "pull" && req.Resume})
 	transferStatus = result
 	if e != nil {
 		cancelled = errors.Is(e, engine.ErrCancelled)
 		return e
 	}
 	failed = false
-	if p.Kind == "project" {
+	if req.Resume {
 		if err := a.removeResume(response.ID); err != nil {
 			a.Log("清理续传记录失败：" + err.Error())
 		}

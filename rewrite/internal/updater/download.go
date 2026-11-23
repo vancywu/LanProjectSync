@@ -111,6 +111,7 @@ func (m *Manager) Download(parent context.Context) error {
 		}
 		m.mu.Unlock()
 		m.notify()
+		m.checkAgainIfIdle(parent)
 	}()
 	return nil
 }

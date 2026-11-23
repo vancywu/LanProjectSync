@@ -191,9 +191,6 @@ func (a *App) terminalPeerFor(ctx context.Context, host string) (*terminalPeer, 
 	// Persist the observed certificate for the next launch. A settings write
 	// failure should not abort an otherwise authenticated terminal session.
 	a.service.Mu.Lock()
-	if a.cfg.PeerPins == nil {
-		a.cfg.PeerPins = map[string]string{}
-	}
 	a.cfg.PeerPins[client.Address] = pin
 	a.cfg.PeerPins["id:"+info.ID] = pin
 	_ = a.save()
@@ -217,9 +214,6 @@ func (a *App) terminalPeerFor(ctx context.Context, host string) (*terminalPeer, 
 	client.Close()
 	peer := &terminalPeer{key: info.ID, address: client.Address, pin: pin, secret: secret, info: info, client: control, lastUsed: time.Now()}
 	a.mu.Lock()
-	if a.terminalPeers == nil {
-		a.terminalPeers = map[string]*terminalPeer{}
-	}
 	a.terminalPeers[info.ID] = peer
 	a.terminalPeers[client.Address] = peer
 	a.terminalPeers[address] = peer
@@ -390,7 +384,7 @@ func (a *App) closeTerminalConnection() {
 	a.mu.Unlock()
 	seen := map[*terminalPeer]bool{}
 	for _, peer := range peers {
-		if peer == nil || seen[peer] {
+		if seen[peer] {
 			continue
 		}
 		seen[peer] = true

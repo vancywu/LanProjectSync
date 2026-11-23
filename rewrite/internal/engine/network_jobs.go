@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"crypto/hmac"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"time"
 )
+
+var errPathInUse = errors.New("目标路径正在使用，请稍后重试")
 
 func (s *Service) Request(req Request) (string, error) {
 	if req.AutoToken != "" && !validApprovalToken(req.AutoToken) {
@@ -137,7 +140,8 @@ func (s *Service) Request(req Request) (string, error) {
 		return "", fmt.Errorf("待处理申请过多")
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	j := &Job{ID: ID(), Req: req, State: "waiting", Message: "等待对端批准", Root: root, Created: Now(), Touched: time.Now(), Ctx: ctx, Cancel: cancel, Active: map[string]bool{}, RangeStates: map[string]*parallelChunkState{}, RangeActive: map[string]map[int64]bool{}, Cancels: map[string]context.CancelFunc{}, Verified: map[string]string{}, Copy: map[string]*Entry{}, Summary: Summary(req.Plan), Resumable: req.Kind == "project" && req.Resume && s.Config.ResumeEnabled}
+	resumableKind := req.Kind == "project" || req.Kind == "single-file" || req.Kind == "single-directory"
+	j := &Job{ID: ID(), Req: req, State: "waiting", Message: "等待对端批准", Root: root, Created: Now(), Touched: time.Now(), Ctx: ctx, Cancel: cancel, Active: map[string]bool{}, RangeStates: map[string]*parallelChunkState{}, RangeActive: map[string]map[int64]bool{}, Cancels: map[string]context.CancelFunc{}, Verified: map[string]string{}, Copy: map[string]*Entry{}, Summary: Summary(req.Plan), Resumable: resumableKind && req.Resume && s.Config.ResumeEnabled}
 	for i := range j.Req.Plan.Actions {
 		a := &j.Req.Plan.Actions[i]
 		if a.Op == "copy" {
@@ -150,24 +154,50 @@ func (s *Service) Request(req Request) (string, error) {
 	s.Mu.Unlock()
 	if automatic {
 		s.emit("state", nil)
-		go func() {
-			if err := s.approve(j.ID, "", true); err != nil {
-				s.Mu.Lock()
-				waiting := j.State == "waiting"
-				if waiting {
-					j.AutoApproved = false
-				}
-				s.Mu.Unlock()
-				if waiting {
-					s.emit("incoming", j.ID)
-				}
-			}
-		}()
+		go s.autoApprove(j)
 		return j.ID, nil
 	}
 	s.Report(Progress{Phase: "approval"})
 	s.emit("incoming", j.ID)
 	return j.ID, nil
+}
+
+func (s *Service) autoApprove(j *Job) {
+	waitingForPath := false
+	for {
+		err := s.approve(j.ID, "", true)
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, errPathInUse) {
+			s.Mu.Lock()
+			waiting := j.State == "waiting"
+			if waiting {
+				j.AutoApproved = false
+			}
+			s.Mu.Unlock()
+			if waiting {
+				s.emit("incoming", j.ID)
+			}
+			return
+		}
+		if !waitingForPath {
+			s.Mu.Lock()
+			if j.State == "waiting" {
+				j.Message = "自动批准等待所选路径释放"
+			}
+			s.Mu.Unlock()
+			s.emit("state", nil)
+			waitingForPath = true
+		}
+		select {
+		case <-j.Ctx.Done():
+			return
+		case <-s.ctx.Done():
+			return
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }
 
 func (s *Service) Status(id string) (map[string]any, error) {
@@ -184,7 +214,7 @@ func (s *Service) Status(id string) (map[string]any, error) {
 	if !Terminal(j.State) {
 		j.Touched = time.Now()
 	}
-	out := map[string]any{"id": id, "state": j.State, "message": j.Message, "grant": j.Grant, "direction": j.Req.Direction, "project": j.Req.Project, "created": j.Created, "apply_progress": j.Progress, "paused_by": j.PausedBy}
+	out := map[string]any{"id": id, "state": j.State, "message": j.Message, "grant": j.Grant, "direction": j.Req.Direction, "project": j.Req.Project, "created": j.Created, "apply_progress": j.Progress, "paused_by": j.PausedBy, "auto_approved": j.AutoApproved}
 	if len(j.Results) > 0 {
 		out["results"] = j.Results
 	}
@@ -308,6 +338,39 @@ func (s *Service) PathLocks(root, name string) []string {
 	return keys
 }
 
+// PathLocksForSelections locks only the selected roots, removing descendants already covered by an ancestor.
+func (s *Service) PathLocksForSelections(root string, selections []string) []string {
+	if len(selections) == 0 {
+		return s.PathLocks(root, "")
+	}
+	selected := make(map[string]struct{}, len(selections))
+	for _, name := range selections {
+		if name == "" {
+			return s.PathLocks(root, "")
+		}
+		selected[name] = struct{}{}
+	}
+	locks := make([]string, 0, len(selected))
+	for name := range selected {
+		covered := false
+		for parent := name; ; {
+			separator := strings.LastIndexByte(parent, '/')
+			if separator < 0 {
+				break
+			}
+			parent = parent[:separator]
+			if _, ok := selected[parent]; ok {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			locks = append(locks, s.PathLocks(root, name)...)
+		}
+	}
+	return locks
+}
+
 // Caller holds Mu. Parent and child destinations cannot be written concurrently.
 func (s *Service) PathLocked(key string) bool {
 	if s.Locks[key] {
@@ -352,7 +415,7 @@ func (s *Service) approve(id, destination string, automatic bool) error {
 		return fmt.Errorf("自动批准授权已失效")
 	}
 	standalone := j.Req.Kind != "project"
-	locks := append([]string{j.Req.Project}, s.PathLocks(j.Root, "")...)
+	locks := s.PathLocksForSelections(j.Root, j.Req.Plan.Selections)
 	if standalone {
 		abs, e := filepath.Abs(destination)
 		if destination == "" || e != nil || rootValid(abs) != nil {
@@ -365,7 +428,7 @@ func (s *Service) approve(id, destination string, automatic bool) error {
 	for _, key := range locks {
 		if s.PathLocked(key) {
 			s.Mu.Unlock()
-			return fmt.Errorf("目标路径正在使用，请稍后批准")
+			return errPathInUse
 		}
 	}
 	for _, key := range locks {
@@ -415,20 +478,6 @@ func (s *Service) approve(id, destination string, automatic bool) error {
 			j.Copy = newCopy
 			j.Summary = Summary(p)
 			s.Mu.Unlock()
-		} else if !j.Req.Plan.Quick {
-			// Quick destinations are checked once below before staging; pull
-			// sources are bound to their identity on first read.
-			current, _, e := Scan(j.Ctx, j.Root, j.Req.Excludes, false, s.Config.Parallel, s.Cache, report)
-			if e != nil {
-				return e
-			}
-			expected := j.Req.Plan.Target
-			if j.Req.Direction == "pull" {
-				expected = j.Req.Plan.Source
-			}
-			if !Equivalent(Scope(current, j.Req.Plan.Selections), expected) {
-				return fmt.Errorf("审批期间文件已变化，请重新申请")
-			}
 		}
 		if j.Req.Direction == "push" {
 			if e := prepareBackup(j.Ctx, j.Root, j.Req.Plan, filepath.Join(s.Data, "backups", id), report, j.BackupEnabled); e != nil {
@@ -444,14 +493,29 @@ func (s *Service) approve(id, destination string, automatic bool) error {
 			return e
 		}
 		s.Mu.Lock()
-		if j.Ctx.Err() != nil || Terminal(j.State) {
+		if j.Ctx.Err() != nil || Terminal(j.State) || j.State != "checking" {
 			s.Mu.Unlock()
 			return ErrCancelled
 		}
 		j.Grant = ID() + ID()
-		j.State = "approved"
 		j.Message = "已批准，等待传输"
 		j.Touched = time.Now()
+		record := interruptedRecord(j)
+		s.Mu.Unlock()
+		if j.Resumable {
+			s.ResumeStoreMu.Lock()
+			if e := s.writeInterruptedRecordLocked(record); e != nil {
+				s.ResumeStoreMu.Unlock()
+				return fmt.Errorf("保存续传状态失败：%w", e)
+			}
+			s.ResumeStoreMu.Unlock()
+		}
+		s.Mu.Lock()
+		if j.Ctx.Err() != nil || Terminal(j.State) || j.State != "checking" {
+			s.Mu.Unlock()
+			return ErrCancelled
+		}
+		j.State = "approved"
 		s.Mu.Unlock()
 		s.emit("state", nil)
 		return nil

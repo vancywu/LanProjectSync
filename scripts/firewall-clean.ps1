@@ -10,11 +10,10 @@
     默认只审计与报告，不需要管理员权限。加 -Apply 才会：
       1. 删除全部测试二进制与试验版 EXE 的遗留规则；
       2. 删除全部旧的 lanprojectsync.exe 程序规则；
-      3. 建立 5 条小而明确的端口规则（端口规则不绑定程序路径，换目录/换版本/重新构建都不再弹窗）：
+      3. 建立 4 条小而明确的端口规则（端口规则不绑定程序路径，换目录/换版本/重新构建都不再弹窗）：
          · GeneralStore 传输       TCP 47831        仅局域网段
          · GeneralStore 发现       UDP 47832        仅局域网段
          · GeneralStore 测试回环   TCP+UDP 49152-65535  仅 127.0.0.1
-         · GeneralStore 控制服务   TCP 49152-65535      仅 127.0.0.1（--web / --serve）
 
     局域网段自动从本机私有网段推断，但会跳过 WSL / Hyper-V / VPN / 环回这类虚拟接口。
     实验室网段不在自动结果里时，用 -LanSubnets 显式指定。
@@ -115,8 +114,7 @@ Write-Host ('  1. GeneralStore 传输       TCP {0}       remote={1}' -f $TcpPor
 Write-Host ('  2. GeneralStore 发现       UDP {0}       remote={1}' -f $UdpPort, ($LanSubnets -join ','))
 Write-Host '  3. GeneralStore 测试回环   TCP 49152-65535 remote=127.0.0.1'
 Write-Host '  4. GeneralStore 测试回环   UDP 49152-65535 remote=127.0.0.1'
-Write-Host '  5. GeneralStore 控制服务   TCP 49152-65535 remote=127.0.0.1'
-if ($PreauthorizeGoBuild) { Write-Host ('  6. 预授权 GOTMPDIR 内的测试二进制：{0}' -f $GOTMPDIR) }
+if ($PreauthorizeGoBuild) { Write-Host ('  5. 预授权 GOTMPDIR 内的测试二进制：{0}' -f $GOTMPDIR) }
 
 if (-not $Apply) {
     Write-Host ''
@@ -144,7 +142,6 @@ Ensure-PortRule -Name 'GeneralStore 传输' -Protocol TCP -LocalPort ([string]$T
 Ensure-PortRule -Name 'GeneralStore 发现' -Protocol UDP -LocalPort ([string]$UdpPort) -RemoteAddresses $LanSubnets -Description 'GeneralStore UDP 设备发现，仅允许局域网段'
 Ensure-PortRule -Name 'GeneralStore 测试回环' -Protocol TCP -LocalPort '49152-65535' -RemoteAddresses @('127.0.0.1') -Description 'Go 测试双端内核的回环 TCP 通信；远端仅环回'
 Ensure-PortRule -Name 'GeneralStore 测试回环 UDP' -Protocol UDP -LocalPort '49152-65535' -RemoteAddresses @('127.0.0.1') -Description 'Go 测试的回环 UDP 通信；远端仅环回'
-Ensure-PortRule -Name 'GeneralStore 控制服务' -Protocol TCP -LocalPort '49152-65535' -RemoteAddresses @('127.0.0.1') -Description '浏览器模式 --web / --serve 的本机控制服务；远端仅环回'
 
 if ($PreauthorizeGoBuild) {
     if (-not (Test-Path -LiteralPath $GOTMPDIR)) { Write-Warning ('GOTMPDIR 不存在：' + $GOTMPDIR) }

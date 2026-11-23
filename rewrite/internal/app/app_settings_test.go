@@ -26,7 +26,7 @@ func TestUnavailableSettingsPortRestoresService(t *testing.T) {
 	if a.cfg.Name != old.Name || a.cfg.Code != old.Code || a.cfg.Port != old.Port {
 		t.Fatal("settings were lost")
 	}
-	c := engine.NewClient(a.Address(), old.Code)
+	c := engine.NewClient(testAddress(a), old.Code)
 	defer c.Close()
 	if _, e = c.Connect(context.Background(), nil); e != nil {
 		t.Fatal(e)

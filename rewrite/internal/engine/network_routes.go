@@ -203,8 +203,8 @@ func (s *Service) readBody(w http.ResponseWriter, r *http.Request, route, sha st
 	}
 	if strings.HasPrefix(route, "/jobs/") && strings.HasSuffix(route, "/commit") {
 		// The commit body carries the paths whose bytes never reached the
-		// stage; large failed batches can exceed the generic JSON limit.
-		limit = 8 * 1024 * 1024
+		// stage; a partial transfer can report one path for every copy action.
+		limit = maxJSONBody
 	}
 	if route == "/progress" {
 		limit = 16 * 1024
@@ -477,7 +477,7 @@ func (s *Service) routeJob(w http.ResponseWriter, r *http.Request, parts []strin
 			http.Error(w, "请求方法无效", http.StatusMethodNotAllowed)
 			return
 		}
-		reply, resumeErr := s.ResumeInfo(id, r.Header.Get(headerGrant))
+		reply, resumeErr := s.ResumeInfoContext(r.Context(), id, r.Header.Get(headerGrant))
 		if resumeErr != nil {
 			s.failReply(w, r, resumeErr)
 			return

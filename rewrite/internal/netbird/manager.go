@@ -52,15 +52,17 @@ type settings struct {
 type ServeFunc func(net.Listener) error
 
 type Manager struct {
-	mu       sync.Mutex
-	opMu     sync.Mutex
-	dir      string
-	settings settings
-	view     View
-	client   *embed.Client
-	listener net.Listener
-	stopPoll context.CancelFunc
-	changed  func()
+	mu            sync.Mutex
+	opMu          sync.Mutex
+	dir           string
+	settings      settings
+	view          View
+	client        *embed.Client
+	listener      net.Listener
+	listenerPort  int
+	listenerServe ServeFunc
+	stopPoll      context.CancelFunc
+	changed       func()
 }
 
 func New(dataDir string, changed func()) *Manager {
@@ -94,7 +96,7 @@ func (m *Manager) View() View {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	v := m.view
-	v.Peers = append([]Peer(nil), m.view.Peers...)
+	v.Peers = append([]Peer{}, m.view.Peers...)
 	return v
 }
 
@@ -151,16 +153,6 @@ func (m *Manager) Start(ctx context.Context, managementURL, deviceName, setupKey
 	if len([]rune(deviceName)) > 128 {
 		return errors.New("设备名称不能超过 128 个字符")
 	}
-	if port < 1 || port > 65535 {
-		return errors.New("同步端口无效")
-	}
-	if serve == nil {
-		return errors.New("同步服务尚未就绪")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
 	m.mu.Lock()
 	if m.view.Active {
 		m.mu.Unlock()
@@ -284,6 +276,8 @@ func (m *Manager) Start(ctx context.Context, managementURL, deviceName, setupKey
 	m.mu.Lock()
 	m.client = client
 	m.listener = listener
+	m.listenerPort = port
+	m.listenerServe = serve
 	m.settings.IdentityManagementURL = managementURL
 	m.view.ManagementURL = managementURL
 	m.view.DeviceName = deviceName
@@ -353,8 +347,24 @@ func (m *Manager) poll(ctx context.Context, client *embed.Client) {
 			return
 		case <-ticker.C:
 			m.refreshStatus(client)
+			m.restoreListener(client)
 		}
 	}
+}
+
+func (m *Manager) restoreListener(client *embed.Client) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
+	m.mu.Lock()
+	if m.client != client || m.listener != nil || m.listenerServe == nil {
+		m.mu.Unlock()
+		return
+	}
+	port, serve := m.listenerPort, m.listenerServe
+	m.mu.Unlock()
+
+	_ = m.attachListener(client, port, serve)
 }
 
 func (m *Manager) Refresh() error {
@@ -443,6 +453,8 @@ func (m *Manager) Stop(ctx context.Context) error {
 	cancelPoll := m.stopPoll
 	m.client = nil
 	m.listener = nil
+	m.listenerPort = 0
+	m.listenerServe = nil
 	m.stopPoll = nil
 	m.mu.Unlock()
 	m.signal()
@@ -451,9 +463,6 @@ func (m *Manager) Stop(ctx context.Context) error {
 	}
 	if listener != nil {
 		_ = listener.Close()
-	}
-	if ctx == nil {
-		ctx = context.Background()
 	}
 	err := client.Stop(ctx)
 	m.mu.Lock()
@@ -498,10 +507,16 @@ func (m *Manager) Rebind(port int, serve ServeFunc) error {
 		return nil
 	}
 	m.listener = nil
+	m.listenerPort = port
+	m.listenerServe = serve
 	m.mu.Unlock()
 	if old != nil {
 		_ = old.Close()
 	}
+	return m.attachListener(client, port, serve)
+}
+
+func (m *Manager) attachListener(client *embed.Client, port int, serve ServeFunc) error {
 	listener, err := client.ListenTCP(net.JoinHostPort("", fmt.Sprint(port)))
 	if err != nil {
 		m.setError("异地同步入口重建失败：" + err.Error())

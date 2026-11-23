@@ -146,7 +146,7 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 	if e = out.Close(); e != nil {
 		return e
 	}
-	if e = asUser(func() error { return stageRoot.Rename(tmp, local) }); e != nil {
+	if e = asUser(func() error { return renameRoot(stageRoot, tmp, local) }); e != nil {
 		return e
 	}
 	s.received(j, name, actual, stageRoot)

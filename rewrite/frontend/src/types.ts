@@ -4,11 +4,8 @@ export type NavTarget =
   | "files"
   | "receive"
   | "terminal"
-  | "remote"
-  | "network"
   | "netbird"
   | "history"
-  | "assistant"
   | "ayakaleaf"
   | "settings";
 

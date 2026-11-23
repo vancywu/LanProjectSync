@@ -19,7 +19,7 @@ func TestPairFreshDevicesAuthenticatesBeforeChangingCode(t *testing.T) {
 	if original == b.cfg.Code {
 		t.Fatal("fresh keys should differ")
 	}
-	if err := a.connect(context.Background(), b.Address(), true, ""); !errors.Is(err, engine.ErrPairingRequired) {
+	if err := a.connect(context.Background(), testAddress(b), true, ""); !errors.Is(err, engine.ErrPairingRequired) {
 		t.Fatalf("wrong rejection: %v", err)
 	}
 	if a.peer != nil || a.pairing == nil || len(b.service.Jobs) != 0 {
@@ -60,7 +60,7 @@ func TestPairFreshDevicesAuthenticatesBeforeChangingCode(t *testing.T) {
 	if len(a.service.Jobs) != 0 || len(b.service.Jobs) != 0 {
 		t.Fatal("connecting created an approval request")
 	}
-	c := engine.NewClient(a.Address(), b.cfg.Code)
+	c := engine.NewClient(testAddress(a), b.cfg.Code)
 	defer c.Close()
 	if _, err := c.Connect(context.Background(), nil); err != nil {
 		t.Fatal("local listener did not adopt validated key")
@@ -69,7 +69,7 @@ func TestPairFreshDevicesAuthenticatesBeforeChangingCode(t *testing.T) {
 
 func TestPairingDoesNotCancelPendingApproval(t *testing.T) {
 	a, b := newTestApp(t), newTestApp(t)
-	if err := a.connect(context.Background(), b.Address(), true, ""); !errors.Is(err, engine.ErrPairingRequired) {
+	if err := a.connect(context.Background(), testAddress(b), true, ""); !errors.Is(err, engine.ErrPairingRequired) {
 		t.Fatal(err)
 	}
 	pending := a.pairing

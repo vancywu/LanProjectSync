@@ -2,7 +2,7 @@
 
 ## 结论
 
-2026-10-30 完成。前端不再是 Vue 模板加自绘控件，而是 React 19 + Fluent UI React v9 的完整重写：外壳、页面、对话框、表单、图标、主题、终端和智能助手都使用 Fluent 组件与语义令牌。旧 Vue 源码在改造前完整备份到仓库外 `outputs/LanProjectSync/frontend-vue-backup`，只作对照，不参与构建。
+2026-10-30 完成。前端不再是 Vue 模板加自绘控件，而是 React 19 + Fluent UI React v9 的完整重写：外壳、页面、对话框、表单、图标、主题和终端都使用 Fluent 组件与语义令牌。旧 Vue 源码在改造前完整备份到仓库外 `outputs/LanProjectSync/frontend-vue-backup`，只作对照，不参与构建。
 
 ## 技术选型
 
@@ -23,10 +23,10 @@
 rewrite/frontend/src/
   App.tsx                 路由状态、审核弹窗自动打开、托管终端入口
   theme.ts                品牌色阶、明暗主题、字体
-  api.ts                  Wails 绑定与浏览器 SSE 回退（与框架无关）
+  api.ts                  Wails 绑定与桌面事件订阅（与框架无关）
   app/                    AppProvider（主题/通知/确认）、state.ts 单仓库、review 上下文
   shell/                  AppHeader、SideRail、StatusBar、PairingDialog、TransferQueueDialog、HostedTerminalsDialog
-  pages/                  HostOverview、SyncPage、FilesPage、ReceivePage、HistoryPage、NetworkPage、TerminalPage、AssistantPage、SettingsPage
+  pages/                  HostOverview、SyncPage、FilesPage、ReceivePage、HistoryPage、TerminalPage、SettingsPage
   files/                  文件队列、图标、双栏浏览器、CodeMirror 封装
   terminal/               store、会话侧栏、xterm 窗格、主题、终端偏好
   review/                 ReviewDialog（预览/审批/分页/目录选择）
@@ -65,8 +65,7 @@ rewrite/frontend/src/
 | B2 | 文件工作区：双栏、面包屑、框选、右键菜单、上传下载、编辑器、传输队列 | 完成 |
 | B3 | 接收审批、历史（重试/续传/冲突/备份） | 完成 |
 | B4 | 终端工作区：标签、分屏、xterm、权限申请、快捷命令、主机监视、托管终端 | 完成 |
-| B5 | 智能助手：工作区、对话、工具调用/审批、网页版登录、Markdown | 完成 |
-| B6 | 测试、对比度、文档、Vue 残留清理 | 完成 |
+| B5 | 测试、对比度、文档、Vue 残留清理 | 完成 |
 
 ## 关键实现
 
@@ -85,10 +84,6 @@ Fluent 的 `createLightTheme` 默认主按钮色（brand 80）配白字只有 3.
 ### 终端
 
 `terminal/store.ts` 保存会话和窗格，`TerminalSidebar.tsx` 负责会话列表、搜索与新建；首个窗格创建前调用 `request` 申请授权，等待期间轮询 `permission`，批准后本次运行缓存。xterm 用 `poll` + 快照偏移增量写入，输入按 16 KiB 合并、base64 发送；切换页面只卸载屏幕，远端会话保留，回来重新快照。顶部工具栏显示当前会话与窗格操作，底部状态栏统一显示传输进度；托管终端可从终端侧栏或状态栏打开，可批准/拒绝申请、撤销授权、结束会话。
-
-### 智能助手
-
-页面轮询 `AssistantState`（1.2 s，隐藏时暂停），活动对话变化时拉取消息；审批条固定在消息流末尾，允许一次/本次运行/拒绝。设置分模型、安全、工具三个标签；网页版登录窗口与状态检查直接调用 Wails，不把登录态放进前端存储。
 
 ## 验证
 

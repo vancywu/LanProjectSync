@@ -28,6 +28,8 @@ const (
 	UpdateSourceGitee = "gitee"
 )
 
+var errCheckBusy = errors.New("正在检查或下载更新")
+
 type PeerProvider interface {
 	UpdateManifest(string) ([]byte, bool)
 	ReadUpdateChunk(string, string, int) ([]byte, error)
@@ -96,9 +98,8 @@ type Manager struct {
 	cancel      context.CancelFunc
 	checkCancel context.CancelFunc
 	checkID     uint64
+	checkAgain  bool
 	started     bool
-	// OnNewVersion 在自动检查发现新版本（Available 由 false 变 true）时被调用，用于弹窗提示用户。可为 nil。
-	OnNewVersion func(View)
 }
 
 var updateHTTPClient = &http.Client{
@@ -229,7 +230,7 @@ func (m *Manager) Start(ctx context.Context) {
 		if auto {
 			_ = m.Check(ctx)
 		}
-		ticker := time.NewTicker(24 * time.Hour)
+		ticker := time.NewTicker(30 * time.Minute)
 		defer ticker.Stop()
 		for {
 			select {
@@ -242,6 +243,36 @@ func (m *Manager) Start(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+func (m *Manager) CheckSoon(parent context.Context) {
+	m.mu.Lock()
+	if m.checkCancel != nil || m.cancel != nil {
+		m.checkAgain = true
+		m.mu.Unlock()
+		return
+	}
+	m.mu.Unlock()
+	go func() {
+		if err := m.Check(parent); errors.Is(err, errCheckBusy) {
+			m.mu.Lock()
+			m.checkAgain = true
+			m.mu.Unlock()
+			m.checkAgainIfIdle(parent)
+		}
+	}()
+}
+
+func (m *Manager) checkAgainIfIdle(parent context.Context) {
+	m.mu.Lock()
+	run := m.checkAgain && m.checkCancel == nil && m.cancel == nil
+	if run {
+		m.checkAgain = false
+	}
+	m.mu.Unlock()
+	if run {
+		go func() { _ = m.Check(parent) }()
+	}
 }
 
 type updateResult struct {
@@ -339,9 +370,8 @@ func (m *Manager) Check(parent context.Context) error {
 	}
 	if m.cancel != nil || m.checkCancel != nil {
 		m.mu.Unlock()
-		return errors.New("正在检查或下载更新")
+		return errCheckBusy
 	}
-	wasAvailable := m.view.Available
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	m.checkID++
 	checkID := m.checkID
@@ -357,6 +387,7 @@ func (m *Manager) Check(parent context.Context) error {
 			m.checkCancel = nil
 		}
 		m.mu.Unlock()
+		m.checkAgainIfIdle(parent)
 	}()
 
 	lanCandidates, giteeCandidate, failures, discoverErr := m.discoverCandidates(ctx)
@@ -465,8 +496,6 @@ func (m *Manager) Check(parent context.Context) error {
 	m.notify()
 	m.mu.Lock()
 	alreadyDownloaded := m.view.Downloaded
-	notifyNew := m.OnNewVersion
-	prompt := !wasAvailable && notifyNew != nil
 	m.mu.Unlock()
 	if autoDownload && !alreadyDownloaded {
 		m.mu.Lock()
@@ -475,14 +504,7 @@ func (m *Manager) Check(parent context.Context) error {
 		}
 		m.mu.Unlock()
 		cancel()
-		downloadErr := m.Download(parent)
-		if prompt {
-			notifyNew(m.View())
-		}
-		return downloadErr
-	}
-	if prompt {
-		notifyNew(m.View())
+		return m.Download(parent)
 	}
 	return nil
 }

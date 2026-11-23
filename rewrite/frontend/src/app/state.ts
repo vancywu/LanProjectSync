@@ -55,7 +55,6 @@ const INITIAL: State = {
   code: "",
   fingerprint: "",
   port: DEFAULT_PORT,
-  logs: [],
   version: "",
   update: {
     current_version: "", latest_version: "", source: "", source_name: "",
@@ -64,6 +63,7 @@ const INITIAL: State = {
     downloaded: false, can_install: false, has_key: false, last_checked: 0,
     preferences: { auto_check: true, auto_download: false },
   },
+  update_notice: null,
   ayakaleaf: EMPTY_AYAKALEAF,
   netbird: EMPTY_NETBIRD,
 };
@@ -104,27 +104,14 @@ function emit(): void {
 }
 
 function applySnapshot(next: State): void {
-  for (const key of ["projects", "devices", "jobs", "backups", "conflicts", "auto_sync", "connections", "retries", "resumes", "logs", "sync_authorizations"] as const) {
+  for (const key of ["projects", "devices", "jobs", "backups", "conflicts", "auto_sync", "connections", "retries", "resumes", "sync_authorizations"] as const) {
     if (!next[key]) (next as unknown as Record<string, unknown>)[key] = [];
   }
-  const ayakaleaf = next.ayakaleaf as Partial<AyakaleafState> | null | undefined;
-  next.ayakaleaf = {
-    ...EMPTY_AYAKALEAF,
-    ...(ayakaleaf && typeof ayakaleaf === "object" ? ayakaleaf : {}),
-    lan_urls: Array.isArray(ayakaleaf?.lan_urls) ? ayakaleaf.lan_urls : [],
-    backups: Array.isArray(ayakaleaf?.backups) ? ayakaleaf.backups : [],
-    logs: Array.isArray(ayakaleaf?.logs) ? ayakaleaf.logs : [],
-  };
-  const netbird = next.netbird as Partial<NetBirdState> | null | undefined;
-  next.netbird = {
-    ...EMPTY_NETBIRD,
-    ...(netbird && typeof netbird === "object" ? netbird : {}),
-    peers: Array.isArray(netbird?.peers) ? netbird.peers : [],
-  };
+  if (next.peer && !next.peer.projects) next.peer.projects = [];
   if (next.id) next.devices = next.devices.filter((device) => device.id !== next.id);
   stabilizeSnapshot(current, next);
 
-  const jobs = next.jobs || [];
+  const jobs = next.jobs;
   let terminalFailureNotified = false;
   if (seenJobStates === null) {
     seenJobStates = new Map(jobs.map((job) => [job.id, job.state]));
@@ -171,9 +158,8 @@ function flushPending(): void {
 }
 
 /**
- * Starts the single state subscription. The Wails runtime pushes complete
- * snapshots; the browser build uses SSE. Snapshots arriving while the window
- * is hidden are collapsed into the next visible tick.
+ * Starts the single Wails state subscription. Snapshots arriving while the
+ * window is hidden are collapsed into the next visible tick.
  */
 export function startAppState(): void {
   if (started) return;
@@ -185,6 +171,7 @@ export function startAppState(): void {
     .then((initial) => {
       ingest(initial);
       stopStream = api.subscribe(ingest);
+      void api.action({ action: "confirm-update-startup" }).catch((error) => notify(String(error), "error"));
     })
     .catch((error) => notify(String(error), "error"));
 }

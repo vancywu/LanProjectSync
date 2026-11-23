@@ -24,10 +24,8 @@ type peerLink struct {
 }
 
 func (a *App) newEngineClient(address, code string) *engine.Client {
-	if a.netbird != nil {
-		if dial, ok := a.netbird.DialerForAddress(address); ok {
-			return engine.NewClientWithDialContext(address, code, dial)
-		}
+	if dial, ok := a.netbird.DialerForAddress(address); ok {
+		return engine.NewClientWithDialContext(address, code, dial)
 	}
 	return engine.NewClient(address, code)
 }
@@ -36,7 +34,7 @@ func (a *App) disconnectOverlayPeers() {
 	var ids []string
 	a.mu.Lock()
 	for id, link := range a.links {
-		if link != nil && link.client != nil && link.client.UsesOverlay() {
+		if link.client.UsesOverlay() {
 			ids = append(ids, id)
 		}
 	}
@@ -101,9 +99,6 @@ func (a *App) connect(ctx context.Context, address string, announce bool, sessio
 	}
 	a.mu.Lock()
 	previous := a.links[info.ID]
-	if a.links == nil {
-		a.links = map[string]*peerLink{}
-	}
 	a.links[info.ID] = &peerLink{client: client, session: session, info: info, seen: time.Now()}
 	a.client = client
 	a.pairing = nil
@@ -496,7 +491,7 @@ func (a *App) pairConnect(ctx context.Context, cmd Command) error {
 // manually worked.
 func (a *App) freshPeerAddress(address string) string {
 	address = strings.TrimSpace(address)
-	if address == "" || a.service == nil {
+	if address == "" {
 		return address
 	}
 	a.service.Mu.Lock()

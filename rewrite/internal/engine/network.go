@@ -129,25 +129,32 @@ func (s *Service) ServeOverlay(listener net.Listener) error {
 }
 
 func (s *Service) Close() {
-	s.cancel()
 	s.Mu.Lock()
 	udp := s.UDP
+	type closingJob struct {
+		job       *Job
+		resumable bool
+	}
+	jobs := make([]closingJob, 0, len(s.Jobs))
 	for _, j := range s.Jobs {
-		j.Cancel()
+		preserve := j.Resumable && j.State != "waiting" && j.State != "checking"
+		jobs = append(jobs, closingJob{job: j, resumable: preserve})
 	}
 	s.Mu.Unlock()
+	for _, item := range jobs {
+		if item.resumable {
+			s.Interrupt(item.job, "程序已关闭，可从历史继续")
+		} else {
+			s.Cancel(item.job.ID, false)
+		}
+	}
+	s.cancel()
 	if udp != nil {
 		udp.Close()
 	}
 	s.Server.Close()
-	s.Mu.Lock()
-	jobs := make([]*Job, 0, len(s.Jobs))
-	for _, job := range s.Jobs {
-		jobs = append(jobs, job)
-	}
-	s.Mu.Unlock()
-	for _, job := range jobs {
-		s.closeJobRanges(job)
+	for _, item := range jobs {
+		s.closeJobRanges(item.job)
 	}
 }
 func (s *Service) emit(kind string, value any) {
@@ -175,7 +182,7 @@ func (s *Service) info() Info {
 		}
 		return ps[i].Name < ps[j].Name
 	})
-	return Info{ID: s.Config.ID, Name: s.Config.Name, Projects: ps, Parallel: s.Config.Parallel, Capabilities: map[string]bool{"compact_jobs": true, "idempotent_jobs": true, "fast_send": true, "batch_files": true, "batch_length": true, "phase_progress": true, "resume_large": true, "multipath": true, "parallel_chunks": true, "quick_sync": true, "batch_v2": true, "batch_v3": true, "batch_gzip": true, "files_batch": true, "batch_download": true, "auto_approval": true, "skip_links": true, "skip_invalid_names": true, "delta_cdc": true, "delta_pull": true, "text_gzip": true, "files_v1": true, "files_write": true, "commit_skip_bitmap": true, "remote_terminal": s.RemoteTerminal != nil && terminal.Supported(), "host_metrics": s.HostMetrics != nil}, NetworkPaths: availableNetworkPaths()}
+	return Info{ID: s.Config.ID, Name: s.Config.Name, Projects: ps, Parallel: s.Config.Parallel, Capabilities: map[string]bool{"compact_jobs": true, "idempotent_jobs": true, "fast_send": true, "batch_files": true, "batch_length": true, "phase_progress": true, "resume_large": s.Config.ResumeEnabled, "multipath": true, "parallel_chunks": true, "quick_sync": true, "batch_v2": true, "batch_v3": true, "batch_gzip": true, "files_batch": true, "batch_download": true, "auto_approval": true, "skip_links": true, "skip_invalid_names": true, "delta_cdc": true, "delta_pull": true, "text_gzip": true, "files_v1": true, "files_write": true, "commit_skip_bitmap": true, "remote_terminal": s.RemoteTerminal != nil && terminal.Supported(), "host_metrics": s.HostMetrics != nil}, NetworkPaths: availableNetworkPaths()}
 }
 func (s *Service) remember(v map[string]any, host string) {
 	id, _ := v["id"].(string)

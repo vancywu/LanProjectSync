@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"path/filepath"
 	"sort"
@@ -27,6 +28,8 @@ func newTestApp(t *testing.T) *App {
 	t.Cleanup(func() { a.shutdown(context.Background()) })
 	return a
 }
+
+func testAddress(a *App) string { return fmt.Sprintf("127.0.0.1:%d", a.service.Port()) }
 
 func TestPathLessKeepsSubtreesTogether(t *testing.T) {
 	paths := []string{"b", "a2", "a-b", "a/b/c", "a", "a/b"}

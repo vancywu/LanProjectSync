@@ -11,17 +11,13 @@ const useStyles = makeStyles({
     "& > *": { minWidth: 0 },
   },
   balanced: { "@media (max-width: 1100px)": { gridTemplateColumns: "minmax(0, 1fr)" } },
-  remote: {
-    gridTemplateColumns: "minmax(300px, 0.82fr) minmax(0, 1.6fr)",
-    "@media (max-width: 1100px)": { gridTemplateColumns: "minmax(0, 1fr)" },
-  },
   stack: { display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "16px", minWidth: 0, alignContent: "start" },
 });
 
 interface ColumnsProps {
   children: ReactNode;
   className?: string;
-  variant?: "balanced" | "remote";
+  variant?: "balanced";
 }
 
 export function PageColumns({ children, className, variant = "balanced" }: ColumnsProps) {

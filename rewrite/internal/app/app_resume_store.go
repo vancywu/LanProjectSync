@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"lanprojectsync/internal/engine"
@@ -58,9 +59,7 @@ func (a *App) loadResumes() {
 			dropped = append(dropped, resume)
 			continue
 		}
-		// A persisted resume can influence which local files are read or
-		// deleted. Confine its source root to a configured project before
-		// retaining any record.
+		// Keep only resumes whose source still matches the saved transfer kind.
 		if !a.validResumeSource(resume) {
 			dropped = append(dropped, resume)
 			continue
@@ -91,21 +90,45 @@ func (a *App) validResumeSource(resume TransferResume) bool {
 	if _, err := engine.StageDir(a.data, resume.ID); err != nil {
 		return false
 	}
-	project, hasProject := a.cfg.Projects[resume.Project]
-	if !hasProject || resume.SourceRoot == "" || !engine.SameRoot(project.Path, resume.SourceRoot) {
+	if resume.SourceRoot == "" {
 		return false
 	}
-	switch resume.Direction {
-	case "push", "pull":
-		info, err := os.Stat(resume.SourceRoot)
-		if err != nil || !info.IsDir() {
+	kind := resume.Kind
+	if kind == "" {
+		kind = "project"
+	}
+	if kind == "project" {
+		project, hasProject := a.cfg.Projects[resume.Project]
+		if !hasProject || !engine.SameRoot(project.Path, resume.SourceRoot) {
 			return false
 		}
-		_, stageErr := engine.StageDir(resume.SourceRoot, resume.ID)
-		return stageErr == nil
-	default:
+	} else if kind == "single-file" || kind == "single-directory" {
+		if resume.Direction != "push" || len(resume.Plan.Selections) != 1 {
+			return false
+		}
+		name := resume.Plan.Selections[0]
+		if _, err := engine.Relative(name); err != nil || strings.Contains(name, "/") {
+			return false
+		}
+		entry, exists := resume.Plan.Source[name]
+		if !exists || (kind == "single-file" && entry.Kind != "file") || (kind == "single-directory" && entry.Kind != "dir") {
+			return false
+		}
+	} else {
 		return false
 	}
+	if resume.Direction != "push" && resume.Direction != "pull" {
+		return false
+	}
+	if kind != "project" && resume.Direction != "push" {
+		return false
+	}
+	info, err := os.Stat(resume.SourceRoot)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	_, stageErr := engine.StageDir(resume.SourceRoot, resume.ID)
+	return stageErr == nil
 }
 
 func (a *App) upsertResume(resume TransferResume) error {

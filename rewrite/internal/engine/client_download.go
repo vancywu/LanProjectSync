@@ -111,7 +111,7 @@ func (c *Client) downloadWhole(ctx context.Context, id, name, stage string, expe
 	if !quick && sha != expected.Hash() || !sameProof(responseProof(c.Key, nonce, http.StatusOK, sha, fp), proof) {
 		return fmt.Errorf("下载内容校验失败")
 	}
-	if err := asUser(func() error { return root.Rename(tmp, local) }); err != nil {
+	if err := asUser(func() error { return renameRoot(root, tmp, local) }); err != nil {
 		return err
 	}
 	expected.SHA = HashPtr(sha)

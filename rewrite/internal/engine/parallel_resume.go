@@ -445,7 +445,7 @@ func finalizeParallelState(ctx context.Context, root *os.Root, state *parallelCh
 		return "", err
 	}
 	state.closeFiles()
-	if err := root.Rename(partPath, local); err != nil {
+	if err := renameRoot(root, partPath, local); err != nil {
 		return "", err
 	}
 	state.finalized = true

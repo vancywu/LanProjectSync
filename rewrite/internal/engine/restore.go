@@ -110,7 +110,7 @@ func restoreActions(ctx context.Context, rootFS, oldFS *os.Root, j *Journal, p P
 					return e
 				}
 				if old != nil {
-					if e = rootFS.Rename(filepath.Join(".lps-rollback-"+j.ID, to), to); e != nil {
+					if e = renameRoot(rootFS, filepath.Join(".lps-rollback-"+j.ID, to), to); e != nil {
 						return e
 					}
 				}

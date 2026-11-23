@@ -204,9 +204,6 @@ func (a *App) previewRowsFor(id string) ([]FileRow, FileStatusCounts, []string) 
 	}
 	a.mu.Unlock()
 	if !found {
-		if a.service == nil {
-			return nil, FileStatusCounts{}, nil
-		}
 		a.service.Mu.Lock()
 		j := a.service.Jobs[id]
 		if j != nil {

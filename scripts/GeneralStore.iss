@@ -35,11 +35,9 @@ Name: "{app}\data"; Flags: uninsneveruninstall
 [Files]
 Source: "{#SourceDir}\GeneralStore.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\app-version.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "{#SourceDir}\SubnetDesk-LICENCE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\install.ps1"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\uninstall.ps1"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\frontend\dist\*"; DestDir: "{app}\frontend\dist"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#SourceDir}\engine\*"; DestDir: "{app}\engine"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\GeneralStore"; Filename: "{app}\GeneralStore.exe"; WorkingDir: "{app}"
@@ -54,6 +52,7 @@ Filename: "{app}\GeneralStore.exe"; Description: "启动 GeneralStore"; Flags: p
 [InstallDelete]
 Type: files; Name: "{app}\LanProjectSync.exe"
 Type: filesandordirs; Name: "{app}\engine"
+Type: files; Name: "{app}\SubnetDesk-LICENCE.txt"
 Type: filesandordirs; Name: "{app}\frontend"
 
 [Code]

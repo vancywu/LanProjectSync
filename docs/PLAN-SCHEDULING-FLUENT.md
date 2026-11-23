@@ -67,7 +67,7 @@
 ### S5 遥测与界面（2–3 人日）
 
 - engine：`Progress` 或独立 `Status.Scheduling` 字段（仅 transfer 阶段、路径 ≥2 时填充）。
-- app/control：透出到 Wails 绑定与浏览器模式 JSON。
+- app：通过 Wails 绑定透出调度状态。
 - 前端：`SyncPage.vue` 增加“多链路”卡片（每路速率条、样本年龄、状态徽章），沿用现有 TransferRow 样式。
 - 测试：Go 侧序列化快照；前端 `useTransferQueue.spec.ts` 增加遥测解析用例。
 

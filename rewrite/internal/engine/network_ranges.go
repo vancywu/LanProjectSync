@@ -65,10 +65,25 @@ func (s *Service) releaseRange(j *Job, name string, offset int64) {
 		}
 	}
 	j.Busy--
-	finish := j.Ctx.Err() != nil && j.Busy == 0 && !j.Applying && j.State != "interrupted"
+	suspended := j.State == "interrupted" || j.State == "resume-waiting"
+	idleSuspended := suspended && j.Busy == 0 && !j.Applying
+	idleTerminal := Terminal(j.State) && j.Busy == 0 && !j.Applying
+	finalState, finalMessage := j.State, j.Message
+	if idleSuspended {
+		s.releaseLocksLocked(j)
+	}
+	finish := j.Ctx.Err() != nil && j.Busy == 0 && !j.Applying && !suspended
+	checkpoint := j.Ctx.Err() != nil && idleSuspended
 	s.Mu.Unlock()
+	if checkpoint {
+		if err := s.persistInterrupted(j.ID); err != nil {
+			s.emit("log", "保存续传状态失败："+err.Error())
+		}
+	}
 	if finish {
 		s.Finish(j, "cancelled", "操作已取消")
+	} else if idleTerminal {
+		s.Finish(j, finalState, finalMessage)
 	}
 }
 
@@ -92,9 +107,24 @@ func (s *Service) release(j *Job, names []string) {
 		delete(j.Active, name)
 	}
 	j.Busy--
-	finish := j.Ctx.Err() != nil && j.Busy == 0 && !j.Applying && j.State != "interrupted"
+	suspended := j.State == "interrupted" || j.State == "resume-waiting"
+	idleSuspended := suspended && j.Busy == 0 && !j.Applying
+	idleTerminal := Terminal(j.State) && j.Busy == 0 && !j.Applying
+	finalState, finalMessage := j.State, j.Message
+	if idleSuspended {
+		s.releaseLocksLocked(j)
+	}
+	finish := j.Ctx.Err() != nil && j.Busy == 0 && !j.Applying && !suspended
+	checkpoint := j.Ctx.Err() != nil && idleSuspended
 	s.Mu.Unlock()
+	if checkpoint {
+		if err := s.persistInterrupted(j.ID); err != nil {
+			s.emit("log", "保存续传状态失败："+err.Error())
+		}
+	}
 	if finish {
 		s.Finish(j, "cancelled", "操作已取消")
+	} else if idleTerminal {
+		s.Finish(j, finalState, finalMessage)
 	}
 }

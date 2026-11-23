@@ -164,6 +164,58 @@ func TestDestinationLocksRespectAncestorsAndDrainBeforeRelease(t *testing.T) {
 	}
 }
 
+func TestSelectedProjectScopesUseIndependentPathLocks(t *testing.T) {
+	_, _, _, service, _ := fixture(t)
+	makeRequest := func(scope, requester string) Request {
+		source := Manifest{scope + "/file.txt": {Kind: "file", Size: 1, SHA: HashPtr(Digest([]byte("x")))}}
+		plan, err := BuildPlan(source, Manifest{}, []string{scope}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Request{Kind: "project", Direction: "push", Project: "project", RequesterID: requester, RequestID: ID(), Plan: plan}
+	}
+	requestLeft := makeRequest("left", "device-left")
+	requestRight := makeRequest("right", "device-right")
+	leftID, err := service.Request(requestLeft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rightID, err := service.Request(requestRight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Approve(leftID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Approve(rightID, ""); err != nil {
+		t.Fatalf("disjoint selected range was blocked: %v", err)
+	}
+	service.Cancel(leftID, false)
+	service.Cancel(rightID, false)
+
+	requestParent := makeRequest("shared", "device-parent")
+	requestChild := makeRequest("shared/child", "device-child")
+	parentID, err := service.Request(requestParent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childID, err := service.Request(requestChild)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Approve(parentID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Approve(childID, ""); err == nil {
+		t.Fatal("overlapping selected range was approved concurrently")
+	}
+	service.Cancel(parentID, false)
+	if err := service.Approve(childID, ""); err != nil {
+		t.Fatalf("overlapping range did not proceed after lock release: %v", err)
+	}
+	service.Cancel(childID, false)
+}
+
 func TestMultipathReleaseIsIdempotent(t *testing.T) {
 	c := newClient("127.0.0.1:1", Key("test"), nil)
 	defer c.Close()

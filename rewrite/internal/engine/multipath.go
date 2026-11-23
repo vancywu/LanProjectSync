@@ -71,6 +71,9 @@ func DiscoverTransferPaths(ctx context.Context, control *Client) (*TransferPaths
 	if control == nil || !control.Info.Capabilities["multipath"] || !control.Info.Capabilities["parallel_chunks"] {
 		return nil, nil
 	}
+	if control.UsesOverlay() {
+		return overlayTransferPaths(control), nil
+	}
 	localIP := control.localAddress()
 	localPaths := availableNetworkPaths()
 	pool := &TransferPaths{control: control, remoteID: control.Info.ID, known: map[string]bool{}, slots: make(chan struct{}, min(MaxParallelFiles, max(1, control.Info.Parallel))), preferRemoteWireless: len(localPaths) < len(control.Info.NetworkPaths)}
@@ -93,6 +96,19 @@ func DiscoverTransferPaths(ctx context.Context, control *Client) (*TransferPaths
 	go pool.sample(ctx)
 	go pool.watch(ctx)
 	return pool, nil
+}
+
+// overlayTransferPaths keeps every chunk on NetBird's negotiated tunnel. Its
+// UDP peer path is selected by NetBird, so probing host interfaces here would
+// bypass the embedded network rather than add another usable route.
+func overlayTransferPaths(control *Client) *TransferPaths {
+	return &TransferPaths{
+		control:  control,
+		remoteID: control.Info.ID,
+		known:    map[string]bool{},
+		slots:    make(chan struct{}, min(MaxParallelFiles, max(1, control.Info.Parallel))),
+		paths:    []*transferPath{{client: control, active: true}},
+	}
 }
 
 // sample collapses per-path byte counters into a measured rate. It runs on its

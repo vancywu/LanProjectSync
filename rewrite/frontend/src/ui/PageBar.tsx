@@ -33,7 +33,7 @@ interface Props {
   className?: string;
 }
 
-/** Header bar for immersive workspaces (files, terminal, assistant). */
+/** Header bar for immersive workspaces (files, terminal). */
 export default function PageBar({ title, icon, badge, meta, actions, children, className }: Props) {
   const styles = useStyles();
   return (

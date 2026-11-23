@@ -17,7 +17,6 @@ rewrite/frontend/wailsjs/*
 !rewrite/frontend/wailsjs/runtime/
 !rewrite/frontend/wailsjs/runtime/**
 rewrite/output/
-rewrite/native/subnetdesk-core/target/
 rewrite/native/vcpkg_installed/
 rewrite/native/vcpkg-root/
 rewrite/native/cargo-home/

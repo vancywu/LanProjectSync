@@ -10,48 +10,46 @@ import (
 
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 
-	"lanprojectsync/internal/campus"
 	"lanprojectsync/internal/engine"
 	"lanprojectsync/internal/updater"
 )
 
 type Command struct {
-	Campus                          *campus.Command `json:"campus,omitempty"`
-	AuthorizeSync                   bool            `json:"authorize_sync"`
-	Action                          string          `json:"action"`
-	Address                         string          `json:"address"`
-	ID                              string          `json:"id"`
-	Kind                            string          `json:"kind"`
-	Project                         string          `json:"project"`
-	Remote                          string          `json:"remote"`
-	Direction                       string          `json:"direction"`
-	Mirror                          bool            `json:"mirror"`
-	Selections                      []string        `json:"selections"`
-	Exclusions                      []string        `json:"exclusions,omitempty"`
-	Reuse                           bool            `json:"reuse"`
-	Path                            string          `json:"path"`
-	Name                            string          `json:"name"`
-	Code                            string          `json:"code"`
-	Parallel                        int             `json:"parallel"`
-	BackupEnabled                   bool            `json:"backup_enabled"`
-	FullCheck                       bool            `json:"full_check"`
-	ResumeEnabled                   bool            `json:"resume_enabled"`
-	Port                            int             `json:"port"`
-	LANEnabled                      bool            `json:"lan_enabled"`
-	AyakaleafBackgroundCheckEnabled bool            `json:"background_check_enabled"`
-	NetBirdManagementURL            string          `json:"netbird_management_url"`
-	NetBirdDeviceName               string          `json:"netbird_device_name"`
-	NetBirdSetupKey                 string          `json:"netbird_setup_key"`
-	Rules                           []string        `json:"rules"`
-	FileWrite                       *bool           `json:"file_write,omitempty"`
-	AutoCheck                       bool            `json:"auto_check"`
-	AutoDownload                    bool            `json:"auto_download"`
-	AutoEnabled                     bool            `json:"auto_enabled"`
-	AutoWatch                       bool            `json:"auto_watch"`
-	AutoSchedule                    string          `json:"auto_schedule"`
-	AutoTime                        string          `json:"auto_time"`
-	AutoDirection                   string          `json:"auto_direction"`
-	AutoConflictKeep                bool            `json:"auto_conflict_keep"`
+	AuthorizeSync                   bool     `json:"authorize_sync"`
+	Action                          string   `json:"action"`
+	Address                         string   `json:"address"`
+	ID                              string   `json:"id"`
+	Kind                            string   `json:"kind"`
+	Project                         string   `json:"project"`
+	Remote                          string   `json:"remote"`
+	Direction                       string   `json:"direction"`
+	Mirror                          bool     `json:"mirror"`
+	Selections                      []string `json:"selections"`
+	Exclusions                      []string `json:"exclusions,omitempty"`
+	Reuse                           bool     `json:"reuse"`
+	Path                            string   `json:"path"`
+	Name                            string   `json:"name"`
+	Code                            string   `json:"code"`
+	Parallel                        int      `json:"parallel"`
+	BackupEnabled                   bool     `json:"backup_enabled"`
+	FullCheck                       bool     `json:"full_check"`
+	ResumeEnabled                   bool     `json:"resume_enabled"`
+	Port                            int      `json:"port"`
+	LANEnabled                      bool     `json:"lan_enabled"`
+	AyakaleafBackgroundCheckEnabled bool     `json:"background_check_enabled"`
+	NetBirdManagementURL            string   `json:"netbird_management_url"`
+	NetBirdDeviceName               string   `json:"netbird_device_name"`
+	NetBirdSetupKey                 string   `json:"netbird_setup_key"`
+	Rules                           []string `json:"rules"`
+	FileWrite                       *bool    `json:"file_write,omitempty"`
+	AutoCheck                       bool     `json:"auto_check"`
+	AutoDownload                    bool     `json:"auto_download"`
+	AutoEnabled                     bool     `json:"auto_enabled"`
+	AutoWatch                       bool     `json:"auto_watch"`
+	AutoSchedule                    string   `json:"auto_schedule"`
+	AutoTime                        string   `json:"auto_time"`
+	AutoDirection                   string   `json:"auto_direction"`
+	AutoConflictKeep                bool     `json:"auto_conflict_keep"`
 }
 
 func (a *App) Action(cmd Command) error {
@@ -66,7 +64,6 @@ func (a *App) Action(cmd Command) error {
 // 的行为悄悄分叉。表外的命令一律按无效处理。
 func (a *App) actions() map[string]func(Command) error {
 	return map[string]func(Command) error{
-		"network":                      a.actionNetwork,
 		"netbird-start":                a.actionNetBirdStart,
 		"netbird-stop":                 a.actionNetBirdStop,
 		"netbird-refresh":              a.actionNetBirdRefresh,
@@ -98,6 +95,8 @@ func (a *App) actions() map[string]func(Command) error {
 		"cancel-update":                a.actionCancelUpdate,
 		"update-preferences":           a.actionUpdatePreferences,
 		"install-update":               a.actionInstallUpdate,
+		"dismiss-update-notice":        a.actionDismissUpdateNotice,
+		"confirm-update-startup":       a.actionConfirmUpdateStartup,
 		"cancel":                       a.actionCancel,
 		"reject":                       a.actionRejectJob,
 		"cancel-job":                   a.actionRejectJob,
@@ -138,29 +137,19 @@ func (a *App) actions() map[string]func(Command) error {
 		"reset-data":                   a.actionManageProject,
 		"quit":                         a.actionQuit,
 		"copy-code":                    a.actionCopyCode,
-		"open-browser":                 a.actionOpenBrowser,
 	}
 }
 
 func (a *App) actionNetBirdStart(cmd Command) error {
-	if a.netbird == nil {
-		return fmt.Errorf("异地组网模块尚未初始化")
-	}
 	return a.background("正在连接异地组网", func(ctx context.Context) error {
 		a.mu.Lock()
 		service := a.service
 		a.mu.Unlock()
-		if service == nil {
-			return fmt.Errorf("同步服务尚未就绪")
-		}
 		return a.netbird.Start(ctx, cmd.NetBirdManagementURL, cmd.NetBirdDeviceName, cmd.NetBirdSetupKey, service.Port(), service.ServeOverlay)
 	})
 }
 
 func (a *App) actionNetBirdStop(Command) error {
-	if a.netbird == nil {
-		return nil
-	}
 	a.disconnectOverlayPeers()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -168,9 +157,6 @@ func (a *App) actionNetBirdStop(Command) error {
 }
 
 func (a *App) actionNetBirdClearIdentity(Command) error {
-	if a.netbird == nil {
-		return nil
-	}
 	if err := a.netbird.ClearIdentity(); err != nil {
 		return err
 	}
@@ -179,29 +165,13 @@ func (a *App) actionNetBirdClearIdentity(Command) error {
 }
 
 func (a *App) actionNetBirdRefresh(Command) error {
-	if a.netbird == nil {
-		return fmt.Errorf("异地组网模块尚未初始化")
-	}
 	return a.netbird.Refresh()
 }
 
 func (a *App) rebindNetBird(service *engine.Service) {
-	if a.netbird == nil || service == nil {
-		return
-	}
 	if err := a.netbird.Rebind(service.Port(), service.ServeOverlay); err != nil {
 		a.Log("异地组网同步入口重建失败：" + err.Error())
 	}
-}
-
-// network
-func (a *App) actionNetwork(cmd Command) error {
-	if cmd.Campus == nil {
-		return fmt.Errorf("网络操作无效")
-	}
-	err := a.networkAuth.Action(*cmd.Campus)
-	a.changed()
-	return err
 }
 
 // revoke-sync-authorization
@@ -252,6 +222,9 @@ func (a *App) actionUpdatePreferences(cmd Command) error {
 
 // install-update
 func (a *App) actionInstallUpdate(cmd Command) error {
+	if a.ayakaleaf.Busy() {
+		return fmt.Errorf("Ayakaleaf Pro 正在处理，请等待完成后安装更新")
+	}
 	for _, session := range a.terminals.Local().Sessions {
 		if session.State == "running" {
 			return fmt.Errorf("请先结束本机托管的终端再安装更新")
@@ -272,15 +245,37 @@ func (a *App) actionInstallUpdate(cmd Command) error {
 	if err := os.WriteFile(manifestPath, artifact.Envelope, 0600); err != nil {
 		return fmt.Errorf("保存已验签的更新清单失败：%w", err)
 	}
+	if err := os.Remove(filepath.Join(a.data, "update-result.json")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	a.mu.Lock()
+	a.updateNotice = nil
+	a.mu.Unlock()
+	a.changed()
 	if err := updater.LaunchInstall(path, artifact.Manifest.SHA256, a.data, os.Getpid(), manifestPath); err != nil {
 		return err
 	}
-	if a.ctx != nil {
-		wr.Quit(a.ctx)
-	} else {
-		a.stop()
-	}
+	wr.Quit(a.ctx)
 	return nil
+}
+
+func (a *App) actionDismissUpdateNotice(Command) error {
+	path := filepath.Join(a.data, "update-result.json")
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	a.mu.Lock()
+	a.updateNotice = nil
+	a.mu.Unlock()
+	a.changed()
+	return nil
+}
+
+func (a *App) actionConfirmUpdateStartup(Command) error {
+	if a.args.UpdateHealthFile == "" {
+		return nil
+	}
+	return os.WriteFile(a.args.UpdateHealthFile, []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0600)
 }
 
 // cancel
@@ -696,28 +691,16 @@ func (a *App) actionQuit(cmd Command) error {
 	if e := a.idle(); e != nil {
 		return e
 	}
-	if a.ctx != nil {
-		wr.Quit(a.ctx)
-	} else {
-		a.stop()
-	}
+	wr.Quit(a.ctx)
 	return nil
 }
 
 // copy-code
 func (a *App) actionCopyCode(cmd Command) error {
-	if a.ctx == nil {
-		return fmt.Errorf("复制失败，请手动复制")
-	}
 	a.service.Mu.Lock()
 	code := a.cfg.Code
 	a.service.Mu.Unlock()
 	return wr.ClipboardSetText(a.ctx, code)
-}
-
-// open-browser
-func (a *App) actionOpenBrowser(cmd Command) error {
-	return a.OpenBrowser()
 }
 
 func (a *App) idle() error {

@@ -3,11 +3,9 @@ package app
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -182,40 +180,6 @@ func SelfTest(report string, assets fs.FS) (err error) {
 		return fmt.Errorf("single file failed")
 	}
 	checks = append(checks, "Standalone file send without project registration")
-	control, e := NewControl(app)
-	if e != nil {
-		return e
-	}
-	defer control.Close()
-	req, _ := http.NewRequest("GET", control.origin+"/api/state", nil)
-	req.Header.Set("X-LPS-Token", control.token)
-	response, e := http.DefaultClient.Do(req)
-	if e != nil {
-		return e
-	}
-	var state map[string]any
-	json.NewDecoder(response.Body).Decode(&state)
-	response.Body.Close()
-	if response.StatusCode != 200 || state["name"] != app.cfg.Name {
-		return fmt.Errorf("local browser API failed")
-	}
-	response, e = http.Get(control.origin + "/api/state")
-	if e != nil {
-		return e
-	}
-	response.Body.Close()
-	if response.StatusCode != 403 {
-		return fmt.Errorf("unauthenticated browser access allowed")
-	}
-	response, e = http.Get(control.origin + "/")
-	if e != nil {
-		return e
-	}
-	response.Body.Close()
-	if response.StatusCode != 200 {
-		return fmt.Errorf("bundled frontend missing")
-	}
-	checks = append(checks, "Embedded Vue assets and authenticated loopback browser control")
 	app.disconnectAll(true)
 	if app.peer != nil {
 		return fmt.Errorf("disconnect state failed")
@@ -317,13 +281,6 @@ func SmokeFixture(app *App) (func(), error) {
 	} else if e = app.connect(ctx, fmt.Sprintf("127.0.0.1:%d", remote.Port()), true, ""); e != nil {
 		remote.Close()
 		return nil, e
-	}
-	if e = app.OpenBrowser(); e != nil {
-		remote.Close()
-		return nil, e
-	}
-	if app.args.Ready != "" {
-		engine.AtomicJSON(app.args.Ready, map[string]any{"url": app.control.URL, "source": source, "port": app.service.Port()})
 	}
 	return func() {
 		close(stopApprove)

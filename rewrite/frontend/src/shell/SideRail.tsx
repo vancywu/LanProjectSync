@@ -2,9 +2,7 @@ import { Badge, Button, makeStyles, tokens } from "@/ui/fluent";
 import {
   ArrowDownload24Regular,
   ArrowSync24Regular,
-  Bot24Regular,
   BookOpen24Regular,
-  DeviceMeetingRoomRemote24Regular,
   FolderOpen24Regular,
   Globe24Regular,
   History24Regular,
@@ -53,11 +51,8 @@ const MAIN_ITEMS: { value: NavTarget; label: string; icon: ReactElement }[] = [
 
 const TOOL_ITEMS: { value: NavTarget; label: string; icon: ReactElement }[] = [
   { value: "terminal", label: "远程终端", icon: <WindowConsole20Regular /> },
-  { value: "remote", label: "远程桌面", icon: <DeviceMeetingRoomRemote24Regular /> },
   { value: "history", label: "传输历史", icon: <History24Regular /> },
-  { value: "network", label: "网络认证", icon: <Globe24Regular /> },
   { value: "netbird", label: "异地组网", icon: <Globe24Regular /> },
-  { value: "assistant", label: "智能助手", icon: <Bot24Regular /> },
   { value: "ayakaleaf", label: "论文写作", icon: <BookOpen24Regular /> },
 ];
 

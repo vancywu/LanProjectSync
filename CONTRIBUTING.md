@@ -6,7 +6,7 @@
 
 1. 阅读 [架构说明](docs/ARCHITECTURE.md) 和 [协议说明](docs/PROTOCOL.md)。
 2. 确认改动不改变既有默认配置；如果必须改变，请在提交说明和文档中明确写出迁移方式。
-3. 不要在 Issue、日志、截图或提交中包含真实配对码、校园网密码、终端凭据、更新私钥或用户项目路径。
+3. 不要在 Issue、日志、截图或提交中包含真实配对码、终端凭据、更新私钥或用户项目路径。
 
 ## 环境
 
@@ -37,14 +37,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1 -Integration
-```
-
-或者：
-
-```powershell
-$env:LPS_INTEGRATION = '1'
-cd rewrite
-go test ./internal/campus
 ```
 
 Python 旧协议互通测试：

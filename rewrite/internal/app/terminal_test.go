@@ -1,11 +1,7 @@
 package app
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"io"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +10,7 @@ import (
 	"lanprojectsync/internal/terminal"
 )
 
-func TestTerminalAuthenticatedTwoAppFlowAndBrowserGuards(t *testing.T) {
+func TestTerminalAuthenticatedTwoAppFlow(t *testing.T) {
 	if !terminal.Supported() {
 		t.Skip("ConPTY unsupported")
 	}
@@ -26,7 +22,7 @@ func TestTerminalAuthenticatedTwoAppFlowAndBrowserGuards(t *testing.T) {
 	sender.service.Mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if e := sender.connect(ctx, receiver.Address(), true, ""); e != nil {
+	if e := sender.connect(ctx, testAddress(receiver), true, ""); e != nil {
 		t.Fatal(e)
 	}
 	if _, e := sender.Terminal("", terminal.Command{Op: "create", Shell: "cmd", Cols: 80, Rows: 24}); e == nil {
@@ -85,30 +81,6 @@ func TestTerminalAuthenticatedTwoAppFlowAndBrowserGuards(t *testing.T) {
 	sender.mu.Unlock()
 	if tp == nil || tp.client.CurrentTransferPaths() != nil {
 		t.Fatal("terminal shares transfer retries")
-	}
-	control, e := NewControl(sender)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer control.Close()
-	body, _ := json.Marshal(terminal.Command{Op: "list"})
-	for _, test := range []struct {
-		token, origin string
-		want          int
-	}{{"", control.origin, 403}, {control.token, "https://untrusted.example", 403}, {control.token, "", 403}, {control.token, control.origin, 200}} {
-		req, _ := http.NewRequest("POST", control.origin+"/api/terminal", bytes.NewReader(body))
-		req.Header.Set("X-LPS-Token", test.token)
-		req.Header.Set("Origin", test.origin)
-		req.Header.Set("Content-Type", "application/json")
-		response, e := http.DefaultClient.Do(req)
-		if e != nil {
-			t.Fatal(e)
-		}
-		io.Copy(io.Discard, response.Body)
-		response.Body.Close()
-		if response.StatusCode != test.want {
-			t.Fatalf("browser guard: got %d want %d", response.StatusCode, test.want)
-		}
 	}
 	grant := receiver.terminals.Local().Grants[0]
 	if _, e = receiver.Terminal("", terminal.Command{Op: "revoke", ID: grant.ID}); e != nil {
