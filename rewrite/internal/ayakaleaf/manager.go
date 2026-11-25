@@ -88,6 +88,7 @@ type Manager struct {
 	mu          sync.Mutex
 	refreshMu   sync.Mutex
 	actionMu    sync.Mutex
+	saveMu      sync.Mutex
 	keepAliveMu sync.Mutex
 	dataDir     string
 	statePath   string
@@ -271,7 +272,7 @@ func (m *Manager) Refresh(ctx context.Context) error {
 	m.mu.Unlock()
 	_ = m.save()
 
-	probe, err := m.runWSLTimeout(ctx, distro, probeScript(), 15*time.Second)
+	probe, err := m.runWSLProbe(ctx, distro, probeScript(), 15*time.Second)
 	if err != nil {
 		m.mu.Lock()
 		m.view.Supported = true
@@ -367,20 +368,23 @@ func (m *Manager) launchWithDetail(ctx context.Context, operation, detail string
 	go func() {
 		defer m.actionMu.Unlock()
 		err := work(ctx)
+		if err != nil {
+			m.mu.Lock()
+			m.view.Logs = appendLimited(m.view.Logs, err.Error(), 200)
+			m.mu.Unlock()
+		}
+		_ = m.Refresh(context.Background())
 		m.mu.Lock()
 		m.view.Busy = false
 		m.view.Operation = ""
 		if err != nil {
 			m.view.Error = err.Error()
 			m.view.Status = "操作未完成"
-			m.view.Logs = appendLimited(m.view.Logs, err.Error(), 200)
 		} else {
 			m.view.Error = ""
-			m.view.Status = "操作完成"
 		}
 		m.mu.Unlock()
 		m.signal()
-		_ = m.Refresh(context.Background())
 	}()
 	return nil
 }
@@ -416,6 +420,8 @@ func (m *Manager) addLog(line string) {
 }
 
 func (m *Manager) save() error {
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
 	m.mu.Lock()
 	state := m.saved
 	m.mu.Unlock()
@@ -426,16 +432,23 @@ func (m *Manager) save() error {
 	if err != nil {
 		return err
 	}
-	tmp := m.statePath + ".tmp"
-	if err = os.WriteFile(tmp, raw, 0600); err != nil {
+	tmp, err := os.CreateTemp(m.dataDir, "manager-*.json.tmp")
+	if err != nil {
 		return err
 	}
-	if err = os.WriteFile(m.statePath, raw, 0600); err != nil {
-		_ = os.Remove(tmp)
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err = tmp.Write(raw); err == nil {
+		err = tmp.Sync()
+	}
+	closeErr := tmp.Close()
+	if err != nil {
 		return err
 	}
-	_ = os.Remove(tmp)
-	return nil
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmpPath, m.statePath)
 }
 
 func (m *Manager) signal() {

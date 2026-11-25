@@ -119,6 +119,11 @@ func (m *Manager) MarkInstalled() {
 		verified := m.candidate.verified
 		m.local = &verified
 		m.localPath = m.readyPath
+		m.candidate = nil
+		m.chunkReady = nil
+		m.partialPath = ""
+		m.statePath = ""
+		m.readyPath = ""
 		m.current = verified.Manifest.Version
 		m.sequence = verified.Manifest.Sequence
 		m.view.CurrentVersion = m.current

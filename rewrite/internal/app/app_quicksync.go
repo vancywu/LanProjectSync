@@ -32,9 +32,15 @@ func remoteTree(client *engine.Client, project, rel string, out map[string]engin
 	if err != nil {
 		return err
 	}
+	if listing.Truncated {
+		return fmt.Errorf("远端目录 %q 条目过多（已截断），请改用项目同步", rel)
+	}
 	for _, entry := range listing.Entries {
-		if entry.Link {
+		if entry.Link || engine.InternalPath(entry.Name) {
 			continue
+		}
+		if err := validBaseName(entry.Name); err != nil {
+			return fmt.Errorf("对端返回了无法安全同步的名称 %q：%w", entry.Name, err)
 		}
 		child := path.Join(rel, entry.Name)
 		if entry.Dir {
@@ -113,7 +119,10 @@ func (a *App) QuickSyncPreview(project, localPath, remotePath, direction string,
 	if client == nil {
 		return QuickSyncPlan{}, fmt.Errorf("请先连接设备")
 	}
-	if direction != "push" && protectedLocalPath(localPath) {
+	if direction != "push" && direction != "pull" {
+		return QuickSyncPlan{}, fmt.Errorf("同步方向无效")
+	}
+	if a.overlapsData(localPath) || internalLocalPath(localPath) || (direction != "push" && protectedLocalPath(localPath)) {
 		return QuickSyncPlan{}, fmt.Errorf("不能向系统目录或用户目录同步")
 	}
 	local := map[string]engine.FileEntry{}
@@ -168,7 +177,10 @@ func (a *App) QuickSync(project, localPath, remotePath, direction string, mirror
 	if client == nil {
 		return fmt.Errorf("请先连接设备")
 	}
-	if direction != "push" && protectedLocalPath(localPath) {
+	if direction != "push" && direction != "pull" {
+		return fmt.Errorf("同步方向无效")
+	}
+	if a.overlapsData(localPath) || internalLocalPath(localPath) || (direction != "push" && protectedLocalPath(localPath)) {
 		return fmt.Errorf("不能向系统目录或用户目录同步")
 	}
 	local := map[string]engine.FileEntry{}
@@ -235,6 +247,9 @@ func (a *App) QuickSync(project, localPath, remotePath, direction string, mirror
 				if localNames[name] {
 					continue
 				}
+				if err := validBaseName(name); err != nil || engine.InternalPath(name) {
+					continue
+				}
 				var reply map[string]any
 				opCtx, opCancel := context.WithTimeout(context.Background(), 20*time.Second)
 				err := client.Call(opCtx, "POST", "/fs/op", map[string]string{
@@ -267,7 +282,14 @@ func (a *App) QuickSync(project, localPath, remotePath, direction string, mirror
 			if remoteNames[name] {
 				continue
 			}
-			if err := recycleLocalPath(filepath.Join(localPath, name)); err != nil {
+			if err := validBaseName(name); err != nil || engine.InternalPath(name) {
+				return fmt.Errorf("本地包含无法安全清理的名称 %q", name)
+			}
+			target, err := containedJoin(localPath, name)
+			if err != nil {
+				return err
+			}
+			if err := recycleLocalPath(target); err != nil {
 				return err
 			}
 		}

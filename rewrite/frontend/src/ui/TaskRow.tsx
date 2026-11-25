@@ -3,7 +3,12 @@ import { Badge, ProgressBar, makeStyles, mergeClasses, tokens } from "@/ui/fluen
 import type { BadgeProps } from "@/ui/fluent";
 
 const useStyles = makeStyles({
-  row: { display: "grid", gap: "6px", padding: "10px 0", borderBottom: "1px solid " + tokens.colorNeutralStroke3, ":last-child": { borderBottom: "none" } },
+  row: {
+    display: "grid", gap: "8px", padding: "12px 14px",
+    borderRadius: "10px",
+    border: "1px solid " + tokens.colorNeutralStroke3,
+    backgroundColor: tokens.colorNeutralBackground2,
+  },
   head: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0 },
   title: { flex: 1, minWidth: 0, fontWeight: tokens.fontWeightSemibold, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
   meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200 },
@@ -14,14 +19,12 @@ interface Props {
   title: ReactNode;
   badge?: ReactNode;
   meta?: ReactNode;
-  /** 0..1; omit to hide the progress bar. */
   value?: number;
   actions?: ReactNode;
   tone?: BadgeProps["color"];
   className?: string;
 }
 
-/** A transfer row shared by the network queue and the file task queue. */
 export default function TaskRow({ title, badge, meta, value, actions, tone = "informative", className }: Props) {
   const styles = useStyles();
   return (

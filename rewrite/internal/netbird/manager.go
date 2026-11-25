@@ -142,6 +142,9 @@ func (m *Manager) Start(ctx context.Context, managementURL, deviceName, setupKey
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 
+	if serve == nil || port < 1 || port > 65535 {
+		return errors.New("同步服务尚未就绪")
+	}
 	managementURL, err := normalizeManagementURL(managementURL)
 	if err != nil {
 		return err
@@ -235,6 +238,7 @@ func (m *Manager) Start(ctx context.Context, managementURL, deviceName, setupKey
 	err = client.Start(startCtx)
 	cancelStart()
 	if err != nil {
+		_ = stopClient(client)
 		return fmt.Errorf("连接 NetBird 失败：%w", err)
 	}
 	config, err := client.GetConfig()
@@ -260,6 +264,10 @@ func (m *Manager) Start(ctx context.Context, managementURL, deviceName, setupKey
 			_ = stopClient(client)
 			return fmt.Errorf("加密保存本机身份失败：%w", err)
 		}
+		m.mu.Lock()
+		m.view.HasIdentity = true
+		m.mu.Unlock()
+		m.signal()
 	}
 
 	listener, err := client.ListenTCP(net.JoinHostPort("", fmt.Sprint(port)))

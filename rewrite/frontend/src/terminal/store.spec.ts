@@ -9,7 +9,7 @@ const { terminalMock, getTerminalSettingsMock } = vi.hoisted(() => ({
 vi.mock("@/api", () => ({ terminal: terminalMock }));
 vi.mock("./settings", () => ({ getTerminalSettings: getTerminalSettingsMock }));
 
-import { closeTab, openTerminal, useTerminalStore } from "./store";
+import { addPane, closeTab, openTerminal, useTerminalStore } from "./store";
 
 describe("terminal approval polling", () => {
   beforeEach(() => {
@@ -65,6 +65,48 @@ describe("terminal approval polling", () => {
     expect(tab?.status).toBe("ready");
     expect(tab?.panes).toHaveLength(1);
     if (id) await closeTab(id);
+    unmount();
+  });
+
+  it("evicts cached approval when permission is rejected or revoked so retry re-requests access", async () => {
+    terminalMock
+      .mockResolvedValueOnce({ state: "approved" })
+      .mockResolvedValueOnce({ id: "s-1", name: "PS" })
+      .mockRejectedValueOnce(new Error("终端权限未批准"))
+      .mockResolvedValueOnce({ state: "waiting", id: "permission-retry" })
+      .mockResolvedValueOnce({ state: "approved", id: "permission-retry" })
+      .mockResolvedValueOnce({ id: "s-2", name: "PS" });
+
+    const { result, unmount } = renderHook(() => useTerminalStore());
+    let firstId: string | null = null;
+    await act(async () => {
+      firstId = await openTerminal({ hostKey: "revoked-peer", hostName: "主机A", newTab: true });
+    });
+    expect(result.current.tabs.find((item) => item.id === firstId)?.status).toBe("ready");
+
+    let secondId: string | null = null;
+    await act(async () => {
+      secondId = await openTerminal({ hostKey: "revoked-peer", hostName: "主机A", newTab: true });
+    });
+    expect(result.current.tabs.find((item) => item.id === secondId)?.status).toBe("error");
+
+    const callsBeforeRetry = terminalMock.mock.calls.length;
+    await act(async () => {
+      const retry = addPane(secondId!);
+      await vi.advanceTimersByTimeAsync(1500);
+      await retry;
+    });
+    const retryOps = terminalMock.mock.calls.slice(callsBeforeRetry).map((call) => call[1].op);
+    expect(retryOps).toEqual(["request", "permission", "create"]);
+
+    if (firstId) {
+      terminalMock.mockResolvedValueOnce({});
+      await closeTab(firstId);
+    }
+    if (secondId) {
+      terminalMock.mockResolvedValueOnce({});
+      await closeTab(secondId);
+    }
     unmount();
   });
 });

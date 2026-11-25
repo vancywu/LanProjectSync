@@ -86,6 +86,9 @@ function updatePane(tabId: string, paneId: string, patch: Partial<TermPane>) {
   emit();
 }
 function errorText(error: unknown) { return String(error).replace(/^Error: /, ""); }
+function isPermissionRevoked(message: string): boolean {
+  return ["终端权限未批准", "未授权", "未批准", "rejected"].some((token) => message.includes(token));
+}
 
 function uniqueName(base: string, used: string[]): string {
   const clean = (base || "终端").replace(/\s+/g, " ").trim().slice(0, 80) || "终端";
@@ -104,11 +107,13 @@ export async function ensureAccess(tab: TermTab): Promise<boolean> {
   try {
     reply = await api.terminal(tab.hostKey, { op: "request" });
   } catch (error) {
-    update(tab.id, { status: "error", message: errorText(error) });
+    const msg = errorText(error);
+    if (isPermissionRevoked(msg)) approved.delete(tab.hostKey);
+    update(tab.id, { status: "error", message: msg });
     return false;
   }
   if (reply.state === "approved") { approved.add(tab.hostKey); update(tab.id, { status: "ready", message: "" }); return true; }
-  if (reply.state === "rejected") { update(tab.id, { status: "rejected", message: "对方拒绝了终端访问申请" }); return false; }
+  if (reply.state === "rejected") { approved.delete(tab.hostKey); update(tab.id, { status: "rejected", message: "对方拒绝了终端访问申请" }); return false; }
   update(tab.id, { status: "waiting", message: "等待对方批准" });
   let consecutiveErrors = 0;
   for (let attempt = 0; attempt < 240; attempt += 1) {
@@ -118,8 +123,8 @@ export async function ensureAccess(tab: TermTab): Promise<boolean> {
       const check = await api.terminal(tab.hostKey, { op: "permission", id: reply.id || "" });
       consecutiveErrors = 0;
       if (check.state === "approved") { approved.add(tab.hostKey); update(tab.id, { status: "ready", message: "" }); return true; }
-      if (check.state === "rejected") { update(tab.id, { status: "rejected", message: "对方拒绝了终端访问申请" }); return false; }
-      if (check.state !== "waiting") { update(tab.id, { status: "error", message: "授权申请已失效，请重新打开终端" }); return false; }
+      if (check.state === "rejected") { approved.delete(tab.hostKey); update(tab.id, { status: "rejected", message: "对方拒绝了终端访问申请" }); return false; }
+      if (check.state !== "waiting") { approved.delete(tab.hostKey); update(tab.id, { status: "error", message: "授权申请已失效，请重新打开终端" }); return false; }
     } catch {
       consecutiveErrors += 1;
       if (consecutiveErrors >= TERMINAL_APPROVAL_MAX_CONSECUTIVE_ERRORS) {
@@ -146,7 +151,13 @@ export async function addPane(tabId: string): Promise<void> {
     const pane: TermPane = { id: "pane-" + reply.id, sessionId: String(reply.id), name: uniqueName(reply.name || tab.projectName || tab.hostName, used), shell, project: tab.project, dir: tab.dir, state: "running", exit: 0 };
     update(tabId, { panes: [...tab.panes, pane], activePane: pane.id, status: "ready", message: "" });
   } catch (error) {
-    update(tabId, { status: "error", message: errorText(error) });
+    const msg = errorText(error);
+    if (isPermissionRevoked(msg)) {
+      approved.delete(tab.hostKey);
+      update(tabId, { status: msg.includes("拒绝") ? "rejected" : "error", message: msg });
+    } else {
+      update(tabId, { status: "error", message: msg });
+    }
   } finally {
     busy.delete(tabId);
   }

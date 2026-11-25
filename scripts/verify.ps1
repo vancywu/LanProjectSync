@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     本地统一验证入口，分五档：Quick / Core / FrontendOnly / Full / Race。
 
@@ -107,12 +107,12 @@ if (-not $gofmt) {
 function Ensure-FrontendDist {
     param([string]$Reason)
     if (-not (Test-Path -LiteralPath (Join-Path $frontend 'dist\index.html'))) {
-        throw "Go 主程序嵌入 frontend/dist（$Reason）；先执行 npm.cmd run build，或使用 -FrontendOnly。"
+        throw "Go 主程序运行依赖 frontend/dist（$Reason）；先执行 npm.cmd run build，或去掉 -SkipFrontend。"
     }
 }
 
 # ---------------------------------------------------------------- 前端
-if ($tier -in @('Full', 'FrontendOnly')) {
+if (($tier -eq 'FrontendOnly') -or ($tier -eq 'Full' -and -not $SkipFrontend)) {
     $npm = Resolve-Tool 'npm.cmd' $null
     if (-not $npm) { throw '未找到 npm.cmd，请安装 Node.js。' }
     Push-Location $frontend

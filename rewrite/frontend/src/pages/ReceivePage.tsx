@@ -5,15 +5,25 @@ import { runCommand, useAppState } from "@/app/state";
 import PageShell from "@/app/PageShell";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { jobFinished, jobPausable, jobResumable, jobWaiting } from "@/lib/jobs";
-import { jobStateLabel, percentOf, phaseLabel, remainingText } from "@/lib/progress";
+import { jobStateLabel, percentOf, phaseLabel, progressSummary, remainingText } from "@/lib/progress";
 import EmptyState from "@/ui/EmptyState";
 import Panel from "@/ui/Panel";
 import MetricStrip from "@/ui/MetricStrip";
 
 const useStyles = makeStyles({
-  meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
-  progress: { display: "grid", gap: "4px" },
-  actions: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", paddingTop: "10px", borderTop: "1px solid " + tokens.colorNeutralStroke3 },
+  meta: {
+    color: tokens.colorNeutralForeground3,
+    fontSize: tokens.fontSizeBase200,
+    fontVariantNumeric: "tabular-nums",
+  },
+  progress: {
+    display: "grid",
+    gap: "6px",
+    padding: "10px 12px",
+    borderRadius: "10px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    border: "1px solid " + tokens.colorNeutralStroke3,
+  },
   spacer: { flex: 1 },
 });
 
@@ -39,14 +49,24 @@ export default function ReceivePage({ onReview }: { onReview: (job: Job) => void
   return (
     <PageShell
       title="接收申请"
+      subtitle="审批来自对端设备的文件与项目同步请求"
       badge={<Badge appearance="tint" color={jobs.length ? "warning" : "subtle"}>{jobs.length} 个任务</Badge>}
     >
       {jobs.length === 0 ? (
-        <EmptyState icon={<MailInbox24Regular />} title="暂无接收申请" />
+        <EmptyState
+          icon={<MailInbox24Regular />}
+          title="暂无接收申请"
+          text="当局域网设备向本机发送文件或请求同步时，申请卡片会出现在这里"
+        />
       ) : jobs.map((job) => {
         const progress = job.progress;
-        const percent = progress?.total ? percentOf(progress) || 0 : 0;
+        const percent = progress?.total ? percentOf(progress) : undefined;
         const waiting = jobWaiting(job);
+        const summary = progress
+          ? (progress.phase === "transfer" && progress.total
+            ? formatBytes(progress.done) + " / " + formatBytes(progress.total)
+            : progressSummary(progress))
+          : "";
         return (
           <Panel
             key={job.id}
@@ -72,8 +92,13 @@ export default function ReceivePage({ onReview }: { onReview: (job: Job) => void
             ]} />
             {progress && !waiting && job.state !== "paused" ? (
               <div className={styles.progress}>
-                <ProgressBar value={percent / 100} />
-                <Text className={styles.meta}>{phaseLabel(progress, jobStateLabel(job.state))}{progress.phase === "transfer" ? " · " + formatBytes(progress.done) + " / " + formatBytes(progress.total) + (progress.speed ? " · " + formatBytes(progress.speed) + "/s" : "") : ""}{remainingText(progress) ? " · 剩余 " + remainingText(progress) : ""}</Text>
+                <ProgressBar value={percent === undefined ? undefined : percent / 100} />
+                <Text className={styles.meta}>
+                  {phaseLabel(progress, jobStateLabel(job.state))}
+                  {summary ? " · " + summary : ""}
+                  {progress.phase === "transfer" && progress.speed ? " · " + formatBytes(progress.speed) + "/s" : ""}
+                  {remainingText(progress) ? " · 剩余 " + remainingText(progress) : ""}
+                </Text>
               </div>
             ) : null}
           </Panel>

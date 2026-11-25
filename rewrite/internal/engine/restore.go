@@ -189,7 +189,7 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 		}
 	}
 	if len(p.Actions) == 0 {
-		p, e = BuildPlanModeSkipped(p.Source, p.Target, p.Selections, p.Mirror, p.Quick, p.Skipped, p.Skipped)
+		p, e = BuildPlanModeSkippedExcluded(p.Source, p.Target, p.Selections, p.Exclusions, p.Mirror, p.Quick, p.Skipped, p.Skipped)
 		if e != nil {
 			return record, e
 		}
@@ -236,7 +236,24 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 	}
 	defer ops.Close()
 	if j.Bulk != "" {
-		return restoreBulk(ctx, record, rootFS, &j, p, ops, store, force)
+		useActionBackup := false
+		if j.BulkSwap && !j.TemporaryOld && j.State == "complete" {
+			if target, nameErr := RootName(j.Bulk); nameErr == nil {
+				rollback := filepath.Join(".lps-rollback-"+j.ID, filepath.FromSlash(target))
+				if _, rbErr := rootFS.Lstat(rollback); os.IsNotExist(rbErr) {
+					useActionBackup = true
+				}
+			}
+		}
+		if !useActionBackup {
+			return restoreBulk(ctx, record, rootFS, &j, p, ops, store, force)
+		}
+		intents := make([]Intent, len(p.Actions))
+		for i := range p.Actions {
+			intents[i] = Intent{Action: i}
+		}
+		ops.Close()
+		ops = &operationIndex{legacy: intents}
 	}
 	for i := 0; i < ops.Len(); i++ {
 		in, readErr := ops.At(i)

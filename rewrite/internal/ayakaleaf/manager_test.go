@@ -1,10 +1,14 @@
 package ayakaleaf
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseFields(t *testing.T) {
@@ -112,5 +116,65 @@ func TestFriendlyWSLError(t *testing.T) {
 	}
 	if got := friendlyWSLError(errors.New("some other error")); got != "some other error" {
 		t.Errorf("unexpected passthrough: %q", got)
+	}
+}
+
+func TestSaveAtomicAndPreservesFailedActionStatus(t *testing.T) {
+	dataDir := t.TempDir()
+	m := New(dataDir, nil)
+	m.mu.Lock()
+	m.saved.Port = 18123
+	m.saved.LAN = true
+	m.mu.Unlock()
+	if err := m.save(); err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(m.statePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ".tmp") {
+			t.Fatalf("leftover temp file after atomic save: %s", entry.Name())
+		}
+	}
+	reloaded := New(dataDir, nil)
+	if reloaded.View().Port != 18123 || !reloaded.View().LANEnabled {
+		t.Fatalf("saved state did not persist cleanly: %+v", reloaded.View())
+	}
+
+	if err := m.launchWithDetail(context.Background(), "测试操作", "starting", func(context.Context) error {
+		return errors.New("simulated failure")
+	}); err != nil {
+		t.Fatalf("launchWithDetail returned unexpected start error: %v", err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		view := m.View()
+		if !view.Busy {
+			if view.Error != "simulated failure" || view.Status != "操作未完成" {
+				t.Fatalf("failed action status overwritten: status=%q error=%q", view.Status, view.Error)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for launchWithDetail goroutine")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestWslToolkitBootstrapSkipsRuntimeCopyOnProbe(t *testing.T) {
+	probeBootstrap := wslToolkitBootstrap(`C:\data\ayakaleaf`, false)
+	if strings.Contains(probeBootstrap, "cp -a \"$BASE/toolkit/.\"") || strings.Contains(probeBootstrap, "overleaf.rc") {
+		t.Fatalf("probe bootstrap should not clone toolkit or rewrite overleaf.rc:\n%s", probeBootstrap)
+	}
+	if !strings.Contains(probeBootstrap, `export GENERALSTORE_AYAKALEAF_TOOLKIT="$BASE/toolkit"`) {
+		t.Fatalf("probe bootstrap missing toolkit path export")
+	}
+
+	actionBootstrap := wslToolkitBootstrap(`C:\data\ayakaleaf`, true)
+	if !strings.Contains(actionBootstrap, `cp -a "$BASE/toolkit/." "$RUNTIME/"`) {
+		t.Fatalf("action bootstrap missing runtime staging:\n%s", actionBootstrap)
 	}
 }

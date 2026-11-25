@@ -120,12 +120,37 @@ func (m *Manager) download(ctx context.Context, c *candidate) error {
 	fallbackContext := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	m.mu.Lock()
+	readyPath := m.readyPath
+	alreadyReady := readyPath != "" && m.view.CanInstall && m.view.Downloaded
+	m.mu.Unlock()
+	if alreadyReady {
+		if _, err := os.Stat(readyPath); err == nil {
+			m.mu.Lock()
+			m.view.Status = "更新已下载，可安装"
+			m.view.Error = ""
+			m.mu.Unlock()
+			return nil
+		}
+	}
 	if m.partialPath == "" || m.statePath == "" {
 		if err := m.preparePartial(c); err != nil {
 			return err
 		}
 	}
-	f, err := os.OpenFile(m.partialPath, os.O_RDWR, 0600)
+	m.mu.Lock()
+	readyPath = m.readyPath
+	alreadyReady = readyPath != "" && m.view.CanInstall && m.view.Downloaded
+	partialPath := m.partialPath
+	m.mu.Unlock()
+	if alreadyReady {
+		m.mu.Lock()
+		m.view.Status = "更新已下载，可安装"
+		m.view.Error = ""
+		m.mu.Unlock()
+		return nil
+	}
+	f, err := os.OpenFile(partialPath, os.O_RDWR, 0600)
 	if err != nil {
 		return err
 	}
@@ -457,7 +482,16 @@ func hashFile(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func cleanupOtherCaches(root, keep, asset string) error {
+func cleanupOtherCaches(root, keep, asset string, extraKeep ...string) error {
+	keepSet := map[string]bool{}
+	if keep != "" {
+		keepSet[strings.ToLower(keep)] = true
+	}
+	for _, digest := range extraKeep {
+		if digest != "" {
+			keepSet[strings.ToLower(digest)] = true
+		}
+	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return err
@@ -471,7 +505,7 @@ func cleanupOtherCaches(root, keep, asset string) error {
 				break
 			}
 		}
-		if digest == "" || digest == keep || len(digest) != 64 {
+		if digest == "" || keepSet[strings.ToLower(digest)] || len(digest) != 64 {
 			continue
 		}
 		if _, err := hex.DecodeString(digest); err != nil {

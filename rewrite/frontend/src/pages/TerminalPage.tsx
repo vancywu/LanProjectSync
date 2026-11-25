@@ -26,22 +26,92 @@ import EmptyState from "@/ui/EmptyState";
 import PageBar from "@/ui/PageBar";
 
 const useStyles = makeStyles({
-  root: { display: "flex", flexDirection: "column", height: "100%", minHeight: 0 },
+  root: { display: "flex", flexDirection: "column", height: "100%", minHeight: 0, backgroundColor: tokens.colorNeutralBackground2 },
   body: { flex: 1, display: "flex", minHeight: 0 },
   main: { flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 },
   grow: { flex: 1 },
-  panes: { flex: 1, display: "flex", minWidth: 0, minHeight: 0, position: "relative", gap: "4px", padding: "4px" },
-  pane: { display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusMedium, overflow: "hidden", backgroundColor: tokens.colorNeutralBackground1 },
-  paneHead: { display: "flex", alignItems: "center", gap: "8px", padding: "3px 6px 3px 10px", minHeight: "30px", backgroundColor: tokens.colorNeutralBackground2, borderBottom: "1px solid " + tokens.colorNeutralStroke3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200, color: tokens.colorNeutralForeground3 },
+  panes: { flex: 1, display: "flex", minWidth: 0, minHeight: 0, position: "relative", gap: "8px", padding: "8px" },
+  pane: {
+    display: "flex",
+    flexDirection: "column",
+    minWidth: 0,
+    minHeight: 0,
+    border: "1px solid " + tokens.colorNeutralStroke2,
+    borderRadius: "12px",
+    overflow: "hidden",
+    backgroundColor: tokens.colorNeutralBackground1,
+    boxShadow: "var(--gs-card-shadow, none)",
+  },
+  paneActive: {
+    border: "1px solid " + tokens.colorBrandStroke2,
+  },
+  paneHead: {
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    padding: "4px 8px 4px 12px",
+    minHeight: "34px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    borderBottom: "1px solid " + tokens.colorNeutralStroke3,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    color: tokens.colorNeutralForeground2,
+    fontWeight: tokens.fontWeightMedium,
+  },
   paneBody: { flex: 1, minHeight: 0 },
   gate: { flex: 1, display: "grid", placeItems: "center", padding: "24px", textAlign: "center" },
   gateInner: { display: "grid", gap: "10px", maxWidth: "420px", justifyItems: "center" },
-  side: { width: "320px", flexShrink: 0, borderLeft: "1px solid " + tokens.colorNeutralStroke2, display: "flex", flexDirection: "column", minHeight: 0, backgroundColor: tokens.colorNeutralBackground2 },
-  sideHead: { display: "flex", alignItems: "center", gap: "8px", padding: "10px 10px 10px 14px", borderBottom: "1px solid " + tokens.colorNeutralStroke3, fontWeight: tokens.fontWeightSemibold },
-  sideBody: { flex: 1, overflow: "auto", scrollbarGutter: "stable", padding: "12px", display: "grid", gap: "8px", alignContent: "start" },
-  cmd: { display: "grid", gap: "2px", padding: "8px 10px", width: "100%", minHeight: "unset", border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground1, cursor: "pointer", textAlign: "left", justifyContent: "start", ":hover": { border: "1px solid " + tokens.colorBrandStroke1 } },
+  side: {
+    width: "310px",
+    flexShrink: 0,
+    borderLeft: "1px solid " + tokens.colorNeutralStroke2,
+    display: "flex",
+    flexDirection: "column",
+    minHeight: 0,
+    backgroundColor: tokens.colorNeutralBackground1,
+  },
+  sideHead: {
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    minHeight: "50px",
+    padding: "0 10px 0 14px",
+    borderBottom: "1px solid " + tokens.colorNeutralStroke3,
+    fontWeight: tokens.fontWeightSemibold,
+  },
+  sideBody: {
+    flex: 1,
+    overflow: "auto",
+    scrollbarGutter: "stable",
+    padding: "12px",
+    display: "grid",
+    gap: "10px",
+    alignContent: "start",
+  },
+  cmd: {
+    display: "grid",
+    gap: "3px",
+    padding: "10px 12px",
+    width: "100%",
+    minHeight: "unset",
+    border: "1px solid " + tokens.colorNeutralStroke2,
+    borderRadius: "10px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    cursor: "pointer",
+    textAlign: "left",
+    justifyContent: "start",
+    ":hover": { border: "1px solid " + tokens.colorBrandStroke1 },
+  },
   mono: { fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200 },
-  metric: { display: "grid", gap: "3px", padding: "9px 10px", border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground1 },
+  metric: {
+    display: "grid",
+    gap: "5px",
+    padding: "10px 12px",
+    border: "1px solid " + tokens.colorNeutralStroke2,
+    borderRadius: "10px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    fontVariantNumeric: "tabular-nums",
+  },
   hint: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
 });
 
@@ -169,7 +239,9 @@ export default function TerminalPage() {
                 </div>
               </div>
             ) : tab.panes.map((pane, index) => (
-              <div key={pane.id} className={styles.pane}
+              <div
+                key={pane.id}
+                className={pane.id === activePane?.id && tab.panes.length > 1 ? styles.pane + " " + styles.paneActive : styles.pane}
                 style={tab.panes.length === 1 ? { flex: "1 1 auto" } : tab.panes.length === 2 ? (index === 0 ? { flex: "0 0 " + (tab.ratio * 100) + "%" } : { flex: "1 1 0" }) : { flex: "1 1 0" }}
                 onClick={() => setActivePane(tab.id, pane.id)}>
                 <div className={styles.paneHead}>

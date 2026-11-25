@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -137,5 +138,53 @@ func TestRestoreBulkSwapLeavesUntouchedOldTree(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(target, "value.txt"))
 	if err != nil || string(got) != "old" {
 		t.Fatalf("untouched target was modified: %q %v", got, err)
+	}
+}
+
+func TestApplyWithBackupOnExistingSubtreeSupportsRestore(t *testing.T) {
+	a, b, data, s, c := fixture(t)
+	put(t, a, "dir/changed.txt", "new")
+	put(t, a, "dir/keep.txt", "same")
+	put(t, b, "dir/changed.txt", "old")
+	put(t, b, "dir/keep.txt", "same")
+	p := plan(t, a, b, []string{""}, false)
+	id, err := s.Request(Request{Project: "project", Direction: "push", Plan: p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Approve(id, ""); err != nil {
+		t.Fatal(err)
+	}
+	status, _ := s.Status(id)
+	grant := status["grant"].(string)
+	if err := c.Upload(context.Background(), id, "dir/changed.txt", a, p.Source["dir/changed.txt"], grant, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	record, err := ApplyWithBackup(context.Background(), b, data, id, p, nil, false, nil, nil, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawJournal, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var appliedJournal Journal
+	if err := json.Unmarshal(rawJournal, &appliedJournal); err != nil {
+		t.Fatal(err)
+	}
+	if !appliedJournal.BulkSwap {
+		t.Fatalf("expected BulkSwap=true with backup enabled, got %+v", appliedJournal)
+	}
+	if got, _ := os.ReadFile(filepath.Join(b, "dir/changed.txt")); string(got) != "new" {
+		t.Fatalf("changed.txt = %q, want new", got)
+	}
+	if _, err := Restore(context.Background(), record, false, nil); err != nil {
+		t.Fatalf("restore failed with backup enabled on existing subtree: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(b, "dir/changed.txt")); string(got) != "old" {
+		t.Fatalf("changed.txt = %q, want old after restore", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(b, "dir/keep.txt")); string(got) != "same" {
+		t.Fatalf("keep.txt = %q, want same", got)
 	}
 }

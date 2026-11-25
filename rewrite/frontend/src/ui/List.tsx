@@ -2,26 +2,29 @@ import type { ReactNode } from "react";
 import { makeStyles, mergeClasses, tokens } from "@/ui/fluent";
 
 const useStyles = makeStyles({
-  list: { display: "grid", minWidth: 0 },
+  list: { display: "grid", gap: "6px", minWidth: 0 },
   row: {
-    display: "flex", alignItems: "center", gap: "10px", minWidth: 0, minHeight: "44px",
-    padding: "6px 4px", borderBottom: "1px solid " + tokens.colorNeutralStroke3,
-    ":last-child": { borderBottom: "none" },
+    display: "flex", alignItems: "center", gap: "12px", minWidth: 0, minHeight: "50px",
+    padding: "8px 12px", borderRadius: "10px",
+    border: "1px solid " + tokens.colorNeutralStroke3,
+    backgroundColor: tokens.colorNeutralBackground2,
+    transitionProperty: "background-color, border-color",
+    transitionDuration: "120ms",
+    ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover, border: "1px solid " + tokens.colorNeutralStroke2 },
   },
   interactive: {
-    cursor: "pointer", borderRadius: tokens.borderRadiusMedium,
-    ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover },
-    ":focus-visible": { outline: "1px solid " + tokens.colorStrokeFocus2, outlineOffset: "-1px" },
+    cursor: "pointer",
+    ":focus-visible": { outline: "2px solid " + tokens.colorBrandStroke1, outlineOffset: "-1px" },
   },
   leading: {
-    display: "grid", placeItems: "center", width: "26px", height: "26px", flexShrink: 0,
-    borderRadius: tokens.borderRadiusSmall, backgroundColor: tokens.colorNeutralBackground3,
-    color: tokens.colorNeutralForeground2,
+    display: "grid", placeItems: "center", width: "32px", height: "32px", flexShrink: 0,
+    borderRadius: "9px", backgroundColor: tokens.colorBrandBackground2,
+    color: tokens.colorBrandForeground1,
   },
-  copy: { display: "grid", gap: "1px", minWidth: 0, flex: 1 },
+  copy: { display: "grid", gap: "2px", minWidth: 0, flex: 1 },
   title: {
-    fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300, whiteSpace: "nowrap",
-    overflow: "hidden", textOverflow: "ellipsis",
+    fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300, fontWeight: tokens.fontWeightSemibold,
+    whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
   },
   subtitle: {
     color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200,

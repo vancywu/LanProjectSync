@@ -27,9 +27,24 @@ import ResultDialog from "@/review/ResultDialog";
 import { openTerminal as openTerminalSession } from "@/terminal/store";
 
 const useStyles = makeStyles({
-  root: { height: "100vh", display: "flex", flexDirection: "column", minHeight: 0, backgroundColor: tokens.colorNeutralBackground2, color: tokens.colorNeutralForeground1 },
-  body: { flex: 1, display: "flex", minHeight: 0 },
-  main: { flex: 1, minWidth: 0, minHeight: 0, backgroundColor: tokens.colorNeutralBackground2, overflow: "hidden" },
+  root: {
+    height: "100vh",
+    display: "flex",
+    flexDirection: "column",
+    minHeight: 0,
+    backgroundColor: tokens.colorNeutralBackground2,
+    color: tokens.colorNeutralForeground1,
+    overflow: "hidden",
+  },
+  body: { flex: 1, display: "flex", minHeight: 0, overflow: "hidden" },
+  main: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 0,
+    backgroundColor: tokens.colorNeutralBackground2,
+    overflow: "hidden",
+    position: "relative",
+  },
 });
 
 type ReviewTarget = { preview: Preview; incoming: false } | { preview: Job; incoming: true } | null;
@@ -182,7 +197,7 @@ export default function App() {
       <TransferQueueDialog open={queue.open} onClose={() => setQueue((current) => ({ ...current, open: false }))} tab={queue.tab} onTab={(tab) => setQueue((current) => ({ ...current, tab }))} />
       <ReviewDialog target={review} onClose={() => setReview(null)} />
       <ResultDialog result={resultCard} onClose={() => { const id = resultCard?.id || ""; setResultCard(null); if (id) void runCommand({ action: "dismiss-transfer-result", id }); }} />
-      <HostedTerminalsDialog open={hostedOpen} onClose={() => setHostedOpen(false)} />
+      <HostedTerminalsDialog open={hostedOpen} onClose={() => setHostedOpen(false)} onView={() => setTarget("terminal")} />
       <UpdateDialog open={updateOpen} update={state.update} notice={state.update_notice} onClose={closeUpdateDialog} />
     </div>
   );

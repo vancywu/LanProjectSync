@@ -17,22 +17,22 @@ const brand = {};
 for (const match of rampBlock[1].matchAll(/(\d+):\s*"(#[0-9a-fA-F]{6})"/g)) brand[Number(match[1])] = match[2];
 if (Object.keys(brand).length !== 16) throw new Error("brand ramp must have 16 stops, got " + Object.keys(brand).length);
 
+function parseThemeOverrides(blockName) {
+  const blockMatch = source.match(new RegExp(`export const ${blockName}: Theme = \\{([\\s\\S]*?)\\n\\};`));
+  if (!blockMatch) throw new Error(`cannot find ${blockName} block in src/theme.ts`);
+  const overrides = {};
+  for (const line of blockMatch[1].split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Za-z0-9_]+):\s*(?:"(#[0-9a-fA-F]{6})"|brand\[(\d+)\])\s*,?\s*$/);
+    if (!m) continue;
+    overrides[m[1]] = m[2] ?? brand[Number(m[3])];
+  }
+  return overrides;
+}
+
 const light = createLightTheme(brand);
 const dark = createDarkTheme(brand);
-// Keep these overrides in sync with src/theme.ts: Fluent's stock brand 80 is
-// 3.8:1 against white, so the app steps one stop darker for AA buttons/links.
-Object.assign(light, {
-  colorBrandBackground: brand[70], colorBrandBackgroundHover: brand[60], colorBrandBackgroundPressed: brand[50],
-  colorBrandForeground1: brand[60], colorBrandForeground2: brand[50],
-  colorNeutralForeground1: "#2B2B2B", colorNeutralForeground2: "#4D4D4D", colorNeutralForeground3: "#6B6B6B",
-  colorNeutralStroke1: "#D8D8D8", colorNeutralStroke2: "#E7E7E7", colorNeutralStroke3: "#F1F1F1",
-});
-Object.assign(dark, {
-  colorBrandBackground: brand[70], colorBrandBackgroundHover: brand[60], colorBrandBackgroundPressed: brand[50],
-  colorBrandForeground1: brand[100],
-  colorNeutralForeground1: "#E6E6E6", colorNeutralForeground2: "#C8C8C8", colorNeutralForeground3: "#A6A6A6",
-  colorNeutralStroke1: "#444444", colorNeutralStroke2: "#303030", colorNeutralStroke3: "#262626",
-});
+Object.assign(light, parseThemeOverrides("lightTheme"));
+Object.assign(dark, parseThemeOverrides("darkTheme"));
 const themes = { light, dark };
 const pairs = [
   ["body text", "colorNeutralForeground1", "colorNeutralBackground1", 4.5],

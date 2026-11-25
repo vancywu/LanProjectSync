@@ -103,11 +103,68 @@ function emit(): void {
   for (const listener of listeners) listener();
 }
 
-function applySnapshot(next: State): void {
-  for (const key of ["projects", "devices", "jobs", "backups", "conflicts", "auto_sync", "connections", "retries", "resumes", "sync_authorizations"] as const) {
+const TOP_ARRAY_KEYS = [
+  "projects",
+  "devices",
+  "jobs",
+  "backups",
+  "conflicts",
+  "auto_sync",
+  "connections",
+  "retries",
+  "resumes",
+  "sync_authorizations",
+] as const;
+
+export function normalizeSnapshot(next: State): State {
+  for (const key of TOP_ARRAY_KEYS) {
     if (!next[key]) (next as unknown as Record<string, unknown>)[key] = [];
   }
+  if (!next.mappings) next.mappings = {};
   if (next.peer && !next.peer.projects) next.peer.projects = [];
+
+  const term = next.terminal || INITIAL.terminal;
+  next.terminal = {
+    ...INITIAL.terminal,
+    ...term,
+    requests: term.requests || [],
+    grants: term.grants || [],
+    sessions: term.sessions || [],
+  };
+
+  const nb = next.netbird || EMPTY_NETBIRD;
+  next.netbird = {
+    ...EMPTY_NETBIRD,
+    ...nb,
+    peers: nb.peers || [],
+  };
+
+  const ak = next.ayakaleaf || EMPTY_AYAKALEAF;
+  next.ayakaleaf = {
+    ...EMPTY_AYAKALEAF,
+    ...ak,
+    lan_urls: ak.lan_urls || [],
+    backups: ak.backups || [],
+    logs: ak.logs || [],
+  };
+
+  if (next.progress?.scheduling && !next.progress.scheduling.paths) {
+    next.progress.scheduling.paths = [];
+  }
+  for (const job of next.jobs) {
+    if (job.progress?.scheduling && !job.progress.scheduling.paths) {
+      job.progress.scheduling.paths = [];
+    }
+  }
+  if (next.acl_repair) {
+    if (!next.acl_repair.candidates) next.acl_repair.candidates = [];
+    if (!next.acl_repair.errors) next.acl_repair.errors = [];
+  }
+  return next;
+}
+
+function applySnapshot(next: State): void {
+  normalizeSnapshot(next);
   if (next.id) next.devices = next.devices.filter((device) => device.id !== next.id);
   stabilizeSnapshot(current, next);
 

@@ -4,9 +4,12 @@ import { formatBytes } from "@/lib/format";
 
 const useStyles = makeStyles({
   channel: {
-    display: "grid", gap: "8px", padding: "12px 14px",
-    border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusMedium,
-    backgroundColor: tokens.colorNeutralBackground1,
+    display: "grid",
+    gap: "10px",
+    padding: "14px 16px",
+    border: "1px solid " + tokens.colorNeutralStroke3,
+    borderRadius: "12px",
+    backgroundColor: tokens.colorNeutralBackground2,
   },
   head: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" },
   copy: { display: "grid", gap: "1px", minWidth: 0, flex: 1 },

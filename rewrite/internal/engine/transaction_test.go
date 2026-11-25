@@ -164,3 +164,49 @@ func TestOwnedStageCleanupAndTerminalHistory(t *testing.T) {
 		t.Fatalf("terminal record kept in-flight progress: %+v", records[0].Progress)
 	}
 }
+
+func TestApplyPartialSkipsChangedTargetAndStillRestores(t *testing.T) {
+	a, b, data, s, c := fixture(t)
+	put(t, a, "a.txt", "new-a")
+	put(t, a, "b.txt", "new-b")
+	put(t, b, "a.txt", "old-a")
+	put(t, b, "b.txt", "old-b")
+	p := plan(t, a, b, []string{""}, false)
+	id, e := s.Request(Request{Project: "project", Direction: "push", Plan: p})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = s.Approve(id, ""); e != nil {
+		t.Fatal(e)
+	}
+	status, _ := s.Status(id)
+	grant := status["grant"].(string)
+	if e = c.Upload(context.Background(), id, "a.txt", a, p.Source["a.txt"], grant, false, nil); e != nil {
+		t.Fatal(e)
+	}
+	if e = c.Upload(context.Background(), id, "b.txt", a, p.Source["b.txt"], grant, false, nil); e != nil {
+		t.Fatal(e)
+	}
+	// Modify a.txt on target before apply so action 0 is skipped with Changed=true
+	// while action 1 is written to operations.jsonl with Action: 1.
+	put(t, b, "a.txt", "user-edited-a")
+	record, failures, e := ApplyWithBackupPartial(context.Background(), b, data, id, p, nil, false, nil, nil, nil, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if len(failures) != 1 || failures[0].Path != "a.txt" || !failures[0].Changed {
+		t.Fatalf("unexpected failures: %+v", failures)
+	}
+	if got, _ := os.ReadFile(filepath.Join(b, "b.txt")); string(got) != "new-b" {
+		t.Fatalf("b.txt = %q, want new-b", got)
+	}
+	if _, e = Restore(context.Background(), record, false, nil); e != nil {
+		t.Fatalf("restore failed after skipped journal index: %v", e)
+	}
+	if got, _ := os.ReadFile(filepath.Join(b, "b.txt")); string(got) != "old-b" {
+		t.Fatalf("b.txt = %q, want old-b after restore", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(b, "a.txt")); string(got) != "user-edited-a" {
+		t.Fatalf("a.txt = %q, want user-edited-a preserved", got)
+	}
+}

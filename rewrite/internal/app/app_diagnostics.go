@@ -104,7 +104,7 @@ func redactDiagnosticValue(value any) any {
 	case map[string]any:
 		for key, item := range v {
 			lower := strings.ToLower(key)
-			if strings.Contains(lower, "grant") || strings.Contains(lower, "code") || strings.Contains(lower, "pin") || strings.Contains(lower, "token") || strings.Contains(lower, "password") || strings.Contains(lower, "secret") || strings.Contains(lower, "private") {
+			if isSensitiveDiagnosticKey(lower) {
 				v[key] = "[redacted]"
 				continue
 			}
@@ -119,4 +119,11 @@ func redactDiagnosticValue(value any) any {
 	default:
 		return value
 	}
+}
+
+func isSensitiveDiagnosticKey(lower string) bool {
+	if strings.Contains(lower, "grant") || strings.Contains(lower, "code") || strings.Contains(lower, "token") || strings.Contains(lower, "password") || strings.Contains(lower, "secret") || strings.Contains(lower, "private") {
+		return true
+	}
+	return lower == "pin" || lower == "pins" || strings.HasSuffix(lower, "_pin") || strings.HasSuffix(lower, "-pin") || strings.HasPrefix(lower, "pin_") || strings.HasPrefix(lower, "pin-")
 }

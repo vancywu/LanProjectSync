@@ -1,25 +1,32 @@
 import type { ReactNode } from "react";
 import { makeStyles, mergeClasses, tokens } from "@/ui/fluent";
 
-// The single card/section frame used by every page. Keeping the border, radius,
-// header height and body rhythm here is what makes settings, sync, history and
-// receive look like one product instead of four.
+// Elevated card container shared across settings, sync, history, and host overview.
 const useStyles = makeStyles({
   root: {
     display: "flex", flexDirection: "column", width: "100%", minWidth: 0, boxSizing: "border-box",
     border: "1px solid " + tokens.colorNeutralStroke2,
     borderRadius: "14px",
     backgroundColor: tokens.colorNeutralBackground1,
+    boxShadow: "var(--gs-card-shadow)",
+    overflow: "hidden",
+    transitionProperty: "border-color, box-shadow",
+    transitionDuration: "160ms",
   },
-  head: { display: "flex", alignItems: "center", gap: "12px", padding: "12px 16px", minHeight: "54px", minWidth: 0, flexWrap: "wrap" },
+  head: {
+    display: "flex", alignItems: "center", gap: "12px", padding: "14px 18px", minHeight: "56px",
+    minWidth: 0, flexWrap: "wrap",
+  },
   icon: {
     display: "grid", placeItems: "center", width: "36px", height: "36px", flexShrink: 0,
-    borderRadius: "11px", backgroundColor: tokens.colorBrandBackground2,
-    color: tokens.colorBrandForeground2,
+    borderRadius: "10px", backgroundColor: tokens.colorBrandBackground2,
+    color: tokens.colorBrandForeground1,
+    "& svg": { width: "20px", height: "20px" },
   },
   titles: { display: "grid", gap: "2px", minWidth: 0, flex: 1 },
   title: {
-    fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300, fontWeight: tokens.fontWeightSemibold,
+    fontSize: "15px", lineHeight: "21px", fontWeight: tokens.fontWeightSemibold,
+    color: tokens.colorNeutralForeground1,
     whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
   },
   description: {
@@ -27,12 +34,13 @@ const useStyles = makeStyles({
     whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
   },
   actions: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", justifyContent: "flex-end" },
-  body: { display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "14px", padding: "0 16px 16px", minWidth: 0, boxSizing: "border-box" },
-  bodyAlone: { paddingTop: "14px" },
+  body: { display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "14px", padding: "0 18px 18px", minWidth: 0, boxSizing: "border-box" },
+  bodyAlone: { paddingTop: "18px" },
   bodyTight: { gap: "8px" },
   footer: {
-    display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minHeight: "42px",
-    padding: "10px 16px", borderTop: "1px solid " + tokens.colorNeutralStroke3,
+    display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", minHeight: "46px",
+    padding: "10px 18px", borderTop: "1px solid " + tokens.colorNeutralStroke3,
+    backgroundColor: tokens.colorNeutralBackground1Hover,
   },
 });
 

@@ -46,7 +46,7 @@ func (s *Service) Request(req Request) (string, error) {
 		return "", fmt.Errorf("待处理传输过多，请先完成或取消现有任务")
 	}
 	if req.PlanFormat == "compact-v1" {
-		p, e := BuildPlanModeSkipped(req.Plan.Source, req.Plan.Target, req.Plan.Selections, req.Plan.Mirror, req.Plan.Quick, req.Plan.Skipped, req.Plan.Skipped)
+		p, e := BuildPlanModeSkippedExcluded(req.Plan.Source, req.Plan.Target, req.Plan.Selections, req.Plan.Exclusions, req.Plan.Mirror, req.Plan.Quick, req.Plan.Skipped, req.Plan.Skipped)
 		if e != nil {
 			return "", e
 		}

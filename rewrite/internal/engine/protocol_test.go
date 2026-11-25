@@ -622,3 +622,50 @@ func TestAuthenticatedUpdatePeerRoutes(t *testing.T) {
 		t.Fatal("unavailable chunk was accepted")
 	}
 }
+
+func TestCompactJobPreservesResumeAndExclusions(t *testing.T) {
+	_, _, _, service, client := fixture(t)
+	service.Mu.Lock()
+	service.Config.ResumeEnabled = true
+	service.Mu.Unlock()
+	if _, err := client.Connect(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	keepSHA := HashPtr(Digest([]byte("keep")))
+	skipSHA := HashPtr(Digest([]byte("skip")))
+	source := Manifest{
+		"keep.txt":          {Kind: "file", Size: 4, SHA: keepSHA},
+		"excluded":          {Kind: "dir"},
+		"excluded/skip.txt": {Kind: "file", Size: 4, SHA: skipSHA},
+	}
+	built, err := BuildPlanModeSkippedExcluded(source, Manifest{}, []string{""}, []string{"excluded"}, false, false, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res struct {
+		ID string `json:"id"`
+	}
+	req := Request{
+		Direction: "push", Project: "project", RequestID: ID(),
+		Requester: "sender", RequesterID: "sender-id",
+		Resume: true, Plan: built,
+	}
+	if err := client.Call(context.Background(), http.MethodPost, "/jobs", req, &res, ""); err != nil {
+		t.Fatal(err)
+	}
+	service.Mu.Lock()
+	job := service.Jobs[res.ID]
+	service.Mu.Unlock()
+	if job == nil {
+		t.Fatal("compact job missing on server")
+	}
+	if !job.Req.Resume || !job.Resumable {
+		t.Fatalf("compact job dropped resume flag: req.Resume=%t job.Resumable=%t", job.Req.Resume, job.Resumable)
+	}
+	if len(job.Req.Plan.Exclusions) != 1 || job.Req.Plan.Exclusions[0] != "excluded" {
+		t.Fatalf("compact job dropped plan exclusions: %+v", job.Req.Plan.Exclusions)
+	}
+	if len(job.Req.Plan.Actions) != 1 || job.Req.Plan.Actions[0].Path != "keep.txt" {
+		t.Fatalf("compact job plan did not enforce exclusions: %+v", job.Req.Plan.Actions)
+	}
+}

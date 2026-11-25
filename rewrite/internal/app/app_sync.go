@@ -425,6 +425,25 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	}
 	var state engine.Status
 	approved := false
+	reqKind := resume.Kind
+	if reqKind == "" {
+		reqKind = "project"
+	}
+	out := engine.JobView{
+		ID:        id,
+		Name:      resume.Project,
+		Kind:      reqKind,
+		Direction: resume.Direction,
+		Created:   resume.Created,
+		Summary:   engine.Summary(resume.Plan),
+		State:     "resume-waiting",
+		Message:   "正在等待对端恢复",
+		Outgoing:  true,
+	}
+	a.mu.Lock()
+	a.outgoing[id] = out
+	a.mu.Unlock()
+	a.changed()
 	deadline := time.Now().Add(10 * time.Minute)
 	for time.Now().Before(deadline) {
 		if err := queryJobStatus(ctx, client, id, &state); err != nil {
@@ -445,6 +464,27 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 		switch state.State {
 		case "approved", "transferring":
 			approved = true
+		case "complete":
+			resumeSessionActive = false
+			msg := strings.TrimSpace(state.Message)
+			if msg == "" {
+				msg = "已完成"
+			}
+			out.State = "complete"
+			out.Message = msg
+			a.mu.Lock()
+			a.outgoing[id] = out
+			a.lastResult = &TransferResult{ID: id, Name: resume.Project, Direction: resume.Direction, State: "complete", Message: msg, Summary: engine.Summary(resume.Plan), Plan: resume.Plan, Results: state.Results, Created: engine.Now()}
+			saved := a.snapshotOutgoingLocked()
+			a.mu.Unlock()
+			a.writeOutgoingSnapshot(saved)
+			if removeErr := a.removeResume(id); removeErr != nil {
+				a.Log("清理续传记录失败：" + removeErr.Error())
+			} else if resume.Direction == "pull" {
+				engine.CleanupTransferStage(a.data, resume.SourceRoot, id)
+			}
+			a.changed()
+			return nil
 		case "resume-waiting":
 			select {
 			case <-ctx.Done():
@@ -458,8 +498,21 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 			// let this fall into the generic "异常状态" branch, which made the
 			// saved session look unusable.
 			resumeSessionActive = false
+			out.State = "paused"
+			out.Message = "已暂停"
+			a.mu.Lock()
+			a.outgoing[id] = out
+			a.mu.Unlock()
+			a.changed()
 			return pausedResumeError(resume.Direction, state.Message)
 		case "cancelled", "rejected", "expired", "failed":
+			out.State = state.State
+			out.Message = state.Message
+			a.mu.Lock()
+			a.outgoing[id] = out
+			saved := a.snapshotOutgoingLocked()
+			a.mu.Unlock()
+			a.writeOutgoingSnapshot(saved)
 			if removeErr := a.dropResumeAndArtifacts(resume, client, true); removeErr != nil {
 				a.Log("清理已结束的续传记录失败：" + removeErr.Error())
 			}
@@ -513,13 +566,16 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 		a.Log("更新续传记录失败：" + err.Error())
 	}
 	ctl := engine.NewTransferControl()
+	out.State = "transferring"
+	out.Message = "正在恢复传输"
 	a.mu.Lock()
+	a.outgoing[id] = out
 	a.transferID = id
 	a.transferCtl = ctl
 	a.transferGrant = reply.Grant
 	a.mu.Unlock()
 	a.changed()
-	report, finish := a.relay(ctx, client, "transfer", false)
+	report, finish := a.relay(ctx, client, "transfer", false, id)
 	defer finish()
 	parallel, backup := a.transferSettings()
 	result, err := engine.TransferControlled(ctx, client, id, resume.SourceRoot, a.data, remaining, resume.Direction, reply.Grant, resume.Rules, parallel, a.cache, ctl, report, engine.TransferOptions{
@@ -542,12 +598,32 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 		a.transferGrant = ""
 	}
 	if err != nil {
+		if errors.Is(err, engine.ErrCancelled) {
+			out.State = "cancelled"
+			out.Message = "已取消"
+		} else {
+			out.State = "failed"
+			out.Message = err.Error()
+		}
+		a.outgoing[id] = out
 		a.lastResult = &TransferResult{ID: id, Name: resume.Project, Direction: resume.Direction, State: "failed", Message: err.Error(), Summary: engine.Summary(resume.Plan), Plan: resume.Plan, Created: engine.Now()}
+		saved := a.snapshotOutgoingLocked()
 		a.mu.Unlock()
+		a.writeOutgoingSnapshot(saved)
+		a.changed()
 		return err
 	}
+	msg := strings.TrimSpace(result.Message)
+	if msg == "" {
+		msg = "已完成"
+	}
+	out.State = "complete"
+	out.Message = msg
+	a.outgoing[id] = out
 	a.lastResult = &TransferResult{ID: id, Name: resume.Project, Direction: resume.Direction, State: "complete", Message: result.Message, Summary: engine.Summary(resume.Plan), Plan: resume.Plan, Results: result.Results, Created: engine.Now()}
+	saved := a.snapshotOutgoingLocked()
 	a.mu.Unlock()
+	a.writeOutgoingSnapshot(saved)
 	if err := a.removeResume(id); err != nil {
 		a.Log("清理续传记录失败：" + err.Error())
 	} else if resume.Direction == "pull" {
@@ -706,6 +782,22 @@ func (a *App) autoApprovalToken(p *Preview) (string, error) {
 	return vault.GetSyncToken(p.Client.Info.ID, p.Client.Pin())
 }
 
+func (a *App) snapshotOutgoingLocked() map[string]engine.JobView {
+	saved := map[string]engine.JobView{}
+	for id, v := range a.outgoing {
+		if engine.Terminal(v.State) {
+			saved[id] = v
+		}
+	}
+	return saved
+}
+
+func (a *App) writeOutgoingSnapshot(saved map[string]engine.JobView) {
+	a.diskMu.Lock()
+	engine.AtomicJSON(filepath.Join(a.data, "outgoing.json"), saved)
+	a.diskMu.Unlock()
+}
+
 func (a *App) submit(ctx context.Context, id string) error {
 	a.mu.Lock()
 	p := a.preview
@@ -801,16 +893,9 @@ func (a *App) submit(ctx context.Context, id string) error {
 			a.transferCtl = nil
 			a.transferGrant = ""
 		}
-		saved := map[string]engine.JobView{}
-		for id, v := range a.outgoing {
-			if engine.Terminal(v.State) {
-				saved[id] = v
-			}
-		}
+		saved := a.snapshotOutgoingLocked()
 		a.mu.Unlock()
-		a.diskMu.Lock()
-		engine.AtomicJSON(filepath.Join(a.data, "outgoing.json"), saved)
-		a.diskMu.Unlock()
+		a.writeOutgoingSnapshot(saved)
 		a.changed()
 		level, event := "info", "transfer.complete"
 		counts := engine.CountResults(transferStatus.Results, len(p.Plan.Actions), true)
@@ -905,7 +990,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 	a.mu.Lock()
 	a.message = result.Message
 	a.preview = nil
-	a.scanKey = ""
+	a.clearManifestCacheLocked()
 	a.mu.Unlock()
 	return nil
 }

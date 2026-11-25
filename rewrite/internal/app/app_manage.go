@@ -82,6 +82,7 @@ func (a *App) manageSettings(ctx context.Context, cmd Command) error {
 				return fmt.Errorf("保存失败，重启软件后重试：%w", recovery)
 			}
 			restored.Legacy = a.legacy
+			restored.Updates = a
 			restored.SetTerminal(a.terminals)
 			a.mu.Lock()
 			a.service = restored
@@ -90,6 +91,7 @@ func (a *App) manageSettings(ctx context.Context, cmd Command) error {
 			return fmt.Errorf("端口不可用，已保留原设置：%w", err)
 		}
 		replacement.Legacy = a.legacy
+		replacement.Updates = a
 		replacement.SetTerminal(a.terminals)
 		a.mu.Lock()
 		a.service = replacement
@@ -327,6 +329,9 @@ func (a *App) manageResetData(ctx context.Context, cmd Command) error {
 		return e
 	}
 	for _, entry := range entries {
+		if strings.EqualFold(entry.Name(), "webview") {
+			continue
+		}
 		if e = os.RemoveAll(filepath.Join(a.data, entry.Name())); e != nil {
 			return e
 		}
@@ -353,12 +358,27 @@ func (a *App) manageResetData(ctx context.Context, cmd Command) error {
 	a.cache = cache
 	a.service = s
 	s.Legacy = a.legacy
+	s.Updates = a
+	s.SetTerminal(a.terminals)
 	a.outgoing = map[string]engine.JobView{}
 	a.history = nil
+	a.historyAt = time.Time{}
 	a.conflicts = nil
 	a.logs = []string{}
 	a.preview = nil
-	a.scanKey = ""
+	a.previewCacheID = ""
+	a.previewCacheRows = nil
+	a.previewCacheCounts = FileStatusCounts{}
+	a.clearManifestCacheLocked()
+	a.resumes = nil
+	a.lastResult = nil
+	a.reportedResults = map[string]bool{}
+	a.aclRepair = aclRepairState{}
+	a.aclCandidates = nil
+	a.retries = nil
+	a.retriesAt = time.Time{}
+	a.pairing = nil
+	a.updateNotice = nil
 	a.mu.Unlock()
 	if e := a.initTerminals(); e != nil {
 		return e
@@ -366,6 +386,7 @@ func (a *App) manageResetData(ctx context.Context, cmd Command) error {
 	if e := a.netbird.Reload(); e != nil {
 		return e
 	}
+	a.rebindNetBird(s)
 	a.refreshAutoWatchers()
 	a.mu.Lock()
 	a.preview = nil

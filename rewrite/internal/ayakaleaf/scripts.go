@@ -306,27 +306,22 @@ func runWSLTimeout(ctx context.Context, distro, script string, timeout time.Dura
 }
 
 func (m *Manager) runWSLTimeout(ctx context.Context, distro, script string, timeout time.Duration) (string, error) {
-	if distro != "" && !strings.EqualFold(distro, appDistroName) {
-		return "", errors.New("Ayakaleaf 操作被限制在 GeneralStore 独立 WSL 环境")
-	}
-	dataPath, err := filepath.Abs(m.dataDir)
-	if err != nil {
-		return "", err
-	}
-	bootstrap := `set -euo pipefail
-WIN_DATA=` + shellQuote(dataPath) + `
-WINDOWS_DATA="$(wslpath -a "$WIN_DATA")"
-BASE="$HOME/.local/share/generalstore/ayakaleaf-pro"
-[ -n "$WINDOWS_DATA" ] || { echo 'Cannot locate the previous Ayakaleaf data folder.' >&2; exit 1; }
-[ ! -L "$WINDOWS_DATA" ] || { echo 'Previous Ayakaleaf data directory is a symlink; refusing migration.' >&2; exit 1; }
-[ ! -L "$BASE" ] || { echo 'Ayakaleaf private data directory is a symlink; refusing to continue.' >&2; exit 1; }
-mkdir -p "$BASE"
-for name in toolkit backups persistent; do
-  if [ -e "$WINDOWS_DATA/$name" ] && [ ! -e "$BASE/$name" ]; then cp -a -- "$WINDOWS_DATA/$name" "$BASE/$name"; fi
-done
-mkdir -p "$BASE/persistent/overleaf" "$BASE/persistent/mongo" "$BASE/persistent/redis" "$BASE/persistent/git-bridge" "$BASE/persistent/logs" "$BASE/backups"
-export GENERALSTORE_AYAKALEAF_BASE="$BASE"
-if [ -d "$BASE/toolkit/.git" ]; then
+	return m.runWSLWithMode(ctx, distro, script, timeout, true)
+}
+
+func (m *Manager) runWSLProbe(ctx context.Context, distro, script string, timeout time.Duration) (string, error) {
+	return m.runWSLWithMode(ctx, distro, script, timeout, false)
+}
+
+func wslToolkitBootstrap(dataPath string, stageToolkit bool) string {
+	stageBlock := `if [ -d "$BASE/toolkit/.git" ]; then
+  [ ! -L "$BASE/toolkit" ] || { echo 'Toolkit directory is a symlink; refusing to continue.' >&2; exit 1; }
+  export GENERALSTORE_AYAKALEAF_TOOLKIT="$BASE/toolkit"
+else
+  export GENERALSTORE_AYAKALEAF_TOOLKIT="$BASE/toolkit"
+fi`
+	if stageToolkit {
+		stageBlock = `if [ -d "$BASE/toolkit/.git" ]; then
   [ ! -L "$BASE/toolkit" ] || { echo 'Toolkit directory is a symlink; refusing to continue.' >&2; exit 1; }
   if [ -f "$BASE/toolkit/config/overleaf.rc" ]; then
     set_kv() {
@@ -352,7 +347,32 @@ if [ -d "$BASE/toolkit/.git" ]; then
   export GENERALSTORE_AYAKALEAF_TOOLKIT="$RUNTIME"
 else
   export GENERALSTORE_AYAKALEAF_TOOLKIT="$BASE/toolkit"
-fi
-`
+fi`
+	}
+	return `set -euo pipefail
+WIN_DATA=` + shellQuote(dataPath) + `
+WINDOWS_DATA="$(wslpath -a "$WIN_DATA")"
+BASE="$HOME/.local/share/generalstore/ayakaleaf-pro"
+[ -n "$WINDOWS_DATA" ] || { echo 'Cannot locate the previous Ayakaleaf data folder.' >&2; exit 1; }
+[ ! -L "$WINDOWS_DATA" ] || { echo 'Previous Ayakaleaf data directory is a symlink; refusing migration.' >&2; exit 1; }
+[ ! -L "$BASE" ] || { echo 'Ayakaleaf private data directory is a symlink; refusing to continue.' >&2; exit 1; }
+mkdir -p "$BASE"
+for name in toolkit backups persistent; do
+  if [ -e "$WINDOWS_DATA/$name" ] && [ ! -e "$BASE/$name" ]; then cp -a -- "$WINDOWS_DATA/$name" "$BASE/$name"; fi
+done
+mkdir -p "$BASE/persistent/overleaf" "$BASE/persistent/mongo" "$BASE/persistent/redis" "$BASE/persistent/git-bridge" "$BASE/persistent/logs" "$BASE/backups"
+export GENERALSTORE_AYAKALEAF_BASE="$BASE"
+` + stageBlock + "\n"
+}
+
+func (m *Manager) runWSLWithMode(ctx context.Context, distro, script string, timeout time.Duration, stageToolkit bool) (string, error) {
+	if distro != "" && !strings.EqualFold(distro, appDistroName) {
+		return "", errors.New("Ayakaleaf 操作被限制在 GeneralStore 独立 WSL 环境")
+	}
+	dataPath, err := filepath.Abs(m.dataDir)
+	if err != nil {
+		return "", err
+	}
+	bootstrap := wslToolkitBootstrap(dataPath, stageToolkit)
 	return runWSLTimeout(ctx, appDistroName, bootstrap+script, timeout)
 }

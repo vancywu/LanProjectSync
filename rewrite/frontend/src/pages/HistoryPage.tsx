@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { Job } from "@/api";
 import {
-  Badge, Button, Text, makeStyles, mergeClasses, tokens,
+  Badge, Button, Tab, TabList, Text, makeStyles, mergeClasses, tokens,
 } from "@/ui/fluent";
 import {
   ArrowClockwise24Regular, ArrowDownload24Regular, ChevronDown24Regular, ChevronRight24Regular,
@@ -17,36 +17,76 @@ import EmptyState from "@/ui/EmptyState";
 import Panel from "@/ui/Panel";
 
 const useStyles = makeStyles({
-  count: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
-  item: { display: "grid", gap: "7px", padding: "10px 0", borderBottom: "1px solid " + tokens.colorNeutralStroke3, ":last-child": { borderBottom: 0 } },
-  record: { borderBottom: "1px solid " + tokens.colorNeutralStroke3, overflow: "hidden" },
+  item: {
+    display: "grid",
+    gap: "8px",
+    padding: "12px",
+    borderRadius: "10px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    border: "1px solid " + tokens.colorNeutralStroke3,
+  },
+  record: {
+    borderRadius: "10px",
+    border: "1px solid " + tokens.colorNeutralStroke3,
+    overflow: "hidden",
+    backgroundColor: tokens.colorNeutralBackground1,
+  },
   itemHead: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
   strong: { fontWeight: tokens.fontWeightSemibold },
-  meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200 },
+  meta: {
+    color: tokens.colorNeutralForeground3,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    fontVariantNumeric: "tabular-nums",
+  },
   path: { fontFamily: tokens.fontFamilyMonospace, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   grow: { flex: 1, minWidth: "8px" },
-  toolbar: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
   filters: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
-  list: { display: "grid", gap: 0 },
+  list: { display: "grid", gap: "8px" },
   row: {
-    display: "flex", alignItems: "center", gap: "10px", minHeight: "54px", padding: "8px 2px",
-    cursor: "pointer", ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover },
+    display: "flex",
+    alignItems: "center",
+    gap: "10px",
+    minHeight: "54px",
+    padding: "8px 12px",
+    cursor: "pointer",
+    transitionDuration: "120ms",
+    transitionProperty: "background-color",
+    ":hover": { backgroundColor: tokens.colorNeutralBackground2 },
   },
   rowOpen: { backgroundColor: tokens.colorNeutralBackground2 },
-  rowCopy: { display: "grid", gap: "1px", flex: 1, minWidth: 0 },
+  rowCopy: { display: "grid", gap: "2px", flex: 1, minWidth: 0 },
   rowName: { fontWeight: tokens.fontWeightSemibold, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   amount: { fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" },
   detail: {
-    display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: "10px 18px",
-    padding: "10px 12px", backgroundColor: tokens.colorNeutralBackground2,
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
+    gap: "10px 18px",
+    padding: "12px 14px",
+    backgroundColor: tokens.colorNeutralBackground2,
     borderTop: "1px solid " + tokens.colorNeutralStroke3,
   },
   detailLabel: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
-  detailValue: { fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300, overflowWrap: "anywhere" },
-  failure: { display: "grid", gap: "2px", padding: "5px 0", borderTop: "1px solid " + tokens.colorNeutralStroke3 },
+  detailValue: {
+    fontSize: tokens.fontSizeBase300,
+    lineHeight: tokens.lineHeightBase300,
+    overflowWrap: "anywhere",
+    fontVariantNumeric: "tabular-nums",
+  },
+  failure: {
+    display: "grid",
+    gap: "2px",
+    paddingTop: "6px",
+    borderTop: "1px solid " + tokens.colorNeutralStroke3,
+  },
 });
 
-const FILTERS = [{ id: "all", label: "全部" }, { id: "complete", label: "完成" }, { id: "failed", label: "失败" }, { id: "cancelled", label: "已取消" }] as const;
+const FILTERS = [
+  { id: "all", label: "全部" },
+  { id: "complete", label: "完成" },
+  { id: "failed", label: "失败" },
+  { id: "cancelled", label: "已取消" },
+] as const;
 type Filter = (typeof FILTERS)[number]["id"];
 
 function backupStateLabel(state: string) {
@@ -60,6 +100,7 @@ function directionLabel(job: Job) {
   if (job.outgoing) return job.direction === "push" ? "发送到另一台" : "从另一台取回";
   return job.direction === "push" ? "从另一台接收" : "发送到另一台";
 }
+
 function hint(job: Job, resumeEnabled: boolean) {
   if (job.state === "failed") return "检查网络、权限或文件占用；可导出诊断";
   if (job.state === "cancelled") return resumeEnabled ? "可续传时，在上方继续" : "传输已取消，可重新检查并同步";
@@ -84,7 +125,7 @@ export default function HistoryPage() {
   const filtered = filter === "all" ? history : history.filter((job) => job.state === filter);
 
   return (
-    <PageShell title="传输历史">
+    <PageShell title="传输历史" subtitle="已完成同步记录、异常重传、冲突副本与覆盖前备份">
       {state.retries.length ? (
         <Panel
           title="未应用文件"
@@ -103,7 +144,7 @@ export default function HistoryPage() {
               </div>
               {retry.failures?.slice(0, 5).map((failure) => (
                 <div key={failure.path} className={styles.failure}>
-                  <Text className={styles.meta + " " + styles.path} title={failure.path}>{failure.path}</Text>
+                  <Text className={mergeClasses(styles.meta, styles.path)} title={failure.path}>{failure.path}</Text>
                   <Text className={styles.meta}>{failure.error} · 已尝试 {failure.attempts} 次</Text>
                 </div>
               ))}
@@ -145,23 +186,32 @@ export default function HistoryPage() {
         ) : (
           <>
             <div className={styles.filters}>
-              {FILTERS.map((item) => (
-                <Button key={item.id} size="small" appearance={filter === item.id ? "primary" : "subtle"} onClick={() => setFilter(item.id)}>
-                  {item.label} {counts[item.id]}
-                </Button>
-              ))}
+              <TabList selectedValue={filter} onTabSelect={(_, data) => setFilter(data.value as Filter)} size="small">
+                {FILTERS.map((item) => (
+                  <Tab key={item.id} value={item.id}>{`${item.label} ${counts[item.id]}`}</Tab>
+                ))}
+              </TabList>
             </div>
             {filtered.length === 0 ? <EmptyState compact title="没有匹配的记录" /> : (
               <div className={styles.list}>
                 {filtered.map((job) => (
                   <div key={job.id} className={styles.record}>
-                    <div className={mergeClasses(styles.row, expanded === job.id && styles.rowOpen)} onClick={() => setExpanded(expanded === job.id ? null : job.id)}>
-                      <Badge size="small" appearance="tint" color={job.state === "complete" ? "success" : job.state === "failed" ? "danger" : job.state === "cancelled" ? "warning" : "subtle"}>{jobStateLabel(job.state)}</Badge>
+                    <div
+                      className={mergeClasses(styles.row, expanded === job.id && styles.rowOpen)}
+                      onClick={() => setExpanded(expanded === job.id ? null : job.id)}
+                    >
+                      <Badge
+                        size="small"
+                        appearance="tint"
+                        color={job.state === "complete" ? "success" : job.state === "failed" ? "danger" : job.state === "cancelled" ? "warning" : "subtle"}
+                      >
+                        {jobStateLabel(job.state)}
+                      </Badge>
                       <div className={styles.rowCopy}>
                         <span className={styles.rowName}>{job.name}</span>
                         <span className={styles.meta}>{directionLabel(job)} · {formatDateTime(job.created)}</span>
                       </div>
-                      <Text className={styles.meta + " " + styles.amount}>{formatBytes(job.summary?.bytes || 0)}</Text>
+                      <Text className={mergeClasses(styles.meta, styles.amount)}>{formatBytes(job.summary?.bytes || 0)}</Text>
                       {expanded === job.id ? <ChevronDown24Regular /> : <ChevronRight24Regular />}
                     </div>
                     {expanded === job.id ? (
@@ -193,11 +243,17 @@ export default function HistoryPage() {
               <div className={styles.itemHead}>
                 <Text className={styles.strong}>{conflict.project_name} · {conflict.path}</Text>
                 <span className={styles.grow} />
-                <Button size="small" appearance="outline" disabled={state.busy || conflict.restored}
-                  onClick={() => ask("恢复冲突版本", "将覆盖当前项目文件；若自动同步已开启，对端可能再次覆盖", () => runCommand({ action: "conflict-restore", id: conflict.id }))}>恢复</Button>
+                <Button
+                  size="small"
+                  appearance="outline"
+                  disabled={state.busy || conflict.restored}
+                  onClick={() => ask("恢复冲突版本", "将覆盖当前项目文件；若自动同步已开启，对端可能再次覆盖", () => runCommand({ action: "conflict-restore", id: conflict.id }))}
+                >
+                  恢复
+                </Button>
               </div>
               <Text className={styles.meta}>{formatDateTime(conflict.time)} · {formatBytes(conflict.size)} · {conflict.restored ? "已恢复" : "保留中"}</Text>
-              <Text className={styles.meta + " " + styles.path} title={conflict.copy}>{conflict.copy}</Text>
+              <Text className={mergeClasses(styles.meta, styles.path)} title={conflict.copy}>{conflict.copy}</Text>
             </div>
           ))}
         </Panel>
@@ -216,8 +272,14 @@ export default function HistoryPage() {
             <div className={styles.itemHead}>
               <Text className={styles.strong}>{backup.root}</Text>
               <span className={styles.grow} />
-              <Button size="small" appearance="outline" disabled={state.busy || ["restored", "rolled_back"].includes(backup.state)}
-                onClick={() => ask("恢复备份", "恢复到本次传输之前的状态", () => runCommand({ action: "restore", id: backup.id }))}>恢复</Button>
+              <Button
+                size="small"
+                appearance="outline"
+                disabled={state.busy || ["restored", "rolled_back"].includes(backup.state)}
+                onClick={() => ask("恢复备份", "恢复到本次传输之前的状态", () => runCommand({ action: "restore", id: backup.id }))}
+              >
+                恢复
+              </Button>
             </div>
             <Text className={styles.meta}>{formatDateTime(backup.time)} · {backupStateLabel(backup.state)}{backup.legacy ? " · 旧版备份" : ""}</Text>
           </div>

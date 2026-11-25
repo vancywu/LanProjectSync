@@ -2,7 +2,7 @@ import ContextMenu from "@/ui/ContextMenu";
 import AppDialog from "@/ui/AppDialog";
 import EmptyState from "@/ui/EmptyState";
 import PromptDialog from "@/ui/PromptDialog";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent } from "react";
 import {
   Badge, Button, Input, MenuDivider, MenuItem, MenuList, MessageBar, ProgressBar,
@@ -26,34 +26,80 @@ import type { Crumb } from "@/files/FilePane";
 import CodeEditor from "@/files/CodeEditor";
 
 const useStyles = makeStyles({
-  root: { display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "hidden" },
-  toolbar: {
-    display: "flex", alignItems: "center", gap: "12px", padding: "10px 14px", flexShrink: 0,
-    borderBottom: "1px solid " + tokens.colorNeutralStroke3, backgroundColor: tokens.colorNeutralBackground1,
+  root: {
+    display: "flex",
+    flexDirection: "column",
+    height: "100%",
+    minHeight: 0,
+    overflow: "hidden",
+    backgroundColor: tokens.colorNeutralBackground2,
   },
-  group: { display: "flex", alignItems: "center", gap: "7px", minWidth: 0, flexShrink: 0 },
-  groupLabel: { color: tokens.colorNeutralForeground2, fontSize: tokens.fontSizeBase200, whiteSpace: "nowrap" },
+  toolbar: {
+    display: "flex",
+    alignItems: "center",
+    gap: "10px",
+    flexWrap: "wrap",
+    padding: "10px 16px",
+    flexShrink: 0,
+    borderBottom: "1px solid " + tokens.colorNeutralStroke3,
+    backgroundColor: tokens.colorNeutralBackground1,
+  },
+  group: {
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    minWidth: 0,
+    flexShrink: 0,
+    padding: "4px 8px",
+    borderRadius: "10px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    border: "1px solid " + tokens.colorNeutralStroke3,
+  },
+  groupLabel: {
+    color: tokens.colorNeutralForeground2,
+    fontSize: tokens.fontSizeBase200,
+    fontWeight: tokens.fontWeightSemibold,
+    whiteSpace: "nowrap",
+  },
   rootSelect: { width: "180px", minWidth: "150px" },
   deviceSelect: { width: "175px", minWidth: "145px" },
   projectSelect: { width: "165px", minWidth: "130px" },
-  search: { width: "min(220px, 22vw)", minWidth: "150px", marginInlineStart: "auto" },
+  search: { width: "min(230px, 24vw)", minWidth: "150px", marginInlineStart: "auto" },
   actionBar: {
-    display: "flex", alignItems: "center", justifyContent: "center", gap: "12px", padding: "8px 12px",
-    minHeight: "52px", flexShrink: 0, borderBottom: "1px solid " + tokens.colorNeutralStroke3,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "10px",
+    padding: "8px 16px",
+    minHeight: "50px",
+    flexShrink: 0,
+    borderBottom: "1px solid " + tokens.colorNeutralStroke3,
     backgroundColor: tokens.colorNeutralBackground2,
   },
-  actionButton: { minWidth: "150px" },
+  actionButton: { minWidth: "148px" },
   actionHint: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
-  panes: { flex: 1, display: "flex", gap: "10px", minHeight: 0, minWidth: 0, padding: "10px 12px", overflow: "hidden" },
+  panes: { flex: 1, display: "flex", gap: "12px", minHeight: 0, minWidth: 0, padding: "12px 16px", overflow: "hidden" },
   paneWrap: { flex: 1, minWidth: 0, minHeight: 0, display: "flex" },
   remoteEmpty: {
-    flex: 1, minWidth: 0, minHeight: 0, display: "grid", placeItems: "center",
-    border: "1px solid " + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusLarge,
+    flex: 1,
+    minWidth: 0,
+    minHeight: 0,
+    display: "grid",
+    placeItems: "center",
+    border: "1px solid " + tokens.colorNeutralStroke2,
+    borderRadius: "14px",
     backgroundColor: tokens.colorNeutralBackground1,
+    boxShadow: "var(--gs-card-shadow, none)",
   },
   queue: {
-    display: "flex", flexDirection: "column", gap: "6px", flexShrink: 0, maxHeight: "172px", minHeight: "82px",
-    padding: "8px 14px 10px", borderTop: "1px solid " + tokens.colorNeutralStroke3,
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+    flexShrink: 0,
+    maxHeight: "168px",
+    minHeight: "80px",
+    padding: "10px 16px",
+    borderTop: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground1,
   },
   queueHead: { display: "flex", alignItems: "center", gap: "8px", minHeight: "28px", flexShrink: 0 },
@@ -61,14 +107,31 @@ const useStyles = makeStyles({
   queueMeta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   queueActions: { display: "flex", alignItems: "center", gap: "4px", marginInlineStart: "auto" },
   queueBody: { display: "grid", gap: "5px", minHeight: 0, overflowY: "auto", scrollbarGutter: "stable" },
-  progressLine: { display: "grid", gap: "4px", padding: "1px 0 4px" },
-  progressMeta: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, fontSize: tokens.fontSizeBase200, color: tokens.colorNeutralForeground2 },
+  progressLine: { display: "grid", gap: "4px", padding: "2px 0 4px" },
+  progressMeta: {
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    minWidth: 0,
+    fontSize: tokens.fontSizeBase200,
+    color: tokens.colorNeutralForeground2,
+    fontVariantNumeric: "tabular-nums",
+  },
   progressName: { minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-  task: { display: "flex", alignItems: "center", gap: "8px", minHeight: "28px", padding: "2px 0", borderTop: "1px solid " + tokens.colorNeutralStroke3 },
+  task: {
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    minHeight: "30px",
+    padding: "4px 8px",
+    borderRadius: "8px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    border: "1px solid " + tokens.colorNeutralStroke3,
+  },
   taskName: { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: tokens.fontSizeBase200 },
   taskError: { minWidth: 0, maxWidth: "38%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: tokens.colorPaletteRedForeground1, fontSize: tokens.fontSizeBase200 },
   editor: { height: "58vh", minHeight: "300px" },
-  editorMeta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
+  editorMeta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, fontVariantNumeric: "tabular-nums" },
   grow: { flex: 1 },
 });
 
@@ -162,24 +225,34 @@ export default function FilesPage({ onOpenTerminal }: Props) {
   const routeRef = useRef({ localPath, remotePath, remoteProject, peerId: state.peer?.id || "" });
   routeRef.current = { localPath, remotePath, remoteProject, peerId: state.peer?.id || "" };
 
-  const localEntries = sortEntries(localListing);
-  const remoteEntries = sortEntries(remoteListing);
-  const normalizedLocalPath = localPath.replace(/\//g, "\\").replace(/\\+$/, "").toLocaleLowerCase();
-  const activeLocalRoot = roots
-    .filter((root) => {
-      const rootPath = root.path.replace(/\//g, "\\").replace(/\\+$/, "").toLocaleLowerCase();
-      return normalizedLocalPath === rootPath || normalizedLocalPath.startsWith(rootPath + "\\");
-    })
-    .sort((left, right) => right.path.length - left.path.length)[0] || roots[0];
+  const localEntries = useMemo(() => sortEntries(localListing), [localListing]);
+  const remoteEntries = useMemo(() => sortEntries(remoteListing), [remoteListing]);
+  const activeLocalRoot = useMemo(() => {
+    const normalizedLocalPath = localPath.replace(/\//g, "\\").replace(/\\+$/, "").toLocaleLowerCase();
+    return (
+      roots
+        .filter((root) => {
+          const rootPath = root.path.replace(/\//g, "\\").replace(/\\+$/, "").toLocaleLowerCase();
+          return normalizedLocalPath === rootPath || normalizedLocalPath.startsWith(rootPath + "\\");
+        })
+        .sort((left, right) => right.path.length - left.path.length)[0] || roots[0]
+    );
+  }, [roots, localPath]);
   const localWritable = activeLocalRoot?.writable ?? true;
   const peerProjects = state.peer?.projects ?? [];
-  const activeRemoteProject = peerProjects.find((project) => project.id === remoteProject);
+  const activeRemoteProject = useMemo(
+    () => peerProjects.find((project) => project.id === remoteProject),
+    [peerProjects, remoteProject],
+  );
   const remoteWritable = !!activeRemoteProject?.file_write && !!remoteListing && !remoteListing.read_only;
   const remoteReady = !!state.peer && !!activeRemoteProject;
-  const deviceOptions: DeviceOption[] = state.devices.map(({ id, name, address, connected, verified }) => ({ id, name, address, connected, verified }));
-  if (state.peer && !deviceOptions.some((device) => device.id === state.peer?.id)) {
-    deviceOptions.unshift({ id: state.peer.id, name: state.peer.name, address: "", connected: true, verified: true });
-  }
+  const deviceOptions = useMemo<DeviceOption[]>(() => {
+    const list: DeviceOption[] = state.devices.map(({ id, name, address, connected, verified }) => ({ id, name, address, connected, verified }));
+    if (state.peer && !list.some((device) => device.id === state.peer?.id)) {
+      list.unshift({ id: state.peer.id, name: state.peer.name, address: "", connected: true, verified: true });
+    }
+    return list;
+  }, [state.devices, state.peer]);
 
   useEffect(() => {
     void api.fileRoots().then((list) => {
@@ -659,11 +732,25 @@ export default function FilesPage({ onOpenTerminal }: Props) {
       </div>
 
       <div className={styles.actionBar}>
-        <Button className={styles.actionButton} appearance="primary" icon={<ArrowUpload24Regular />} disabled={!remoteReady || !remoteWritable || localSelectedCount === 0}
-          onClick={uploadSelection}>上传 {localSelectedCount ? localSelectedCount + " 项" : "所选文件"}　→</Button>
-        <Button className={styles.actionButton} appearance="secondary" icon={<ArrowDownload24Regular />} disabled={!remoteReady || remoteSelectedCount === 0}
-          onClick={downloadSelection}>←　下载 {remoteSelectedCount ? remoteSelectedCount + " 项" : "所选文件"}</Button>
-        <Text className={styles.actionHint}>也可拖动文件到另一侧；双击文件夹进入</Text>
+        <Button
+          className={styles.actionButton}
+          appearance="primary"
+          icon={<ArrowUpload24Regular />}
+          disabled={!remoteReady || !remoteWritable || localSelectedCount === 0}
+          onClick={uploadSelection}
+        >
+          上传 {localSelectedCount ? localSelectedCount + " 项" : "所选文件"} →
+        </Button>
+        <Button
+          className={styles.actionButton}
+          appearance="secondary"
+          icon={<ArrowDownload24Regular />}
+          disabled={!remoteReady || remoteSelectedCount === 0}
+          onClick={downloadSelection}
+        >
+          ← 下载 {remoteSelectedCount ? remoteSelectedCount + " 项" : "所选文件"}
+        </Button>
+        <Text className={styles.actionHint}>也可拖动文件到另一侧 · 双击文件夹进入</Text>
       </div>
 
       <div className={styles.panes}>
@@ -689,7 +776,7 @@ export default function FilesPage({ onOpenTerminal }: Props) {
               listing={remoteListing} entries={remoteEntries} selection={selection.remote} loading={loadingRemote} error={remoteError}
               search={search} crumbs={remoteCrumbs(remotePath)} canWrite={remoteWritable} canBack={remoteCanBack} canForward={remoteCanForward}
               onCrumb={(path) => navigate("remote", path)} onBack={() => moveHistory("remote", -1)} onForward={() => moveHistory("remote", 1)}
-              onUp={() => { if (remoteListing?.parent !== undefined && remoteListing.parent !== "") navigate("remote", remoteListing.parent); }}
+              onUp={() => { if (remoteListing && remoteListing.path !== "") navigate("remote", remoteListing.parent || ""); }}
               onRefresh={() => void loadRemote(remoteProject, remotePath, false)} onNewFolder={() => createFolder("remote")}
               onSelect={(entry, event, paths) => selectEntry("remote", entry, event, paths)}
               onSelectPaths={(paths, additive) => selectPaths("remote", paths, additive)}

@@ -172,7 +172,6 @@ func (m *Manager) UseGitee(parent context.Context) error {
 	m.view.Error = ""
 	autoDownload := m.view.Preferences.AutoDownload
 	m.mu.Unlock()
-	m.persistShareManifest(g.verified)
 	if err := m.preparePartial(&g); err != nil {
 		m.setError("Gitee 更新缓存初始化失败", err)
 		return err
@@ -453,13 +452,18 @@ func (m *Manager) Check(parent context.Context) error {
 		m.notify()
 		return nil
 	}
-	if err := cleanupOtherCaches(m.data, best.verified.Digest, m.asset); err != nil {
+	var localDigest string
+	m.mu.Lock()
+	if m.local != nil {
+		localDigest = m.local.Digest
+	}
+	m.mu.Unlock()
+	if err := cleanupOtherCaches(m.data, best.verified.Digest, m.asset, localDigest); err != nil {
 		m.setError("清理旧更新缓存失败", err)
 		return err
 	}
 	m.mu.Lock()
 	m.candidate = best
-	m.persistShareManifest(best.verified)
 	m.view.Available = true
 	m.view.Downgrade = best.verified.Manifest.Sequence < m.sequence
 	m.view.Source = best.source

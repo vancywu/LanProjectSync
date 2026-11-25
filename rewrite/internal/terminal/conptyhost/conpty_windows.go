@@ -133,8 +133,11 @@ func getStartupInfoExForPTY(hpc _HPCON) (*_StartupInfoEx, error) {
 	var size uintptr
 
 	// first call is to get required size. this should return false.
-	ret, _, _ := fInitializeProcThreadAttributeList.Call(0, 1, 0, uintptr(unsafe.Pointer(&size)))
-	siEx.attributeList = make([]byte, size, size)
+	_, _, _ = fInitializeProcThreadAttributeList.Call(0, 1, 0, uintptr(unsafe.Pointer(&size)))
+	if size == 0 {
+		return nil, fmt.Errorf("InitializeProcThreadAttributeList returned zero size")
+	}
+	siEx.attributeList = make([]byte, size)
 	ret, _, err := fInitializeProcThreadAttributeList.Call(
 		uintptr(unsafe.Pointer(&siEx.attributeList[0])),
 		1,

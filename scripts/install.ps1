@@ -30,6 +30,15 @@ $uninstallSource = Join-Path $PSScriptRoot 'uninstall.ps1'
 if (Test-Path -LiteralPath $uninstallSource) {
     Copy-Item -LiteralPath $uninstallSource -Destination (Join-Path $target 'uninstall.ps1') -Force
 }
+$frontendSource = Join-Path $source 'frontend\dist'
+if (Test-Path -LiteralPath $frontendSource) {
+    $frontendTarget = Join-Path $target 'frontend\dist'
+    if (Test-Path -LiteralPath $frontendTarget) {
+        Remove-Item -LiteralPath $frontendTarget -Recurse -Force
+    }
+    $null = New-Item -ItemType Directory -Path (Split-Path -Parent $frontendTarget) -Force
+    Copy-Item -LiteralPath $frontendSource -Destination $frontendTarget -Recurse -Force
+}
 $version = if (Test-Path -LiteralPath $versionFile) { (Get-Content -LiteralPath $versionFile -Raw).Trim() } elseif (Test-Path -LiteralPath $manifestSource) { (Get-Content -LiteralPath $manifestSource -Raw | ConvertFrom-Json).payload.version } else { '0.0.0' }
 if (-not $NoShortcuts) {
     $shell = New-Object -ComObject WScript.Shell

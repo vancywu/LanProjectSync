@@ -18,6 +18,10 @@ import (
 
 const maxFileUpload = 16 << 30
 
+func sameOrDescendantPath(src, dst string) bool {
+	return strings.EqualFold(dst, src) || (len(dst) > len(src) && strings.EqualFold(dst[:len(src)], src) && dst[len(src)] == '/')
+}
+
 type FileEntry struct {
 	Name     string  `json:"name"`
 	Path     string  `json:"path"`
@@ -229,11 +233,23 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 			s.reply(w, r, 400, map[string]string{"error": "不能重命名共享根"})
 			return
 		}
-		if strings.ContainsAny(req.Name, `/\:`) || req.Name == "" || req.Name == "." || req.Name == ".." || strings.HasSuffix(req.Name, " ") || strings.HasSuffix(req.Name, ".") {
+		if strings.ContainsAny(req.Name, `/\`) {
+			s.reply(w, r, 400, map[string]string{"error": "新名称无效"})
+			return
+		}
+		if _, err := Relative(req.Name); err != nil {
 			s.reply(w, r, 400, map[string]string{"error": "新名称无效"})
 			return
 		}
 		target := path.Join(path.Dir(rel), req.Name)
+		if InternalPath(target) {
+			s.reply(w, r, 400, map[string]string{"error": "不能写入内部文件"})
+			return
+		}
+		if _, err := RootSafe(root, rel); err != nil {
+			s.reply(w, r, 400, map[string]string{"error": err.Error()})
+			return
+		}
 		if _, statErr := root.Lstat(target); statErr == nil {
 			s.reply(w, r, 409, map[string]string{"error": "目标名称已存在，请换一个名称"})
 			return
@@ -268,12 +284,25 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 			s.reply(w, r, 400, map[string]string{"error": "不能写入内部文件"})
 			return
 		}
-		if target == rel || strings.HasPrefix(target, rel+"/") {
+		if sameOrDescendantPath(rel, target) {
 			s.reply(w, r, 400, map[string]string{"error": "目标不能是源目录自身或子目录"})
 			return
 		}
-		if _, statErr := root.Stat(target); statErr == nil {
+		if _, err := RootSafe(root, rel); err != nil {
+			s.reply(w, r, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		if parent := path.Dir(target); parent != "." {
+			if _, err := RootSafe(root, parent); err != nil {
+				s.reply(w, r, 400, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+		if _, statErr := root.Lstat(target); statErr == nil {
 			s.reply(w, r, 409, map[string]string{"error": "目标已存在"})
+			return
+		} else if !os.IsNotExist(statErr) {
+			s.reply(w, r, 400, map[string]string{"error": statErr.Error()})
 			return
 		}
 		if req.Op == "move" {
@@ -333,6 +362,10 @@ func copyTreeInto(srcRoot, dstRoot *os.Root, store *FileStore, src, dst string) 
 		}
 		for _, entry := range entries {
 			if entry.Type()&os.ModeSymlink != 0 || InternalPath(entry.Name()) {
+				continue
+			}
+			childSrc := path.Join(src, entry.Name())
+			if entryInfo, err := srcRoot.Lstat(childSrc); err != nil || linked(filepath.Join(srcRoot.Name(), filepath.FromSlash(childSrc)), entryInfo) {
 				continue
 			}
 			if err := copyTreeInto(srcRoot, dstRoot, store, path.Join(src, entry.Name()), path.Join(dst, entry.Name())); err != nil {
@@ -409,7 +442,7 @@ func (s *Service) handleFileTransfer(w http.ResponseWriter, r *http.Request, bod
 		return
 	}
 	if strings.EqualFold(filepath.Clean(sourceProject.Path), filepath.Clean(targetProject.Path)) &&
-		(dst == src || strings.HasPrefix(dst, src+"/")) {
+		sameOrDescendantPath(src, dst) {
 		s.reply(w, r, 400, map[string]string{"error": "目标不能是源目录自身或子目录"})
 		return
 	}
@@ -461,7 +494,7 @@ func (s *Service) handleFileDownload(w http.ResponseWriter, r *http.Request) err
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() {
 		s.reply(w, r, 400, map[string]string{"error": "不是普通文件"})
 		return nil
 	}

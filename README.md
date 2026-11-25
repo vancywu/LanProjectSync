@@ -1,6 +1,6 @@
 # GeneralStore
 
-当前版本使用 Go + Wails + React 19 + Fluent UI 2，源码位于 `rewrite`，桌面界面由嵌入的 React 前端提供，不再依赖 Python 运行时
+当前版本使用 Go + Wails + React 19 + Fluent UI 2，源码位于 `rewrite`，桌面界面由可执行文件同级的 `frontend\dist` React 前端提供，不再依赖 Python 运行时
 
 GeneralStore 是一款面向 Windows 的局域网主机协同工具：用 xTerminal 风格的工作台管理附近设备，直接打开远程终端、查看主机监控、浏览对端文件并同步项目。文件直接在设备之间传输，不经过云端
 
@@ -91,7 +91,7 @@ GeneralStore 是一款面向 Windows 的局域网主机协同工具：用 xTermi
 
 镜像模式会删除目标端中所选范围内多出的内容。删除项会列入清单，并且仍需接收端批准
 
-默认数据目录为 `%LOCALAPPDATA%\GeneralStore`，也可用 `--data` 指定独立目录；显式指定 `--data` 时不迁移默认目录。首次启动会兼容迁移 `%LOCALAPPDATA%\LanProjectSync-Go` 和 `%LOCALAPPDATA%\LanProjectSync`：新目录中的有效设置和设备证书优先，旧目录缺少的文件会补入；可重建的旧版 SQLite 扫描缓存不会搬入。数据迁移成功后，旧目录会自动清理。`LanProjectSync-Signing` 中的发布签名密钥不属于运行数据，迁移不会触碰它。清理同步备份或重置软件数据不会删除已经同步的项目文件
+默认数据目录位于可执行文件旁的 `data\`（`<exeDir>\data`），也可用 `--data` 指定独立目录；显式指定 `--data` 时不迁移默认目录。首次启动会兼容迁移 `%LOCALAPPDATA%\GeneralStore`、`%LOCALAPPDATA%\LanProjectSync-Go` 和 `%LOCALAPPDATA%\LanProjectSync`：新目录中的有效设置和设备证书优先，旧目录缺少的文件会补入；可重建的旧版 SQLite 扫描缓存不会搬入。数据迁移成功后，旧目录会自动清理。`LanProjectSync-Signing` 中的发布签名密钥不属于运行数据，迁移不会触碰它。清理同步备份或重置软件数据不会删除已经同步的项目文件
 
 备份默认关闭。需要在覆盖前保留旧版本时，在设置中开启“保留历史备份”；开启后每次事务的旧文件会保留，可在历史页恢复或清理
 
@@ -101,7 +101,7 @@ GeneralStore 是一款面向 Windows 的局域网主机协同工具：用 xTermi
 
 需要 Windows 10/11、WebView2、Go 1.27.3 或更高版本、Node.js 22 或更高版本，以及 PowerShell
 
-构建并验证单文件 EXE：
+构建并验证多文件程序包（`GeneralStore.exe` + `frontend\dist`）：
 
 ```powershell
 .\build.ps1

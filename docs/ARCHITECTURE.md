@@ -5,7 +5,7 @@
 ## 目标与约束
 
 - **平台**：Windows 10/11；依赖 ConPTY、DPAPI 和 WebView2。
-- **部署**：单文件 EXE，前端资源嵌入二进制；不依赖 Python 或外部服务。
+- **部署**：多文件目录发布（`GeneralStore.exe` + 同级 `frontend/dist/` 静态前端资源），不依赖 Python 或外部服务。
 - **网络**：局域网直连，不经过云端；默认 TCP `47831`，UDP 发现 `47832`。
 - **安全边界**：配对码是预共享密钥；覆盖/删除默认需要接收端批准；终端需要单独授权。
 - **数据安全**：先暂存、再日志化应用；失败或中断可回滚/恢复；备份可选。
@@ -14,7 +14,7 @@
 
 | 形态 | 入口 | 说明 |
 |---|---|---|
-| 桌面客户端 | 无参数启动 | Wails + WebView2，加载嵌入的 React 界面 |
+| 桌面客户端 | 无参数启动 | Wails + WebView2，从可执行文件同级 `frontend/dist/` 加载 React 界面 |
 | 自检 | `--self-test <report>` | 隔离环境启动双端内核并执行完整传输 |
 | 更新替换助手 | `--apply-update-helper <args>` | 由更新流程调用，替换正在运行的 EXE |
 
@@ -198,7 +198,7 @@ App 编排层 internal/app (app.go, app_state.go, app_peers.go, app_sync.go, app
 
 ## 数据目录
 
-默认 `%LOCALAPPDATA%\GeneralStore`（显式 `--data` 使用独立目录，不执行默认迁移；首次启动会兼容迁移 `LanProjectSync-Go` 和 `LanProjectSync`）：
+默认位于可执行文件旁的 `data\`（即 `<exeDir>\data`，显式 `--data` 使用独立目录，不执行默认迁移；首次启动会兼容迁移 `%LOCALAPPDATA%\GeneralStore`、`%LOCALAPPDATA%\LanProjectSync-Go` 和 `%LOCALAPPDATA%\LanProjectSync`）：
 
 | 文件/目录 | 内容 |
 |---|---|

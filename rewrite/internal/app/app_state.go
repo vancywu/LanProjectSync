@@ -607,6 +607,16 @@ func (a *App) beginTask(label string) (context.Context, context.CancelFunc, erro
 	return ctx, cancel, nil
 }
 
+func (a *App) clearManifestCacheLocked() bool {
+	released := a.local != nil || a.remote != nil
+	a.local = nil
+	a.remote = nil
+	a.localSkipped = nil
+	a.remoteSkipped = nil
+	a.scanKey = ""
+	return released
+}
+
 func (a *App) endTask(label string, e error) {
 	a.mu.Lock()
 	a.busy = false
@@ -620,16 +630,11 @@ func (a *App) endTask(label string, e error) {
 		a.message = "操作完成"
 	}
 	released := false
-	if e == nil && a.transferID == "" {
-		// Manifests can contain millions of entries. Keeping them after the
-		// operation only speeds up an explicit re-scope, which is rare compared
-		// with the memory cost of retaining both sides.
-		released = a.local != nil || a.remote != nil
-		a.local = nil
-		a.remote = nil
-		a.localSkipped = nil
-		a.remoteSkipped = nil
-		a.scanKey = ""
+	if e == nil && a.transferID == "" && a.preview == nil {
+		// Manifests can contain millions of entries. Release them once the active
+		// preview and transfer are finished, while keeping them intact while the
+		// user reviews or re-scopes the open preview dialog.
+		released = a.clearManifestCacheLocked()
 	}
 	a.mu.Unlock()
 	if released {

@@ -213,6 +213,27 @@ func (a *App) RemoteFiles(project, path string) (*FileListing, error) {
 	return &listing, nil
 }
 
+func canCreateInLocalDir(dir string) bool {
+	clean := filepath.Clean(dir)
+	if home, err := os.UserHomeDir(); err == nil && strings.EqualFold(clean, filepath.Clean(home)) {
+		return true
+	}
+	return !protectedLocalPath(clean)
+}
+
+func sameOrDescendantNative(src, dst string) bool {
+	s := filepath.Clean(src)
+	d := filepath.Clean(dst)
+	if strings.EqualFold(s, d) {
+		return true
+	}
+	prefix := strings.ToLower(s)
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	return strings.HasPrefix(strings.ToLower(d), prefix)
+}
+
 func validBaseName(name string) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\:`) || strings.ContainsRune(name, 0) {
 		return fmt.Errorf("名称无效")
@@ -232,10 +253,13 @@ func (a *App) LocalMkdir(parent, name string) (string, error) {
 	if parent == "" {
 		return "", fmt.Errorf("目录不能为空")
 	}
-	if protectedLocalPath(parent) {
+	if !canCreateInLocalDir(parent) || internalLocalPath(parent) || a.overlapsData(parent) {
 		return "", fmt.Errorf("系统目录禁止修改")
 	}
 	target := filepath.Join(parent, name)
+	if protectedLocalPath(target) || internalLocalPath(target) || a.overlapsData(target) {
+		return "", fmt.Errorf("系统目录禁止写入")
+	}
 	if err := os.Mkdir(target, 0700); err != nil {
 		return "", err
 	}
@@ -246,12 +270,19 @@ func (a *App) LocalRename(path, name string) (string, error) {
 	if err := validBaseName(name); err != nil {
 		return "", err
 	}
-	if protectedLocalPath(path) {
+	if protectedLocalPath(path) || internalLocalPath(path) || a.overlapsData(path) {
 		return "", fmt.Errorf("系统目录禁止重命名")
 	}
 	target := filepath.Join(filepath.Dir(path), name)
-	if protectedLocalPath(target) {
+	if protectedLocalPath(target) || internalLocalPath(target) || a.overlapsData(target) {
 		return "", fmt.Errorf("系统目录禁止写入")
+	}
+	if _, err := os.Lstat(target); err == nil {
+		if !strings.EqualFold(filepath.Clean(path), filepath.Clean(target)) {
+			return "", fmt.Errorf("目标名称已存在")
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
 	}
 	if err := os.Rename(path, target); err != nil {
 		return "", err
@@ -263,6 +294,9 @@ func (a *App) LocalDelete(path string) error {
 	clean := filepath.Clean(path)
 	if clean == "" || !filepath.IsAbs(clean) || filepath.Dir(clean) == clean {
 		return fmt.Errorf("不能删除盘符根或相对路径")
+	}
+	if a.overlapsData(clean) || internalLocalPath(clean) {
+		return fmt.Errorf("系统或应用内部目录禁止删除")
 	}
 	return recycleLocalPath(clean)
 }
@@ -438,7 +472,7 @@ func sortFileEntries(entries []FileEntry) {
 }
 
 func (a *App) ReadLocalText(path string) (engine.TextFile, error) {
-	if protectedLocalPath(path) {
+	if protectedLocalPath(path) || a.overlapsData(path) {
 		return engine.TextFile{}, fmt.Errorf("系统目录禁止编辑")
 	}
 	if internalLocalPath(path) {
@@ -459,7 +493,7 @@ func (a *App) ReadLocalText(path string) (engine.TextFile, error) {
 }
 
 func (a *App) WriteLocalText(path, content, expectedHash string) error {
-	if protectedLocalPath(path) {
+	if protectedLocalPath(path) || a.overlapsData(path) {
 		return fmt.Errorf("系统目录禁止编辑")
 	}
 	if internalLocalPath(path) {
@@ -521,32 +555,50 @@ func copyLocalTree(src, dst string) error {
 }
 
 func (a *App) LocalCopy(src, dst string) error {
-	if protectedLocalPath(dst) {
+	if protectedLocalPath(dst) || a.overlapsData(src) || a.overlapsData(dst) {
 		return fmt.Errorf("系统目录禁止写入")
 	}
 	if internalLocalPath(src) || internalLocalPath(dst) {
 		return fmt.Errorf("内部文件不可复制")
 	}
-	if strings.EqualFold(filepath.Clean(src), filepath.Clean(dst)) || strings.HasPrefix(strings.ToLower(filepath.Clean(dst)), strings.ToLower(filepath.Clean(src))+string(filepath.Separator)) {
+	if sameOrDescendantNative(src, dst) {
 		return fmt.Errorf("目标不能是源目录自身或子目录")
 	}
 	if _, err := os.Lstat(dst); err == nil {
 		return fmt.Errorf("目标已存在")
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 	return copyLocalTree(src, dst)
 }
 
 func (a *App) LocalMove(src, dst string) error {
-	if protectedLocalPath(src) || protectedLocalPath(dst) {
+	if protectedLocalPath(src) || protectedLocalPath(dst) || a.overlapsData(src) || a.overlapsData(dst) {
 		return fmt.Errorf("系统目录禁止移动")
 	}
-	if strings.EqualFold(filepath.Clean(src), filepath.Clean(dst)) {
-		return fmt.Errorf("目标与源相同")
+	if internalLocalPath(src) || internalLocalPath(dst) {
+		return fmt.Errorf("内部文件不可移动")
+	}
+	if sameOrDescendantNative(src, dst) {
+		return fmt.Errorf("目标不能是源目录自身或子目录")
 	}
 	if _, err := os.Lstat(dst); err == nil {
 		return fmt.Errorf("目标已存在")
+	} else if !os.IsNotExist(err) {
+		return err
 	}
-	return os.Rename(src, dst)
+	err := os.Rename(src, dst)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, windows.ERROR_NOT_SAME_DEVICE) {
+		return err
+	}
+	if copyErr := copyLocalTree(src, dst); copyErr != nil {
+		_ = os.RemoveAll(dst)
+		return copyErr
+	}
+	return os.RemoveAll(src)
 }
 
 func (a *App) RemoteCopy(project, src, dst string) error {

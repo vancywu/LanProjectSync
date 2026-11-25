@@ -100,6 +100,7 @@ func openOperationIndex(path string, plan Plan, journal []byte, format int, bulk
 	reader := bufio.NewReader(file)
 	offset := int64(0)
 	lastGood := int64(0)
+	lastAction := -1
 	for {
 		lineStart := offset
 		line, readErr := reader.ReadBytes('\n')
@@ -175,11 +176,12 @@ func openOperationIndex(path string, plan Plan, journal []byte, format int, bulk
 					file.Close()
 					return nil, fmt.Errorf("恢复记录无效")
 				}
-			} else if intent.Action != len(index.offsets) {
+			} else if intent.Action <= lastAction {
 				file.Close()
 				return nil, fmt.Errorf("恢复记录顺序无效")
 			}
 		}
+		lastAction = intent.Action
 		index.offsets = append(index.offsets, lineStart)
 		index.ends = append(index.ends, lineStart+int64(len(line)))
 		lastGood = offset

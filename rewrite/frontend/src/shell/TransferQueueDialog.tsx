@@ -1,18 +1,34 @@
-import { Button, MessageBar, Tab, TabList, makeStyles } from "@/ui/fluent";
+import { Button, MessageBar, Tab, TabList, makeStyles, tokens } from "@/ui/fluent";
 import { Pause24Regular, Play24Regular } from "@fluentui/react-icons";
 import { runCommand, useAppState } from "@/app/state";
 import { fileQueue, useFileQueue } from "@/files/queue";
 import { formatBytes } from "@/lib/format";
 import { jobFinished, jobPausable, jobResumable } from "@/lib/jobs";
-import { jobStateLabel, percentOf, phaseLabel, remainingText } from "@/lib/progress";
+import { jobStateLabel, percentOf, phaseLabel, progressSummary, remainingText } from "@/lib/progress";
 import AppDialog from "@/ui/AppDialog";
 import EmptyState from "@/ui/EmptyState";
 import TaskRow from "@/ui/TaskRow";
 
 const useStyles = makeStyles({
-  body: { display: "grid", gap: "10px", maxHeight: "58vh", overflow: "auto", scrollbarGutter: "stable", paddingRight: "8px" },
-  toolbar: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" },
-  tabs: { marginBottom: "2px" },
+  body: {
+    display: "grid",
+    gap: "12px",
+    maxHeight: "58vh",
+    overflow: "auto",
+    scrollbarGutter: "stable",
+    paddingRight: "6px",
+  },
+  toolbar: {
+    display: "flex",
+    gap: "6px",
+    flexWrap: "wrap",
+    alignItems: "center",
+    padding: "8px 10px",
+    borderRadius: "10px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    border: "1px solid " + tokens.colorNeutralStroke3,
+  },
+  tabs: { marginBottom: "2px", alignSelf: "start" },
 });
 
 export type QueueTab = "network" | "files";
@@ -33,8 +49,7 @@ function jobTone(state: string) {
 
 /**
  * One transfer center for both queues: network jobs from the engine and local
- * file operations queued in the files workspace. The two row shapes used to be
- * maintained separately, which is why they drifted apart.
+ * file operations queued in the files workspace.
  */
 export default function TransferQueueDialog({ open, onClose, tab, onTab }: Props) {
   const styles = useStyles();
@@ -55,6 +70,9 @@ export default function TransferQueueDialog({ open, onClose, tab, onTab }: Props
           <EmptyState compact title="没有进行中的传输" />
         ) : jobs.map((job) => {
           const percent = job.progress.total > 0 ? percentOf(job.progress) : undefined;
+          const summary = job.progress.phase === "transfer" && job.progress.total
+            ? formatBytes(job.progress.done) + " / " + formatBytes(job.progress.total)
+            : progressSummary(job.progress);
           return (
             <TaskRow
               key={job.id}
@@ -62,7 +80,7 @@ export default function TransferQueueDialog({ open, onClose, tab, onTab }: Props
               badge={jobStateLabel(job.state)}
               tone={jobTone(job.state)}
               value={percent === undefined ? undefined : percent / 100}
-              meta={phaseLabel(job.progress, job.message || job.state) + (job.progress.total ? " · " + formatBytes(job.progress.done) + " / " + formatBytes(job.progress.total) : "") + (remainingText(job.progress) ? " · 剩余 " + remainingText(job.progress) : "")}
+              meta={phaseLabel(job.progress, job.message || job.state) + (summary ? " · " + summary : "") + (remainingText(job.progress) ? " · 剩余 " + remainingText(job.progress) : "")}
               actions={<>
                 {jobPausable(job) ? <Button size="small" appearance="subtle" icon={<Pause24Regular />} onClick={() => void runCommand(job.outgoing ? { action: "pause-transfer" } : { action: "pause-job", id: job.id })}>暂停</Button> : null}
                 {jobResumable(job) ? <Button size="small" appearance="subtle" icon={<Play24Regular />} onClick={() => void runCommand(job.outgoing ? { action: "resume-transfer" } : { action: "resume-job", id: job.id })}>继续</Button> : null}

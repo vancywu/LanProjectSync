@@ -187,7 +187,7 @@ func mergeLegacyDirectoryLevel(source, destination string, dataRoot bool) error 
 		}
 
 		if entry.Name() == "settings.json" {
-			if settingsUsable(dst) || settingsRecoverable(dst) {
+			if settingsUsable(dst) || settingsRecoverable(destination) {
 				continue
 			}
 			if !settingsUsable(src) {

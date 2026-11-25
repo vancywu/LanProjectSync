@@ -12,18 +12,18 @@ import (
 )
 
 func replaceFile(from, to string) error {
-	a, e := windows.UTF16PtrFromString(from)
+	a, e := windows.UTF16PtrFromString(longPath(from))
 	if e != nil {
 		return e
 	}
-	b, e := windows.UTF16PtrFromString(to)
+	b, e := windows.UTF16PtrFromString(longPath(to))
 	if e != nil {
 		return e
 	}
 	return windows.MoveFileEx(a, b, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
 }
 func linked(path string, info os.FileInfo) bool {
-	p, e := windows.UTF16PtrFromString(path)
+	p, e := windows.UTF16PtrFromString(longPath(path))
 	if e != nil {
 		return true
 	}
@@ -41,7 +41,7 @@ func enumeratedLink(path string, info os.FileInfo) bool {
 	return linked(path, info)
 }
 func identity(path string, info os.FileInfo) string {
-	p, e := windows.UTF16PtrFromString(path)
+	p, e := windows.UTF16PtrFromString(longPath(path))
 	if e != nil {
 		return ""
 	}
@@ -73,7 +73,7 @@ func identityHandle(handle windows.Handle) string {
 	return fmt.Sprintf("%d|%d|%d|%d", id.VolumeSerialNumber, id.FileIndexHigh, id.FileIndexLow, basic.Change)
 }
 func diskFree(path string) (uint64, error) {
-	p, e := windows.UTF16PtrFromString(path)
+	p, e := windows.UTF16PtrFromString(longPath(path))
 	if e != nil {
 		return 0, e
 	}

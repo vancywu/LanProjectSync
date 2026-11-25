@@ -12,16 +12,49 @@ import { formatBytes } from "@/lib/format";
 import AppDialog from "@/ui/AppDialog";
 
 const useStyles = makeStyles({
-  summary: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" },
-  meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
+  summary: {
+    display: "flex",
+    gap: "6px",
+    flexWrap: "wrap",
+    alignItems: "center",
+    padding: "8px 12px",
+    borderRadius: "10px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    border: "1px solid " + tokens.colorNeutralStroke3,
+  },
+  meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, fontVariantNumeric: "tabular-nums" },
   tools: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" },
   search: { width: "260px", maxWidth: "100%" },
-  tree: { border: "1px solid " + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusMedium, overflow: "auto", minHeight: "220px", maxHeight: "48vh" },
-  nodeRow: { display: "flex", alignItems: "center", gap: "6px", padding: "3px 10px", borderBottom: "1px solid " + tokens.colorNeutralStroke3, fontSize: tokens.fontSizeBase200, ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover } },
+  tree: {
+    border: "1px solid " + tokens.colorNeutralStroke2,
+    borderRadius: "10px",
+    overflow: "auto",
+    minHeight: "220px",
+    maxHeight: "48vh",
+    backgroundColor: tokens.colorNeutralBackground1,
+  },
+  nodeRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: "6px",
+    padding: "5px 10px",
+    borderBottom: "1px solid " + tokens.colorNeutralStroke3,
+    fontSize: tokens.fontSizeBase200,
+    ":hover": { backgroundColor: tokens.colorNeutralBackground2 },
+  },
   pathText: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 },
-  dirName: { color: tokens.colorBrandForeground1, fontWeight: 600 },
+  dirName: { color: tokens.colorBrandForeground1, fontWeight: tokens.fontWeightSemibold },
   empty: { padding: "30px", textAlign: "center", color: tokens.colorNeutralForeground3 },
-  selectionBar: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
+  selectionBar: {
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    flexWrap: "wrap",
+    padding: "8px 12px",
+    borderRadius: "10px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    border: "1px solid " + tokens.colorNeutralStroke3,
+  },
   footerRow: { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "8px" },
   treeAction: { padding: "6px 10px", textAlign: "start" },
 });
@@ -60,6 +93,7 @@ export default function ReviewDialog({ target, onClose }: Props) {
   const [undo, setUndo] = useState<{ sel: Set<string>; exc: Set<string> }[]>([]);
   const [authorize, setAuthorize] = useState(false);
   const [deleteOK, setDeleteOK] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const generation = useRef(0);
   const inFlight = useRef(new Set<string>());
 
@@ -76,7 +110,7 @@ export default function ReviewDialog({ target, onClose }: Props) {
     setLoadingParents(new Set()); setFilterRows([]); setFilterTotal(0); setFilterPage(0);
     setExpanded(new Set()); setSelection(new Set()); setExceptions(new Set()); setUndo([]);
     setCounts({ new: 0, overwrite: 0, delete: 0 });
-    setSearch(""); setStatus(""); setKind(""); setAuthorize(false); setDeleteOK(false);
+    setSearch(""); setStatus(""); setKind(""); setAuthorize(false); setDeleteOK(false); setSubmitting(false);
     if (!id) { setLoading(false); return; }
     let live = true;
     api.previewChildren(id, ROOT, 0).then((result) => {
@@ -97,6 +131,7 @@ export default function ReviewDialog({ target, onClose }: Props) {
 
   useEffect(() => {
     if (!id || !hasFilter) {
+      setLoading(false);
       setFilterRows([]);
       setFilterTotal(0);
       return;
@@ -194,21 +229,31 @@ export default function ReviewDialog({ target, onClose }: Props) {
     if (!loaded.has(node.path)) void loadChildren(node.path, 0, false);
   }
 
-  function submit() {
-    if (!preview) return;
-    runCommand({ action: incoming ? "approve" : "send", id, authorize_sync: incoming && authorize });
-    closeDialog();
+  async function submit() {
+    if (!preview || submitting) return;
+    setSubmitting(true);
+    try {
+      const ok = await runCommand({ action: incoming ? "approve" : "send", id, authorize_sync: incoming && authorize });
+      if (ok) closeDialog();
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   function closeDialog() {
-    if (id) void api.releasePreview(id);
+    if (id) void api.releasePreview(id).catch(() => {});
     onClose();
   }
 
-  function useSelection() {
-    if (!preview || !lastPrepare || selection.size === 0) return;
-    runCommand({ action: "prepare", kind: "project", ...lastPrepare, selections: [...selection], exclusions: [...exceptions], reuse: true });
-    closeDialog();
+  async function useSelection() {
+    if (!preview || !lastPrepare || selection.size === 0 || submitting) return;
+    setSubmitting(true);
+    try {
+      const ok = await runCommand({ action: "prepare", kind: "project", ...lastPrepare, selections: [...selection], exclusions: [...exceptions], reuse: true });
+      if (ok) closeDialog();
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   function renderRows(rows: FileRow[], depth: number, filtered: boolean) {
@@ -244,9 +289,11 @@ export default function ReviewDialog({ target, onClose }: Props) {
     });
   }
 
+  const jobState = incoming ? (preview as Job)?.state : "";
+  const incomingWaiting = !jobState || jobState === "waiting" || jobState === "resume-waiting";
   const canSubmit = incoming
-    ? total > 0 && (!deleteCount || deleteOK)
-    : total > 0 && selection.size === 0 && exceptions.size === 0 && (!deleteCount || deleteOK) && !loading;
+    ? incomingWaiting && total > 0 && (!deleteCount || deleteOK) && !submitting
+    : total > 0 && selection.size === 0 && exceptions.size === 0 && (!deleteCount || deleteOK) && !loading && !submitting;
 
   const rootRows = children[ROOT] || [];
   const rootHasMore = (childTotal[ROOT] || 0) > rootRows.length;
@@ -260,7 +307,7 @@ export default function ReviewDialog({ target, onClose }: Props) {
       badge={<Badge appearance="tint" color={incoming ? "warning" : "brand"}>{incoming ? "对端请求" : "本机发起"}</Badge>}
       footer={<>
         <Button appearance="secondary" onClick={closeDialog}>关闭</Button>
-        <Button appearance="primary" disabled={!canSubmit} onClick={submit}>{incoming ? "批准并接收" : "申请对端批准"}</Button>
+        <Button appearance="primary" disabled={!canSubmit} onClick={() => void submit()}>{incoming ? "批准并接收" : "申请对端批准"}</Button>
       </>}
     >
       {incoming ? <Text className={styles.meta}>对端请求同步到本机，批准后才会写入</Text> : null}
@@ -296,7 +343,7 @@ export default function ReviewDialog({ target, onClose }: Props) {
           <Text className={styles.meta}>{"已选 " + selection.size + " 项" + (exceptions.size > 0 ? "（含 " + exceptions.size + " 个例外）" : "")}</Text>
           <Button size="small" disabled={!undo.length} onClick={() => { const prev = undo[undo.length - 1]; if (prev) { setSelection(prev.sel); setExceptions(prev.exc); setUndo((u) => u.slice(0, -1)); } }}>撤销</Button>
           <Button size="small" disabled={selection.size === 0 && exceptions.size === 0} onClick={() => { remember(); setSelection(new Set()); setExceptions(new Set()); }}>清空</Button>
-          <Button size="small" disabled={!selection.size} onClick={useSelection}>使用所选范围</Button>
+          <Button size="small" disabled={!selection.size || !lastPrepare || submitting} onClick={() => void useSelection()}>使用所选范围</Button>
         </div>
       ) : null}
 

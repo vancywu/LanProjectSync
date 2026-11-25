@@ -18,6 +18,13 @@ import (
 	"github.com/shirou/gopsutil/v4/process"
 )
 
+func ratePerSecond(after, before uint64, elapsed float64) float64 {
+	if elapsed <= 0 || after < before {
+		return 0
+	}
+	return float64(after-before) / elapsed
+}
+
 type Host struct {
 	Name     string  `json:"name"`
 	OS       string  `json:"os"`
@@ -206,8 +213,8 @@ func Snapshot() (Report, error) {
 			if elapsed > 0.2 {
 				for _, item := range items {
 					if before, ok := prev.net[item.Name]; ok {
-						up := float64(item.BytesSent-before.BytesSent) / elapsed
-						down := float64(item.BytesRecv-before.BytesRecv) / elapsed
+						up := ratePerSecond(item.BytesSent, before.BytesSent, elapsed)
+						down := ratePerSecond(item.BytesRecv, before.BytesRecv, elapsed)
 						if up < 0 {
 							up = 0
 						}
@@ -238,8 +245,8 @@ func Snapshot() (Report, error) {
 	if time.Since(procAt) > 8*time.Second || len(procCache) == 0 {
 		if procs, err := process.Processes(); err == nil {
 			elapsed := 0.0
-			if prev != nil {
-				elapsed = now.Sub(prev.at).Seconds()
+			if !procAt.IsZero() {
+				elapsed = now.Sub(procAt).Seconds()
 			}
 			cores := float64(runtime.NumCPU())
 			handles := map[int32]*process.Process{}
@@ -406,8 +413,8 @@ func readDisks(now time.Time, cur *sample, previous *sample) []Disk {
 					if !ok || !present {
 						continue
 					}
-					read := float64(after.ReadBytes-before.ReadBytes) / elapsed
-					write := float64(after.WriteBytes-before.WriteBytes) / elapsed
+					read := ratePerSecond(after.ReadBytes, before.ReadBytes, elapsed)
+					write := ratePerSecond(after.WriteBytes, before.WriteBytes, elapsed)
 					if read > 0 {
 						result[i].ReadRate = read
 					}

@@ -22,38 +22,58 @@ import {
 
 const useStyles = makeStyles({
   button: {
-    minWidth: "38px", minHeight: "38px", borderRadius: "10px",
+    minWidth: "36px", minHeight: "36px", borderRadius: "9px",
     fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300,
     lineHeight: tokens.lineHeightBase300, fontWeight: tokens.fontWeightSemibold,
+    transitionProperty: "background-color, border-color, box-shadow, color",
+    transitionDuration: "140ms", transitionTimingFunction: "cubic-bezier(0.2, 0.8, 0.2, 1)",
     "& svg": { width: "18px", height: "18px" },
   },
-  iconButton: { width: "36px", minWidth: "36px", paddingInline: 0 },
+  buttonSmall: {
+    minWidth: "30px", minHeight: "30px", borderRadius: "8px",
+    fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200,
+    "& svg": { width: "16px", height: "16px" },
+  },
+  buttonPrimary: {
+    boxShadow: "var(--gs-primary-shadow)",
+  },
+  iconButton: { width: "34px", minWidth: "34px", paddingInline: 0 },
+  iconButtonSmall: { width: "30px", minWidth: "30px", minHeight: "30px", paddingInline: 0 },
   windowControl: {
     width: "46px", minWidth: "46px", height: "100%", minHeight: 0, padding: 0,
     border: 0, borderRadius: 0, backgroundColor: "transparent", color: tokens.colorNeutralForeground2,
-    "&:hover": { backgroundColor: tokens.colorNeutralBackground1Hover, color: tokens.colorNeutralForeground1 },
-    "& svg": { width: "16px", height: "16px" },
+    transitionProperty: "background-color, color", transitionDuration: "120ms",
+    "&:hover": { backgroundColor: tokens.colorNeutralBackground3, color: tokens.colorNeutralForeground1 },
+    "& svg": { width: "15px", height: "15px" },
   },
   windowClose: {
     "&:hover": { backgroundColor: tokens.colorPaletteRedBackground3, color: tokens.colorNeutralForegroundOnBrand },
   },
   input: {
-    minHeight: "40px", borderRadius: 0,
+    minHeight: "38px", borderRadius: "9px",
+    backgroundColor: tokens.colorNeutralBackground1,
     fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300,
     lineHeight: tokens.lineHeightBase300,
   },
   select: {
-    minHeight: "40px", borderRadius: 0,
     fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300,
     lineHeight: tokens.lineHeightBase300,
+    "& .fui-Select__select": {
+      minHeight: "38px", borderRadius: "9px",
+      backgroundColor: tokens.colorNeutralBackground1,
+      border: "1px solid " + tokens.colorNeutralStroke1,
+    },
   },
   dropdown: {
-    minHeight: "40px", borderRadius: 0,
+    minHeight: "38px", borderRadius: "9px",
+    backgroundColor: tokens.colorNeutralBackground1,
     fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300,
     lineHeight: tokens.lineHeightBase300,
   },
   textarea: {
-    borderRadius: 0, fontFamily: tokens.fontFamilyBase,
+    borderRadius: "9px",
+    backgroundColor: tokens.colorNeutralBackground1,
+    fontFamily: tokens.fontFamilyBase,
     fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase400,
   },
   badge: {
@@ -63,27 +83,54 @@ const useStyles = makeStyles({
   },
   field: {
     display: "grid", gap: "6px", minWidth: 0,
-    fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300,
+    fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase200,
+    "& > label": { fontWeight: tokens.fontWeightSemibold, color: tokens.colorNeutralForeground2 },
   },
   switch: { minHeight: "32px", fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300 },
   checkbox: { minHeight: "28px", fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300 },
-  message: { borderRadius: tokens.borderRadiusMedium, fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300 },
+  message: { borderRadius: "10px", fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300 },
   progress: { borderRadius: tokens.borderRadiusCircular },
   radio: { minHeight: "28px", fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300 },
   radioGroup: { display: "flex", gap: "12px", fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300 },
-  tabList: { fontFamily: tokens.fontFamilyBase },
-  tab: { minHeight: "36px", fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300 },
+  tabList: {
+    fontFamily: tokens.fontFamilyBase,
+    padding: "3px",
+    borderRadius: "10px",
+    backgroundColor: tokens.colorNeutralBackground3,
+    gap: "2px",
+  },
+  tab: {
+    minHeight: "32px",
+    paddingInline: "12px",
+    borderRadius: "8px",
+    fontFamily: tokens.fontFamilyBase,
+    fontSize: tokens.fontSizeBase200,
+    fontWeight: tokens.fontWeightSemibold,
+    "&[aria-selected='true']": {
+      backgroundColor: tokens.colorNeutralBackground1,
+      boxShadow: "0 1px 2px rgba(15, 23, 42, 0.08)",
+      color: tokens.colorNeutralForeground1,
+    },
+    "&[aria-selected='true']::after": { display: "none" },
+  },
 });
 
 export function Button(props: ComponentProps<typeof FluentButton>) {
   const styles = useStyles();
   const iconOnly = !!props.icon && props.children == null;
+  const small = props.size === "small";
   return (
     <FluentButton
       {...props}
       appearance={props.appearance ?? "secondary"}
       size={props.size ?? "medium"}
-      className={mergeClasses(styles.button, iconOnly && styles.iconButton, props.className)}
+      className={mergeClasses(
+        styles.button,
+        small && styles.buttonSmall,
+        props.appearance === "primary" && styles.buttonPrimary,
+        iconOnly && (small ? styles.iconButtonSmall : styles.iconButton),
+        props.className,
+      )}
     />
   );
 }
@@ -117,13 +164,9 @@ type AppBadgeProps = ComponentProps<typeof FluentBadge> & { density?: "roomy" | 
 
 export function Badge({ density = "roomy", style, ...props }: AppBadgeProps) {
   const styles = useStyles();
-  // Fluent's size class sets padding with the `padding` shorthand, which wins
-  // over the logical padding rules from className in some render orders. Keep
-  // capsule geometry on the root element so every shared Badge has the same
-  // spacing; only the two numeric notification markers opt into compact mode.
   const geometry = density === "compact"
-    ? { minHeight: "20px", padding: "1px 5px" }
-    : { minHeight: "34px", padding: "5px 16px" };
+    ? { minHeight: "19px", padding: "1px 6px", fontSize: "11px", lineHeight: "15px" }
+    : { minHeight: "24px", padding: "2px 10px", fontSize: "12px", lineHeight: "18px" };
   return (
     <FluentBadge
       {...props}

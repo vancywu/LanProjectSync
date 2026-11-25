@@ -117,8 +117,10 @@ func discoverReleasePage(ctx context.Context, hc *http.Client, manifestName, ass
 		link := strings.TrimSpace(asset.CLIDownloadURL)
 		if link == "" {
 			link = strings.TrimSpace(asset.DownloadURL)
-			if strings.HasPrefix(link, "/") {
-				link = giteeRepoURL + link
+		}
+		if strings.HasPrefix(link, "/") {
+			if base, err := url.Parse(giteeRepoURL); err == nil && base.Scheme != "" && base.Host != "" {
+				link = base.Scheme + "://" + base.Host + link
 			}
 		}
 		if !validReleaseURL(link) {

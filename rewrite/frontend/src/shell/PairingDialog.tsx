@@ -27,9 +27,16 @@ export default function PairingDialog() {
       </>}
     >
       <Field label="配对码" hint="至少 16 位，区分大小写，见对方设置页">
-        <Input value={code} type={reveal ? "text" : "password"} autoComplete="off" spellCheck={false}
-          disabled={state.busy} onChange={(_, data) => setCode(data.value)} onKeyDown={(event) => { if (event.key === "Enter") submit(); }}
-          contentAfter={<Button appearance="transparent" size="small" onClick={() => setReveal((value) => !value)}>{reveal ? "隐藏" : "显示"}</Button>} />
+        <Input
+          value={code}
+          type={reveal ? "text" : "password"}
+          autoComplete="off"
+          spellCheck={false}
+          disabled={state.busy}
+          onChange={(_, data) => setCode(data.value)}
+          onKeyDown={(event) => { if (event.key === "Enter") submit(); }}
+          contentAfter={<Button appearance="transparent" size="small" onClick={() => setReveal((value) => !value)}>{reveal ? "隐藏" : "显示"}</Button>}
+        />
       </Field>
       {state.error && state.error !== "配对码不一致，请输入对方设备的配对码" ? <MessageBar intent="error">{state.error}</MessageBar> : null}
     </AppDialog>

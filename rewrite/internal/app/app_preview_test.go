@@ -163,3 +163,32 @@ func TestPreviewPageClampsAndReleaseDropsCachedRows(t *testing.T) {
 		t.Fatal("closing the preview retained its cached rows")
 	}
 }
+
+func TestEndTaskRetainsManifestCacheWhilePreviewIsOpen(t *testing.T) {
+	a := newTestApp(t)
+	a.mu.Lock()
+	a.local = engine.Manifest{"a.txt": {Kind: "file", Size: 1}}
+	a.remote = engine.Manifest{}
+	a.scanKey = "p|r|addr|false"
+	a.preview = &Preview{ID: "preview-open"}
+	a.busy = true
+	a.mu.Unlock()
+
+	a.endTask("准备同步", nil)
+	a.mu.Lock()
+	kept := a.local != nil && a.remote != nil && a.scanKey == "p|r|addr|false"
+	a.preview = nil
+	a.busy = true
+	a.mu.Unlock()
+	if !kept {
+		t.Fatal("endTask discarded cached manifests before preview reuse")
+	}
+
+	a.endTask("发送", nil)
+	a.mu.Lock()
+	cleared := a.local == nil && a.remote == nil && a.scanKey == ""
+	a.mu.Unlock()
+	if !cleared {
+		t.Fatal("endTask did not release cached manifests after preview cleared")
+	}
+}

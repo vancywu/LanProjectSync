@@ -287,13 +287,19 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 		return nil, e
 	}
 	peers := func() []updater.PeerSource {
-		s.Mu.Lock()
-		peers := make([]engine.Peer, 0, len(s.Peers))
-		for _, peer := range s.Peers {
+		a.mu.Lock()
+		svc := a.service
+		a.mu.Unlock()
+		if svc == nil {
+			svc = s
+		}
+		svc.Mu.Lock()
+		peers := make([]engine.Peer, 0, len(svc.Peers))
+		for _, peer := range svc.Peers {
 			peers = append(peers, peer)
 		}
-		code := a.cfg.Code
-		s.Mu.Unlock()
+		code := svc.Config.Code
+		svc.Mu.Unlock()
 		return updater.Sources(peers, code)
 	}
 	a.updates = updater.NewManager(data, build.Version, build.Sequence, build.PublicKey, peers, a.changed)

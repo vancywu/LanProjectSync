@@ -128,6 +128,14 @@ func writePlanJSONTo(ctx context.Context, w io.Writer, plan Plan) error {
 	if err := writeJSONValue(w, plan.Selections); err != nil {
 		return err
 	}
+	if len(plan.Exclusions) > 0 {
+		if _, err := io.WriteString(w, `,"exclusions":`); err != nil {
+			return err
+		}
+		if err := writeJSONValue(w, plan.Exclusions); err != nil {
+			return err
+		}
+	}
 	if _, err := io.WriteString(w, `,"quick":`); err != nil {
 		return err
 	}
@@ -229,6 +237,7 @@ func writeCompactJobRequestTo(w io.Writer, req Request) error {
 		{"auto_approval_token", req.AutoToken},
 		{"request_id", req.RequestID},
 		{"fast_send", req.Fast},
+		{"resume", req.Resume},
 		{"excludes", req.Excludes},
 		{"plan_format", "compact-v1"},
 	} {
@@ -264,6 +273,14 @@ func writeCompactJobRequestTo(w io.Writer, req Request) error {
 	}
 	if err := writeJSONValue(w, req.Plan.Selections); err != nil {
 		return err
+	}
+	if len(req.Plan.Exclusions) > 0 {
+		if _, err := io.WriteString(w, `,"exclusions":`); err != nil {
+			return err
+		}
+		if err := writeJSONValue(w, req.Plan.Exclusions); err != nil {
+			return err
+		}
 	}
 	if _, err := io.WriteString(w, `,"quick":`); err != nil {
 		return err

@@ -12,9 +12,36 @@ import { TERMINAL_SCROLLBACK, TERMINAL_RETRY_BASE_MS, TERMINAL_RETRY_MAX_MS } fr
 
 const useStyles = makeStyles({
   root: { position: "relative", display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" },
-  host: { flex: 1, minHeight: 0, padding: "4px 0 0 6px" },
-  search: { position: "absolute", top: "6px", right: "12px", display: "flex", gap: "4px", alignItems: "center", padding: "4px", backgroundColor: tokens.colorNeutralBackground1, border: "1px solid " + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusMedium, boxShadow: tokens.shadow8, zIndex: 5 },
-  error: { position: "absolute", left: "8px", bottom: "6px", display: "flex", alignItems: "center", gap: "8px", color: tokens.colorPaletteRedForeground1, fontSize: tokens.fontSizeBase200, backgroundColor: tokens.colorNeutralBackground1, padding: "4px 8px", borderRadius: tokens.borderRadiusMedium, boxShadow: tokens.shadow8 },
+  host: { flex: 1, minHeight: 0, padding: "6px 0 0 8px" },
+  search: {
+    position: "absolute",
+    top: "8px",
+    right: "14px",
+    display: "flex",
+    gap: "6px",
+    alignItems: "center",
+    padding: "6px",
+    backgroundColor: tokens.colorNeutralBackground1,
+    border: "1px solid " + tokens.colorNeutralStroke2,
+    borderRadius: "10px",
+    boxShadow: "var(--gs-dialog-shadow, " + tokens.shadow8 + ")",
+    zIndex: 5,
+  },
+  error: {
+    position: "absolute",
+    left: "10px",
+    bottom: "8px",
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    color: tokens.colorPaletteRedForeground1,
+    fontSize: tokens.fontSizeBase200,
+    backgroundColor: tokens.colorNeutralBackground1,
+    border: "1px solid " + tokens.colorNeutralStroke2,
+    padding: "5px 10px",
+    borderRadius: "10px",
+    boxShadow: "var(--gs-dialog-shadow, " + tokens.shadow8 + ")",
+  },
 });
 
 export interface TerminalPaneHandle {
@@ -59,6 +86,8 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
   const resizeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const onExitRef = useRef(onExit);
   onExitRef.current = onExit;
+  const initialSettingsRef = useRef(settings);
+  initialSettingsRef.current = settings;
   const [error, setError] = useState("");
   const [retryAvailable, setRetryAvailable] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
@@ -119,17 +148,23 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
 
   useEffect(() => {
     if (!host.current) return;
+    const initial = initialSettingsRef.current;
     const term = new Terminal({
-      fontFamily: settings.fontFamily, fontSize: settings.fontSize, lineHeight: settings.lineHeight,
-      cursorBlink: settings.cursorBlink, theme: xtermTheme(settings.theme) as never,
-      allowProposedApi: true, scrollback: TERMINAL_SCROLLBACK, convertEol: false,
+      fontFamily: initial.fontFamily,
+      fontSize: initial.fontSize,
+      lineHeight: initial.lineHeight,
+      cursorBlink: initial.cursorBlink,
+      theme: xtermTheme(initial.theme) as never,
+      allowProposedApi: true,
+      scrollback: TERMINAL_SCROLLBACK,
+      convertEol: false,
     });
     const fitAddon = new FitAddon();
     const searchAddon = new SearchAddon();
     term.loadAddon(fitAddon);
     term.loadAddon(searchAddon);
     term.open(host.current);
-    term.options.theme = xtermTheme(settings.theme) as never;
+    term.options.theme = xtermTheme(initial.theme) as never;
     termRef.current = term; fitRef.current = fitAddon; searchRef.current = searchAddon;
     fit();
     if (!readOnly) term.focus();
@@ -150,9 +185,23 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
       clearTimeout(resizeTimer.current);
       term.dispose();
       termRef.current = null;
+      fitRef.current = null;
+      searchRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, hostKey, settings.fontFamily, settings.fontSize, settings.lineHeight, settings.cursorBlink, settings.theme]);
+  }, [sessionId, hostKey, readOnly]);
+
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    term.options.fontFamily = settings.fontFamily;
+    term.options.fontSize = settings.fontSize;
+    term.options.lineHeight = settings.lineHeight;
+    term.options.cursorBlink = settings.cursorBlink;
+    term.options.theme = xtermTheme(settings.theme) as never;
+    fit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.fontFamily, settings.fontSize, settings.lineHeight, settings.cursorBlink, settings.theme]);
 
   useEffect(() => {
     let cancelled = false;
@@ -196,8 +245,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
       }
     })();
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hostKey, sessionId, retryCount]);
+  }, [hostKey, sessionId, readOnly, retryCount]);
 
   async function copySelection() {
     const text = termRef.current?.getSelection() || "";
@@ -224,21 +272,43 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
   }));
 
   return (
-    <div className={styles.root} style={{ backgroundColor: xtermTheme(settings.theme).background }} onContextMenu={(event) => {
-      event.preventDefault();
-      onContextMenu({ x: event.clientX, y: event.clientY, hasSelection: !!termRef.current?.getSelection() });
-    }}>
+    <div
+      className={styles.root}
+      style={{ backgroundColor: xtermTheme(settings.theme).background }}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        onContextMenu({ x: event.clientX, y: event.clientY, hasSelection: !!termRef.current?.getSelection() });
+      }}
+    >
       <div ref={host} className={styles.host} />
       {searchOpen ? (
         <div className={styles.search}>
-          <Input size="small" autoFocus value={searchText} placeholder="查找" style={{ width: 150 }}
+          <Input
+            size="small"
+            autoFocus
+            value={searchText}
+            placeholder="查找"
+            style={{ width: 150 }}
             onChange={(_, data) => { setSearchText(data.value); if (data.value) searchRef.current?.findNext(data.value); }}
-            onKeyDown={(event) => { if (event.key === "Enter") { if (event.shiftKey) searchRef.current?.findPrevious(searchText); else searchRef.current?.findNext(searchText); } if (event.key === "Escape") setSearchOpen(false); }} />
+            onKeyDown={(event) => {
+              if (event.key === "Enter") { if (event.shiftKey) searchRef.current?.findPrevious(searchText); else searchRef.current?.findNext(searchText); }
+              if (event.key === "Escape") setSearchOpen(false);
+            }}
+          />
           <Button size="small" icon={<Search24Regular />} onClick={() => searchRef.current?.findNext(searchText)} aria-label="下一个" />
           <Button size="small" icon={<Dismiss24Regular />} onClick={() => setSearchOpen(false)} aria-label="关闭查找" />
         </div>
       ) : null}
-      {error ? <div className={styles.error}><span>{error}</span>{retryAvailable ? <Button size="small" onClick={() => { setError(""); setRetryAvailable(false); setRetryCount((value) => value + 1); }}>立即重连</Button> : null}</div> : null}
+      {error ? (
+        <div className={styles.error}>
+          <span>{error}</span>
+          {retryAvailable ? (
+            <Button size="small" onClick={() => { setError(""); setRetryAvailable(false); setRetryCount((value) => value + 1); }}>
+              立即重连
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 });

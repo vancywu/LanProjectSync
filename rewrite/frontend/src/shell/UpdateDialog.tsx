@@ -1,17 +1,43 @@
 import { useState } from "react";
-import { Button, MessageBar, ProgressBar, Text, makeStyles, tokens } from "@/ui/fluent";
+import { Badge, Button, MessageBar, ProgressBar, Text, makeStyles, tokens } from "@/ui/fluent";
 import type { UpdateNotice, UpdateState } from "@/api";
 import { runCommand } from "@/app/state";
 import { formatBytes } from "@/lib/format";
 import AppDialog from "@/ui/AppDialog";
 
 const useStyles = makeStyles({
-  intro: { display: "grid", gap: "4px" },
-  version: { fontSize: tokens.fontSizeBase500, fontWeight: tokens.fontWeightSemibold },
-  detail: { color: tokens.colorNeutralForeground3 },
-  notes: { whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "240px", overflowY: "auto", padding: "12px", borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground2, lineHeight: tokens.lineHeightBase300 },
+  intro: {
+    display: "grid",
+    gap: "6px",
+    padding: "12px 14px",
+    borderRadius: "10px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    border: "1px solid " + tokens.colorNeutralStroke3,
+  },
+  versionRow: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
+  version: { fontSize: tokens.fontSizeBase500, fontWeight: tokens.fontWeightBold, fontVariantNumeric: "tabular-nums" },
+  detail: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
+  notes: {
+    whiteSpace: "pre-wrap",
+    overflowWrap: "anywhere",
+    maxHeight: "240px",
+    overflowY: "auto",
+    padding: "12px 14px",
+    borderRadius: "10px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    border: "1px solid " + tokens.colorNeutralStroke3,
+    lineHeight: tokens.lineHeightBase300,
+    fontSize: tokens.fontSizeBase200,
+  },
   progress: { display: "grid", gap: "6px" },
-  progressDetail: { display: "flex", justifyContent: "space-between", gap: "8px", color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
+  progressDetail: {
+    display: "flex",
+    justifyContent: "space-between",
+    gap: "8px",
+    color: tokens.colorNeutralForeground3,
+    fontSize: tokens.fontSizeBase200,
+    fontVariantNumeric: "tabular-nums",
+  },
   footer: { display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "8px", width: "100%" },
 });
 
@@ -59,13 +85,19 @@ export default function UpdateDialog({ open, update, notice, onClose }: Props) {
       {update.available ? (
         <>
           <div className={styles.intro}>
-            <Text className={styles.version}>{update.latest_version}</Text>
+            <div className={styles.versionRow}>
+              <Text className={styles.version}>{update.latest_version}</Text>
+              <Badge appearance="tint" color="brand" size="small">新版本可用</Badge>
+            </div>
             <Text className={styles.detail}>当前版本 {update.current_version || "未知"}{update.source_name ? ` · 来源 ${update.source_name}` : ""}</Text>
           </div>
           {downloading && update.total > 0 ? (
             <div className={styles.progress}>
               <ProgressBar value={Math.min(1, update.progress / update.total)} />
-              <div className={styles.progressDetail}><span>{update.status}</span><span>{formatBytes(update.progress)} / {formatBytes(update.total)}</span></div>
+              <div className={styles.progressDetail}>
+                <span>{update.status}</span>
+                <span>{formatBytes(update.progress)} / {formatBytes(update.total)}</span>
+              </div>
             </div>
           ) : <Text className={styles.detail}>{update.status}</Text>}
           {update.notes ? <div className={styles.notes}>{update.notes}</div> : null}

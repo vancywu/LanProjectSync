@@ -93,7 +93,7 @@ if (-not $LanSubnets) {
             continue
         }
         $octets = @($ip.IPAddress.Split('.') | ForEach-Object { [int]$_ })
-        $private = ($octets[0] -eq 10) -or ($octets[0] -eq 192 -and $octets[1] -ge 168 -and $octets[1] -le 169) -or ($octets[0] -ge 172 -and $octets[0] -le 31)
+        $private = ($octets[0] -eq 10) -or ($octets[0] -eq 192 -and $octets[1] -eq 168) -or ($octets[0] -eq 172 -and $octets[1] -ge 16 -and $octets[1] -le 31)
         if (-not $private) { continue }
         if ($ip.PrefixLength -ge 24) { $network = ('{0}.{1}.{2}.0' -f $octets[0], $octets[1], $octets[2]); $mask = '/24' }
         elseif ($ip.PrefixLength -ge 16) { $network = ('{0}.{1}.0.0' -f $octets[0], $octets[1]); $mask = '/16' }

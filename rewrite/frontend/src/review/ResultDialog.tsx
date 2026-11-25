@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FileRow, TransferResult } from "@/api";
 import * as api from "@/api";
 import { Badge, Button, Input, Spinner, Tab, TabList, Text, makeStyles, tokens } from "@/ui/fluent";
@@ -6,14 +6,38 @@ import { ChevronDown24Regular, ChevronRight24Regular, Document24Regular, FolderO
 import AppDialog from "@/ui/AppDialog";
 
 const useStyles = makeStyles({
-  summary: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" },
-  meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
+  summary: {
+    display: "flex",
+    gap: "6px",
+    flexWrap: "wrap",
+    alignItems: "center",
+    padding: "8px 12px",
+    borderRadius: "10px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    border: "1px solid " + tokens.colorNeutralStroke3,
+  },
+  meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, fontVariantNumeric: "tabular-nums" },
   tools: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" },
   search: { width: "260px", maxWidth: "100%" },
-  tree: { border: "1px solid " + tokens.colorNeutralStroke2, borderRadius: tokens.borderRadiusMedium, overflow: "auto", minHeight: "220px", maxHeight: "52vh" },
-  nodeRow: { display: "flex", alignItems: "center", gap: "6px", padding: "3px 10px", borderBottom: "1px solid " + tokens.colorNeutralStroke3, fontSize: tokens.fontSizeBase200 },
+  tree: {
+    border: "1px solid " + tokens.colorNeutralStroke2,
+    borderRadius: "10px",
+    overflow: "auto",
+    minHeight: "220px",
+    maxHeight: "52vh",
+    backgroundColor: tokens.colorNeutralBackground1,
+  },
+  nodeRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: "6px",
+    padding: "5px 10px",
+    borderBottom: "1px solid " + tokens.colorNeutralStroke3,
+    fontSize: tokens.fontSizeBase200,
+    ":hover": { backgroundColor: tokens.colorNeutralBackground2 },
+  },
   pathText: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 },
-  dirName: { color: tokens.colorBrandForeground1, fontWeight: 600 },
+  dirName: { color: tokens.colorBrandForeground1, fontWeight: tokens.fontWeightSemibold },
   empty: { padding: "30px", textAlign: "center", color: tokens.colorNeutralForeground3 },
   error: { color: tokens.colorPaletteRedForeground1, fontSize: tokens.fontSizeBase100, maxWidth: "45%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   treeAction: { padding: "6px 10px", textAlign: "start" },
@@ -59,6 +83,8 @@ export default function ResultDialog({ result, onClose }: Props) {
   const [filterRows, setFilterRows] = useState<FileRow[]>([]);
   const [filterTotal, setFilterTotal] = useState(0);
   const [filterPage, setFilterPage] = useState(0);
+  const generation = useRef(0);
+  const inFlight = useRef(new Set<string>());
 
   const id = result?.id || "";
   const counts = result?.result_counts || { ok: 0, failed: 0, skipped: 0, not_run: 0 };
@@ -66,23 +92,25 @@ export default function ResultDialog({ result, onClose }: Props) {
   const hasFilter = !!search.trim() || !!status;
 
   useEffect(() => {
-    if (!id) return;
+    const current = ++generation.current;
+    inFlight.current.clear();
+    if (!id) { setLoading(false); return; }
     let live = true;
     setLoading(true);
     setChildren({}); setTotals({}); setNextPage({}); setExpanded(new Set()); setLoaded(new Set());
     setSearch(""); setStatus(""); setFilterRows([]); setFilterTotal(0); setFilterPage(0);
     api.resultChildren(id, ROOT, 0).then((page) => {
-      if (!live) return;
+      if (!live || generation.current !== current) return;
       setChildren({ [ROOT]: page.rows || [] });
       setTotals({ [ROOT]: page.total });
       setNextPage({ [ROOT]: 1 });
       setLoaded(new Set([ROOT]));
-    }).catch(() => { /* the summary still renders */ }).finally(() => { if (live) setLoading(false); });
+    }).catch(() => { /* the summary still renders */ }).finally(() => { if (live && generation.current === current) setLoading(false); });
     return () => { live = false; };
   }, [id]);
 
   useEffect(() => {
-    if (!id || !hasFilter) { setFilterRows([]); setFilterTotal(0); return; }
+    if (!id || !hasFilter) { setLoading(false); setFilterRows([]); setFilterTotal(0); return; }
     let live = true;
     setLoading(true);
     const timer = window.setTimeout(() => {
@@ -97,15 +125,23 @@ export default function ResultDialog({ result, onClose }: Props) {
 
   async function loadChildren(parent: string, page: number, append: boolean) {
     if (!id) return;
+    const requestKey = `${id}:${parent}:${page}`;
+    if (inFlight.current.has(requestKey)) return;
+    inFlight.current.add(requestKey);
+    const current = generation.current;
     setLoading(true);
     try {
       const resultPage = await api.resultChildren(id, parent, page);
+      if (generation.current !== current) return;
       setChildren((prev) => ({ ...prev, [parent]: append ? [...(prev[parent] || []), ...resultPage.rows] : resultPage.rows }));
       setTotals((prev) => ({ ...prev, [parent]: resultPage.total }));
       setNextPage((prev) => ({ ...prev, [parent]: page + 1 }));
       setLoaded((prev) => new Set(prev).add(parent));
+    } catch {
+      /* keep rendered summary/tree on transient child-load errors */
     } finally {
-      setLoading(false);
+      inFlight.current.delete(requestKey);
+      if (generation.current === current) setLoading(false);
     }
   }
 

@@ -1,6 +1,8 @@
 package netbird
 
 import (
+	"context"
+	"net"
 	"strings"
 	"testing"
 )
@@ -21,5 +23,18 @@ func TestDefaultDeviceName(t *testing.T) {
 	name := defaultDeviceName()
 	if !strings.HasPrefix(name, "GeneralStore") {
 		t.Fatalf("unexpected device name %q", name)
+	}
+}
+
+func TestStartRejectsInvalidPortOrServe(t *testing.T) {
+	m := New(t.TempDir(), nil)
+	if err := m.Start(context.Background(), "https://net.example.com", "dev", "", 0, func(net.Listener) error { return nil }); err == nil {
+		t.Fatal("expected Start with port 0 to fail")
+	}
+	if err := m.Start(context.Background(), "https://net.example.com", "dev", "", 65536, func(net.Listener) error { return nil }); err == nil {
+		t.Fatal("expected Start with port > 65535 to fail")
+	}
+	if err := m.Start(context.Background(), "https://net.example.com", "dev", "", 19000, nil); err == nil {
+		t.Fatal("expected Start with nil serve callback to fail")
 	}
 }

@@ -1,4 +1,4 @@
-/* App-wide resets. Component styling uses Fluent UI tokens so themes stay in sync. */
+/* App-wide resets and refined Windows 11 desktop styling built on Fluent 2 tokens. */
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; }
 body {
@@ -6,7 +6,7 @@ body {
   overflow: hidden;
   background: transparent;
   color: var(--colorNeutralForeground1);
-  font-family: 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  font-family: 'Segoe UI Variable Text', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -17,9 +17,20 @@ a { color: inherit; }
 /* Reserve the native scrollbar lane so content does not shift when it appears. */
 .stable-scroll { scrollbar-gutter: stable; }
 
-/* Keep native scrollbars so Windows light/dark mode and high contrast work. */
+/* Subtle modern scrollbars matching light/dark surface tones. */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.28);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.46); border: 2px solid transparent; background-clip: padding-box; }
+[data-theme="dark"] ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.26); border: 2px solid transparent; background-clip: padding-box; }
+[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.44); border: 2px solid transparent; background-clip: padding-box; }
 
-/* Quiet, consistent focus treatment; hover never shifts or glows. */
+/* Quiet, consistent focus treatment; hover never shifts layout. */
 :focus-visible { outline: 2px solid var(--colorBrandStroke1); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
@@ -27,19 +38,18 @@ a { color: inherit; }
 
 /* xterm and CodeMirror own their canvases; the wrappers only need to fill. */
 .xterm, .cm-editor { height: 100%; }
-.cm-editor { border-radius: 8px; overflow: hidden; }
-/* xterm paints its scroll viewport black independently of the theme; the
-   pane already owns the themed background, so let the canvas show through. */
+.cm-editor { border-radius: 10px; overflow: hidden; }
 .xterm .xterm-viewport { background-color: transparent !important; }
-/* Conversation delete is a hover/focus affordance; hiding it keeps the
-   sidebar title readable without moving the row on hover. */
+
 .assistant-conv-delete { opacity: 0; }
 .assistant-conv-row:hover .assistant-conv-delete,
 .assistant-conv-row:focus-within .assistant-conv-delete { opacity: 1; }
+
 /* Frameless Wails window: only the header drags; controls stay clickable. */
 .app-header { --wails-draggable: drag; user-select: none; }
-.app-header button, .app-header input, .app-header a { --wails-draggable: no-drag; }
-/* Two-sided file workspace. */
+.app-header button, .app-header input, .app-header a, .app-header [role="button"] { --wails-draggable: no-drag; }
+
+/* Two-sided file workspace responsive columns. */
 .file-pane { container: filepane / inline-size; }
 .file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr) 142px 88px; }
 .file-path-scroll { scrollbar-width: none; -ms-overflow-style: none; }
@@ -53,18 +63,30 @@ a { color: inherit; }
   .file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* FluentUI Toaster renders inside the frameless Wails window whose body is
-   transparent. Without an explicit opaque surface the toast text floats over
-   whatever content sits behind it. Pin a solid background and elevation so the
-   notification is always readable in both light and dark themes. */
+/* Surface subtle elevation tokens usable outside Griffel hooks. */
+:root {
+  --gs-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px rgba(15, 23, 42, 0.045);
+  --gs-card-hover-shadow: 0 2px 6px rgba(15, 23, 42, 0.06), 0 12px 28px rgba(15, 23, 42, 0.075);
+  --gs-dialog-shadow: 0 20px 52px rgba(15, 23, 42, 0.22), 0 4px 12px rgba(15, 23, 42, 0.08);
+  --gs-primary-shadow: 0 1px 2px rgba(13, 48, 125, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+[data-theme="dark"] {
+  --gs-card-shadow: 0 1px 2px rgba(2, 6, 23, 0.28), 0 8px 24px rgba(2, 6, 23, 0.32);
+  --gs-card-hover-shadow: 0 4px 12px rgba(2, 6, 23, 0.38), 0 12px 30px rgba(2, 6, 23, 0.42);
+  --gs-dialog-shadow: 0 24px 56px rgba(0, 0, 0, 0.56), 0 4px 16px rgba(0, 0, 0, 0.32);
+  --gs-primary-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* FluentUI Toaster renders inside the frameless Wails window. */
 .fui-Toast {
-  background-color: var(--colorNeutralBackground6, #fff) !important;
-  color: var(--colorNeutralForeground1, #202B3A) !important;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18), 0 1px 4px rgba(0, 0, 0, 0.10) !important;
-  border: 1px solid var(--colorNeutralStroke2, #DCE4ED);
+  background-color: var(--colorNeutralBackground1, #fff) !important;
+  color: var(--colorNeutralForeground1, #0F172A) !important;
+  box-shadow: var(--gs-card-hover-shadow) !important;
+  border: 1px solid var(--colorNeutralStroke2, #E2E8F0);
+  border-radius: 12px !important;
 }
 [data-theme="dark"] .fui-Toast {
-  background-color: var(--colorNeutralBackground6, #2B3A4E) !important;
-  color: var(--colorNeutralForeground1, #F0F4FA) !important;
-  border-color: var(--colorNeutralStroke2, #3D4C5E);
+  background-color: var(--colorNeutralBackground1, #182230) !important;
+  color: var(--colorNeutralForeground1, #F1F5F9) !important;
+  border-color: var(--colorNeutralStroke2, #293548);
 }

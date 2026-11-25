@@ -129,6 +129,7 @@ func (a *App) actions() map[string]func(Command) error {
 		"favorite":                     a.actionFavorite,
 		"clear-logs":                   a.actionClearLogs,
 		"clear-history":                a.actionClearHistory,
+		"export-diagnostics":           a.actionExportDiagnostics,
 		"settings":                     a.actionManageProject,
 		"remove-project":               a.actionManageProject,
 		"project-settings":             a.actionManageProject,
@@ -676,6 +677,11 @@ func (a *App) actionClearHistory(cmd Command) error {
 	// Only terminal transfer records are removed; active jobs, projects,
 	// backups, and logs are untouched.
 	return a.manage(context.Background(), cmd)
+}
+
+// export-diagnostics
+func (a *App) actionExportDiagnostics(cmd Command) error {
+	return a.manageExportDiagnostics(context.Background(), cmd)
 }
 
 // settings / remove-project / project-settings / clear-backups / restore / reset-data

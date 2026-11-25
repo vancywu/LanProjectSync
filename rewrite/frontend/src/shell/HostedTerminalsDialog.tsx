@@ -10,11 +10,22 @@ import { openHostedView } from "@/terminal/store";
 
 const useStyles = makeStyles({
   section: { display: "grid", gap: "8px" },
-  title: { display: "flex", alignItems: "center", gap: "6px", fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300 },
-  count: { color: tokens.colorNeutralForeground3, fontWeight: tokens.fontWeightRegular, fontSize: tokens.fontSizeBase200 },
+  header: { display: "flex", alignItems: "center", gap: "8px" },
+  title: {
+    fontWeight: tokens.fontWeightSemibold,
+    fontSize: tokens.fontSizeBase300,
+    lineHeight: tokens.lineHeightBase300,
+    color: tokens.colorNeutralForeground1,
+  },
 });
 
-export default function HostedTerminalsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+interface Props {
+  open: boolean;
+  onClose: () => void;
+  onView?: () => void;
+}
+
+export default function HostedTerminalsDialog({ open, onClose, onView }: Props) {
   const styles = useStyles();
   const state = useAppState();
   const terminal = state.terminal;
@@ -45,7 +56,10 @@ export default function HostedTerminalsDialog({ open, onClose }: { open: boolean
       {error ? <MessageBar intent="error">{error}</MessageBar> : null}
 
       <div className={styles.section}>
-        <div className={styles.title}>访问申请{requests.length ? <span className={styles.count}>{requests.length}</span> : null}</div>
+        <div className={styles.header}>
+          <span className={styles.title}>访问申请</span>
+          {requests.length ? <Badge appearance="tint" color="warning" size="small">{requests.length}</Badge> : null}
+        </div>
         {requests.length === 0 ? <EmptyState compact title="没有待处理的申请" /> : (
           <List>
             {requests.map((request) => (
@@ -65,19 +79,29 @@ export default function HostedTerminalsDialog({ open, onClose }: { open: boolean
       </div>
 
       <div className={styles.section}>
-        <div className={styles.title}>已授权设备</div>
+        <div className={styles.header}>
+          <span className={styles.title}>已授权设备</span>
+          {grants.length ? <Badge appearance="tint" color="informative" size="small">{grants.length}</Badge> : null}
+        </div>
         {grants.length === 0 ? <EmptyState compact title="尚未授权任何设备" /> : (
           <List>
             {grants.map((grant) => (
-              <ListRow key={grant.id} title={grant.device} subtitle={formatDateTime(grant.created)}
-                actions={<Button size="small" appearance="outline" onClick={() => void act("revoke", grant.id)}>撤销</Button>} />
+              <ListRow
+                key={grant.id}
+                title={grant.device}
+                subtitle={formatDateTime(grant.created)}
+                actions={<Button size="small" appearance="outline" onClick={() => void act("revoke", grant.id)}>撤销</Button>}
+              />
             ))}
           </List>
         )}
       </div>
 
       <div className={styles.section}>
-        <div className={styles.title}>运行中的会话</div>
+        <div className={styles.header}>
+          <span className={styles.title}>运行中的会话</span>
+          {running.length ? <Badge appearance="tint" color="success" size="small">{running.length}</Badge> : null}
+        </div>
         {running.length === 0 ? <EmptyState compact title="当前没有托管会话" /> : (
           <List>
             {running.map((session) => (
@@ -87,7 +111,17 @@ export default function HostedTerminalsDialog({ open, onClose }: { open: boolean
                 subtitle={(session.project || "默认目录") + (session.dir ? " / " + session.dir : "") + " · " + session.shell + " · " + session.cols + "×" + session.rows}
                 badge={<Badge appearance="tint" color="success">运行中</Badge>}
                 actions={<>
-                  <Button size="small" appearance="outline" onClick={() => { void openHostedView(session); onClose(); }}>查看</Button>
+                  <Button
+                    size="small"
+                    appearance="outline"
+                    onClick={() => {
+                      void openHostedView(session);
+                      onClose();
+                      onView?.();
+                    }}
+                  >
+                    查看
+                  </Button>
                   <Button size="small" appearance="outline" onClick={() => void act("end-local", session.id)}>结束</Button>
                 </>}
               />

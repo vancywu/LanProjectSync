@@ -22,6 +22,8 @@ func Supported() bool { return conptyhost.IsConPtyAvailable() }
 type windowsConsole struct {
 	*conptyhost.ConPty
 	job          windows.Handle
+	mu           sync.Mutex
+	closed       bool
 	shutdownOnce sync.Once
 	closeOnce    sync.Once
 	shutdownErr  error
@@ -31,12 +33,24 @@ type windowsConsole struct {
 // Shutdown optionally kills the process tree and closes the pseudo-console.
 // The underlying pipe handles remain open until the session reader and waiter
 // have exited, so no native handle is closed during a pending ReadFile call.
+func (c *windowsConsole) Resize(width, height int) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return errors.New("终端已关闭")
+	}
+	return c.ConPty.Resize(width, height)
+}
+
 func (c *windowsConsole) Shutdown(terminate bool) error {
 	c.shutdownOnce.Do(func() {
+		c.mu.Lock()
+		c.closed = true
 		if terminate {
 			c.shutdownErr = windows.TerminateJobObject(c.job, 1)
 		}
 		c.ConPty.Shutdown()
+		c.mu.Unlock()
 	})
 	return c.shutdownErr
 }

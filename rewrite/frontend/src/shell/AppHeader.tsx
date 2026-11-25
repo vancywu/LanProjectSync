@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Badge, Button, Tooltip, WindowControl, makeStyles, tokens } from "@/ui/fluent";
+import { Badge, Button, Tooltip, WindowControl, makeStyles, mergeClasses, tokens } from "@/ui/fluent";
 import {
   DocumentQueue24Regular,
   FolderSync24Regular,
@@ -16,31 +16,128 @@ import { Quit, WindowIsMaximised, WindowMinimise, WindowToggleMaximise } from ".
 
 const useStyles = makeStyles({
   root: {
-    display: "flex", alignItems: "center", gap: "12px", height: "52px", flexShrink: 0,
-    padding: "0 18px",
+    display: "flex",
+    alignItems: "center",
+    gap: "12px",
+    height: "48px",
+    flexShrink: 0,
+    padding: "0 16px",
     borderBottom: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground1,
+    userSelect: "none",
+    zIndex: 4,
+  },
+  brand: {
+    display: "flex",
+    alignItems: "center",
+    gap: "10px",
+    minWidth: 0,
+    flexShrink: 0,
   },
   mark: {
-    display: "grid", placeItems: "center", width: "30px", height: "30px", flexShrink: 0,
-    borderRadius: "9px", backgroundColor: tokens.colorBrandBackground, color: tokens.colorNeutralForegroundOnBrand,
+    display: "grid",
+    placeItems: "center",
+    width: "30px",
+    height: "30px",
+    flexShrink: 0,
+    borderRadius: "9px",
+    backgroundColor: tokens.colorBrandBackground,
+    backgroundImage: "linear-gradient(135deg, var(--gs-accent-from, #1F6FE5), var(--gs-accent-to, #0E4DA4))",
+    color: tokens.colorNeutralForegroundOnBrand,
+    boxShadow: "var(--gs-primary-shadow, none)",
+    "& svg": { width: "18px", height: "18px" },
   },
-  identity: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flexShrink: 1 },
-  name: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase400, whiteSpace: "nowrap" },
+  titleGroup: {
+    display: "flex",
+    alignItems: "baseline",
+    gap: "8px",
+    minWidth: 0,
+  },
+  name: {
+    fontWeight: tokens.fontWeightBold,
+    fontSize: tokens.fontSizeBase400,
+    letterSpacing: "-0.015em",
+    whiteSpace: "nowrap",
+    color: tokens.colorNeutralForeground1,
+  },
+  edition: {
+    fontSize: tokens.fontSizeBase100,
+    color: tokens.colorNeutralForeground3,
+    whiteSpace: "nowrap",
+    "@media (max-width: 720px)": { display: "none" },
+  },
   status: {
-    display: "flex", alignItems: "center", gap: "8px", minHeight: "34px", maxWidth: "280px",
-    padding: "5px 16px", border: "1px solid " + tokens.colorBrandStroke2, borderRadius: tokens.borderRadiusCircular,
-    backgroundColor: tokens.colorBrandBackground2, color: tokens.colorBrandForeground1,
-    fontSize: tokens.fontSizeBase200, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "8px",
+    minHeight: "30px",
+    maxWidth: "280px",
+    padding: "4px 13px",
+    border: "1px solid " + tokens.colorBrandStroke2,
+    borderRadius: tokens.borderRadiusCircular,
+    backgroundColor: tokens.colorBrandBackground2,
+    color: tokens.colorBrandForeground1,
+    fontSize: tokens.fontSizeBase200,
+    fontWeight: tokens.fontWeightMedium,
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    transitionDuration: "140ms",
+    transitionProperty: "background-color, border-color",
   },
-  statusDisconnected: { border: "1px solid " + tokens.colorNeutralStroke2, backgroundColor: tokens.colorNeutralBackground1, color: tokens.colorNeutralForeground2 },
-  dot: { width: "8px", height: "8px", borderRadius: "50%", flexShrink: 0 },
+  statusDisconnected: {
+    border: "1px solid " + tokens.colorNeutralStroke2,
+    backgroundColor: tokens.colorNeutralBackground2,
+    color: tokens.colorNeutralForeground2,
+    fontWeight: tokens.fontWeightRegular,
+  },
+  dot: {
+    width: "8px",
+    height: "8px",
+    borderRadius: "50%",
+    flexShrink: 0,
+  },
+  dotConnected: {
+    backgroundColor: tokens.colorPaletteGreenForeground1,
+    boxShadow: "0 0 0 3px " + tokens.colorPaletteGreenBackground1,
+  },
+  dotIdle: {
+    backgroundColor: tokens.colorPaletteYellowForeground1,
+  },
   spacer: { flex: 1 },
-  actions: { display: "flex", alignItems: "center", gap: "4px" },
-  queueButton: { position: "relative" },
+  actions: {
+    display: "flex",
+    alignItems: "center",
+    gap: "4px",
+    padding: "3px",
+    borderRadius: "10px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    border: "1px solid " + tokens.colorNeutralStroke3,
+  },
+  iconButton: {
+    minWidth: "32px",
+    minHeight: "30px",
+    paddingInline: "8px",
+    borderRadius: "7px",
+  },
   queueIcon: { position: "relative", display: "grid", placeItems: "center", width: "18px", height: "18px" },
-  badge: { position: "absolute", top: "-5px", right: "-8px", minWidth: "20px", minHeight: "20px", paddingInline: "5px", paddingBlock: "1px", pointerEvents: "none" },
-  windowControls: { display: "flex", alignSelf: "stretch", marginInlineStart: "8px", marginInlineEnd: "-18px", borderLeft: "1px solid " + tokens.colorNeutralStroke2 },
+  badge: {
+    position: "absolute",
+    top: "-6px",
+    right: "-9px",
+    minWidth: "18px",
+    minHeight: "18px",
+    paddingInline: "4px",
+    paddingBlock: "0px",
+    pointerEvents: "none",
+  },
+  windowControls: {
+    display: "flex",
+    alignSelf: "stretch",
+    marginInlineStart: "6px",
+    marginInlineEnd: "-16px",
+    borderLeft: "1px solid " + tokens.colorNeutralStroke3,
+  },
 });
 
 interface Props {
@@ -80,30 +177,57 @@ export default function AppHeader({ queueCount, onQueue }: Props) {
   }
 
   return (
-    <header className={styles.root + " app-header"} onDoubleClick={onDoubleClick}>
-      <div className={styles.mark}><FolderSync24Regular /></div>
-      <div className={styles.identity}>
-        <span className={styles.name}>GeneralStore</span>
-        <span className={peer ? styles.status : styles.status + " " + styles.statusDisconnected} title={peer ? peer.name : state.name}>
-          <span className={styles.dot} style={{ backgroundColor: peer ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteYellowForeground1 }} />
-          {peer ? "已连接 " + peer.name : "未连接设备"}
-        </span>
+    <header className={mergeClasses(styles.root, "app-header")} onDoubleClick={onDoubleClick}>
+      <div className={styles.brand}>
+        <div className={styles.mark}><FolderSync24Regular /></div>
+        <div className={styles.titleGroup}>
+          <span className={styles.name}>GeneralStore</span>
+          <span className={styles.edition}>局域网协作工作台</span>
+        </div>
       </div>
+
+      <span
+        className={mergeClasses(styles.status, !peer && styles.statusDisconnected)}
+        title={peer ? peer.name : state.name}
+      >
+        <span className={mergeClasses(styles.dot, peer ? styles.dotConnected : styles.dotIdle)} />
+        {peer ? "已连接 " + peer.name : "未连接设备"}
+      </span>
+
       <div className={styles.spacer} />
+
       <div className={styles.actions}>
         <Tooltip content="传输队列" relationship="label">
           <Button
-            className={styles.queueButton}
+            className={styles.iconButton}
             appearance="subtle"
-            icon={<span className={styles.queueIcon}><DocumentQueue24Regular />{queueCount > 0 ? <Badge density="compact" className={styles.badge} appearance="filled" color="danger" size="small">{queueCount}</Badge> : null}</span>}
+            size="small"
+            icon={
+              <span className={styles.queueIcon}>
+                <DocumentQueue24Regular />
+                {queueCount > 0 ? (
+                  <Badge density="compact" className={styles.badge} appearance="filled" color="danger" size="small">
+                    {queueCount}
+                  </Badge>
+                ) : null}
+              </span>
+            }
             onClick={onQueue}
             aria-label="传输队列"
           />
         </Tooltip>
-        <Tooltip content={mode === "dark" ? "切换到浅色" : "切换到深色"} relationship="label">
-          <Button appearance="subtle" icon={mode === "dark" ? <WeatherSunny24Regular /> : <WeatherMoon24Regular />} onClick={toggleMode} aria-label="切换主题" />
+        <Tooltip content={mode === "dark" ? "切换到浅色主题" : "切换到深色主题"} relationship="label">
+          <Button
+            className={styles.iconButton}
+            appearance="subtle"
+            size="small"
+            icon={mode === "dark" ? <WeatherSunny24Regular /> : <WeatherMoon24Regular />}
+            onClick={toggleMode}
+            aria-label="切换主题"
+          />
         </Tooltip>
       </div>
+
       {desktop ? (
         <div className={styles.windowControls}>
           <WindowControl icon={<Subtract24Regular />} title="最小化" aria-label="最小化" onClick={() => { if (canControlWindow) WindowMinimise(); }} />

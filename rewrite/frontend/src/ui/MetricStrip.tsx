@@ -3,15 +3,58 @@ import { makeStyles, mergeClasses, tokens } from "@/ui/fluent";
 
 const useStyles = makeStyles({
   root: {
-    display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: "1px",
-    padding: "1px", border: "1px solid " + tokens.colorNeutralStroke3,
-    borderRadius: tokens.borderRadiusMedium, overflow: "hidden", backgroundColor: tokens.colorNeutralStroke3,
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
+    gap: "12px",
   },
-  item: { display: "grid", alignContent: "center", gap: "2px", minWidth: 0, minHeight: "58px", padding: "8px 12px", backgroundColor: tokens.colorNeutralBackground1 },
-  compact: { minHeight: "50px", padding: "7px 10px" },
-  label: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
-  value: { color: tokens.colorNeutralForeground1, fontSize: tokens.fontSizeBase400, lineHeight: tokens.lineHeightBase400, fontWeight: tokens.fontWeightSemibold, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
-  compactValue: { fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase300 },
+  compactGrid: {
+    gridTemplateColumns: "repeat(auto-fit, minmax(112px, 1fr))",
+    gap: "8px",
+  },
+  item: {
+    position: "relative",
+    display: "grid",
+    alignContent: "center",
+    gap: "4px",
+    minWidth: 0,
+    minHeight: "68px",
+    padding: "12px 16px",
+    border: "1px solid " + tokens.colorNeutralStroke2,
+    borderRadius: "12px",
+    backgroundColor: tokens.colorNeutralBackground1,
+    boxShadow: "0 1px 2px rgba(15, 23, 42, 0.03)",
+  },
+  compact: {
+    minHeight: "52px",
+    padding: "8px 12px",
+    borderRadius: "10px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    boxShadow: "none",
+  },
+  label: {
+    color: tokens.colorNeutralForeground3,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    fontWeight: tokens.fontWeightSemibold,
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  },
+  value: {
+    color: tokens.colorNeutralForeground1,
+    fontSize: "20px",
+    lineHeight: "26px",
+    fontWeight: tokens.fontWeightSemibold,
+    fontVariantNumeric: "tabular-nums",
+    letterSpacing: "-0.01em",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  },
+  compactValue: {
+    fontSize: "15px",
+    lineHeight: "20px",
+  },
 });
 
 export interface MetricItem { key?: string; label: ReactNode; value: ReactNode }
@@ -19,7 +62,7 @@ export interface MetricItem { key?: string; label: ReactNode; value: ReactNode }
 export default function MetricStrip({ items, compact = false, className }: { items: MetricItem[]; compact?: boolean; className?: string }) {
   const styles = useStyles();
   return (
-    <div className={mergeClasses(styles.root, className)}>
+    <div className={mergeClasses(styles.root, compact && styles.compactGrid, className)}>
       {items.map((item, index) => (
         <div className={mergeClasses(styles.item, compact && styles.compact)} key={item.key || index}>
           <span className={styles.label}>{item.label}</span>

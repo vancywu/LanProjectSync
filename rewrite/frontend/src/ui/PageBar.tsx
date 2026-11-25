@@ -3,16 +3,19 @@ import { makeStyles, mergeClasses, tokens } from "@/ui/fluent";
 
 const useStyles = makeStyles({
   root: {
-    display: "flex", alignItems: "center", gap: "10px", minHeight: "48px", flexShrink: 0,
-    padding: "6px 12px 6px 14px", flexWrap: "wrap",
+    display: "flex", alignItems: "center", gap: "10px", minHeight: "50px", flexShrink: 0,
+    padding: "6px 14px", flexWrap: "wrap",
     borderBottom: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground1,
   },
-  icon: { display: "grid", placeItems: "center", color: tokens.colorNeutralForeground2, flexShrink: 0 },
+  icon: {
+    display: "grid", placeItems: "center", width: "30px", height: "30px", borderRadius: "8px",
+    backgroundColor: tokens.colorBrandBackground2, color: tokens.colorBrandForeground1, flexShrink: 0,
+  },
   copy: { display: "grid", gap: "1px", minWidth: 0 },
   titleRow: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0 },
   title: {
-    margin: 0, fontSize: tokens.fontSizeBase500, lineHeight: tokens.lineHeightBase500,
+    margin: 0, fontSize: "16px", lineHeight: "22px",
     fontWeight: tokens.fontWeightSemibold, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
   },
   meta: {

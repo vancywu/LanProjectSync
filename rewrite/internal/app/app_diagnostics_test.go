@@ -38,3 +38,10 @@ func TestExportDiagnosticsCreatesRedactedBundle(t *testing.T) {
 		}
 	}
 }
+
+func TestExportDiagnosticsActionIsRegistered(t *testing.T) {
+	app := newTestApp(t)
+	if _, ok := app.actions()["export-diagnostics"]; !ok {
+		t.Fatal("export-diagnostics action is missing from App.actions()")
+	}
+}

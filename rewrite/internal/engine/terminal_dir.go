@@ -45,8 +45,24 @@ func resolveTerminalDir(root, relative string) (string, error) {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return "", fmt.Errorf("终端目录无效")
 	}
-	info, err = os.Stat(full)
-	if err != nil || !info.IsDir() {
+	safeRoot, err := OpenSafeRoot(base)
+	if err != nil {
+		return "", fmt.Errorf("终端目录不存在")
+	}
+	defer safeRoot.Close()
+	if clean != "." {
+		slashRel := filepath.ToSlash(clean)
+		if _, err := RootSafe(safeRoot, slashRel); err != nil {
+			return "", fmt.Errorf("终端目录无效")
+		}
+		info, err = safeRoot.Lstat(slashRel)
+		if err != nil || !info.IsDir() || linked(full, info) {
+			return "", fmt.Errorf("终端目录不存在")
+		}
+		return full, nil
+	}
+	info, err = os.Lstat(base)
+	if err != nil || !info.IsDir() || linked(base, info) {
 		return "", fmt.Errorf("终端目录不存在")
 	}
 	return full, nil

@@ -76,7 +76,13 @@ class FileQueue {
     this.state.tasks = this.state.tasks.map((task): QueueTask => task.status === "pending" ? { ...task, status: "cancelled" } : task);
     if (running) this.cancelRequested.add(running.id);
     this.emit();
-    if (running) await cancelFileTransfer();
+    try {
+      if (running) await cancelFileTransfer();
+    } finally {
+      this.state.paused = false;
+      this.emit();
+      void this.drain();
+    }
   }
   clear() { this.state.tasks = this.state.tasks.filter((task) => task.status === "pending" || task.status === "running"); this.emit(); }
   retry(task: QueueTask) { task.status = "pending"; task.error = undefined; this.state.paused = false; this.emit(); void this.drain(); }

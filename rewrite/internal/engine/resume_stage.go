@@ -44,6 +44,10 @@ func CompletedStaged(ctx context.Context, root, id string, plan *Plan) (map[stri
 		if action.After.SHA == nil {
 			action.After.SHA = HashPtr(sha)
 		}
+		if src, ok := plan.Source[action.Path]; ok && src.SHA == nil {
+			src.SHA = HashPtr(sha)
+			plan.Source[action.Path] = src
+		}
 		completed[action.Path] = true
 	}
 	if len(completed) == 0 {

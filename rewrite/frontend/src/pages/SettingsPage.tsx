@@ -33,45 +33,109 @@ type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"];
 
 const useStyles = makeStyles({
   layout: {
-    display: "grid", gridTemplateColumns: "184px minmax(0, 1fr)", gap: "18px", alignItems: "start", minWidth: 0,
+    display: "grid",
+    gridTemplateColumns: "196px minmax(0, 1fr)",
+    gap: "18px",
+    alignItems: "start",
+    minWidth: 0,
     "@media (max-width: 900px)": { gridTemplateColumns: "minmax(0, 1fr)", gap: "12px" },
   },
   sectionNav: {
-    position: "sticky", top: "12px", display: "flex", flexDirection: "column", gap: "4px", minWidth: 0,
-    padding: "8px", border: "1px solid " + tokens.colorNeutralStroke2, borderRadius: "14px", backgroundColor: tokens.colorNeutralBackground1,
+    position: "sticky",
+    top: "12px",
+    display: "flex",
+    flexDirection: "column",
+    gap: "3px",
+    minWidth: 0,
+    padding: "10px",
+    border: "1px solid " + tokens.colorNeutralStroke2,
+    borderRadius: "14px",
+    backgroundColor: tokens.colorNeutralBackground1,
+    boxShadow: "var(--gs-card-shadow, none)",
     "@media (max-width: 900px)": { position: "static", flexDirection: "row", overflowX: "auto", scrollbarWidth: "none" },
   },
   navHeading: {
-    padding: "7px 10px 9px", color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200,
-    fontWeight: tokens.fontWeightSemibold, "@media (max-width: 900px)": { display: "none" },
+    padding: "6px 10px 8px",
+    color: tokens.colorNeutralForeground3,
+    fontSize: "11px",
+    fontWeight: tokens.fontWeightSemibold,
+    letterSpacing: "0.06em",
+    textTransform: "uppercase",
+    "@media (max-width: 900px)": { display: "none" },
   },
   navButton: {
-    width: "100%", minWidth: 0, minHeight: "40px", justifyContent: "flex-start", borderRadius: "9px",
-    "&[aria-current='page']": { color: tokens.colorBrandForeground1, backgroundColor: tokens.colorBrandBackground2, fontWeight: tokens.fontWeightSemibold },
-    "&:hover[aria-current='page']": { color: tokens.colorBrandForeground1 },
-    "@media (max-width: 900px)": { width: "auto", flex: "0 0 auto" },
+    position: "relative",
+    width: "100%",
+    minWidth: 0,
+    minHeight: "40px",
+    justifyContent: "flex-start",
+    borderRadius: "9px",
+    color: tokens.colorNeutralForeground2,
+    ":hover": { backgroundColor: tokens.colorNeutralBackground2, color: tokens.colorNeutralForeground1 },
+    "&[aria-current='page']": {
+      color: tokens.colorBrandForeground1,
+      backgroundColor: tokens.colorBrandBackground2,
+      fontWeight: tokens.fontWeightSemibold,
+    },
+    "&[aria-current='page']::before": {
+      content: "\"\"",
+      position: "absolute",
+      left: "3px",
+      top: "50%",
+      transform: "translateY(-50%)",
+      width: "3px",
+      height: "16px",
+      borderRadius: tokens.borderRadiusCircular,
+      backgroundColor: tokens.colorBrandBackground,
+    },
+    "&:hover[aria-current='page']": { color: tokens.colorBrandForeground1, backgroundColor: tokens.colorBrandBackground2 },
+    "@media (max-width: 900px)": {
+      width: "auto",
+      flex: "0 0 auto",
+      "&[aria-current='page']::before": { display: "none" },
+    },
   },
   navLabel: { whiteSpace: "nowrap" },
   navBadge: { marginInlineStart: "auto" },
   content: { display: "flex", flexDirection: "column", gap: "14px", minWidth: 0 },
-  sectionHeading: { display: "grid", gap: "3px", padding: "2px 2px 3px" },
-  sectionTitle: { fontSize: tokens.fontSizeBase400, lineHeight: tokens.lineHeightBase400, fontWeight: tokens.fontWeightSemibold },
+  sectionHeading: { display: "grid", gap: "3px", padding: "2px 4px" },
+  sectionTitle: { fontSize: "17px", lineHeight: "24px", fontWeight: tokens.fontWeightBold },
   sectionDescription: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   row: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "14px", "@media (max-width: 640px)": { gridTemplateColumns: "1fr" } },
   wide: { gridColumn: "1 / -1" },
-  fingerprint: { fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200, color: tokens.colorNeutralForeground3, overflowWrap: "anywhere" },
+  fingerprint: {
+    display: "block",
+    padding: "9px 12px",
+    borderRadius: "9px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    border: "1px solid " + tokens.colorNeutralStroke3,
+    fontFamily: tokens.fontFamilyMonospace,
+    fontSize: tokens.fontSizeBase200,
+    color: tokens.colorNeutralForeground2,
+    overflowWrap: "anywhere",
+  },
   codeActions: { display: "flex", alignItems: "center", gap: "2px" },
-  spacer: { flex: 1 },
   manage: { minWidth: "56px" },
-  delete: { width: "40px", height: "40px", minWidth: "40px", minHeight: "40px", padding: 0 },
+  delete: { width: "36px", height: "36px", minWidth: "36px", minHeight: "36px", padding: 0 },
   switches: { display: "flex", alignItems: "center", gap: "20px", flexWrap: "wrap" },
   hint: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   danger: { color: tokens.colorPaletteRedForeground1 },
-  projectRow: { paddingInline: "2px" },
+  projectRow: { paddingInline: "12px" },
   logs: {
-    whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "min(58vh, 620px)", minHeight: "180px", overflow: "auto",
-    scrollbarGutter: "stable", fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200,
-    backgroundColor: tokens.colorNeutralBackground3, padding: "14px", borderRadius: tokens.borderRadiusMedium, margin: 0, lineHeight: "20px",
+    whiteSpace: "pre-wrap",
+    overflowWrap: "anywhere",
+    maxHeight: "min(58vh, 620px)",
+    minHeight: "200px",
+    overflow: "auto",
+    scrollbarGutter: "stable",
+    fontFamily: tokens.fontFamilyMonospace,
+    fontSize: tokens.fontSizeBase200,
+    backgroundColor: tokens.colorNeutralBackground2,
+    border: "1px solid " + tokens.colorNeutralStroke3,
+    padding: "14px",
+    borderRadius: "10px",
+    margin: 0,
+    lineHeight: "20px",
   },
 });
 
@@ -92,6 +156,11 @@ export default function SettingsPage() {
   const [logs, setLogs] = useState<string[] | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState("");
+  const [fontSizeDraft, setFontSizeDraft] = useState(String(terminalSettings.fontSize));
+
+  useEffect(() => {
+    setFontSizeDraft(String(terminalSettings.fontSize));
+  }, [terminalSettings.fontSize]);
 
   useEffect(() => {
     if (!dirty) setForm({ name: state.name, code: state.code, parallel: state.parallel, backup_enabled: state.backup_enabled, full_check: state.full_check, resume_enabled: state.resume_enabled, port: state.port });
@@ -149,6 +218,18 @@ export default function SettingsPage() {
     }
   }
 
+  function commitFontSize() {
+    const trimmed = fontSizeDraft.trim();
+    const parsed = Number(trimmed);
+    if (!trimmed || !Number.isFinite(parsed)) {
+      setFontSizeDraft(String(terminalSettings.fontSize));
+      return;
+    }
+    const clamped = Math.min(24, Math.max(10, Math.round(parsed)));
+    saveTerminalSettings({ fontSize: clamped });
+    setFontSizeDraft(String(clamped));
+  }
+
   return (
     <PageShell
       title="设置"
@@ -195,10 +276,12 @@ export default function SettingsPage() {
                     value={form.code}
                     type={showCode ? "text" : "password"}
                     onChange={(_, data) => { setForm({ ...form, code: data.value }); setDirty(true); }}
-                    contentAfter={<span className={styles.codeActions}>
-                      <Button appearance="transparent" size="small" icon={showCode ? <EyeOff24Regular /> : <Eye24Regular />} onClick={() => setShowCode((value) => !value)} aria-label={showCode ? "隐藏配对码" : "显示配对码"} />
-                      <Button appearance="transparent" size="small" icon={<Copy24Regular />} onClick={() => void copyCode()} aria-label="复制配对码" />
-                    </span>}
+                    contentAfter={
+                      <span className={styles.codeActions}>
+                        <Button appearance="transparent" size="small" icon={showCode ? <EyeOff24Regular /> : <Eye24Regular />} onClick={() => setShowCode((value) => !value)} aria-label={showCode ? "隐藏配对码" : "显示配对码"} />
+                        <Button appearance="transparent" size="small" icon={<Copy24Regular />} onClick={() => void copyCode()} aria-label="复制配对码" />
+                      </span>
+                    }
                   />
                 </Field>
                 <Field className={styles.wide} label="本机证书指纹">
@@ -256,8 +339,14 @@ export default function SettingsPage() {
                     badge={item.file_write ? <Badge appearance="tint" color="warning">可写</Badge> : <Badge appearance="tint" color="informative">只读</Badge>}
                     actions={<>
                       <Button size="small" className={styles.manage} disabled={busy} onClick={() => setProject(item)}>管理</Button>
-                      <Button size="small" className={styles.delete} icon={<Delete24Regular />} disabled={busy} aria-label="移除项目"
-                        onClick={() => ask("移除项目", "仅移除同步配置，项目文件保留", () => { void runCommand({ action: "remove-project", id: item.id }); })} />
+                      <Button
+                        size="small"
+                        className={styles.delete}
+                        icon={<Delete24Regular />}
+                        disabled={busy}
+                        aria-label="移除项目"
+                        onClick={() => ask("移除项目", "仅移除同步配置，项目文件保留", () => { void runCommand({ action: "remove-project", id: item.id }); })}
+                      />
                     </>}
                   />
                 ))}
@@ -293,10 +382,37 @@ export default function SettingsPage() {
           {section === "terminal" ? (
             <Panel title="终端外观" icon={<WindowConsole20Regular />} description="调整本机终端的字体、主题和默认 Shell">
               <div className={styles.row}>
-                <Field label="字体"><Select value={terminalSettings.fontFamily} onChange={(event) => saveTerminalSettings({ fontFamily: event.target.value })}>{monoFontOptions.map((font) => <option key={font.value} value={font.value}>{font.label}</option>)}</Select></Field>
-                <Field label="字号"><Input type="number" min={10} max={24} value={String(terminalSettings.fontSize)} onChange={(_, data) => { const value = Number(data.value); if (value >= 10 && value <= 24) saveTerminalSettings({ fontSize: value }); }} /></Field>
-                <Field label="主题"><Select value={terminalSettings.theme} onChange={(event) => saveTerminalSettings({ theme: event.target.value })}>{Object.values(terminalThemes).map((theme) => <option key={theme.name} value={theme.name}>{theme.label}</option>)}</Select></Field>
-                <Field label="默认 Shell"><Select value={terminalSettings.shell} onChange={(event) => saveTerminalSettings({ shell: event.target.value as "powershell" | "cmd" })}><option value="powershell">PowerShell</option><option value="cmd">命令提示符</option></Select></Field>
+                <Field label="字体">
+                  <Select value={terminalSettings.fontFamily} onChange={(event) => saveTerminalSettings({ fontFamily: event.target.value })}>
+                    {monoFontOptions.map((font) => <option key={font.value} value={font.value}>{font.label}</option>)}
+                  </Select>
+                </Field>
+                <Field label="字号" hint="范围 10–24">
+                  <Input
+                    type="number"
+                    min={10}
+                    max={24}
+                    value={fontSizeDraft}
+                    onChange={(_, data) => {
+                      setFontSizeDraft(data.value);
+                      const trimmed = data.value.trim();
+                      if (!trimmed) return;
+                      const value = Number(trimmed);
+                      if (Number.isInteger(value) && value >= 10 && value <= 24) saveTerminalSettings({ fontSize: value });
+                    }}
+                    onBlur={commitFontSize}
+                  />
+                </Field>
+                <Field label="主题">
+                  <Select value={terminalSettings.theme} onChange={(event) => saveTerminalSettings({ theme: event.target.value })}>
+                    {Object.values(terminalThemes).map((theme) => <option key={theme.name} value={theme.name}>{theme.label}</option>)}
+                  </Select>
+                </Field>
+                <Field label="默认 Shell">
+                  <Select value={terminalSettings.shell} onChange={(event) => saveTerminalSettings({ shell: event.target.value as "powershell" | "cmd" })}>
+                    <option value="powershell">PowerShell</option><option value="cmd">命令提示符</option>
+                  </Select>
+                </Field>
               </div>
               <Switch checked={terminalSettings.cursorBlink} label="光标闪烁" onChange={(_, data) => saveTerminalSettings({ cursorBlink: data.checked })} />
             </Panel>
@@ -334,8 +450,14 @@ export default function SettingsPage() {
                 <Button icon={<Delete24Regular />} disabled={busy} onClick={() => ask("清理备份", "清理后无法恢复旧版本", () => { void runCommand({ action: "clear-backups", project: backupProject }); })}>清理备份</Button>
               </Panel>
               <Panel title="恢复初始状态" icon={<Delete24Regular />} description="清除软件设置、授权和历史记录，保留已同步的项目文件">
-                <Button appearance="outline" className={styles.danger} disabled={busy}
-                  onClick={() => ask("恢复初始状态", runningTerminals ? "结束本机终端并清除设置和历史，保留项目文件" : "清除设置、终端授权和历史，保留项目文件", () => { void runCommand({ action: "reset-data" }); })}>恢复初始状态</Button>
+                <Button
+                  appearance="outline"
+                  className={styles.danger}
+                  disabled={busy}
+                  onClick={() => ask("恢复初始状态", runningTerminals ? "结束本机终端并清除设置和历史，保留项目文件" : "清除设置、终端授权和历史，保留项目文件", () => { void runCommand({ action: "reset-data" }); })}
+                >
+                  恢复初始状态
+                </Button>
               </Panel>
             </>
           ) : null}

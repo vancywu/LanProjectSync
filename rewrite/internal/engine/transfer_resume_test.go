@@ -488,3 +488,36 @@ func TestPausedResumeIsRetryableAndInspectable(t *testing.T) {
 		t.Fatalf("paused session lost completed files: %+v", info.Completed)
 	}
 }
+
+func TestInterruptedJobPreservesBackupEnabled(t *testing.T) {
+	data := t.TempDir()
+	cfg := &Config{ID: ID(), Name: "resume", Code: "resume-paired-code", ResumeEnabled: true, BackupEnabled: true, Parallel: 32, Projects: map[string]Project{}}
+	service, err := NewService(data, cfg, nil, 0, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &Job{
+		ID: ID(), State: "transferring", Resumable: true, BackupEnabled: true, Grant: "old-grant",
+		Ctx: ctx, Cancel: cancel, Touched: time.Now(),
+		Req: Request{Plan: Plan{Actions: []Action{{Path: "a.txt", Op: "copy", After: &Entry{Kind: "file", Size: 1}}}}, PlanFormat: "json"},
+	}
+	service.Mu.Lock()
+	service.Jobs[job.ID] = job
+	service.Mu.Unlock()
+	service.Interrupt(job, "network lost")
+	service.Close()
+	cancel()
+
+	restarted, err := NewService(data, cfg, nil, 0, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	restarted.Mu.Lock()
+	loaded := restarted.Jobs[job.ID]
+	restarted.Mu.Unlock()
+	if loaded == nil || !loaded.BackupEnabled {
+		t.Fatalf("interrupted job lost BackupEnabled across restart: %+v", loaded)
+	}
+}

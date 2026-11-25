@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -200,5 +201,56 @@ func TestRangeRejectsWrongContentRange(t *testing.T) {
 	})
 	if _, e := fetchRange(context.Background(), s.URL, 10, 10); e == nil {
 		t.Fatal("wrong offset accepted")
+	}
+}
+
+func TestDownloadReadyArtifactSucceedsWithoutPartial(t *testing.T) {
+	data := bytes.Repeat([]byte("ready-update-"), 256)
+	m, c := downloadFixture(t, data)
+	readyPath := filepath.Join(m.data, c.verified.Digest+"-"+AssetName)
+	if err := os.WriteFile(readyPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	m.candidate = c
+	m.partialPath = ""
+	m.statePath = ""
+	m.view.Available = true
+	m.mu.Unlock()
+
+	if err := m.download(context.Background(), c); err != nil {
+		t.Fatalf("download failed when ready artifact already exists: %v", err)
+	}
+	if err := m.download(context.Background(), c); err != nil {
+		t.Fatalf("repeat download failed on already ready artifact: %v", err)
+	}
+	view := m.View()
+	if !view.CanInstall || !view.Downloaded || view.Error != "" {
+		t.Fatalf("unexpected view after ready download: %+v", view)
+	}
+}
+
+func TestCleanupOtherCachesPreservesInstalledDigest(t *testing.T) {
+	root := t.TempDir()
+	keepA := strings.Repeat("a", 64)
+	keepB := strings.Repeat("b", 64)
+	stale := strings.Repeat("c", 64)
+	for _, digest := range []string{keepA, keepB, stale} {
+		for _, suffix := range []string{".partial", ".json", "-" + AssetName} {
+			if err := os.WriteFile(filepath.Join(root, digest+suffix), []byte("x"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := cleanupOtherCaches(root, keepA, AssetName, keepB); err != nil {
+		t.Fatal(err)
+	}
+	for _, digest := range []string{keepA, keepB} {
+		if _, err := os.Stat(filepath.Join(root, digest+"-"+AssetName)); err != nil {
+			t.Fatalf("kept cache %s removed: %v", digest, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, stale+"-"+AssetName)); !os.IsNotExist(err) {
+		t.Fatalf("stale cache %s still exists", stale)
 	}
 }

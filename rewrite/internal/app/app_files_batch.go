@@ -191,6 +191,9 @@ func (a *App) downloadDirectory(client *engine.Client, project, remotePath, targ
 		if err != nil {
 			return err
 		}
+		if listing.Truncated {
+			return fmt.Errorf("目录 %q 条目过多（已截断），请改用项目同步", rel)
+		}
 		for _, entry := range listing.Entries {
 			if entry.Link || engine.InternalPath(entry.Name) {
 				continue

@@ -4,7 +4,8 @@ import {
   Text, makeStyles, tokens,
 } from "@/ui/fluent";
 import {
-  ArrowDownload24Regular, ArrowSync24Regular, ArrowUpload24Regular, Folder24Regular, FolderOpen24Regular, Send24Regular,
+  ArrowDownload24Regular, ArrowSync24Regular, ArrowUpload24Regular, ChevronDown16Regular, ChevronUp16Regular,
+  Folder24Regular, FolderOpen24Regular, Send24Regular,
 } from "@fluentui/react-icons";
 import type { AutoSyncProfile } from "@/api";
 import { runCommand, useAppState } from "@/app/state";
@@ -14,28 +15,72 @@ import { rememberPrepare } from "@/app/review";
 import Panel from "@/ui/Panel";
 
 const useStyles = makeStyles({
-  pair: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", alignItems: "start", gap: "16px" },
+  pair: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", alignItems: "stretch", gap: "14px" },
+  endpointCard: {
+    display: "grid",
+    gap: "8px",
+    padding: "14px 16px",
+    borderRadius: "12px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    border: "1px solid " + tokens.colorNeutralStroke3,
+    minWidth: 0,
+  },
   projectField: { minWidth: 0 },
   projectSelect: { width: "100%" },
-  pathSlot: { display: "flex", alignItems: "center", minWidth: 0, minHeight: 0, overflow: "hidden" },
-  path: { flex: 1, minWidth: 0, color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
-  direction: {
-    display: "flex", alignItems: "center", gap: "12px", minWidth: 0,
-    flexWrap: "wrap",
+  pathSlot: { display: "flex", alignItems: "center", minWidth: 0, minHeight: "24px", overflow: "hidden" },
+  path: {
+    flex: 1,
+    minWidth: 0,
+    fontFamily: tokens.fontFamilyMonospace,
+    color: tokens.colorNeutralForeground3,
+    fontSize: tokens.fontSizeBase200,
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
   },
+  directionBar: {
+    display: "flex",
+    alignItems: "center",
+    gap: "12px",
+    flexWrap: "wrap",
+    padding: "10px 14px",
+    borderRadius: "12px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    border: "1px solid " + tokens.colorNeutralStroke3,
+  },
+  directionLabel: { fontWeight: tokens.fontWeightSemibold, color: tokens.colorNeutralForeground1 },
   inlineOptions: { display: "flex", alignItems: "center", gap: "16px", flexWrap: "wrap", minWidth: 0, marginInlineStart: "auto" },
-  syncPanelBody: { gap: "10px" },
-  grow: { flex: 1, minWidth: 0 },
+  syncPanelBody: { gap: "14px" },
   autoGrid: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "12px" },
   hint: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200 },
   error: { color: tokens.colorPaletteRedForeground1, fontSize: tokens.fontSizeBase200 },
-  noticeRow: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
+  noticeRow: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" },
   notice: { flex: 1, minWidth: "220px" },
-  autoSection: { display: "grid", gap: "10px", padding: "10px 12px", border: "1px solid " + tokens.colorNeutralStroke3, borderRadius: tokens.borderRadiusMedium, backgroundColor: tokens.colorNeutralBackground2 },
-  autoToggle: { display: "flex", alignItems: "center", gap: "8px", background: "none", border: "none", cursor: "pointer", padding: 0, fontSize: tokens.fontSizeBase300, fontWeight: tokens.fontWeightSemibold, color: tokens.colorNeutralForeground1 },
+  autoSection: {
+    display: "grid",
+    gap: "10px",
+    padding: "12px 14px",
+    border: "1px solid " + tokens.colorNeutralStroke2,
+    borderRadius: "12px",
+    backgroundColor: tokens.colorNeutralBackground2,
+  },
+  autoToggle: {
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    width: "100%",
+    background: "none",
+    border: "none",
+    cursor: "pointer",
+    padding: 0,
+    fontSize: tokens.fontSizeBase300,
+    fontWeight: tokens.fontWeightSemibold,
+    color: tokens.colorNeutralForeground1,
+  },
   autoToggleLabel: { flexShrink: 0 },
-  autoChevron: { marginLeft: "auto", color: tokens.colorNeutralForeground3, fontSize: "12px" },
-  autoBody: { display: "grid", gap: "10px", paddingTop: "4px" },
+  autoChevron: { marginLeft: "auto", color: tokens.colorNeutralForeground3, display: "grid", placeItems: "center" },
+  autoBody: { display: "grid", gap: "12px", paddingTop: "8px", borderTop: "1px solid " + tokens.colorNeutralStroke3 },
+  autoActions: { display: "flex", gap: "8px", flexWrap: "wrap" },
 });
 
 function autoErrorHint(message: string): string {
@@ -91,10 +136,11 @@ export default function SyncPage() {
     value: project.id,
     label: state.projects.filter((item) => item.name === project.name).length > 1 ? project.name + " · " + project.path : project.name,
   })), [state.projects]);
+
   const remoteOptions = useMemo(() => peerProjects.map((project) => {
     const peers = peerProjects.filter((item) => item.name === project.name);
     return { value: project.id, label: peers.length > 1 ? project.name + " · 项目 " + (peers.findIndex((item) => item.id === project.id) + 1) : project.name };
-  }), [state.peer?.projects]);
+  }), [peerProjects]);
 
   function prepare() {
     rememberPrepare({ project: local, remote, direction, mirror });
@@ -112,23 +158,27 @@ export default function SyncPage() {
   return (
     <PageShell
       title="项目同步"
-      subtitle={state.peer ? "已连接 · " + state.peer.name : undefined}
-
+      subtitle={state.peer ? "当前对端 · " + state.peer.name : "对比本机与对端项目目录并发起差异同步"}
     >
-      <Panel title="同步项目" icon={<FolderOpen24Regular />} bodyClassName={styles.syncPanelBody} actions={<>
-        <Menu>
-          <MenuTrigger disableButtonEnhancement>
-            <Button size="small" icon={<Send24Regular />} disabled={!state.peer || active}>发送</Button>
-          </MenuTrigger>
-          <MenuPopover>
-            <MenuList>
-              <MenuItem icon={<Send24Regular />} onClick={() => void runCommand({ action: "prepare", kind: "file" })}>发送文件</MenuItem>
-              <MenuItem icon={<Folder24Regular />} onClick={() => void runCommand({ action: "prepare", kind: "directory" })}>发送文件夹</MenuItem>
-            </MenuList>
-          </MenuPopover>
-        </Menu>
-        <Button size="small" appearance="primary" icon={<ArrowSync24Regular />} disabled={!ready} onClick={prepare}>检查并同步</Button>
-      </>}>
+      <Panel
+        title="同步项目"
+        icon={<FolderOpen24Regular />}
+        bodyClassName={styles.syncPanelBody}
+        actions={<>
+          <Menu>
+            <MenuTrigger disableButtonEnhancement>
+              <Button size="small" icon={<Send24Regular />} disabled={!state.peer || active}>发送</Button>
+            </MenuTrigger>
+            <MenuPopover>
+              <MenuList>
+                <MenuItem icon={<Send24Regular />} onClick={() => void runCommand({ action: "prepare", kind: "file" })}>发送文件</MenuItem>
+                <MenuItem icon={<Folder24Regular />} onClick={() => void runCommand({ action: "prepare", kind: "directory" })}>发送文件夹</MenuItem>
+              </MenuList>
+            </MenuPopover>
+          </Menu>
+          <Button size="small" appearance="primary" icon={<ArrowSync24Regular />} disabled={!ready} onClick={prepare}>检查并同步</Button>
+        </>}
+      >
         {!state.projects.length || !state.peer ? (
           <div className={styles.noticeRow}>
             <MessageBar className={styles.notice} intent="info">
@@ -139,28 +189,45 @@ export default function SyncPage() {
         ) : null}
 
         <div className={styles.pair}>
+          <div className={styles.endpointCard}>
             <Field className={styles.projectField} label="本机项目">
-            <Dropdown className={styles.projectSelect} value={localOptions.find((item) => item.value === local)?.label || ""} selectedOptions={local ? [local] : []}
-              disabled={active || !state.projects.length} onOptionSelect={(_, data) => setLocal(data.optionValue || "")}>
-              {localOptions.map((item) => <Option key={item.value} value={item.value}>{item.label}</Option>)}
-            </Dropdown>
+              <Dropdown
+                className={styles.projectSelect}
+                value={localOptions.find((item) => item.value === local)?.label || ""}
+                selectedOptions={local ? [local] : []}
+                disabled={active || !state.projects.length}
+                onOptionSelect={(_, data) => setLocal(data.optionValue || "")}
+              >
+                {localOptions.map((item) => <Option key={item.value} value={item.value}>{item.label}</Option>)}
+              </Dropdown>
+            </Field>
             <div className={styles.pathSlot}>
-              {localProject?.path ? <Text className={styles.path} title={localProject.path}>{localProject.path}</Text> : null}
+              {localProject?.path ? <Text className={styles.path} title={localProject.path}>{localProject.path}</Text> : <Text className={styles.hint}>未选择本机目录</Text>}
             </div>
-          </Field>
-          <Field className={styles.projectField} label="对端项目">
-            <Dropdown className={styles.projectSelect} value={remoteOptions.find((item) => item.value === remote)?.label || ""} selectedOptions={remote ? [remote] : []}
-              disabled={active || !state.peer?.projects.length} onOptionSelect={(_, data) => setRemote(data.optionValue || "")}>
-              {remoteOptions.map((item) => <Option key={item.value} value={item.value}>{item.label}</Option>)}
-            </Dropdown>
+          </div>
+
+          <div className={styles.endpointCard}>
+            <Field className={styles.projectField} label="对端项目">
+              <Dropdown
+                className={styles.projectSelect}
+                value={remoteOptions.find((item) => item.value === remote)?.label || ""}
+                selectedOptions={remote ? [remote] : []}
+                disabled={active || !state.peer?.projects.length}
+                onOptionSelect={(_, data) => setRemote(data.optionValue || "")}
+              >
+                {remoteOptions.map((item) => <Option key={item.value} value={item.value}>{item.label}</Option>)}
+              </Dropdown>
+            </Field>
             <div className={styles.pathSlot}>
-              {showPeerProjectEmpty ? <Text className={styles.path}>对方没有可同步项目</Text> : localProject?.path ? <span className={styles.path} aria-hidden="true">&nbsp;</span> : null}
+              {showPeerProjectEmpty
+                ? <Text className={styles.path}>对方没有可同步项目</Text>
+                : <Text className={styles.hint}>{state.peer ? `来自 ${state.peer.name}` : "等待连接对端设备"}</Text>}
             </div>
-          </Field>
+          </div>
         </div>
 
-        <div className={styles.direction}>
-          <Text weight="semibold">传输方向</Text>
+        <div className={styles.directionBar}>
+          <Text className={styles.directionLabel}>传输方向</Text>
           <TabList selectedValue={direction} onTabSelect={(_, data) => setDirection(data.value as "push" | "pull")}>
             <Tab value="push" icon={<ArrowUpload24Regular />} disabled={active}>发送到对端</Tab>
             <Tab value="pull" icon={<ArrowDownload24Regular />} disabled={active}>从对端取回</Tab>
@@ -169,39 +236,63 @@ export default function SyncPage() {
             <Switch checked={mirror} disabled={active} onChange={(_, data) => setMirror(data.checked)} label="镜像同步：删除目标端多余内容" />
           </div>
         </div>
-      <div className={styles.autoSection}>
+
+        {mirror ? (
+          <MessageBar intent="warning">
+            镜像同步会在预览确认后删除目标目录中多出的文件；请仔细核对变更清单中的删除项。
+          </MessageBar>
+        ) : null}
+
+        <div className={styles.autoSection}>
           <button type="button" className={styles.autoToggle} onClick={() => setAutoOpen(!autoOpen)} aria-expanded={autoOpen}>
             <span className={styles.autoToggleLabel}>自动同步</span>
             {autoForLocal?.enabled ? <Badge appearance="tint" color="success">已启用</Badge> : <Badge appearance="tint" color="subtle">未启用</Badge>}
-            <span className={styles.autoChevron} aria-hidden="true">{autoOpen ? "▴" : "▾"}</span>
+            <span className={styles.autoChevron} aria-hidden="true">{autoOpen ? <ChevronUp16Regular /> : <ChevronDown16Regular />}</span>
           </button>
           {autoOpen ? (
             <div className={styles.autoBody}>
-        <Switch checked={auto.enabled} disabled={active || !state.peer} onChange={(_, data) => setAuto({ ...auto, enabled: data.checked })} label="启用自动同步" />
-        <div className={styles.autoGrid}>
-          <Field label="运行频率">
-            <Select value={auto.schedule} disabled={active || !auto.enabled} onChange={(event) => setAuto({ ...auto, schedule: event.target.value })}>
-              <option value="off">仅目录变化时</option><option value="15m">每 15 分钟</option><option value="1h">每小时</option><option value="daily">每天固定时间</option>
-            </Select>
-          </Field>
-          {auto.schedule === "daily" ? <Field label="运行时间"><Input type="time" value={auto.time} disabled={active || !auto.enabled} onChange={(_, data) => setAuto({ ...auto, time: data.value })} /></Field> : null}
-          <Field label="自动同步方向">
-            <Select value={auto.direction} disabled={active || !auto.enabled} onChange={(event) => setAuto({ ...auto, direction: event.target.value })}>
-              <option value="push">发送到对端</option><option value="pull">从对端取回</option><option value="both">双向同步</option>
-            </Select>
-          </Field>
-        </div>
-        <Switch checked={auto.watch} disabled={active || !auto.enabled} onChange={(_, data) => setAuto({ ...auto, watch: data.checked })} label="监视项目目录" />
-        {auto.direction !== "push" ? <Switch checked={auto.conflict_keep} disabled={active || !auto.enabled} onChange={(_, data) => setAuto({ ...auto, conflict_keep: data.checked })} label="保留冲突副本" /> : null}
-        {autoForLocal?.last_error ? (
-          <div><Text className={styles.error}>{autoForLocal.last_error}</Text><div className={styles.hint}>{autoErrorHint(autoForLocal.last_error)}</div></div>
-        ) : autoForLocal?.last_result ? <Text className={styles.hint}>上次运行：{autoForLocal.last_result}</Text> : null}
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <Button appearance="primary" disabled={active || !state.peer} onClick={saveAuto}>保存设置</Button>
-          <Button disabled={active || !autoForLocal} onClick={() => void runCommand({ action: "auto-sync-run", project: local })}>立即运行一次</Button>
-          {autoForLocal ? <Button appearance="subtle" disabled={active} onClick={() => { void runCommand({ action: "auto-sync-remove", project: local }); notify("已关闭自动同步"); }}>关闭自动同步</Button> : null}
-        </div>
-      
+              <Switch checked={auto.enabled} disabled={active || !state.peer} onChange={(_, data) => setAuto({ ...auto, enabled: data.checked })} label="启用自动同步" />
+              <div className={styles.autoGrid}>
+                <Field label="运行频率">
+                  <Select value={auto.schedule} disabled={active || !auto.enabled} onChange={(event) => setAuto({ ...auto, schedule: event.target.value })}>
+                    <option value="off">仅目录变化时</option>
+                    <option value="15m">每 15 分钟</option>
+                    <option value="1h">每小时</option>
+                    <option value="daily">每天固定时间</option>
+                  </Select>
+                </Field>
+                {auto.schedule === "daily" ? (
+                  <Field label="运行时间">
+                    <Input type="time" value={auto.time} disabled={active || !auto.enabled} onChange={(_, data) => setAuto({ ...auto, time: data.value })} />
+                  </Field>
+                ) : null}
+                <Field label="自动同步方向">
+                  <Select value={auto.direction} disabled={active || !auto.enabled} onChange={(event) => setAuto({ ...auto, direction: event.target.value })}>
+                    <option value="push">发送到对端</option>
+                    <option value="pull">从对端取回</option>
+                    <option value="both">双向同步</option>
+                  </Select>
+                </Field>
+              </div>
+              <Switch checked={auto.watch} disabled={active || !auto.enabled} onChange={(_, data) => setAuto({ ...auto, watch: data.checked })} label="监视项目目录" />
+              {auto.direction !== "push" ? (
+                <Switch checked={auto.conflict_keep} disabled={active || !auto.enabled} onChange={(_, data) => setAuto({ ...auto, conflict_keep: data.checked })} label="保留冲突副本" />
+              ) : null}
+              {autoForLocal?.last_error ? (
+                <div>
+                  <Text className={styles.error}>{autoForLocal.last_error}</Text>
+                  <div className={styles.hint}>{autoErrorHint(autoForLocal.last_error)}</div>
+                </div>
+              ) : autoForLocal?.last_result ? <Text className={styles.hint}>上次运行：{autoForLocal.last_result}</Text> : null}
+              <div className={styles.autoActions}>
+                <Button appearance="primary" disabled={active || !state.peer} onClick={saveAuto}>保存设置</Button>
+                <Button disabled={active || !autoForLocal} onClick={() => void runCommand({ action: "auto-sync-run", project: local })}>立即运行一次</Button>
+                {autoForLocal ? (
+                  <Button appearance="subtle" disabled={active} onClick={() => { void runCommand({ action: "auto-sync-remove", project: local }); notify("已关闭自动同步"); }}>
+                    关闭自动同步
+                  </Button>
+                ) : null}
+              </div>
             </div>
           ) : null}
         </div>
