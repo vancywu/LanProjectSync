@@ -1,3 +1,5 @@
+//go:build !nonetbird
+
 package netbird
 
 import (

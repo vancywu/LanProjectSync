@@ -11,7 +11,7 @@ const useStyles = makeStyles({
     display: "flex",
     alignItems: "center",
     gap: "10px",
-    height: "32px",
+    height: "36px",
     flexShrink: 0,
     padding: "0 14px",
     borderTop: "1px solid " + tokens.colorNeutralStroke2,
@@ -76,7 +76,8 @@ const useStyles = makeStyles({
     backgroundColor: tokens.colorNeutralBackground2,
     border: "1px solid " + tokens.colorNeutralStroke3,
     color: tokens.colorNeutralForeground2,
-    fontSize: "11px",
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
   },
   hostedBtn: {
     minHeight: "24px",
@@ -88,7 +89,8 @@ const useStyles = makeStyles({
   },
   version: {
     color: tokens.colorNeutralForeground3,
-    fontSize: "11px",
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
     fontVariantNumeric: "tabular-nums",
     "@media (max-width: 780px)": { display: "none" },
   },

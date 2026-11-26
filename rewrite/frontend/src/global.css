@@ -1,16 +1,21 @@
 /* App-wide resets and refined Windows 11 desktop styling built on Fluent 2 tokens. */
 * { box-sizing: border-box; }
-html, body, #root { height: 100%; }
+html, body, #root {
+  height: 100%;
+  font-family: var(--fontFamilyBase, 'Microsoft YaHei UI', 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif);
+}
 body {
   margin: 0;
   overflow: hidden;
   background: transparent;
   color: var(--colorNeutralForeground1);
-  font-family: 'Segoe UI Variable Text', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif;
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
+  font-size: var(--fontSizeBase300, 15px);
+  line-height: var(--lineHeightBase300, 22px);
 }
 button, input, textarea, select { font: inherit; }
+code, pre, kbd, samp {
+  font-family: var(--fontFamilyMonospace, 'Cascadia Mono', Consolas, 'Microsoft YaHei UI', monospace);
+}
 a { color: inherit; }
 ::selection { color: inherit; background: var(--colorBrandBackground2); }
 
@@ -56,14 +61,14 @@ a { color: inherit; }
 
 /* Two-sided file workspace responsive columns. */
 .file-pane { container: filepane / inline-size; }
-.file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr) 128px 82px; }
+.file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr) 144px 92px; }
 .file-path-scroll { scrollbar-width: none; -ms-overflow-style: none; }
 .file-path-scroll::-webkit-scrollbar { display: none; }
-@container filepane (max-width: 500px) {
+@container filepane (max-width: 520px) {
   .file-pane .file-column-modified { display: none; }
-  .file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr) 74px; }
+  .file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr) 84px; }
 }
-@container filepane (max-width: 370px) {
+@container filepane (max-width: 390px) {
   .file-pane .file-column-size { display: none; }
   .file-pane .file-pane-columns { grid-template-columns: minmax(0, 1fr); }
 }

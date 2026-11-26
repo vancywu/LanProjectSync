@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { makeStyles, tokens } from "@/ui/fluent";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Spinner, makeStyles, tokens } from "@/ui/fluent";
 import type { Job, Preview, TransferResult } from "@/api";
-import { useAppState, runCommand } from "@/app/state";
+import { shallowEqual, useAppSelector, runCommand } from "@/app/state";
 import { jobRunning, jobWaiting } from "@/lib/jobs";
 import { buildDeviceViews } from "@/lib/devices";
 import { DEVICE_ONLINE_SECONDS, STORAGE_KEYS } from "@/lib/constants";
@@ -10,22 +10,23 @@ import type { DeviceTab, HostRef, NavTarget, SettingsSection } from "@/types";
 import AppHeader from "@/shell/AppHeader";
 import SideRail from "@/shell/SideRail";
 import StatusBar from "@/shell/StatusBar";
-import PairingDialog from "@/shell/PairingDialog";
-import TransferQueueDialog, { type QueueTab } from "@/shell/TransferQueueDialog";
-import HostedTerminalsDialog from "@/shell/HostedTerminalsDialog";
-import UpdateDialog from "@/shell/UpdateDialog";
-import AddDeviceDialog from "@/shell/AddDeviceDialog";
-import CommandPalette from "@/shell/CommandPalette";
 import HostOverview from "@/pages/HostOverview";
 import DeviceWorkspace from "@/pages/DeviceWorkspace";
-import SettingsPage from "@/pages/SettingsPage";
-import ReceivePage from "@/pages/ReceivePage";
-import HistoryPage from "@/pages/HistoryPage";
-import NetBirdPage from "@/pages/NetBirdPage";
-import AyakaleafPage from "@/pages/AyakaleafPage";
-import ReviewDialog from "@/review/ReviewDialog";
-import ResultDialog from "@/review/ResultDialog";
-import { openTerminal as openTerminalSession } from "@/terminal/store";
+import { openTerminal as openTerminalSession, useTerminalStore } from "@/terminal/store";
+
+const PairingDialog = lazy(() => import("@/shell/PairingDialog"));
+const TransferQueueDialog = lazy(() => import("@/shell/TransferQueueDialog"));
+const HostedTerminalsDialog = lazy(() => import("@/shell/HostedTerminalsDialog"));
+const UpdateDialog = lazy(() => import("@/shell/UpdateDialog"));
+const AddDeviceDialog = lazy(() => import("@/shell/AddDeviceDialog"));
+const CommandPalette = lazy(() => import("@/shell/CommandPalette"));
+const SettingsPage = lazy(() => import("@/pages/SettingsPage"));
+const ReceivePage = lazy(() => import("@/pages/ReceivePage"));
+const HistoryPage = lazy(() => import("@/pages/HistoryPage"));
+const NetBirdPage = lazy(() => import("@/pages/NetBirdPage"));
+const AyakaleafPage = lazy(() => import("@/pages/AyakaleafPage"));
+const ReviewDialog = lazy(() => import("@/review/ReviewDialog"));
+const ResultDialog = lazy(() => import("@/review/ResultDialog"));
 
 const useStyles = makeStyles({
   root: {
@@ -48,15 +49,32 @@ const useStyles = makeStyles({
   },
 });
 
+type QueueTab = "network" | "files";
 type ReviewTarget = { preview: Preview; incoming: false } | { preview: Job; incoming: true } | null;
 
 export default function App() {
   const styles = useStyles();
-  const state = useAppState();
+  const state = useAppSelector((s) => ({
+    devices: s.devices,
+    connections: s.connections,
+    peer: s.peer,
+    pairing: s.pairing,
+    preview: s.preview,
+    transfer_result: s.transfer_result,
+    update: s.update,
+    update_notice: s.update_notice,
+    jobs: s.jobs,
+    terminal: s.terminal,
+    retries: s.retries,
+    resumes: s.resumes,
+    file_transfer: s.file_transfer,
+  }), shallowEqual);
   const fileQueue = useFileQueue();
-  const devices = useMemo(() => buildDeviceViews(state), [state]);
+  const terminalTabs = useTerminalStore().tabs;
+  const devices = useMemo(() => buildDeviceViews(state), [state.devices, state.connections, state.peer]);
 
   const [target, setTarget] = useState<NavTarget>("overview");
+  const [deviceVisited, setDeviceVisited] = useState(false);
   const [activeDeviceKey, setActiveDeviceKey] = useState<string>("");
   const [deviceTab, setDeviceTab] = useState<DeviceTab>("overview");
   const [preferredProject, setPreferredProject] = useState<string>("");
@@ -179,6 +197,7 @@ export default function App() {
     setActiveDeviceKey(deviceKey);
     setDeviceTab(tab);
     setPreferredProject(remoteProject);
+    setDeviceVisited(true);
     setTarget("device");
   }, []);
 
@@ -219,6 +238,7 @@ export default function App() {
   }
 
   const resolvedDeviceKey = activeDeviceKey || state.peer?.id || devices[0]?.key || "";
+  const keepDeviceMounted = target === "device" || (deviceVisited && terminalTabs.length > 0);
 
   return (
     <div className={styles.root}>
@@ -259,77 +279,92 @@ export default function App() {
             />
           ) : null}
 
-          {target === "device" ? (
-            <DeviceWorkspace
-              deviceKey={resolvedDeviceKey}
-              tab={deviceTab}
-              preferredRemoteProject={preferredProject}
-              onTabChange={(nextTab, project) => {
-                setDeviceTab(nextTab);
-                if (project !== undefined) setPreferredProject(project);
-              }}
-              onBackOverview={() => setTarget("overview")}
-              onOpenTerminalAt={(hostKey, project, dir) => void openTerminalAt(hostKey, project, dir)}
-              onSend={sendToHost}
-            />
+          {keepDeviceMounted ? (
+            <div style={{ height: "100%", display: target === "device" ? "block" : "none" }}>
+              <DeviceWorkspace
+                active={target === "device"}
+                deviceKey={resolvedDeviceKey}
+                tab={deviceTab}
+                preferredRemoteProject={preferredProject}
+                onTabChange={(nextTab, project) => {
+                  setDeviceTab(nextTab);
+                  if (project !== undefined) setPreferredProject(project);
+                }}
+                onBackOverview={() => setTarget("overview")}
+                onOpenTerminalAt={(hostKey, project, dir) => void openTerminalAt(hostKey, project, dir)}
+                onSend={sendToHost}
+              />
+            </div>
           ) : null}
 
-          {target === "receive" ? <ReceivePage onReview={(job) => setReview({ preview: job, incoming: true })} /> : null}
-          {target === "history" ? <HistoryPage /> : null}
-          {target === "netbird" ? (
-            <NetBirdPage
-              onConnectedDevice={(key) => {
-                if (key) openDevice(key, "overview");
-              }}
-            />
-          ) : null}
-          {target === "ayakaleaf" ? <AyakaleafPage /> : null}
-          {target === "settings" ? (
-            <SettingsPage initialSection={settingsSection} onSectionChange={setSettingsSection} />
-          ) : null}
+          <Suspense fallback={<div style={{ height: "100%", display: "grid", placeItems: "center" }}><Spinner size="medium" label="正在加载页面…" /></div>}>
+            {target === "receive" ? <ReceivePage onReview={(job) => setReview({ preview: job, incoming: true })} /> : null}
+            {target === "history" ? <HistoryPage /> : null}
+            {target === "netbird" ? (
+              <NetBirdPage
+                onConnectedDevice={(key) => {
+                  if (key) openDevice(key, "overview");
+                }}
+              />
+            ) : null}
+            {target === "ayakaleaf" ? <AyakaleafPage /> : null}
+            {target === "settings" ? (
+              <SettingsPage initialSection={settingsSection} onSectionChange={setSettingsSection} />
+            ) : null}
+          </Suspense>
         </main>
       </div>
 
       <StatusBar online={online} hosted={hosted} onHosted={() => setHostedOpen(true)} />
-      <PairingDialog />
-      <AddDeviceDialog open={addDeviceOpen} onClose={() => setAddDeviceOpen(false)} />
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        activeDeviceKey={resolvedDeviceKey}
-        onSelectGlobal={(page) => setTarget(page)}
-        onSelectDevice={(key, tab) => openDevice(key, tab || "overview")}
-        onAddDevice={() => setAddDeviceOpen(true)}
-        onQueue={() => openQueue("network")}
-        onHosted={() => setHostedOpen(true)}
-      />
-      <TransferQueueDialog
-        open={queue.open}
-        onClose={() => setQueue((current) => ({ ...current, open: false }))}
-        tab={queue.tab}
-        onTab={(tab) => setQueue((current) => ({ ...current, tab }))}
-      />
-      <ReviewDialog target={review} onClose={() => setReview(null)} />
-      <ResultDialog
-        result={resultCard}
-        onClose={() => {
-          const id = resultCard?.id || "";
-          setResultCard(null);
-          if (id) void runCommand({ action: "dismiss-transfer-result", id });
-        }}
-      />
-      <HostedTerminalsDialog
-        open={hostedOpen}
-        onClose={() => setHostedOpen(false)}
-        onView={() => {
-          if (resolvedDeviceKey) {
-            openDevice(resolvedDeviceKey, "terminal");
-          } else {
-            openDevice("__hosted__", "terminal");
-          }
-        }}
-      />
-      <UpdateDialog open={updateOpen} update={state.update} notice={state.update_notice} onClose={closeUpdateDialog} />
+      <Suspense fallback={null}>
+        {state.pairing ? <PairingDialog /> : null}
+        {addDeviceOpen ? <AddDeviceDialog open={addDeviceOpen} onClose={() => setAddDeviceOpen(false)} /> : null}
+        {paletteOpen ? (
+          <CommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            activeDeviceKey={resolvedDeviceKey}
+            onSelectGlobal={(page) => setTarget(page)}
+            onSelectDevice={(key, tab) => openDevice(key, tab || "overview")}
+            onAddDevice={() => setAddDeviceOpen(true)}
+            onQueue={() => openQueue("network")}
+            onHosted={() => setHostedOpen(true)}
+          />
+        ) : null}
+        {queue.open ? (
+          <TransferQueueDialog
+            open={queue.open}
+            onClose={() => setQueue((current) => ({ ...current, open: false }))}
+            tab={queue.tab}
+            onTab={(tab) => setQueue((current) => ({ ...current, tab }))}
+          />
+        ) : null}
+        {review ? <ReviewDialog target={review} onClose={() => setReview(null)} /> : null}
+        {resultCard ? (
+          <ResultDialog
+            result={resultCard}
+            onClose={() => {
+              const id = resultCard?.id || "";
+              setResultCard(null);
+              if (id) void runCommand({ action: "dismiss-transfer-result", id });
+            }}
+          />
+        ) : null}
+        {hostedOpen ? (
+          <HostedTerminalsDialog
+            open={hostedOpen}
+            onClose={() => setHostedOpen(false)}
+            onView={() => {
+              if (resolvedDeviceKey) {
+                openDevice(resolvedDeviceKey, "terminal");
+              } else {
+                openDevice("__hosted__", "terminal");
+              }
+            }}
+          />
+        ) : null}
+        {updateOpen ? <UpdateDialog open={updateOpen} update={state.update} notice={state.update_notice} onClose={closeUpdateDialog} /> : null}
+      </Suspense>
     </div>
   );
 }

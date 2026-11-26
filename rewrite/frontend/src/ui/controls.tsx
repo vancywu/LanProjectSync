@@ -22,8 +22,8 @@ import {
 
 const useStyles = makeStyles({
   button: {
-    minWidth: "32px",
-    minHeight: "32px",
+    minWidth: "36px",
+    minHeight: "36px",
     borderRadius: "7px",
     fontFamily: tokens.fontFamilyBase,
     fontSize: tokens.fontSizeBase300,
@@ -32,22 +32,22 @@ const useStyles = makeStyles({
     transitionProperty: "background-color, border-color, box-shadow, color",
     transitionDuration: "130ms",
     transitionTimingFunction: "cubic-bezier(0.2, 0.8, 0.2, 1)",
-    "& svg": { width: "16px", height: "16px" },
+    "& svg": { width: "17px", height: "17px" },
   },
   buttonSmall: {
-    minWidth: "26px",
-    minHeight: "26px",
+    minWidth: "30px",
+    minHeight: "30px",
     borderRadius: "6px",
     fontSize: tokens.fontSizeBase200,
     lineHeight: tokens.lineHeightBase200,
-    paddingInline: "9px",
-    "& svg": { width: "15px", height: "15px" },
+    paddingInline: "10px",
+    "& svg": { width: "16px", height: "16px" },
   },
   buttonPrimary: {
     boxShadow: "var(--gs-primary-shadow)",
   },
-  iconButton: { width: "32px", minWidth: "32px", paddingInline: 0 },
-  iconButtonSmall: { width: "26px", minWidth: "26px", minHeight: "26px", paddingInline: 0 },
+  iconButton: { width: "36px", minWidth: "36px", paddingInline: 0 },
+  iconButtonSmall: { width: "30px", minWidth: "30px", minHeight: "30px", paddingInline: 0 },
   windowControl: {
     width: "44px",
     minWidth: "44px",
@@ -61,13 +61,13 @@ const useStyles = makeStyles({
     transitionProperty: "background-color, color",
     transitionDuration: "120ms",
     "&:hover": { backgroundColor: tokens.colorNeutralBackground3, color: tokens.colorNeutralForeground1 },
-    "& svg": { width: "14px", height: "14px" },
+    "& svg": { width: "15px", height: "15px" },
   },
   windowClose: {
     "&:hover": { backgroundColor: tokens.colorPaletteRedBackground3, color: tokens.colorNeutralForegroundOnBrand },
   },
   input: {
-    minHeight: "34px",
+    minHeight: "38px",
     borderRadius: "7px",
     backgroundColor: tokens.colorNeutralBackground1,
     fontFamily: tokens.fontFamilyBase,
@@ -79,14 +79,14 @@ const useStyles = makeStyles({
     fontSize: tokens.fontSizeBase300,
     lineHeight: tokens.lineHeightBase300,
     "& .fui-Select__select": {
-      minHeight: "34px",
+      minHeight: "38px",
       borderRadius: "7px",
       backgroundColor: tokens.colorNeutralBackground1,
       border: "1px solid " + tokens.colorNeutralStroke1,
     },
   },
   dropdown: {
-    minHeight: "34px",
+    minHeight: "38px",
     borderRadius: "7px",
     backgroundColor: tokens.colorNeutralBackground1,
     fontFamily: tokens.fontFamilyBase,
@@ -116,11 +116,11 @@ const useStyles = makeStyles({
     fontSize: tokens.fontSizeBase200,
     "& > label": { fontWeight: tokens.fontWeightSemibold, color: tokens.colorNeutralForeground2 },
   },
-  switch: { minHeight: "30px", fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300 },
-  checkbox: { minHeight: "26px", fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300 },
+  switch: { minHeight: "32px", fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300 },
+  checkbox: { minHeight: "28px", fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300 },
   message: { borderRadius: "8px", fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300 },
   progress: { borderRadius: tokens.borderRadiusCircular },
-  radio: { minHeight: "26px", fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300 },
+  radio: { minHeight: "28px", fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300 },
   radioGroup: { display: "flex", gap: "12px", fontFamily: tokens.fontFamilyBase, fontSize: tokens.fontSizeBase300 },
   tabList: {
     fontFamily: tokens.fontFamilyBase,
@@ -130,8 +130,8 @@ const useStyles = makeStyles({
     gap: "2px",
   },
   tab: {
-    minHeight: "28px",
-    paddingInline: "11px",
+    minHeight: "32px",
+    paddingInline: "12px",
     borderRadius: "6px",
     fontFamily: tokens.fontFamilyBase,
     fontSize: tokens.fontSizeBase200,
@@ -198,8 +198,8 @@ type AppBadgeProps = ComponentProps<typeof FluentBadge> & { density?: "roomy" | 
 export function Badge({ density = "roomy", style, ...props }: AppBadgeProps) {
   const styles = useStyles();
   const geometry = density === "compact"
-    ? { minHeight: "18px", padding: "1px 6px", fontSize: "11px", lineHeight: "14px" }
-    : { minHeight: "22px", padding: "2px 8px", fontSize: "12px", lineHeight: "16px" };
+    ? { minHeight: "22px", padding: "2px 7px", fontSize: "var(--fontSizeBase100, 13px)", lineHeight: "var(--lineHeightBase100, 18px)" }
+    : { minHeight: "26px", padding: "2px 9px", fontSize: "var(--fontSizeBase200, 14px)", lineHeight: "var(--lineHeightBase200, 20px)" };
   return (
     <FluentBadge
       {...props}

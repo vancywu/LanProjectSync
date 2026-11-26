@@ -28,7 +28,7 @@ export default function PairingDialog() {
       </>}
     >
       {pairing?.address ? (
-        <Text size={200} style={{ color: tokens.colorNeutralForeground3, fontFamily: tokens.fontFamilyMonospace }}>
+        <Text size={200} style={{ color: tokens.colorNeutralForeground3, fontFamily: tokens.fontFamilyBase, fontVariantNumeric: "tabular-nums" }}>
           目标地址：{pairing.address}
         </Text>
       ) : null}

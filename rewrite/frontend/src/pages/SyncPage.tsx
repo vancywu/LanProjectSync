@@ -66,7 +66,8 @@ const useStyles = makeStyles({
     gap: "8px",
   },
   endpointTag: {
-    fontSize: "11px",
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
     fontWeight: tokens.fontWeightSemibold,
     color: tokens.colorNeutralForeground3,
     letterSpacing: "0.03em",
@@ -93,7 +94,7 @@ const useStyles = makeStyles({
   path: {
     flex: 1,
     minWidth: 0,
-    fontFamily: tokens.fontFamilyMonospace,
+    fontFamily: tokens.fontFamilyBase,
     color: tokens.colorNeutralForeground3,
     fontSize: tokens.fontSizeBase200,
     whiteSpace: "nowrap",

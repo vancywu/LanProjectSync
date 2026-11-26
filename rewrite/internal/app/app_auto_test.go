@@ -67,3 +67,70 @@ func TestConflictHistoryPersistence(t *testing.T) {
 		t.Fatalf("conflict history round-trip: %+v", a.conflicts)
 	}
 }
+
+func TestThreeWayBaselineSkipsUnchangedLocalAndPreservesDiverged(t *testing.T) {
+	dataDir := t.TempDir()
+	projectDir := t.TempDir()
+	unchangedContent := []byte("shared baseline content")
+	divergedContent := []byte("local edited content")
+	if err := os.WriteFile(filepath.Join(projectDir, "unchanged.txt"), unchangedContent, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "diverged.txt"), divergedContent, 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{
+		data: dataDir,
+		cfg: engine.Config{
+			Projects: map[string]engine.Project{
+				"p1": {Name: "Demo", Path: projectDir},
+			},
+		},
+	}
+	a.service = &engine.Service{Config: &a.cfg}
+
+	a.saveAutoBaseline(context.Background(), "p1", projectDir, nil)
+
+	// Touch unchanged.txt so its MTime is newer than LastSuccess, while content remains identical to baseline.
+	future := time.Now().Add(10 * time.Second)
+	if err := os.Chtimes(filepath.Join(projectDir, "unchanged.txt"), future, future); err != nil {
+		t.Fatal(err)
+	}
+	// Modify diverged.txt locally after baseline.
+	if err := os.WriteFile(filepath.Join(projectDir, "diverged.txt"), []byte("locally diverged content!!"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	unchangedHash := engine.HashPtr(engine.Digest(unchangedContent))
+	divergedLocal := []byte("locally diverged content!!")
+	divergedHash := engine.HashPtr(engine.Digest(divergedLocal))
+	remoteHash := engine.HashPtr(engine.Digest([]byte("remote update")))
+
+	plan := engine.Plan{
+		Actions: []engine.Action{
+			{
+				Op:     "copy",
+				Path:   "unchanged.txt",
+				Before: &engine.Entry{Kind: "file", Size: int64(len(unchangedContent)), MTime: future.UnixNano(), SHA: unchangedHash},
+				After:  &engine.Entry{Kind: "file", Size: 13, SHA: remoteHash},
+			},
+			{
+				Op:     "copy",
+				Path:   "diverged.txt",
+				Before: &engine.Entry{Kind: "file", Size: int64(len(divergedLocal)), MTime: future.UnixNano(), SHA: divergedHash},
+				After:  &engine.Entry{Kind: "file", Size: 13, SHA: remoteHash},
+			},
+		},
+	}
+
+	copied, err := a.recordPullConflicts(context.Background(), projectDir, "PeerA", plan, float64(time.Now().Add(-time.Minute).Unix()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copied != 1 {
+		t.Fatalf("copied = %d, want 1 (only diverged.txt should produce a conflict copy)", copied)
+	}
+	if len(a.conflicts) != 1 || a.conflicts[0].Path != "diverged.txt" {
+		t.Fatalf("unexpected conflicts: %+v", a.conflicts)
+	}
+}

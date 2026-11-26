@@ -2,7 +2,7 @@ import ContextMenu from "@/ui/ContextMenu";
 import AppDialog from "@/ui/AppDialog";
 import EmptyState from "@/ui/EmptyState";
 import PromptDialog from "@/ui/PromptDialog";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent } from "react";
 import {
   Badge, Button, Input, MenuDivider, MenuItem, MenuList, MessageBar, ProgressBar,
@@ -38,7 +38,8 @@ import { formatBytes } from "@/lib/format";
 import { isTextFile, parentRemotePath, sortEntries } from "@/lib/explorer";
 import FilePane from "@/files/FilePane";
 import type { Crumb } from "@/files/FilePane";
-import CodeEditor from "@/files/CodeEditor";
+
+const CodeEditor = lazy(() => import("@/files/CodeEditor"));
 
 const useStyles = makeStyles({
   root: {
@@ -903,10 +904,12 @@ export default function FilesPage({
           <Button appearance="secondary" onClick={() => setEditor({ ...editor, open: false })}>关闭</Button>
           <Button appearance="primary" icon={<Save24Regular />} disabled={editor.loading || editor.saving || (editor.side === "remote" && !remoteWritable)} onClick={() => void saveEditor()}>保存</Button>
         </>}>
-        {editor.loading ? <Spinner label="正在读取文件" /> : <div className={styles.editor}>
-          <CodeEditor value={editor.content} readOnly={editor.side === "remote" && !remoteWritable} dark={document.documentElement.dataset.theme === "dark"}
-            onChange={(value) => setEditor((current) => ({ ...current, content: value }))} onSave={() => void saveEditor()} />
-        </div>}
+        {editor.loading ? <Spinner label="正在读取文件" /> : editor.open ? <div className={styles.editor}>
+          <Suspense fallback={<Spinner label="正在加载编辑器…" />}>
+            <CodeEditor value={editor.content} readOnly={editor.side === "remote" && !remoteWritable} dark={document.documentElement.dataset.theme === "dark"}
+              onChange={(value) => setEditor((current) => ({ ...current, content: value }))} onSave={() => void saveEditor()} />
+          </Suspense>
+        </div> : null}
         {editor.error ? <MessageBar intent="error">{editor.error}</MessageBar> : null}
       </AppDialog>
     </div>

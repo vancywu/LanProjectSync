@@ -766,20 +766,20 @@ func waitApproval(ctx context.Context, c *engine.Client, jobID string) (engine.S
 
 // autoApprovalToken 获取绑定到稳定设备 ID 的自动批准令牌。
 func (a *App) autoApprovalToken(p *Preview) (string, error) {
-	a.mu.Lock()
+	a.terminalMu.Lock()
 	vault := a.terminalVault
-	a.mu.Unlock()
+	a.terminalMu.Unlock()
 	if vault == nil {
 		opened, err := terminal.OpenVault(a.data)
 		if err != nil {
 			return "", err
 		}
-		a.mu.Lock()
+		a.terminalMu.Lock()
 		if a.terminalVault == nil {
 			a.terminalVault = opened
 		}
 		vault = a.terminalVault
-		a.mu.Unlock()
+		a.terminalMu.Unlock()
 	}
 	return vault.GetSyncToken(p.Client.Info.ID, p.Client.Pin())
 }

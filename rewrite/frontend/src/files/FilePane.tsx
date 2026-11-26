@@ -14,7 +14,7 @@ import { formatBytes, formatShortDateTime } from "@/lib/format";
 import EmptyState from "@/ui/EmptyState";
 import { EntryIcon } from "./EntryIcon";
 
-const ROW_HEIGHT = 34;
+const ROW_HEIGHT = 38;
 const VIRTUAL_THRESHOLD = 200;
 const VIRTUAL_OVERSCAN = 12;
 
@@ -90,9 +90,9 @@ const useStyles = makeStyles({
   content: { position: "relative", flex: 1, minHeight: 0, overflow: "auto", outlineStyle: "none" },
   columns: {
     display: "grid",
-    gridTemplateColumns: "minmax(0, 1fr) 128px 82px",
+    gridTemplateColumns: "minmax(0, 1fr) 144px 92px",
     alignItems: "center",
-    minHeight: "30px",
+    minHeight: "34px",
     padding: "0 10px",
     borderBottom: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground2,
@@ -125,7 +125,7 @@ const useStyles = makeStyles({
   list: { display: "flex", flexDirection: "column", minWidth: 0 },
   row: {
     display: "grid",
-    gridTemplateColumns: "minmax(0, 1fr) 128px 82px",
+    gridTemplateColumns: "minmax(0, 1fr) 144px 92px",
     alignItems: "center",
     minHeight: `${ROW_HEIGHT}px`,
     height: `${ROW_HEIGHT}px`,

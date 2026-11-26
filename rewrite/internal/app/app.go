@@ -149,6 +149,7 @@ type App struct {
 	frontendAssets     *frontendAssetFS
 	terminals          *terminal.Manager
 	terminalVault      *terminal.Vault
+	terminalMu         sync.Mutex
 	terminalConnMu     sync.Mutex
 	terminalConnection *engine.Client
 	terminalPeers      map[string]*terminalPeer
@@ -378,7 +379,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 
 	hosted := 0
 	names := []string{}
-	for _, session := range a.terminals.Local().Sessions {
+	for _, session := range a.localTerminalView().Sessions {
 		if session.State != "running" {
 			continue
 		}
@@ -423,7 +424,11 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	// be able to keep this process alive, and the previous implementation left
 	// these sessions running forever, so Qt/Wails re-entered this handler and the
 	// window never closed.
-	go a.terminals.EndAllLocal()
+	go func() {
+		if tm := a.terminalManager(); tm != nil {
+			tm.EndAllLocal()
+		}
+	}()
 	for _, id := range pending {
 		if !a.service.Suspend(id, "程序已关闭，可从历史继续") {
 			a.service.Cancel(id, false)
@@ -445,7 +450,9 @@ func (a *App) beforeClose(ctx context.Context) bool {
 
 func (a *App) shutdown(ctx context.Context) {
 	a.closeTerminalConnection()
-	a.terminals.Close()
+	if tm := a.terminalManager(); tm != nil {
+		tm.Close()
+	}
 	a.disconnectAll(true)
 	a.netbird.Close()
 	a.stop()

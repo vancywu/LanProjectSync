@@ -32,8 +32,8 @@ export default function CodeEditor({ value, readOnly = false, dark = false, onCh
         dark ? oneDark : [],
         EditorState.readOnly.of(readOnly),
         EditorView.theme({
-          "&": { height: "100%", fontSize: "13px" },
-          ".cm-scroller": { fontFamily: "var(--fontFamilyMonospace, Consolas, monospace)" },
+          "&": { height: "100%", fontSize: "15px", lineHeight: "1.6" },
+          ".cm-scroller": { fontFamily: "var(--fontFamilyMonospace, 'Cascadia Mono', Consolas, 'Microsoft YaHei UI', monospace)" },
         }),
         EditorView.updateListener.of((update) => {
           if (!update.docChanged) return;

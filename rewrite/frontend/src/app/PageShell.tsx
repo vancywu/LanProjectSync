@@ -37,8 +37,8 @@ const useStyles = makeStyles({
   titleRow: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" },
   title: {
     margin: 0,
-    fontSize: "21px",
-    lineHeight: "28px",
+    fontSize: "24px",
+    lineHeight: "32px",
     fontWeight: tokens.fontWeightSemibold,
     letterSpacing: "-0.018em",
     color: tokens.colorNeutralForeground1,

@@ -48,7 +48,7 @@ const useStyles = makeStyles({
     lineHeight: tokens.lineHeightBase200,
     fontVariantNumeric: "tabular-nums",
   },
-  path: { fontFamily: tokens.fontFamilyMonospace, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  path: { fontFamily: tokens.fontFamilyBase, fontVariantNumeric: "tabular-nums", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   grow: { flex: 1, minWidth: "8px" },
   filters: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" },
   list: { display: "grid", gap: "6px" },

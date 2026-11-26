@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Destination = (Join-Path $PSScriptRoot '..'),
     [switch]$SkipChecks,
     [switch]$SkipTests,
@@ -8,7 +8,8 @@ param(
     [UInt64]$ReleaseSequence = 0,
     [string]$UpdatePublicKeyPath = '',
     [string]$CodeSignThumbprint = '',
-    [string]$TimestampUrl = 'http://timestamp.digicert.com'
+    [string]$TimestampUrl = 'http://timestamp.digicert.com',
+    [switch]$NoNetBird
 )
 $ErrorActionPreference = 'Stop'
 $rewriteRoot = Join-Path $PSScriptRoot 'rewrite'
@@ -61,9 +62,15 @@ try {
         $keyValue = [Convert]::ToBase64String($keyBytes)
         $ldflags += " -X main.updatePublicKey=$keyValue"
     }
+    # Embed application icon, version attributes, and PerMonitorV2 DPI manifest via COFF .syso.
+    $manifestPath = Join-Path $rewriteRoot 'app.manifest'
+    $sysoPath = Join-Path $rewriteRoot 'rsrc_windows_amd64.syso'
+    & go run ./cmd/winresgen -ico (Join-Path $PSScriptRoot 'app.ico') -manifest $manifestPath -version $Version -out $sysoPath
+    if ($LASTEXITCODE -ne 0) { throw 'winresgen failed' }
     # The frontend uses the Wails runtime bridge directly and imports no generated
     # wailsjs/go wrappers. Skip generating those unused files during every build.
     $wailsArgs = @('build', '-clean', '-skipbindings', '-m', '-nopackage', '-o', 'GeneralStore.exe', '-ldflags', $ldflags)
+    if ($NoNetBird) { $wailsArgs += @('-tags', 'nonetbird') }
     if ($SkipFrontendBuild) { $wailsArgs += '-s' }
     & wails @wailsArgs
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }

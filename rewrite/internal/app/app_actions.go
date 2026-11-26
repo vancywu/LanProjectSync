@@ -226,7 +226,7 @@ func (a *App) actionInstallUpdate(cmd Command) error {
 	if a.ayakaleaf.Busy() {
 		return fmt.Errorf("Ayakaleaf Pro 正在处理，请等待完成后安装更新")
 	}
-	for _, session := range a.terminals.Local().Sessions {
+	for _, session := range a.localTerminalView().Sessions {
 		if session.State == "running" {
 			return fmt.Errorf("请先结束本机托管的终端再安装更新")
 		}

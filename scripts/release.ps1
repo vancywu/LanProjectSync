@@ -1,4 +1,4 @@
-param(
+﻿param(
     # 留空时从 rewrite\VERSION 读取；显式传参仍然优先，用于重建历史版本。
     [string]$Version = '',
     [UInt64]$Sequence = 0,
@@ -80,8 +80,9 @@ $expectedNames = @((
 ))
 $frontendRoot = Join-Path $destinationPath 'frontend'
 if (-not (Test-Path -LiteralPath (Join-Path $frontendRoot 'dist\index.html') -PathType Leaf)) { throw 'frontend files are missing from the release directory' }
+$destPrefix = $destinationPath.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
 foreach ($frontendFile in (Get-ChildItem -LiteralPath $frontendRoot -File -Recurse)) {
-    $relative = [IO.Path]::GetRelativePath($destinationPath, $frontendFile.FullName).Replace('\', '/')
+    $relative = $frontendFile.FullName.Substring($destPrefix.Length).Replace('\', '/')
     $expectedNames += $relative
 }
 $present = @(

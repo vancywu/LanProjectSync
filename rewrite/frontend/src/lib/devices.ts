@@ -18,7 +18,7 @@ export interface DeviceView {
 }
 
 /** Merge discovered devices, active connections and active peer into one sorted list. */
-export function buildDeviceViews(state: State): DeviceView[] {
+export function buildDeviceViews(state: Pick<State, "devices" | "connections" | "peer">): DeviceView[] {
   const map = new Map<string, DeviceView>();
   const nowSec = Date.now() / 1000;
 

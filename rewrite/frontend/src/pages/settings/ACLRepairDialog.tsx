@@ -15,7 +15,7 @@ const useStyles = makeStyles({
     overflow: "auto",
   },
   row: { display: "flex", alignItems: "center", gap: "8px", padding: "5px 10px", borderBottom: "1px solid " + tokens.colorNeutralStroke3, fontSize: tokens.fontSizeBase200 },
-  path: { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: tokens.fontFamilyMonospace },
+  path: { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: tokens.fontFamilyBase, fontVariantNumeric: "tabular-nums" },
   owner: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase100, maxWidth: "30%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   actions: { display: "flex", gap: "8px", flexWrap: "wrap" },
 });

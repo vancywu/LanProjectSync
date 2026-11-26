@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Badge, Button, Tooltip, WindowControl, makeStyles, mergeClasses, tokens } from "@/ui/fluent";
 import {
   DocumentQueue24Regular,
@@ -12,7 +12,7 @@ import {
   WeatherMoon24Regular,
   WeatherSunny24Regular,
 } from "@fluentui/react-icons";
-import { useAppState } from "@/app/state";
+import { shallowEqual, useAppSelector } from "@/app/state";
 import { useShell } from "@/app/AppProvider";
 import { buildDeviceViews, devicePresenceTone } from "@/lib/devices";
 import { percentOf } from "@/lib/progress";
@@ -27,7 +27,7 @@ const useStyles = makeStyles({
     gridTemplateColumns: "auto minmax(180px, 1fr) auto",
     alignItems: "center",
     gap: "12px",
-    height: "44px",
+    height: "48px",
     flexShrink: 0,
     padding: "0 14px",
     borderBottom: "1px solid " + tokens.colorNeutralStroke2,
@@ -73,7 +73,7 @@ const useStyles = makeStyles({
     gap: "8px",
     width: "100%",
     maxWidth: "420px",
-    height: "30px",
+    height: "34px",
     padding: "0 10px",
     borderRadius: "8px",
     border: "1px solid " + tokens.colorNeutralStroke2,
@@ -107,9 +107,10 @@ const useStyles = makeStyles({
     border: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground1,
     color: tokens.colorNeutralForeground3,
-    fontFamily: tokens.fontFamilyMonospace,
-    fontSize: "11px",
-    lineHeight: "16px",
+    fontFamily: tokens.fontFamilyBase,
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
+    fontVariantNumeric: "tabular-nums",
     flexShrink: 0,
     "@media (max-width: 820px)": { display: "none" },
   },
@@ -158,7 +159,7 @@ const useStyles = makeStyles({
   windowControls: {
     display: "flex",
     alignSelf: "stretch",
-    height: "44px",
+    height: "48px",
     marginBlock: "-7px",
     marginInlineStart: "4px",
     marginInlineEnd: "-14px",
@@ -188,9 +189,17 @@ export default function AppHeader({
   target, activeDeviceKey, deviceTab, pendingCount, queueCount, onQueue, onReceive, onCommandPalette,
 }: Props) {
   const styles = useStyles();
-  const state = useAppState();
+  const state = useAppSelector((s) => ({
+    devices: s.devices,
+    connections: s.connections,
+    peer: s.peer,
+    busy: s.busy,
+    receiving: s.receiving,
+    progress: s.progress,
+    file_transfer: s.file_transfer,
+  }), shallowEqual);
   const { mode, toggleMode } = useShell();
-  const devices = buildDeviceViews(state);
+  const devices = useMemo(() => buildDeviceViews(state), [state.devices, state.connections, state.peer]);
   const focusedDevice = target === "device"
     ? devices.find((d) => d.key === activeDeviceKey) || null
     : devices.find((d) => d.activePeer) || null;

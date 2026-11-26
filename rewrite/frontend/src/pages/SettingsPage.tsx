@@ -19,6 +19,7 @@ import {
 import * as api from "@/api";
 import type { Project } from "@/api";
 import { runCommand, useAppState } from "@/app/state";
+import { copyText } from "@/lib/clipboard";
 import PageShell from "@/app/PageShell";
 import { useShell } from "@/app/AppProvider";
 import { monoFontOptions, saveTerminalSettings, useTerminalSettings } from "@/terminal/settings";
@@ -77,7 +78,8 @@ const useStyles = makeStyles({
     borderRadius: "7px",
     backgroundColor: tokens.colorNeutralBackground2,
     border: "1px solid " + tokens.colorNeutralStroke3,
-    fontFamily: tokens.fontFamilyMonospace,
+    fontFamily: tokens.fontFamilyBase,
+    fontVariantNumeric: "tabular-nums",
     fontSize: tokens.fontSizeBase200,
     color: tokens.colorNeutralForeground2,
     overflowWrap: "anywhere",
@@ -103,7 +105,7 @@ const useStyles = makeStyles({
     padding: "12px",
     borderRadius: "8px",
     margin: 0,
-    lineHeight: "19px",
+    lineHeight: "22px",
   },
   saveBanner: {
     display: "flex",
@@ -195,8 +197,11 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
   }
 
   async function copyCode() {
-    if (!navigator.clipboard?.writeText) { void runCommand({ action: "copy-code" }); return; }
-    try { await navigator.clipboard.writeText(state.code); notify("配对码已复制", "success"); } catch { void runCommand({ action: "copy-code" }); }
+    if (await copyText(state.code)) {
+      notify("配对码已复制", "success");
+    } else {
+      void runCommand({ action: "copy-code" });
+    }
   }
 
   async function clearLogs() {

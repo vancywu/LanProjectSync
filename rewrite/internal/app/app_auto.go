@@ -242,6 +242,7 @@ func (a *App) removeAutoSync(projectID string) error {
 	delete(a.cfg.AutoSync, projectID)
 	err := a.save()
 	a.service.Mu.Unlock()
+	a.removeAutoBaseline(projectID)
 	a.refreshAutoWatchers()
 	a.changed()
 	return err
@@ -494,9 +495,17 @@ func (a *App) runAutoProfile(ctx context.Context, projectID string, force bool) 
 		if err := a.autoPass(ctx, projectID, project.Path, profile, "pull", true); err != nil {
 			return err
 		}
-		return a.autoPass(ctx, projectID, project.Path, profile, "push", false)
+		if err := a.autoPass(ctx, projectID, project.Path, profile, "push", false); err != nil {
+			return err
+		}
+		a.saveAutoBaseline(ctx, projectID, project.Path, project.Excludes)
+		return nil
 	}
-	return a.autoPass(ctx, projectID, project.Path, profile, profile.Direction, profile.Direction == "pull")
+	if err := a.autoPass(ctx, projectID, project.Path, profile, profile.Direction, profile.Direction == "pull"); err != nil {
+		return err
+	}
+	a.saveAutoBaseline(ctx, projectID, project.Path, project.Excludes)
+	return nil
 }
 
 func (a *App) autoPass(ctx context.Context, projectID, projectPath string, profile engine.AutoSync, direction string, conflicts bool) error {
@@ -568,6 +577,7 @@ func (a *App) recordPullConflicts(ctx context.Context, projectRoot, peerName str
 	// older than that run were already synchronized then, so a remote-only
 	// change is not a conflict. Files changed since the last run are the ones
 	// that deserve a keep-both copy. First run (lastRun == 0) is conservative.
+	baselineMap := a.loadAutoBaseline(projectID)
 	baseline := time.Time{}
 	if lastRun > 0 {
 		baseline = time.Unix(0, int64(lastRun*1e9)).Add(2 * time.Second)
@@ -581,7 +591,11 @@ func (a *App) recordPullConflicts(ctx context.Context, projectRoot, peerName str
 			continue
 		}
 		seen[action.Path] = true
-		if !baseline.IsZero() && action.Before.MTime > 0 && time.Unix(0, action.Before.MTime).Before(baseline) {
+		if base, hasBase := baselineMap[action.Path]; hasBase {
+			if matchesBaseline(*action.Before, base) {
+				continue
+			}
+		} else if !baseline.IsZero() && action.Before.MTime > 0 && time.Unix(0, action.Before.MTime).Before(baseline) {
 			continue
 		}
 		if err := engine.CopyConflictFile(ctx, projectRoot, copyRoot, action.Path); err != nil {

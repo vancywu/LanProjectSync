@@ -1,4 +1,6 @@
+import { createElement } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { render } from "@testing-library/react";
 import type { State } from "@/api";
 
 vi.mock("@/api", () => ({
@@ -7,7 +9,7 @@ vi.mock("@/api", () => ({
   subscribe: vi.fn(() => () => undefined),
 }));
 
-import { normalizeSnapshot } from "./state";
+import { normalizeSnapshot, shallowEqual, useAppSelector } from "./state";
 
 describe("normalizeSnapshot", () => {
   it("normalizes null top-level and nested subsystem slices to empty arrays", () => {
@@ -53,5 +55,31 @@ describe("normalizeSnapshot", () => {
     expect(normalized.jobs[0].progress.scheduling?.paths).toEqual([]);
     expect(normalized.acl_repair?.candidates).toEqual([]);
     expect(normalized.acl_repair?.errors).toEqual([]);
+  });
+});
+
+describe("shallowEqual & useAppSelector", () => {
+  it("compares primitives, arrays, and plain objects shallowly", () => {
+    expect(shallowEqual(1, 1)).toBe(true);
+    expect(shallowEqual(1, 2)).toBe(false);
+    expect(shallowEqual(null, {})).toBe(false);
+    expect(shallowEqual([1, "a"], [1, "a"])).toBe(true);
+    expect(shallowEqual([1, "a"], [1, "b"])).toBe(false);
+    expect(shallowEqual({ a: 1, b: true }, { a: 1, b: true })).toBe(true);
+    expect(shallowEqual({ a: 1, b: true }, { a: 1, b: false })).toBe(false);
+    expect(shallowEqual({ a: 1 }, { a: 1, b: undefined })).toBe(false);
+  });
+
+  it("caches selected reference across identical renders", () => {
+    const snapshots: Array<{ port: number; name: string }> = [];
+    function Probe() {
+      const selected = useAppSelector((s) => ({ port: s.port, name: s.name }), shallowEqual);
+      snapshots.push(selected);
+      return null;
+    }
+    const { rerender } = render(createElement(Probe));
+    rerender(createElement(Probe));
+    expect(snapshots).toHaveLength(2);
+    expect(snapshots[0]).toBe(snapshots[1]);
   });
 });

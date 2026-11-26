@@ -43,8 +43,8 @@ const useStyles = makeStyles({
   },
   titles: { display: "grid", gap: "1px", minWidth: 0, flex: 1 },
   title: {
-    fontSize: "14px",
-    lineHeight: "20px",
+    fontSize: tokens.fontSizeBase400,
+    lineHeight: tokens.lineHeightBase400,
     fontWeight: tokens.fontWeightSemibold,
     color: tokens.colorNeutralForeground1,
     whiteSpace: "nowrap",

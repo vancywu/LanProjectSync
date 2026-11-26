@@ -5,7 +5,7 @@ import type { TermTab } from "./store";
 
 const useStyles = makeStyles({
   root: {
-    width: "224px",
+    width: "240px",
     flexShrink: 0,
     minHeight: 0,
     display: "flex",
@@ -49,7 +49,8 @@ const useStyles = makeStyles({
   section: {
     padding: "3px 8px",
     color: tokens.colorNeutralForeground3,
-    fontSize: "11px",
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
     fontWeight: tokens.fontWeightSemibold,
     letterSpacing: "0.05em",
     textTransform: "uppercase",
@@ -96,8 +97,8 @@ const useStyles = makeStyles({
     whiteSpace: "nowrap",
   },
   meta: {
-    fontSize: "11px",
-    lineHeight: "15px",
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
     color: tokens.colorNeutralForeground3,
     overflow: "hidden",
     textOverflow: "ellipsis",

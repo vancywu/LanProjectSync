@@ -26,6 +26,25 @@ type terminalPeer struct {
 	lastUsed time.Time
 }
 
+func (a *App) terminalManager() *terminal.Manager {
+	a.terminalMu.Lock()
+	tm := a.terminals
+	a.terminalMu.Unlock()
+	return tm
+}
+
+func (a *App) localTerminalView() terminal.LocalView {
+	tm := a.terminalManager()
+	if tm == nil {
+		return terminal.LocalView{
+			Requests: []terminal.Permission{},
+			Grants:   []terminal.Permission{},
+			Sessions: []terminal.View{},
+		}
+	}
+	return tm.Local()
+}
+
 func (a *App) initTerminals() error {
 	manager, err := terminal.New(a.data, a.changed)
 	if err != nil {
@@ -37,13 +56,18 @@ func (a *App) initTerminals() error {
 		// Retry and report the error only when this user requests outgoing terminal access.
 		vault = nil
 	}
-	a.mu.Lock()
+	a.terminalMu.Lock()
 	a.terminals = manager
 	a.terminalVault = vault
 	a.terminalPeers = map[string]*terminalPeer{}
-	a.service.SetTerminal(manager)
-	a.service.SetMetrics(hostMetrics{})
+	a.terminalMu.Unlock()
+	a.mu.Lock()
+	svc := a.service
 	a.mu.Unlock()
+	if svc != nil {
+		svc.SetTerminal(manager)
+		svc.SetMetrics(hostMetrics{})
+	}
 	return nil
 }
 
@@ -51,9 +75,7 @@ func (a *App) initTerminals() error {
 // host selects the target machine (peer id, address, or empty for the current
 // project-sync peer).
 func (a *App) Terminal(host string, cmd terminal.Command) (terminal.Reply, error) {
-	a.mu.Lock()
-	manager := a.terminals
-	a.mu.Unlock()
+	manager := a.terminalManager()
 	if manager == nil {
 		return terminal.Reply{}, errors.New("终端服务尚未就绪")
 	}
@@ -153,10 +175,10 @@ func (a *App) PingHost(host string) (int64, error) {
 
 func (a *App) terminalPeerFor(ctx context.Context, host string) (*terminalPeer, error) {
 	key, address := a.resolveHost(host)
-	a.mu.Lock()
+	a.terminalMu.Lock()
 	cached := a.terminalPeers[key]
 	vault := a.terminalVault
-	a.mu.Unlock()
+	a.terminalMu.Unlock()
 	if cached != nil {
 		return cached, nil
 	}
@@ -201,9 +223,12 @@ func (a *App) terminalPeerFor(ctx context.Context, host string) (*terminalPeer, 
 			client.Close()
 			return nil, err
 		}
-		a.mu.Lock()
-		a.terminalVault = vault
-		a.mu.Unlock()
+		a.terminalMu.Lock()
+		if a.terminalVault == nil {
+			a.terminalVault = vault
+		}
+		vault = a.terminalVault
+		a.terminalMu.Unlock()
 	}
 	secret, err := vault.Get(pin)
 	if err != nil {
@@ -213,11 +238,11 @@ func (a *App) terminalPeerFor(ctx context.Context, host string) (*terminalPeer, 
 	control := client.ControlClient()
 	client.Close()
 	peer := &terminalPeer{key: info.ID, address: client.Address, pin: pin, secret: secret, info: info, client: control, lastUsed: time.Now()}
-	a.mu.Lock()
+	a.terminalMu.Lock()
 	a.terminalPeers[info.ID] = peer
 	a.terminalPeers[client.Address] = peer
 	a.terminalPeers[address] = peer
-	a.mu.Unlock()
+	a.terminalMu.Unlock()
 	return peer, nil
 }
 
@@ -273,11 +298,11 @@ func (a *App) resolveHost(host string) (key, address string) {
 }
 
 func (a *App) touchTerminalPeer(key string) {
-	a.mu.Lock()
+	a.terminalMu.Lock()
 	if peer := a.terminalPeers[key]; peer != nil {
 		peer.lastUsed = time.Now()
 	}
-	a.mu.Unlock()
+	a.terminalMu.Unlock()
 }
 
 // dropTerminalPeers closes cached terminal connections matching an address or
@@ -289,7 +314,7 @@ func (a *App) dropTerminalPeers(values ...string) {
 			want[value] = true
 		}
 	}
-	a.mu.Lock()
+	a.terminalMu.Lock()
 	var peers []*terminalPeer
 	seen := map[*terminalPeer]bool{}
 	for key, peer := range a.terminalPeers {
@@ -304,14 +329,14 @@ func (a *App) dropTerminalPeers(values ...string) {
 			delete(a.terminalPeers, key)
 		}
 	}
-	a.mu.Unlock()
+	a.terminalMu.Unlock()
 	for _, peer := range peers {
 		peer.client.Close()
 	}
 }
 
 func (a *App) dropTerminalPeer(key string) {
-	a.mu.Lock()
+	a.terminalMu.Lock()
 	peer := a.terminalPeers[key]
 	if peer != nil {
 		for id, other := range a.terminalPeers {
@@ -320,7 +345,7 @@ func (a *App) dropTerminalPeer(key string) {
 			}
 		}
 	}
-	a.mu.Unlock()
+	a.terminalMu.Unlock()
 	if peer != nil {
 		peer.client.Close()
 	}
@@ -337,7 +362,7 @@ func (a *App) terminalPeerJanitor(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			a.mu.Lock()
+			a.terminalMu.Lock()
 			seen := map[*terminalPeer]bool{}
 			peers := []*terminalPeer{}
 			for _, peer := range a.terminalPeers {
@@ -364,7 +389,7 @@ func (a *App) terminalPeerJanitor(ctx context.Context) {
 					}
 				}
 			}
-			a.mu.Unlock()
+			a.terminalMu.Unlock()
 			closed := map[*terminalPeer]bool{}
 			for _, peer := range stale {
 				if peer == nil || closed[peer] {
@@ -378,10 +403,10 @@ func (a *App) terminalPeerJanitor(ctx context.Context) {
 }
 
 func (a *App) closeTerminalConnection() {
-	a.mu.Lock()
+	a.terminalMu.Lock()
 	peers := a.terminalPeers
 	a.terminalPeers = map[string]*terminalPeer{}
-	a.mu.Unlock()
+	a.terminalMu.Unlock()
 	seen := map[*terminalPeer]bool{}
 	for _, peer := range peers {
 		if seen[peer] {

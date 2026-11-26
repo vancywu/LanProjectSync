@@ -33,6 +33,7 @@ import { runCommand, useAppState } from "@/app/state";
 import PageShell from "@/app/PageShell";
 import { useShell } from "@/app/AppProvider";
 import { buildDeviceViews, devicePresenceTone, deviceStatusLabel, type DeviceView } from "@/lib/devices";
+import { copyText } from "@/lib/clipboard";
 import { formatBytes } from "@/lib/format";
 import { jobWaiting } from "@/lib/jobs";
 import type { DeviceTab, HostRef, NavTarget, SettingsSection } from "@/types";
@@ -66,7 +67,7 @@ const useStyles = makeStyles({
   },
   localInfo: { display: "grid", gap: "1px", minWidth: "140px" },
   localTitle: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase300 },
-  localSub: { fontSize: "12px", color: tokens.colorNeutralForeground3, fontVariantNumeric: "tabular-nums" },
+  localSub: { fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200, color: tokens.colorNeutralForeground3, fontVariantNumeric: "tabular-nums" },
   codeBox: {
     display: "inline-flex",
     alignItems: "center",
@@ -75,10 +76,11 @@ const useStyles = makeStyles({
     borderRadius: "7px",
     backgroundColor: tokens.colorNeutralBackground2,
     border: "1px solid " + tokens.colorNeutralStroke3,
-    fontSize: "12px",
+    fontSize: tokens.fontSizeBase200,
   },
   codeMono: {
-    fontFamily: tokens.fontFamilyMonospace,
+    fontFamily: tokens.fontFamilyBase,
+    fontVariantNumeric: "tabular-nums",
     color: tokens.colorNeutralForeground1,
     letterSpacing: "0.02em",
   },
@@ -118,8 +120,10 @@ const useStyles = makeStyles({
     borderRadius: "50%",
   },
   address: {
-    fontFamily: tokens.fontFamilyMonospace,
-    fontSize: "11px",
+    fontFamily: tokens.fontFamilyBase,
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
+    fontVariantNumeric: "tabular-nums",
     color: tokens.colorNeutralForeground3,
   },
   statusRow: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" },
@@ -128,7 +132,8 @@ const useStyles = makeStyles({
     gap: "6px",
     flexWrap: "wrap",
     alignItems: "center",
-    fontSize: "11px",
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
     fontVariantNumeric: "tabular-nums",
   },
   specChip: {
@@ -168,6 +173,8 @@ export default function HostOverview({
   const [search, setSearch] = useState("");
   const [showCode, setShowCode] = useState(false);
   const metrics = useRef(new Map<string, { at: number; data: HostMetrics; latency: number }>());
+  const refreshingRef = useRef(false);
+  const visibleRowsRef = useRef<DeviceView[]>([]);
   const [menuKey, setMenuKey] = useState("");
 
   const devices = useMemo(() => buildDeviceViews(state), [state]);
@@ -181,37 +188,56 @@ export default function HostOverview({
     })
     .filter((row) => !search.trim() || `${row.name} ${row.address}`.toLowerCase().includes(search.trim().toLowerCase())),
   [devices, filter, search]);
+  visibleRowsRef.current = visibleRows;
 
   const onlineCount = devices.filter((row) => row.online).length;
   const pendingCount = state.jobs.filter((job) => !job.outgoing && jobWaiting(job) && !job.auto_approved).length +
     state.terminal.requests.filter((req) => req.state === "waiting").length;
   const activePeer = devices.find((row) => row.activePeer) || null;
+  const targetKeys = visibleRows
+    .filter((row) => row.online && row.verified)
+    .slice(0, MAX_METRIC_HOSTS)
+    .map((row) => row.key)
+    .join(",");
 
   async function refreshMetrics(force = false) {
-    if (refreshing) return;
+    if (refreshingRef.current) return;
+    if (!force && typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    refreshingRef.current = true;
     setRefreshing(true);
-    const targets = visibleRows.filter((row) => row.online && row.verified).slice(0, MAX_METRIC_HOSTS);
-    await Promise.all(targets.map(async (row) => {
-      const cached = metrics.current.get(row.key);
-      const needs = force || !cached || Date.now() - cached.at > METRICS_CACHE_MS;
-      const [ping, data] = await Promise.allSettled([
-        api.pingHost(row.key),
-        needs ? api.hostMetrics(row.key) : Promise.resolve(cached?.data),
-      ]);
-      const latency = ping.status === "fulfilled" ? ping.value : 0;
-      const next = data.status === "fulfilled" && data.value ? data.value : cached?.data;
-      if (next) metrics.current.set(row.key, { at: needs ? Date.now() : cached?.at || Date.now(), data: next, latency });
-    }));
-    setRefreshing(false);
-    setMetricsVersion((value) => value + 1);
+    try {
+      const targets = visibleRowsRef.current.filter((row) => row.online && row.verified).slice(0, MAX_METRIC_HOSTS);
+      await Promise.all(targets.map(async (row) => {
+        const cached = metrics.current.get(row.key);
+        const needs = force || !cached || Date.now() - cached.at > METRICS_CACHE_MS;
+        const [ping, data] = await Promise.allSettled([
+          api.pingHost(row.key),
+          needs ? api.hostMetrics(row.key) : Promise.resolve(cached?.data),
+        ]);
+        const latency = ping.status === "fulfilled" ? ping.value : 0;
+        const next = data.status === "fulfilled" && data.value ? data.value : cached?.data;
+        if (next) metrics.current.set(row.key, { at: needs ? Date.now() : cached?.at || Date.now(), data: next, latency });
+      }));
+      setMetricsVersion((value) => value + 1);
+    } finally {
+      refreshingRef.current = false;
+      setRefreshing(false);
+    }
   }
 
   useEffect(() => {
     void refreshMetrics(false);
     const timer = window.setInterval(() => { void refreshMetrics(false); }, METRICS_POLL_MS);
-    return () => window.clearInterval(timer);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void refreshMetrics(false);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.devices.length, state.peer?.id]);
+  }, [targetKeys]);
 
   function hostRef(row: DeviceView): HostRef {
     return { key: row.key, name: row.name, address: row.address, online: row.online, projects: row.projects };
@@ -238,12 +264,14 @@ export default function HostOverview({
 
   function copyAddress(row: DeviceView) {
     setMenuKey("");
-    navigator.clipboard?.writeText(row.address).then(() => notify("地址已复制", "success")).catch(() => notify("无法写入剪贴板", "error"));
+    void copyText(row.address).then((ok) => notify(ok ? "地址已复制" : "无法写入剪贴板", ok ? "success" : "error"));
   }
 
   function copyLocalCode() {
-    if (!navigator.clipboard?.writeText) { void runCommand({ action: "copy-code" }); return; }
-    navigator.clipboard.writeText(state.code).then(() => notify("本机配对码已复制", "success")).catch(() => void runCommand({ action: "copy-code" }));
+    void copyText(state.code).then((ok) => {
+      if (ok) notify("本机配对码已复制", "success");
+      else void runCommand({ action: "copy-code" });
+    });
   }
 
   // Trigger dependency read for metricsVersion so cards re-render when cache updates.
@@ -292,7 +320,7 @@ export default function HostOverview({
           <Text className={styles.localSub}>监听端口 :{state.port} · 指纹 {state.fingerprint ? state.fingerprint.slice(0, 11) + "…" : "未生成"}</Text>
         </div>
         <div className={styles.codeBox}>
-          <Text style={{ color: tokens.colorNeutralForeground3, fontSize: "11px" }}>配对码</Text>
+          <Text style={{ color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase100 }}>配对码</Text>
           <span className={styles.codeMono}>{showCode ? (state.code || "—") : "••••••••••••"}</span>
           <Button size="small" appearance="subtle" icon={showCode ? <EyeOff24Regular /> : <Eye24Regular />} onClick={() => setShowCode((v) => !v)} aria-label={showCode ? "隐藏配对码" : "显示配对码"} />
           <Button size="small" appearance="subtle" icon={<Copy24Regular />} onClick={copyLocalCode} aria-label="复制本机配对码" />

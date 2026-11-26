@@ -67,6 +67,13 @@ if ($Deep) {
     foreach ($stale in @(Get-ChildItem -LiteralPath ([IO.Path]::GetFullPath($env:TEMP)) -Filter '*.test.exe' -File -ErrorAction SilentlyContinue)) {
         Add-Target -Path $stale.FullName -Why '历史 go test 临时二进制'
     }
+    $workspaceParent = Split-Path -Parent $repo
+    foreach ($stale in @(Get-ChildItem -LiteralPath $workspaceParent -Directory -Filter '.tmp-release-*' -ErrorAction SilentlyContinue)) {
+        Add-Target -Path $stale.FullName -Why '历史发布构建临时目录'
+    }
+    foreach ($stale in @(Get-ChildItem -LiteralPath $workspaceParent -Directory -Filter 'preview-*' -ErrorAction SilentlyContinue)) {
+        Add-Target -Path $stale.FullName -Why '历史预览构建目录'
+    }
 }
 
 if (-not $targets) { Write-Host '没有可清理的目标。'; return }

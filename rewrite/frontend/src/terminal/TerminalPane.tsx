@@ -6,6 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import { Button, Input, makeStyles, tokens } from "@/ui/fluent";
 import { Dismiss24Regular, Search24Regular } from "@fluentui/react-icons";
 import * as api from "@/api";
+import { useShell } from "@/app/AppProvider";
 import { xtermTheme } from "./themes";
 import type { TerminalSettings } from "./settings";
 import { TERMINAL_SCROLLBACK, TERMINAL_RETRY_BASE_MS, TERMINAL_RETRY_MAX_MS } from "@/lib/constants";
@@ -76,6 +77,7 @@ function encode(value: Uint8Array): string {
 
 const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane({ hostKey, sessionId, settings, onExit, onContextMenu, readOnly }, ref) {
   const styles = useStyles();
+  const { ask } = useShell();
   const host = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -227,7 +229,7 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
           if (reply.data && term) term.write(decode(reply.data));
           offset = reply.offset;
           if (reply.state !== "running") { onExitRef.current(reply.exit || 0, reply.state); return; }
-          if (!reply.data) await sleep(80);
+          if (!reply.data) await sleep(host.current?.offsetParent === null ? 400 : 80);
         } catch (cause) {
           if (cancelled) return;
           const message = String(cause).replace(/^Error: /, "");
@@ -256,7 +258,13 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
     try {
       const text = await api.readLocalClipboard();
       if (!text) return;
-      if ((text.match(/\n/g) || []).length > 1 && !window.confirm("将多行内容发送到对端终端，继续？")) return;
+      if ((text.match(/\n/g) || []).length > 1) {
+        ask("发送多行内容", "将多行内容发送到对端终端，继续？", () => {
+          sendInput(new TextEncoder().encode(text));
+          termRef.current?.focus();
+        });
+        return;
+      }
       sendInput(new TextEncoder().encode(text));
       termRef.current?.focus();
     } catch (cause) { setError(String(cause).replace(/^Error: /, "")); }

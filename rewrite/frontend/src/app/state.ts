@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import * as api from "@/api";
 import type { AyakaleafState, NetBirdState, State } from "@/api";
 import { stabilizeSnapshot } from "@/lib/state";
@@ -246,6 +246,46 @@ function subscribe(listener: () => void): () => void {
 
 function getSnapshot(): State {
   return current;
+}
+
+export function shallowEqual<T>(a: T, b: T): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!Object.is(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const keysA = Object.keys(a as Record<string, unknown>);
+  const keysB = Object.keys(b as Record<string, unknown>);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+    if (!Object.is((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) return false;
+  }
+  return true;
+}
+
+export function useAppSelector<T>(
+  selector: (state: State) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const cacheRef = useRef<{ initialized: boolean; value: T }>({
+    initialized: false,
+    value: undefined as unknown as T,
+  });
+  const getSelectedSnapshot = () => {
+    const next = selector(current);
+    if (cacheRef.current.initialized && isEqual(cacheRef.current.value, next)) {
+      return cacheRef.current.value;
+    }
+    cacheRef.current.initialized = true;
+    cacheRef.current.value = next;
+    return next;
+  };
+  return useSyncExternalStore(subscribe, getSelectedSnapshot, getSelectedSnapshot);
 }
 
 export function useAppState(): State {

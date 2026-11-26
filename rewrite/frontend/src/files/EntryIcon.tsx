@@ -20,11 +20,13 @@ function loadWindowsIcon(name: string, isDir: boolean, size: number): Promise<st
 export function EntryIcon({ entry, size = 24 }: { entry: FileEntry; size?: number }) {
   const [windowsIcon, setWindowsIcon] = useState("");
   const ext = entry.name.toLowerCase().split(".").pop() || "";
+  const dpr = typeof window !== "undefined" ? Math.max(1, window.devicePixelRatio || 1) : 1;
+  const requestSize = Math.min(96, Math.max(size, Math.round(size * dpr)));
   useEffect(() => {
     let active = true;
-    void loadWindowsIcon(entry.name, entry.dir, size).then((icon) => { if (active) setWindowsIcon(icon); });
+    void loadWindowsIcon(entry.name, entry.dir, requestSize).then((icon) => { if (active) setWindowsIcon(icon); });
     return () => { active = false; };
-  }, [entry.dir, entry.name, size]);
+  }, [entry.dir, entry.name, requestSize]);
 
   if (windowsIcon) return <img src={windowsIcon} width={size} height={size} alt="" aria-hidden="true" style={{ display: "block", objectFit: "contain", flexShrink: 0 }} />;
 

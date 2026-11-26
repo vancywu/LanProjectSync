@@ -32,7 +32,7 @@ const useStyles = makeStyles({
     color: tokens.colorNeutralForeground2,
     "& svg": { width: "18px", height: "18px" },
   },
-  title: { color: tokens.colorNeutralForeground1, fontWeight: tokens.fontWeightSemibold, fontSize: "14px", lineHeight: "20px" },
+  title: { color: tokens.colorNeutralForeground1, fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase400, lineHeight: tokens.lineHeightBase400 },
   text: { fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200, maxWidth: "380px", color: tokens.colorNeutralForeground3 },
   action: { marginTop: "6px", display: "flex", gap: "8px", flexWrap: "wrap", justifyContent: "center" },
 });

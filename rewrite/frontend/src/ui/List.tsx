@@ -49,7 +49,7 @@ const useStyles = makeStyles({
     overflow: "hidden",
     textOverflow: "ellipsis",
   },
-  mono: { fontFamily: tokens.fontFamilyMonospace },
+  mono: { fontFamily: tokens.fontFamilyBase, fontVariantNumeric: "tabular-nums" },
   meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, whiteSpace: "nowrap", flexShrink: 0 },
   actions: { display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 },
 });

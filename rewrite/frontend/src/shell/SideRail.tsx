@@ -14,15 +14,15 @@ import {
   Settings24Regular,
 } from "@fluentui/react-icons";
 import type { ReactElement } from "react";
-import { useAppState } from "@/app/state";
+import { shallowEqual, useAppSelector } from "@/app/state";
 import { buildDeviceViews, devicePresenceTone, deviceStatusLabel } from "@/lib/devices";
 import PresenceDot from "@/ui/PresenceDot";
 import type { NavTarget } from "@/types";
 
 const useStyles = makeStyles({
   root: {
-    width: "220px",
-    flex: "0 0 220px",
+    width: "236px",
+    flex: "0 0 236px",
     height: "100%",
     zIndex: 2,
     padding: "10px 8px 10px",
@@ -67,7 +67,8 @@ const useStyles = makeStyles({
   },
   sectionLabel: {
     color: tokens.colorNeutralForeground3,
-    fontSize: "11px",
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
     fontWeight: tokens.fontWeightSemibold,
     letterSpacing: "0.05em",
     textTransform: "uppercase",
@@ -91,7 +92,7 @@ const useStyles = makeStyles({
     gap: "10px",
     width: "100%",
     minWidth: 0,
-    minHeight: "34px",
+    minHeight: "38px",
     paddingInline: "10px",
     borderRadius: "8px",
     color: tokens.colorNeutralForeground2,
@@ -144,9 +145,9 @@ const useStyles = makeStyles({
   trailing: { marginInlineStart: "auto", flexShrink: 0 },
   deviceTag: {
     marginInlineStart: "auto",
-    fontSize: "10px",
-    lineHeight: "14px",
-    padding: "1px 5px",
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
+    padding: "1px 6px",
     borderRadius: "4px",
     backgroundColor: tokens.colorPaletteGreenBackground1,
     color: tokens.colorPaletteGreenForeground1,
@@ -163,7 +164,8 @@ const useStyles = makeStyles({
   },
   deviceEmpty: {
     padding: "6px 10px",
-    fontSize: "11px",
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
     color: tokens.colorNeutralForeground3,
   },
   divider: { height: "1px", margin: "6px 8px", backgroundColor: tokens.colorNeutralStroke3 },
@@ -220,7 +222,8 @@ const useStyles = makeStyles({
     textOverflow: "ellipsis",
   },
   hostSub: {
-    fontSize: "11px",
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
     color: tokens.colorNeutralForeground3,
     fontVariantNumeric: "tabular-nums",
     whiteSpace: "nowrap",
@@ -247,8 +250,16 @@ export default function SideRail({
   onSelect, onSelectDevice, onAddDevice, onOpenHostIdentity,
 }: Props) {
   const styles = useStyles();
-  const state = useAppState();
-  const devices = useMemo(() => buildDeviceViews(state), [state]);
+  const state = useAppSelector((s) => ({
+    devices: s.devices,
+    connections: s.connections,
+    peer: s.peer,
+    name: s.name,
+    port: s.port,
+    netbirdActive: s.netbird.active,
+    ayakaleafRunning: s.ayakaleaf.running,
+  }), shallowEqual);
+  const devices = useMemo(() => buildDeviceViews(state), [state.devices, state.connections, state.peer]);
 
   function navItem(value: Exclude<NavTarget, "device">, label: string, icon: ReactElement, badge?: number, dot?: boolean) {
     const isCurrent = active === value;
@@ -372,8 +383,8 @@ export default function SideRail({
         ) : null}
         {navItem("receive", "接收审批", <ArrowDownload24Regular />, pending > 0 ? pending : undefined)}
         {navItem("history", "传输历史", <History24Regular />, historyBadge > 0 ? historyBadge : undefined)}
-        {navItem("netbird", "异地组网", <Globe24Regular />, undefined, state.netbird.active)}
-        {navItem("ayakaleaf", "论文写作", <BookOpen24Regular />, undefined, state.ayakaleaf.running)}
+        {navItem("netbird", "异地组网", <Globe24Regular />, undefined, state.netbirdActive)}
+        {navItem("ayakaleaf", "论文写作", <BookOpen24Regular />, undefined, state.ayakaleafRunning)}
       </nav>
 
       <div className={styles.footerSection}>

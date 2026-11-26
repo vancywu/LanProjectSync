@@ -64,8 +64,8 @@ const useStyles = makeStyles({
   },
   value: {
     color: tokens.colorNeutralForeground1,
-    fontSize: "18px",
-    lineHeight: "24px",
+    fontSize: tokens.fontSizeBase500,
+    lineHeight: tokens.lineHeightBase500,
     fontWeight: tokens.fontWeightSemibold,
     fontVariantNumeric: "tabular-nums",
     letterSpacing: "-0.01em",
@@ -74,12 +74,13 @@ const useStyles = makeStyles({
     textOverflow: "ellipsis",
   },
   compactValue: {
-    fontSize: "14px",
-    lineHeight: "19px",
+    fontSize: tokens.fontSizeBase400,
+    lineHeight: tokens.lineHeightBase400,
   },
   hint: {
     color: tokens.colorNeutralForeground3,
-    fontSize: "11px",
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
     whiteSpace: "nowrap",
     overflow: "hidden",
     textOverflow: "ellipsis",

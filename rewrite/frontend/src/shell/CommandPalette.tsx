@@ -21,6 +21,7 @@ import {
 } from "@fluentui/react-icons";
 import { useAppState, runCommand } from "@/app/state";
 import { useShell } from "@/app/AppProvider";
+import { copyText } from "@/lib/clipboard";
 import { buildDeviceViews, devicePresenceTone, deviceStatusLabel } from "@/lib/devices";
 import PresenceDot from "@/ui/PresenceDot";
 import type { DeviceTab, NavTarget } from "@/types";
@@ -67,7 +68,8 @@ const useStyles = makeStyles({
   },
   group: {
     padding: "6px 10px 3px",
-    fontSize: "11px",
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
     fontWeight: tokens.fontWeightSemibold,
     color: tokens.colorNeutralForeground3,
     letterSpacing: "0.04em",
@@ -104,7 +106,7 @@ const useStyles = makeStyles({
   },
   copy: { flex: 1, minWidth: 0, display: "grid", gap: "1px" },
   title: { fontSize: tokens.fontSizeBase300, fontWeight: tokens.fontWeightSemibold, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
-  sub: { fontSize: "11px", color: tokens.colorNeutralForeground3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
+  sub: { fontSize: tokens.fontSizeBase100, lineHeight: tokens.lineHeightBase100, color: tokens.colorNeutralForeground3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
   empty: { padding: "24px", textAlign: "center", color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   footer: {
     display: "flex",
@@ -114,7 +116,8 @@ const useStyles = makeStyles({
     borderTop: "1px solid " + tokens.colorNeutralStroke3,
     backgroundColor: tokens.colorNeutralBackground2,
     color: tokens.colorNeutralForeground3,
-    fontSize: "11px",
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
   },
 });
 
@@ -225,11 +228,10 @@ export default function CommandPalette({
         keywords: "配对码 复制 copy code",
         icon: <Copy24Regular />,
         run: () => {
-          if (navigator.clipboard?.writeText) {
-            void navigator.clipboard.writeText(state.code).then(() => notify("配对码已复制", "success")).catch(() => void runCommand({ action: "copy-code" }));
-          } else {
-            void runCommand({ action: "copy-code" });
-          }
+          void copyText(state.code).then((ok) => {
+            if (ok) notify("配对码已复制", "success");
+            else void runCommand({ action: "copy-code" });
+          });
         },
       },
       {

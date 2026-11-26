@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import * as api from "@/api";
-import { useAppState } from "@/app/state";
+import { shallowEqual, useAppSelector } from "@/app/state";
+import { copyText } from "@/lib/clipboard";
 import PageShell from "@/app/PageShell";
 import { PageColumns, PageStack } from "@/app/PageLayout";
 import Panel from "@/ui/Panel";
@@ -37,7 +38,7 @@ const useStyles = makeStyles({
   statusHead: { display: "flex", alignItems: "center", gap: "6px" },
   label: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   value: { fontWeight: tokens.fontWeightSemibold, overflowWrap: "anywhere", fontVariantNumeric: "tabular-nums" },
-  mono: { fontFamily: tokens.fontFamilyMonospace },
+  mono: { fontFamily: tokens.fontFamilyBase, fontVariantNumeric: "tabular-nums" },
   actions: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" },
   peerList: { display: "grid", gap: "8px" },
   peer: {
@@ -55,7 +56,7 @@ const useStyles = makeStyles({
   peerName: { fontWeight: tokens.fontWeightSemibold, overflowWrap: "anywhere" },
   peerAddress: {
     color: tokens.colorNeutralForeground3,
-    fontFamily: tokens.fontFamilyMonospace,
+    fontFamily: tokens.fontFamilyBase,
     fontSize: tokens.fontSizeBase200,
     fontVariantNumeric: "tabular-nums",
   },
@@ -78,7 +79,7 @@ interface Props {
 
 export default function NetBirdPage({ onConnectedDevice }: Props) {
   const styles = useStyles();
-  const state = useAppState();
+  const state = useAppSelector((s) => ({ netbird: s.netbird, port: s.port, devices: s.devices }), shallowEqual);
   const { notify, ask } = useShell();
   const current = state.netbird;
   const [managementURL, setManagementURL] = useState("");
@@ -130,10 +131,9 @@ export default function NetBirdPage({ onConnectedDevice }: Props) {
   async function copyAddress() {
     if (!current.ip) return;
     const address = current.ip.includes(":") ? `[${current.ip}]:${state.port}` : `${current.ip}:${state.port}`;
-    try {
-      await navigator.clipboard.writeText(address);
+    if (await copyText(address)) {
       notify("本机异地同步地址已复制", "success");
-    } catch {
+    } else {
       notify("复制失败，请手动复制地址", "warning");
     }
   }

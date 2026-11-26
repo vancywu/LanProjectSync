@@ -21,28 +21,35 @@ export const brand: BrandVariants = {
   160: "#F7FAFF",
 };
 
-const fontFamilyBase = "'Segoe UI Variable Text', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif";
-const fontFamilyMonospace = "'Cascadia Code', 'Cascadia Mono', Consolas, 'Microsoft YaHei UI', monospace";
+export const FONT_FAMILY_UI = "'Microsoft YaHei UI', 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif";
+export const FONT_FAMILY_MONO = "'Cascadia Mono', Consolas, 'Microsoft YaHei UI', monospace";
+
+const typography = {
+  fontFamilyBase: FONT_FAMILY_UI,
+  fontFamilyNumeric: FONT_FAMILY_UI,
+  fontFamilyMonospace: FONT_FAMILY_MONO,
+  fontSizeBase100: "13px",
+  lineHeightBase100: "18px",
+  fontSizeBase200: "14px",
+  lineHeightBase200: "20px",
+  fontSizeBase300: "15px",
+  lineHeightBase300: "22px",
+  fontSizeBase400: "17px",
+  lineHeightBase400: "24px",
+  fontSizeBase500: "22px",
+  lineHeightBase500: "30px",
+  fontSizeBase600: "26px",
+  lineHeightBase600: "36px",
+} as const;
 
 export const lightTheme: Theme = {
   ...createLightTheme(brand),
+  ...typography,
   colorBrandBackground: brand[70],
   colorBrandBackgroundHover: brand[60],
   colorBrandBackgroundPressed: brand[50],
   colorBrandForeground1: brand[60],
   colorBrandForeground2: brand[50],
-  fontSizeBase100: "11px",
-  lineHeightBase100: "16px",
-  fontSizeBase200: "12px",
-  lineHeightBase200: "18px",
-  fontSizeBase300: "13px",
-  lineHeightBase300: "20px",
-  fontSizeBase400: "16px",
-  lineHeightBase400: "22px",
-  fontSizeBase500: "20px",
-  lineHeightBase500: "28px",
-  fontSizeBase600: "26px",
-  lineHeightBase600: "34px",
   colorNeutralBackground1: "#FFFFFF",
   colorNeutralBackground1Hover: "#F7F9FC",
   colorNeutralBackground1Pressed: "#EFF3F9",
@@ -56,29 +63,16 @@ export const lightTheme: Theme = {
   colorNeutralStroke1: "#B8C4D4",
   colorNeutralStroke2: "#E2E8F0",
   colorNeutralStroke3: "#EEF2F7",
-  fontFamilyBase,
-  fontFamilyMonospace,
 };
 
 export const darkTheme: Theme = {
   ...createDarkTheme(brand),
+  ...typography,
   colorBrandBackground: brand[70],
   colorBrandBackgroundHover: brand[60],
   colorBrandBackgroundPressed: brand[50],
   colorBrandForeground1: brand[100],
   colorBrandForeground2: brand[90],
-  fontSizeBase100: "11px",
-  lineHeightBase100: "16px",
-  fontSizeBase200: "12px",
-  lineHeightBase200: "18px",
-  fontSizeBase300: "13px",
-  lineHeightBase300: "20px",
-  fontSizeBase400: "16px",
-  lineHeightBase400: "22px",
-  fontSizeBase500: "20px",
-  lineHeightBase500: "28px",
-  fontSizeBase600: "26px",
-  lineHeightBase600: "34px",
   colorNeutralBackground1: "#1C2330",
   colorNeutralBackground1Hover: "#242D3D",
   colorNeutralBackground1Pressed: "#2C374A",
@@ -92,6 +86,4 @@ export const darkTheme: Theme = {
   colorNeutralStroke1: "#526075",
   colorNeutralStroke2: "#2C3648",
   colorNeutralStroke3: "#222B3A",
-  fontFamilyBase,
-  fontFamilyMonospace,
 };

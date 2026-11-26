@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import {
   Badge, Button, Menu, MenuDivider, MenuItem, MenuList, MenuPopover, MenuTrigger,
   MessageBar, ProgressBar, Spinner, Tab, TabList, Text, Tooltip, makeStyles, mergeClasses, tokens,
@@ -26,18 +26,21 @@ import {
 } from "@fluentui/react-icons";
 import * as api from "@/api";
 import type { HostMetrics } from "@/api";
-import { runCommand, useAppState } from "@/app/state";
+import { runCommand, shallowEqual, useAppSelector } from "@/app/state";
 import { useShell } from "@/app/AppProvider";
 import { METRICS_POLL_MS } from "@/lib/constants";
 import { buildDeviceViews, devicePresenceTone, deviceStatusLabel } from "@/lib/devices";
+import { copyText } from "@/lib/clipboard";
 import { formatBytes, formatRelativeTime, formatSpeed, formatUptime } from "@/lib/format";
 import EmptyState from "@/ui/EmptyState";
 import Panel from "@/ui/Panel";
 import PresenceDot from "@/ui/PresenceDot";
-import SyncPage from "@/pages/SyncPage";
-import FilesPage from "@/pages/FilesPage";
-import TerminalPage from "@/pages/TerminalPage";
+import { useTerminalStore } from "@/terminal/store";
 import type { DeviceTab, HostRef } from "@/types";
+
+const SyncPage = lazy(() => import("@/pages/SyncPage"));
+const FilesPage = lazy(() => import("@/pages/FilesPage"));
+const TerminalPage = lazy(() => import("@/pages/TerminalPage"));
 
 const useStyles = makeStyles({
   root: {
@@ -53,7 +56,7 @@ const useStyles = makeStyles({
     alignItems: "center",
     gap: "8px",
     flexWrap: "wrap",
-    minHeight: "50px",
+    minHeight: "54px",
     padding: "7px 14px",
     flexShrink: 0,
     borderBottom: "1px solid " + tokens.colorNeutralStroke2,
@@ -112,8 +115,10 @@ const useStyles = makeStyles({
     textOverflow: "ellipsis",
   },
   addr: {
-    fontFamily: tokens.fontFamilyMonospace,
-    fontSize: "11px",
+    fontFamily: tokens.fontFamilyBase,
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
+    fontVariantNumeric: "tabular-nums",
     color: tokens.colorNeutralForeground3,
     whiteSpace: "nowrap",
     overflow: "hidden",
@@ -182,14 +187,15 @@ const useStyles = makeStyles({
     fontWeight: tokens.fontWeightSemibold,
   },
   metricVal: {
-    fontSize: "19px",
-    lineHeight: "24px",
+    fontSize: tokens.fontSizeBase500,
+    lineHeight: tokens.lineHeightBase500,
     fontWeight: tokens.fontWeightSemibold,
     fontVariantNumeric: "tabular-nums",
     color: tokens.colorNeutralForeground1,
   },
   metricSub: {
-    fontSize: "11px",
+    fontSize: tokens.fontSizeBase100,
+    lineHeight: tokens.lineHeightBase100,
     color: tokens.colorNeutralForeground3,
     fontVariantNumeric: "tabular-nums",
     whiteSpace: "nowrap",
@@ -222,7 +228,7 @@ const useStyles = makeStyles({
   },
   kvGrid: {
     display: "grid",
-    gridTemplateColumns: "104px minmax(0, 1fr)",
+    gridTemplateColumns: "116px minmax(0, 1fr)",
     gap: "8px 12px",
     padding: "10px 12px",
     borderRadius: "9px",
@@ -232,7 +238,7 @@ const useStyles = makeStyles({
   },
   kvLabel: { color: tokens.colorNeutralForeground3 },
   kvVal: { color: tokens.colorNeutralForeground1, fontVariantNumeric: "tabular-nums", overflowWrap: "anywhere" },
-  mono: { fontFamily: tokens.fontFamilyMonospace },
+  mono: { fontFamily: tokens.fontFamilyBase, fontVariantNumeric: "tabular-nums" },
   diskRow: { display: "grid", gap: "4px" },
   diskHead: { display: "flex", justifyContent: "space-between", fontSize: tokens.fontSizeBase200, fontVariantNumeric: "tabular-nums" },
   quickRow: { display: "flex", gap: "8px", flexWrap: "wrap" },
@@ -245,6 +251,7 @@ const useStyles = makeStyles({
 });
 
 interface Props {
+  active?: boolean;
   deviceKey: string;
   tab: DeviceTab;
   preferredRemoteProject?: string;
@@ -255,13 +262,24 @@ interface Props {
 }
 
 export default function DeviceWorkspace({
-  deviceKey, tab, preferredRemoteProject, onTabChange, onBackOverview, onOpenTerminalAt, onSend,
+  active = true, deviceKey, tab, preferredRemoteProject, onTabChange, onBackOverview, onOpenTerminalAt, onSend,
 }: Props) {
   const styles = useStyles();
-  const state = useAppState();
+  const state = useAppSelector((s) => ({
+    devices: s.devices,
+    connections: s.connections,
+    peer: s.peer,
+    auto_sync: s.auto_sync,
+  }), shallowEqual);
+  const terminalTabs = useTerminalStore().tabs;
   const { notify, ask } = useShell();
-  const devices = useMemo(() => buildDeviceViews(state), [state]);
+  const devices = useMemo(() => buildDeviceViews(state), [state.devices, state.connections, state.peer]);
   const device = devices.find((item) => item.key === deviceKey) || null;
+  const [terminalMounted, setTerminalMounted] = useState(() => tab === "terminal" || terminalTabs.length > 0);
+
+  useEffect(() => {
+    if (tab === "terminal" || terminalTabs.length > 0) setTerminalMounted(true);
+  }, [tab, terminalTabs.length]);
 
   const [connecting, setConnecting] = useState(false);
   const [metrics, setMetrics] = useState<HostMetrics | null>(null);
@@ -312,15 +330,18 @@ export default function DeviceWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deviceKey, tab, device?.activePeer, device?.online, device?.verified]);
 
-  // Poll host metrics when inspecting Device Overview.
+  // Poll host metrics when inspecting visible Device Overview.
   useEffect(() => {
-    if (!device || !device.online || !device.verified) {
-      setMetrics(null);
-      setLatency(0);
+    if (!active || tab !== "overview" || !device || !device.online || !device.verified) {
+      if (!device || !device.online || !device.verified) {
+        setMetrics(null);
+        setLatency(0);
+      }
       return;
     }
     let live = true;
     const load = async () => {
+      if (document.visibilityState === "hidden") return;
       setMetricsLoading(true);
       const [pingRes, dataRes] = await Promise.allSettled([
         api.pingHost(device.key),
@@ -331,10 +352,18 @@ export default function DeviceWorkspace({
       if (dataRes.status === "fulfilled" && dataRes.value) setMetrics(dataRes.value);
       setMetricsLoading(false);
     };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void load();
+    };
     void load();
     const timer = window.setInterval(() => { void load(); }, METRICS_POLL_MS);
-    return () => { live = false; window.clearInterval(timer); };
-  }, [device?.key, device?.online, device?.verified, tab === "overview"]);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [active, device?.key, device?.online, device?.verified, tab]);
 
   if (!device || !hostRef) {
     return (
@@ -355,7 +384,7 @@ export default function DeviceWorkspace({
 
   function copyAddress() {
     if (!device?.address) return;
-    navigator.clipboard?.writeText(device.address).then(() => notify("地址已复制", "success")).catch(() => notify("无法写入剪贴板", "error"));
+    void copyText(device.address).then((ok) => notify(ok ? "地址已复制" : "无法写入剪贴板", ok ? "success" : "error"));
   }
 
   async function toggleFavorite() {
@@ -648,34 +677,38 @@ export default function DeviceWorkspace({
           </div>
         ) : null}
 
-        {tab === "sync" ? (
-          <SyncPage
-            embedded
-            device={device}
-            preferredRemoteProject={preferredRemoteProject}
-            connecting={connecting}
-            onConnect={() => void connectNow()}
-          />
-        ) : null}
+        <Suspense fallback={<div className={styles.emptyBox}><Spinner size="medium" label="正在加载工作区…" /></div>}>
+          {tab === "sync" ? (
+            <SyncPage
+              embedded
+              device={device}
+              preferredRemoteProject={preferredRemoteProject}
+              connecting={connecting}
+              onConnect={() => void connectNow()}
+            />
+          ) : null}
 
-        {tab === "files" ? (
-          <FilesPage
-            embedded
-            device={device}
-            preferredRemoteProject={preferredRemoteProject}
-            connecting={connecting}
-            onConnect={() => void connectNow()}
-            onOpenTerminal={onOpenTerminalAt}
-          />
-        ) : null}
+          {tab === "files" ? (
+            <FilesPage
+              embedded
+              device={device}
+              preferredRemoteProject={preferredRemoteProject}
+              connecting={connecting}
+              onConnect={() => void connectNow()}
+              onOpenTerminal={onOpenTerminalAt}
+            />
+          ) : null}
 
-        {tab === "terminal" ? (
-          <TerminalPage
-            embedded
-            device={device}
-            onConnect={() => void connectNow()}
-          />
-        ) : null}
+          {terminalMounted ? (
+            <div style={{ flex: 1, minHeight: 0, display: tab === "terminal" ? "flex" : "none", flexDirection: "column" }}>
+              <TerminalPage
+                embedded
+                device={device}
+                onConnect={() => void connectNow()}
+              />
+            </div>
+          ) : null}
+        </Suspense>
       </div>
     </div>
   );

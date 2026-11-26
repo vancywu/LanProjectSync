@@ -208,6 +208,7 @@ func (a *App) refreshHistory() {
 func (a *App) State() map[string]any {
 	a.refreshRetryViewsAsync()
 	netbirdView := a.netbird.View()
+	terminalView := a.localTerminalView()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.service.Mu.Lock()
@@ -306,7 +307,7 @@ func (a *App) State() map[string]any {
 		conflicts = conflicts[len(conflicts)-200:]
 	}
 	ayakaleafView := a.ayakaleaf.View()
-	return map[string]any{"id": a.cfg.ID, "name": a.cfg.Name, "projects": projects, "devices": devices, "connections": connections, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "conflicts": conflicts, "retries": a.retries, "auto_sync": autoSync, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "resume_enabled": a.cfg.ResumeEnabled, "code": a.cfg.Code, "fingerprint": a.service.Fingerprint, "port": a.service.Port(), "version": a.build.Version, "update": a.updates.View(), "update_notice": a.updateNotice, "mappings": mappings, "pairing": a.pairing, "terminal": a.terminals.Local(), "sync_authorizations": syncAuthorizations, "netbird": netbirdView, "transfer_result": a.resultViewLocked(), "acl_repair": a.aclRepairViewLocked(), "resumes": a.resumeViews(), "file_transfer": a.fileTransferView(), "ayakaleaf": ayakaleafView}
+	return map[string]any{"id": a.cfg.ID, "name": a.cfg.Name, "projects": projects, "devices": devices, "connections": connections, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "conflicts": conflicts, "retries": a.retries, "auto_sync": autoSync, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "resume_enabled": a.cfg.ResumeEnabled, "code": a.cfg.Code, "fingerprint": a.service.Fingerprint, "port": a.service.Port(), "version": a.build.Version, "update": a.updates.View(), "update_notice": a.updateNotice, "mappings": mappings, "pairing": a.pairing, "terminal": terminalView, "sync_authorizations": syncAuthorizations, "netbird": netbirdView, "transfer_result": a.resultViewLocked(), "acl_repair": a.aclRepairViewLocked(), "resumes": a.resumeViews(), "file_transfer": a.fileTransferView(), "ayakaleaf": ayakaleafView}
 }
 
 // refreshRetryViewsAsync keeps retry-record disk reads out of State's global

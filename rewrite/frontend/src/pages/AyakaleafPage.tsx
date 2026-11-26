@@ -10,7 +10,7 @@ import {
   Open24Regular,
   Wifi120Regular,
 } from "@fluentui/react-icons";
-import { runCommand, useAppState } from "@/app/state";
+import { runCommand, useAppSelector } from "@/app/state";
 import { useShell } from "@/app/AppProvider";
 import PageShell from "@/app/PageShell";
 import { PageColumns, PageStack } from "@/app/PageLayout";
@@ -20,10 +20,10 @@ const useStyles = makeStyles({
   row: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" },
   grow: { flex: 1 },
   label: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
-  value: { fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200, overflowWrap: "anywhere" },
+  value: { fontFamily: tokens.fontFamilyBase, fontVariantNumeric: "tabular-nums", fontSize: tokens.fontSizeBase200, overflowWrap: "anywhere" },
   note: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase300 },
   urlList: { display: "grid", gap: "6px" },
-  link: { color: tokens.colorBrandForeground1, fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200, overflowWrap: "anywhere" },
+  link: { color: tokens.colorBrandForeground1, fontFamily: tokens.fontFamilyBase, fontVariantNumeric: "tabular-nums", fontSize: tokens.fontSizeBase200, overflowWrap: "anywhere" },
   releaseNotes: {
     width: "100%",
     minWidth: 0,
@@ -41,7 +41,7 @@ const useStyles = makeStyles({
     padding: "12px",
     borderRadius: "8px",
     margin: 0,
-    lineHeight: "19px",
+    lineHeight: "22px",
   },
   logs: {
     width: "100%",
@@ -60,11 +60,11 @@ const useStyles = makeStyles({
     padding: "12px",
     borderRadius: "8px",
     margin: 0,
-    lineHeight: "19px",
+    lineHeight: "22px",
   },
   envRows: {
     display: "grid",
-    gridTemplateColumns: "minmax(108px, 0.5fr) minmax(0, 1.5fr)",
+    gridTemplateColumns: "minmax(124px, 0.5fr) minmax(0, 1.5fr)",
     gap: "8px 12px",
     alignItems: "baseline",
     padding: "10px 12px",
@@ -85,7 +85,7 @@ function cleanPrompt(value: string) {
 
 export default function AyakaleafPage() {
   const styles = useStyles();
-  const state = useAppState().ayakaleaf;
+  const state = useAppSelector((s) => s.ayakaleaf);
   const { ask } = useShell();
   const [restoreID, setRestoreID] = useState("");
   const busy = state.busy;

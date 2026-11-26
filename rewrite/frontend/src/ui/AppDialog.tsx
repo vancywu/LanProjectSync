@@ -27,8 +27,8 @@ const useStyles = makeStyles({
     flexWrap: "wrap",
     minHeight: "32px",
     margin: 0,
-    fontSize: "16px",
-    lineHeight: "22px",
+    fontSize: "18px",
+    lineHeight: "26px",
     fontWeight: tokens.fontWeightSemibold,
   },
   content: {

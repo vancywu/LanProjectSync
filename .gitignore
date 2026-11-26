@@ -33,6 +33,7 @@ gscargo2/
 coverage.out
 *.test
 *.prof
+*.syso
 test-results/
 playwright-report/
 blob-report/
