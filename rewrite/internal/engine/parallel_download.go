@@ -72,10 +72,19 @@ func (c *Client) downloadParallelEntry(ctx context.Context, paths *TransferPaths
 		}
 	}
 	state := &parallelChunkState{}
-	defer func() { state.mu.Lock(); _ = state.checkpoint(root, true); state.closeFiles(); state.mu.Unlock() }()
+	defer func() {
+		state.flushMu.Lock()
+		state.mu.Lock()
+		_ = state.checkpoint(root, true)
+		state.closeFiles()
+		state.mu.Unlock()
+		state.flushMu.Unlock()
+	}()
+	state.flushMu.Lock()
 	state.mu.Lock()
 	if err := initializeParallelState(root, state, id, name, expected); err != nil {
 		state.mu.Unlock()
+		state.flushMu.Unlock()
 		return err
 	}
 	if parallelComplete(state) {
@@ -85,6 +94,7 @@ func (c *Client) downloadParallelEntry(ctx context.Context, paths *TransferPaths
 			output.SHA = HashPtr(actual)
 		}
 		state.mu.Unlock()
+		state.flushMu.Unlock()
 		if err != nil {
 			return err
 		}
@@ -101,6 +111,7 @@ func (c *Client) downloadParallelEntry(ctx context.Context, paths *TransferPaths
 		resumed += parallelChunkLength(expected.Size, offset)
 	}
 	state.mu.Unlock()
+	state.flushMu.Unlock()
 	if resumed > 0 && tick != nil {
 		tick(resumed)
 	}
@@ -111,84 +122,17 @@ func (c *Client) downloadParallelEntry(ctx context.Context, paths *TransferPaths
 	var failureMu sync.Mutex
 	var failure error
 	var finalHash string
-	workers := min(parallelWorkerCount(paths), int((expected.Size+parallelChunkBytes-1)/parallelChunkBytes))
+	workers := min(parallelWorkerCount(paths), maxChunkBuffers, int((expected.Size+parallelChunkBytes-1)/parallelChunkBytes))
 	for i := 0; i < workers; i++ {
 		workerGroup.Add(1)
 		go func() {
 			defer workerGroup.Done()
-			buffer, releaseBuffer, bufferErr := paths.acquireBuffer(chunkCtx)
-			if bufferErr != nil {
-				return
-			}
-			defer releaseBuffer()
 			for offset := range offsets {
 				if chunkCtx.Err() != nil {
 					return
 				}
 				length := parallelChunkLength(expected.Size, offset)
-				var chunk []byte
-				var chunkErr error
-				for attempt := 0; attempt < 8; attempt++ {
-					if chunkCtx.Err() != nil {
-						return
-					}
-					client, release, acquireErr := paths.AcquireBytes(chunkCtx, length)
-					if acquireErr != nil {
-						chunkErr = acquireErr
-						break
-					}
-					route := "/jobs/" + id + "/file?path=" + url.QueryEscape(name) + "&offset=" + strconv.FormatInt(offset, 10) + "&total=" + strconv.FormatInt(expected.Size, 10) + "&range=1"
-					body := []byte(`{}`)
-					attemptCtx, cancelAttempt := context.WithTimeout(chunkCtx, 90*time.Second)
-					response, nonce, requestErr := client.request(attemptCtx, http.MethodGet, route, bytes.NewReader(body), int64(len(body)), Digest(body), grant, "")
-					if requestErr == nil {
-						chunk, requestErr = client.responseBytesInto(response, nonce, length, (*buffer)[:int(length)])
-					}
-					cancelAttempt()
-					release(requestErr)
-					chunkErr = requestErr
-					if requestErr == nil {
-						break
-					}
-					if !retryableTransferError(requestErr) {
-						break
-					}
-					timer := time.NewTimer(time.Duration(min(attempt+1, 5)) * 250 * time.Millisecond)
-					select {
-					case <-chunkCtx.Done():
-						timer.Stop()
-						return
-					case <-timer.C:
-					}
-				}
-				if chunkErr != nil {
-					failureMu.Lock()
-					if failure == nil {
-						failure = chunkErr
-						cancel()
-					}
-					failureMu.Unlock()
-					return
-				}
-				written, openErr := dataFile.WriteAt(chunk, offset)
-				if openErr == nil && int64(written) != length {
-					openErr = io.ErrShortWrite
-				}
-				if openErr != nil {
-					failureMu.Lock()
-					if failure == nil {
-						failure = openErr
-						cancel()
-					}
-					failureMu.Unlock()
-					return
-				}
-				state.mu.Lock()
-				markerErr := appendParallelOffset(root, state, offset)
-				if markerErr == nil && parallelComplete(state) {
-					finalHash, markerErr = finalizeParallelState(chunkCtx, root, state, name, expected, quick)
-				}
-				state.mu.Unlock()
+				complete, actual, markerErr := c.downloadParallelOffset(chunkCtx, paths, dataFile, root, state, id, name, expected, offset, length, grant, quick)
 				if markerErr != nil {
 					failureMu.Lock()
 					if failure == nil {
@@ -197,6 +141,11 @@ func (c *Client) downloadParallelEntry(ctx context.Context, paths *TransferPaths
 					}
 					failureMu.Unlock()
 					return
+				}
+				if complete && actual != "" {
+					failureMu.Lock()
+					finalHash = actual
+					failureMu.Unlock()
 				}
 				if tick != nil {
 					tick(length)
@@ -229,6 +178,55 @@ func (c *Client) downloadParallelEntry(ctx context.Context, paths *TransferPaths
 		output.SHA = HashPtr(finalHash)
 	}
 	return chunkErr
+}
+
+func (c *Client) downloadParallelOffset(ctx context.Context, paths *TransferPaths, dataFile *os.File, root *os.Root, state *parallelChunkState, id, name string, expected Entry, offset, length int64, grant string, quick bool) (bool, string, error) {
+	route := "/jobs/" + id + "/file?path=" + url.QueryEscape(name) + "&offset=" + strconv.FormatInt(offset, 10) + "&total=" + strconv.FormatInt(expected.Size, 10) + "&range=1"
+	body := []byte(`{}`)
+	bodyDigest := Digest(body)
+	var lastErr error
+	for attempt := 0; attempt < 8; attempt++ {
+		if ctx.Err() != nil {
+			return false, "", ContextError(ctx)
+		}
+		buffer, releaseBuffer, bufferErr := paths.acquireBuffer(ctx)
+		if bufferErr != nil {
+			return false, "", bufferErr
+		}
+		client, release, acquireErr := paths.AcquireBytes(ctx, length)
+		if acquireErr != nil {
+			releaseBuffer()
+			return false, "", acquireErr
+		}
+		var chunk []byte
+		attemptCtx, cancelAttempt := context.WithTimeout(ctx, 90*time.Second)
+		response, nonce, requestErr := client.request(attemptCtx, http.MethodGet, route, bytes.NewReader(body), int64(len(body)), bodyDigest, grant, "")
+		if requestErr == nil {
+			chunk, requestErr = client.responseBytesInto(response, nonce, length, (*buffer)[:int(length)])
+		}
+		cancelAttempt()
+		release(requestErr)
+		if requestErr == nil {
+			written, writeErr := dataFile.WriteAt(chunk, offset)
+			releaseBuffer()
+			if writeErr == nil && int64(written) != length {
+				writeErr = io.ErrShortWrite
+			}
+			if writeErr != nil {
+				return false, "", writeErr
+			}
+			return recordParallelOffset(ctx, root, state, name, expected, offset, quick)
+		}
+		releaseBuffer()
+		lastErr = requestErr
+		if !retryableTransferError(requestErr) {
+			return false, "", requestErr
+		}
+		if err := waitParallelRetry(ctx, attempt); err != nil {
+			return false, "", err
+		}
+	}
+	return false, "", lastErr
 }
 
 func pathDirSlash(name string) string {

@@ -124,6 +124,7 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 	}
 	defer stageRoot.Close()
 	written := make([]string, 0, len(actions))
+	verifiedDirs := make(map[string]struct{})
 	success := false
 	defer func() {
 		if success {
@@ -152,7 +153,7 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 				}
 			},
 		}
-		if err = RootWriteStage(ctx, stageRoot, action.Path, reader, 0600); err != nil {
+		if err = rootWriteStage(ctx, stageRoot, action.Path, reader, 0600, verifiedDirs); err != nil {
 			return err
 		}
 		written = append(written, action.Path)

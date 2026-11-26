@@ -63,81 +63,26 @@ func (c *Client) uploadParallelChunks(ctx context.Context, paths *TransferPaths,
 	var workerGroup sync.WaitGroup
 	var failureMu sync.Mutex
 	var failure error
-	workers := min(parallelWorkerCount(paths), int((expected.Size+parallelChunkBytes-1)/parallelChunkBytes))
+	workers := min(parallelWorkerCount(paths), maxChunkBuffers, int((expected.Size+parallelChunkBytes-1)/parallelChunkBytes))
 	for i := 0; i < workers; i++ {
 		workerGroup.Add(1)
 		go func() {
 			defer workerGroup.Done()
-			buffer, releaseBuffer, bufferErr := paths.acquireBuffer(chunkCtx)
-			if bufferErr != nil {
-				return
-			}
-			defer releaseBuffer()
 			for offset := range offsets {
 				if chunkCtx.Err() != nil {
 					return
 				}
 				length := parallelChunkLength(expected.Size, offset)
-				chunk := (*buffer)[:int(length)]
-				n, readErr := file.ReadAt(chunk, offset)
-				if readErr != nil && !(readErr == io.EOF && int64(n) == length) || int64(n) != length {
-					failureMu.Lock()
-					if failure == nil {
-						if readErr != nil {
-							failure = readErr
-						} else {
-							failure = io.ErrUnexpectedEOF
-						}
-						cancel()
-					}
-					failureMu.Unlock()
-					return
-				}
-				chunkDigest := Digest(chunk)
-				var chunkErr error
-				for attempt := 0; attempt < 8; attempt++ {
-					if chunkCtx.Err() != nil {
-						return
-					}
-					client, release, acquireErr := paths.AcquireBytes(chunkCtx, length)
-					if acquireErr != nil {
-						chunkErr = acquireErr
-						break
-					}
-					chunkRoute := "/jobs/" + id + "/file?path=" + url.QueryEscape(name) + "&offset=" + strconv.FormatInt(offset, 10) + "&total=" + strconv.FormatInt(expected.Size, 10) + "&range=1"
-					// Older peers finalize the whole file before acknowledging the last
-					// upload chunk, so its timeout must remain transfer-controlled.
-					response, nonce, requestErr := client.request(chunkCtx, http.MethodPut, chunkRoute, bytes.NewReader(chunk), length, chunkDigest, grant, "")
-					if requestErr == nil {
-						var ack parallelChunkAck
-						requestErr = client.response(response, nonce, &ack)
-						if requestErr == nil && (ack.Offset != offset || !ack.ChunkComplete) {
-							requestErr = fmt.Errorf("对端并行分块确认无效")
-						}
-					}
-					release(requestErr)
-					chunkErr = requestErr
-					if requestErr == nil {
-						break
-					}
-					if !retryableTransferError(requestErr) {
-						break
-					}
-					timer := time.NewTimer(time.Duration(min(attempt+1, 5)) * 250 * time.Millisecond)
-					select {
-					case <-chunkCtx.Done():
-						timer.Stop()
-						return
-					case <-timer.C:
-					}
-				}
+				chunkErr := c.uploadParallelOffset(chunkCtx, paths, file, id, name, expected.Size, offset, length, grant)
 				if chunkErr != nil {
-					failureMu.Lock()
-					if failure == nil {
-						failure = chunkErr
-						cancel()
+					if chunkCtx.Err() == nil {
+						failureMu.Lock()
+						if failure == nil {
+							failure = chunkErr
+							cancel()
+						}
+						failureMu.Unlock()
 					}
-					failureMu.Unlock()
 					return
 				}
 				if tick != nil {
@@ -180,6 +125,72 @@ func (c *Client) uploadParallelChunks(ctx context.Context, paths *TransferPaths,
 		return fmt.Errorf("对端尚未确认文件全部分块")
 	}
 	return nil
+}
+
+func parallelUploadTimeout(totalSize int64) time.Duration {
+	// Any parallel chunk can arrive last and trigger whole-file hashing on older
+	// peers; scale the bound with file size while still recovering hung sockets.
+	return max(120*time.Second, 90*time.Second+time.Duration(totalSize/(16<<20))*time.Second)
+}
+
+func (c *Client) uploadParallelOffset(ctx context.Context, paths *TransferPaths, file *os.File, id, name string, totalSize, offset, length int64, grant string) error {
+	chunkRoute := "/jobs/" + id + "/file?path=" + url.QueryEscape(name) + "&offset=" + strconv.FormatInt(offset, 10) + "&total=" + strconv.FormatInt(totalSize, 10) + "&range=1"
+	var lastErr error
+	for attempt := 0; attempt < 8; attempt++ {
+		if ctx.Err() != nil {
+			return ContextError(ctx)
+		}
+		buffer, releaseBuffer, bufferErr := paths.acquireBuffer(ctx)
+		if bufferErr != nil {
+			return bufferErr
+		}
+		chunk := (*buffer)[:int(length)]
+		n, readErr := file.ReadAt(chunk, offset)
+		if readErr != nil && !(readErr == io.EOF && int64(n) == length) || int64(n) != length {
+			releaseBuffer()
+			if readErr != nil {
+				return readErr
+			}
+			return io.ErrUnexpectedEOF
+		}
+		chunkDigest := Digest(chunk)
+		client, release, acquireErr := paths.AcquireBytes(ctx, length)
+		if acquireErr != nil {
+			releaseBuffer()
+			return acquireErr
+		}
+		attemptCtx, cancelAttempt := context.WithTimeout(ctx, parallelUploadTimeout(totalSize))
+		response, nonce, requestErr := client.request(attemptCtx, http.MethodPut, chunkRoute, bytes.NewReader(chunk), length, chunkDigest, grant, "")
+		if requestErr == nil {
+			var ack parallelChunkAck
+			requestErr = client.response(response, nonce, &ack)
+			if requestErr == nil && (ack.Offset != offset || !ack.ChunkComplete) {
+				requestErr = fmt.Errorf("对端并行分块确认无效")
+			}
+		}
+		cancelAttempt()
+		releaseBuffer()
+		release(requestErr)
+		lastErr = requestErr
+		if requestErr == nil || !retryableTransferError(requestErr) {
+			return requestErr
+		}
+		if err := waitParallelRetry(ctx, attempt); err != nil {
+			return err
+		}
+	}
+	return lastErr
+}
+
+func waitParallelRetry(ctx context.Context, attempt int) error {
+	timer := time.NewTimer(time.Duration(min(attempt+1, 5)) * 250 * time.Millisecond)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return ContextError(ctx)
+	case <-timer.C:
+		return nil
+	}
 }
 
 func checkTransferSource(root *os.Root, file *os.File, local string, initial os.FileInfo, initialIdentity, name string) error {

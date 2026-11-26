@@ -19,7 +19,13 @@ func (p *TransferPaths) probeKnown(ctx context.Context) {
 		p.mu.Lock()
 		now := time.Now()
 		due := !path.cooldownUntil.After(now) && !path.nextProbe.After(now) && (path.lastProbe.IsZero() || now.Sub(path.lastProbe) >= 9*time.Second || !path.active)
-		address, localAddress := path.client.Address, path.local.Address
+		if due && path.active && (path.inFlight > 0 || (!path.lastSampleAt.IsZero() && now.Sub(path.lastSampleAt) < 9*time.Second)) {
+			// Skip cold TLS probing while the route is actively carrying traffic or
+			// recently produced a live throughput sample.
+			path.nextProbe = now.Add(9 * time.Second)
+			due = false
+		}
+		address, localAddress, ifIndex := path.client.Address, path.local.Address, path.local.InterfaceIndex
 		observed := path.lastProbe
 		if due {
 			path.nextProbe = now.Add(9 * time.Second)
@@ -34,6 +40,9 @@ func (p *TransferPaths) probeKnown(ctx context.Context) {
 			probeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 			defer cancel()
 			probe := newClient(address, p.control.Key, net.ParseIP(localAddress))
+			if ifIndex > 0 {
+				probe.bindInterface(ifIndex)
+			}
 			probe.Fingerprint = p.control.Pin()
 			started := time.Now()
 			info, err := probe.Connect(probeCtx, nil)
@@ -53,7 +62,7 @@ func (p *TransferPaths) probeKnown(ctx context.Context) {
 				} else {
 					path.latency = time.Duration(.8*float64(path.latency) + .2*float64(elapsed))
 				}
-			} else {
+			} else if ctx.Err() == nil && len(p.paths) > 1 && path.inFlight == 0 {
 				path.active = false
 				path.failures++
 			}

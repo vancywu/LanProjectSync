@@ -380,36 +380,60 @@ func RootWrite(ctx context.Context, root *os.Root, name string, source io.Reader
 // durable before it is recorded as verified. The per-file Sync is the price of
 // making the journal's "applied" state true after a power loss.
 func RootWriteStage(ctx context.Context, root *os.Root, name string, source io.Reader, mode os.FileMode) error {
+	return rootWriteStage(ctx, root, name, source, mode, nil)
+}
+
+func ensureStageDir(root *os.Root, dir string, verifiedDirs map[string]struct{}) error {
+	if dir == "." {
+		return nil
+	}
+	if verifiedDirs != nil {
+		if _, ok := verifiedDirs[dir]; ok {
+			return nil
+		}
+	}
+	if err := root.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	if verifiedDirs != nil {
+		verifiedDirs[dir] = struct{}{}
+	}
+	return nil
+}
+
+func openStageFileExclusive(root *os.Root, local string, mode os.FileMode, verifiedDirs map[string]struct{}) (*os.File, error) {
+	if err := ensureStageDir(root, filepath.Dir(local), verifiedDirs); err != nil {
+		return nil, err
+	}
+	opened, openErr := root.OpenFile(local, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if openErr == nil || !os.IsExist(openErr) {
+		return opened, openErr
+	}
+	// Remove a stale partial/symlink only when an entry actually exists.
+	if _, statErr := root.Lstat(local); statErr != nil {
+		if !os.IsNotExist(statErr) {
+			return nil, statErr
+		}
+	} else if removeErr := root.Remove(local); removeErr != nil {
+		return nil, removeErr
+	}
+	return root.OpenFile(local, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+}
+
+func rootWriteStage(ctx context.Context, root *os.Root, name string, source io.Reader, mode os.FileMode, verifiedDirs map[string]struct{}) error {
 	local, err := RootSafe(root, name)
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(local)
 	var out *os.File
 	if err = asUser(func() error {
-		if dir != "." {
-			if mkdirErr := root.MkdirAll(dir, 0700); mkdirErr != nil {
-				return mkdirErr
-			}
-		}
-		// Remove a stale partial/symlink by name before creating the real file.
-		if _, statErr := root.Lstat(local); statErr == nil {
-			if removeErr := root.Remove(local); removeErr != nil {
-				return removeErr
-			}
-		} else if !os.IsNotExist(statErr) {
-			return statErr
-		}
-		opened, openErr := root.OpenFile(local, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+		opened, openErr := openStageFileExclusive(root, local, mode, verifiedDirs)
 		if openErr != nil {
 			return openErr
 		}
 		out = opened
 		return nil
 	}); err != nil {
-		return err
-	}
-	if err != nil {
 		return err
 	}
 	buffer := copyBuffers.Get().(*[]byte)

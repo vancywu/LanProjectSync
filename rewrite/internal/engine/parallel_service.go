@@ -47,6 +47,8 @@ func (s *Service) parallelChunkStatus(id, grant, name string) (parallelChunksRep
 		return parallelChunksReply{}, err
 	}
 	state := s.rangeState(j, name)
+	state.flushMu.Lock()
+	defer state.flushMu.Unlock()
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	if verified != "" {
@@ -108,9 +110,11 @@ func (s *Service) receiveParallelChunk(w http.ResponseWriter, r *http.Request, j
 		}
 	}()
 	state := s.rangeState(j, name)
+	state.flushMu.Lock()
 	state.mu.Lock()
 	if err := initializeParallelState(root, state, j.ID, name, *expected); err != nil {
 		state.mu.Unlock()
+		state.flushMu.Unlock()
 		return err
 	}
 	if state.finalized || state.hasOffset(offset) {
@@ -121,11 +125,13 @@ func (s *Service) receiveParallelChunk(w http.ResponseWriter, r *http.Request, j
 			actual, finalizeErr = finalizeParallelState(j.Ctx, root, state, name, *expected, (j.Req.Fast || j.Req.Plan.Quick))
 			if finalizeErr != nil {
 				state.mu.Unlock()
+				state.flushMu.Unlock()
 				return finalizeErr
 			}
 			fileComplete = true
 		}
 		state.mu.Unlock()
+		state.flushMu.Unlock()
 		hasher := sha256.New()
 		read, readErr := io.CopyN(hasher, r.Body, length)
 		if readErr != nil || read != length {
@@ -148,6 +154,7 @@ func (s *Service) receiveParallelChunk(w http.ResponseWriter, r *http.Request, j
 	part := state.part
 	out := state.data
 	state.mu.Unlock()
+	state.flushMu.Unlock()
 
 	_, err := RootSafe(root, part)
 	if err != nil {
@@ -173,17 +180,7 @@ func (s *Service) receiveParallelChunk(w http.ResponseWriter, r *http.Request, j
 		return err
 	}
 
-	state.mu.Lock()
-	if err := appendParallelOffset(root, state, offset); err != nil {
-		state.mu.Unlock()
-		return err
-	}
-	fileComplete := parallelComplete(state)
-	actual := ""
-	if fileComplete {
-		actual, err = finalizeParallelState(j.Ctx, root, state, name, *expected, (j.Req.Fast || j.Req.Plan.Quick))
-	}
-	state.mu.Unlock()
+	fileComplete, actual, err := recordParallelOffset(j.Ctx, root, state, name, *expected, offset, (j.Req.Fast || j.Req.Plan.Quick))
 	if err != nil {
 		return err
 	}

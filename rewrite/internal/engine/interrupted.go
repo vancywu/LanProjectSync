@@ -63,6 +63,15 @@ func interruptedRecord(j *Job) interruptedJob {
 	}
 }
 
+// writeInterruptedRecordBytesLocked writes one pre-marshaled job record. Callers
+// hold ResumeStoreMu to preserve ordering while keeping s.Mu unlocked during disk sync.
+func (s *Service) writeInterruptedRecordBytesLocked(id string, data []byte) error {
+	if id == "" {
+		return fmt.Errorf("续传记录缺少任务编号")
+	}
+	return AtomicBytes(s.interruptedFile(id), data)
+}
+
 // writeInterruptedRecordLocked writes exactly one job. Callers hold
 // ResumeStoreMu; keeping that lock around the write preserves ordering between
 // a state transition and a slower retry that could otherwise overwrite it.
@@ -87,10 +96,14 @@ func (s *Service) persistInterrupted(id string) error {
 		s.Mu.Unlock()
 		return nil
 	}
+	// Marshal while s.Mu protects shared Job maps/entries, then unlock before fsync.
 	record := interruptedRecord(j)
-	err := s.writeInterruptedRecordLocked(record)
+	data, err := json.Marshal(record)
 	s.Mu.Unlock()
-	return err
+	if err != nil {
+		return err
+	}
+	return s.writeInterruptedRecordBytesLocked(record.ID, data)
 }
 
 func (s *Service) removeInterrupted(id string) error {

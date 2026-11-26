@@ -98,6 +98,10 @@ func DiscoverTransferPaths(ctx context.Context, control *Client) (*TransferPaths
 	return pool, nil
 }
 
+// overlayMaxConcurrency bounds concurrent HTTP streams over NetBird's single
+// userspace tunnel so large transfers do not starve control heartbeats.
+const overlayMaxConcurrency = 4
+
 // overlayTransferPaths keeps every chunk on NetBird's negotiated tunnel. Its
 // UDP peer path is selected by NetBird, so probing host interfaces here would
 // bypass the embedded network rather than add another usable route.
@@ -106,7 +110,7 @@ func overlayTransferPaths(control *Client) *TransferPaths {
 		control:  control,
 		remoteID: control.Info.ID,
 		known:    map[string]bool{},
-		slots:    make(chan struct{}, min(MaxParallelFiles, max(1, control.Info.Parallel))),
+		slots:    make(chan struct{}, min(overlayMaxConcurrency, max(1, control.Info.Parallel))),
 		paths:    []*transferPath{{client: control, active: true}},
 	}
 }
@@ -272,7 +276,11 @@ func (p *TransferPaths) SetConcurrency(workers int) {
 	if p == nil {
 		return
 	}
-	workers = min(MaxParallelFiles, max(1, workers))
+	maxWorkers := MaxParallelFiles
+	if p.control != nil && p.control.UsesOverlay() {
+		maxWorkers = overlayMaxConcurrency
+	}
+	workers = min(maxWorkers, max(1, workers))
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if cap(p.slots) == workers {

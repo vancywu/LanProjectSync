@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -224,14 +225,11 @@ func transferControlled(req transferRequest) (Status, error) {
 	var paths *TransferPaths
 	paths, _ = DiscoverTransferPaths(transferCtx, c)
 	if paths != nil {
-		limit := workers
-		if limit < 1 {
-			limit = DefaultParallelFiles
-		}
+		limit := effectiveTransferWorkers(c, workers)
 		// A shared budget covers chunks across all files and all interfaces.
 		// Otherwise four large files could each create their own full worker set.
 		paths.mu.Lock()
-		paths.slots = make(chan struct{}, min(MaxParallelFiles, limit, max(1, c.Info.Parallel)))
+		paths.slots = make(chan struct{}, limit)
 		paths.mu.Unlock()
 		c.BindTransferPaths(paths)
 		defer func() {
@@ -259,36 +257,18 @@ func transferControlled(req transferRequest) (Status, error) {
 		}
 	}
 	total := Summary(p).Bytes
-	done := int64(0)
-	// displayDone is the monotonic high-water mark reported to the UI. The
-	// accounting counter done can dip when a failed batch refunds its bytes,
-	// but the progress bar must never move backward, so we report the peak.
-	displayDone := int64(0)
-	started := time.Now()
 	mu := sync.Mutex{}
 	verified := map[string]string{}
-	limit := throttle{}
-	tick := func(n int64, name string) {
-		mu.Lock()
-		done = max(int64(0), min(total, done+n))
-		if done > displayDone {
-			displayDone = done
-		}
-		value := Progress{Phase: "transfer", Done: displayDone, Total: total, Path: name, Speed: float64(displayDone) / max(.01, time.Since(started).Seconds())}
-		mu.Unlock()
-		if report != nil && limit.allow(value.Done == total) {
-			if paths != nil {
-				value.Scheduling = paths.Scheduling()
-			}
-			report(value)
-		}
+	tracker := &atomicTransferProgress{
+		total:   total,
+		started: time.Now(),
+		paths:   paths,
+		report:  report,
 	}
+	tick := tracker.tick
 	units := make(chan transferUnit)
 	ctx = transferCtx
-	if workers < 1 {
-		workers = DefaultParallelFiles
-	}
-	workers = min(MaxParallelFiles, workers, max(1, c.Info.Parallel))
+	workers = effectiveTransferWorkers(c, workers)
 	if paths != nil {
 		paths.SetConcurrency(workers)
 	}
@@ -370,9 +350,7 @@ func transferControlled(req transferRequest) (Status, error) {
 	// authoritative: retry refunds and integer scaling can leave the running
 	// byte counter a little short, and a final "99%" event must not survive
 	// into the commit/apply phase.
-	mu.Lock()
-	missing := total - done
-	mu.Unlock()
+	missing := total - tracker.done.Load()
 	tick(missing, "")
 	applyBase := p
 	if applyPlan != nil {
@@ -568,10 +546,10 @@ func (w *transferWorker) run(units <-chan transferUnit) {
 		largeTransfer := len(unit.actions) == 1 && unit.actions[0].Op == "copy" && unit.actions[0].After != nil && unit.actions[0].After.Size >= resumeLargeThreshold && w.c.Info.Capabilities["resume_large"]
 		attemptLimit := 3
 		if len(unit.actions) > 1 {
-			// Do not replay a whole packet just because one entry in it
-			// failed. The file-level fallback below isolates the failed
-			// entry after the first packet error.
-			attemptLimit = 1
+			// Retry transient transport glitches once as a whole batch before falling
+			// back to single-file transfers; permanent per-file errors still isolate
+			// immediately on attempt 0.
+			attemptLimit = 2
 		}
 		if largeTransfer {
 			attemptLimit = 20
@@ -1066,5 +1044,67 @@ func (f *transferFinish) push() (Status, error) {
 			return Status{}, re
 		}
 		return Status{}, fmt.Errorf("无法确认对端应用结果：%w", lastErr)
+	}
+}
+
+func effectiveTransferWorkers(c *Client, workers int) int {
+	if workers < 1 {
+		workers = DefaultParallelFiles
+	}
+	maxWorkers := MaxParallelFiles
+	if c != nil && c.UsesOverlay() {
+		maxWorkers = overlayMaxConcurrency
+	}
+	parallel := 1
+	if c != nil {
+		parallel = max(1, c.Info.Parallel)
+	}
+	return min(maxWorkers, workers, parallel)
+}
+
+type atomicTransferProgress struct {
+	done        atomic.Int64
+	displayDone atomic.Int64
+	total       int64
+	started     time.Time
+	limit       throttle
+	paths       *TransferPaths
+	report      func(Progress)
+}
+
+func (p *atomicTransferProgress) tick(n int64, name string) {
+	var cur int64
+	for {
+		prev := p.done.Load()
+		next := max(int64(0), min(p.total, prev+n))
+		if p.done.CompareAndSwap(prev, next) {
+			cur = next
+			break
+		}
+	}
+	var display int64
+	for {
+		peak := p.displayDone.Load()
+		if cur <= peak {
+			display = peak
+			break
+		}
+		if p.displayDone.CompareAndSwap(peak, cur) {
+			display = cur
+			break
+		}
+	}
+	if p.report != nil && p.limit.allow(display == p.total) {
+		value := Progress{
+			Phase: "transfer",
+			Done:  display,
+			Total: p.total,
+			Path:  name,
+			Speed: float64(display) / max(.01, time.Since(p.started).Seconds()),
+		}
+		if p.paths != nil {
+			value.Scheduling = p.paths.Scheduling()
+		}
+		p.report(value)
 	}
 }

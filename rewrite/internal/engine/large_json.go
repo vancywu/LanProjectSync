@@ -351,7 +351,9 @@ func prepareCompactJob(ctx context.Context, req Request) (path string, length in
 			_ = os.Remove(name)
 		}
 	}
-	limited := &cappedWriter{w: raw, max: maxJSONBody}
+	rawHash := sha256.New()
+	rawSize := &countingWriter{w: io.MultiWriter(raw, rawHash)}
+	limited := &cappedWriter{w: rawSize, max: maxJSONBody}
 	if err = writeCompactJobRequest(&contextWriter{ctx: ctx, w: limited}, req); err != nil {
 		raw.Close()
 		cleanup()
@@ -361,11 +363,7 @@ func prepareCompactJob(ctx context.Context, req Request) (path string, length in
 		cleanup()
 		return "", 0, "", "", nil, err
 	}
-	rawInfo, err := os.Stat(raw.Name())
-	if err != nil {
-		cleanup()
-		return "", 0, "", "", nil, err
-	}
+	rawDigest := hex.EncodeToString(rawHash.Sum(nil))
 	compressed, err := tempFile("job-gzip")
 	if err != nil {
 		cleanup()
@@ -378,7 +376,9 @@ func prepareCompactJob(ctx context.Context, req Request) (path string, length in
 		cleanup()
 		return "", 0, "", "", nil, err
 	}
-	gz, err := gzip.NewWriterLevel(compressed, gzip.BestSpeed)
+	gzHash := sha256.New()
+	compressedSize := &countingWriter{w: io.MultiWriter(compressed, gzHash)}
+	gz, err := gzip.NewWriterLevel(compressedSize, gzip.BestSpeed)
 	if err == nil {
 		_, err = copyWithBuffer(gz, &contextReader{ctx: ctx, r: input})
 	}
@@ -397,34 +397,31 @@ func prepareCompactJob(ctx context.Context, req Request) (path string, length in
 		cleanup()
 		return "", 0, "", "", nil, err
 	}
-	compressedInfo, err := os.Stat(compressed.Name())
-	if err != nil {
-		cleanup()
-		return "", 0, "", "", nil, err
-	}
-	if compressedInfo.Size() >= rawInfo.Size() {
+	if compressedSize.n >= rawSize.n {
 		_ = os.Remove(compressed.Name())
 		paths = paths[:1]
-		path, length, encoding = raw.Name(), rawInfo.Size(), ""
+		path, length, digest, encoding = raw.Name(), rawSize.n, rawDigest, ""
 	} else {
 		_ = os.Remove(raw.Name())
 		paths = paths[1:]
-		path, length, encoding = compressed.Name(), compressedInfo.Size(), "gzip"
-	}
-	file, err := os.Open(path)
-	if err == nil {
-		digest, err = hashTempFileContext(ctx, file)
-		_ = file.Close()
-	}
-	if err != nil {
-		cleanup()
-		return "", 0, "", "", nil, err
+		path, length, digest, encoding = compressed.Name(), compressedSize.n, hex.EncodeToString(gzHash.Sum(nil)), "gzip"
 	}
 	if length > maxJSONBody {
 		cleanup()
 		return "", 0, "", "", nil, fmt.Errorf("申请清单过大")
 	}
 	return path, length, digest, encoding, cleanup, nil
+}
+
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	n, err := w.w.Write(p)
+	w.n += int64(n)
+	return n, err
 }
 
 type countingReader struct {

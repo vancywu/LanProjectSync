@@ -154,10 +154,7 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 	return nil
 }
 
-func (s *Service) received(j *Job, name, hash string, root *os.Root) {
-	stamp, stampErr := rootEntryIdentity(root, name)
-	s.Mu.Lock()
-	defer s.Mu.Unlock()
+func (s *Service) applyReceivedLocked(j *Job, name, hash, stamp string, stampErr error) {
 	entry := j.Req.Plan.Source[name]
 	entry.SHA = HashPtr(hash)
 	j.Req.Plan.Source[name] = entry
@@ -166,6 +163,29 @@ func (s *Service) received(j *Job, name, hash string, root *os.Root) {
 		j.Verified[name] = stamp
 	} else {
 		delete(j.Verified, name)
+	}
+}
+
+func (s *Service) received(j *Job, name, hash string, root *os.Root) {
+	stamp, stampErr := rootEntryIdentity(root, name)
+	s.Mu.Lock()
+	defer s.Mu.Unlock()
+	s.applyReceivedLocked(j, name, hash, stamp, stampErr)
+}
+
+func (s *Service) receivedBatch(j *Job, names, hashes []string, root *os.Root) {
+	type stamped struct {
+		stamp string
+		err   error
+	}
+	stamps := make([]stamped, len(names))
+	for i, name := range names {
+		stamps[i].stamp, stamps[i].err = rootEntryIdentity(root, name)
+	}
+	s.Mu.Lock()
+	defer s.Mu.Unlock()
+	for i, name := range names {
+		s.applyReceivedLocked(j, name, hashes[i], stamps[i].stamp, stamps[i].err)
 	}
 }
 
@@ -252,13 +272,14 @@ func (s *Service) receiveBatch(w http.ResponseWriter, r *http.Request, j *Job, s
 			}
 		}
 	}()
+	verifiedDirs := make(map[string]struct{})
 	for i, name := range names {
 		if err := ContextError(r.Context()); err != nil {
 			return err
 		}
 		hash := sha256.New()
 		limited := &io.LimitedReader{R: wire, N: expectedEntries[i].Size}
-		if err := RootWriteStage(r.Context(), stageRoot, name, io.TeeReader(limited, hash), 0600); err != nil {
+		if err := rootWriteStage(r.Context(), stageRoot, name, io.TeeReader(limited, hash), 0600, verifiedDirs); err != nil {
 			return err
 		}
 		written = append(written, name)
@@ -283,9 +304,7 @@ func (s *Service) receiveBatch(w http.ResponseWriter, r *http.Request, j *Job, s
 	if hex.EncodeToString(bodyHash.Sum(nil)) != sha {
 		return fmt.Errorf("批次校验失败")
 	}
-	for i, name := range names {
-		s.received(j, name, hashes[i], stageRoot)
-	}
+	s.receivedBatch(j, names, hashes, stageRoot)
 	success = true
 	s.reply(w, r, 200, map[string]bool{"ok": true})
 	return nil

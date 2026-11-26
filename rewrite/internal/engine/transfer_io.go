@@ -158,8 +158,10 @@ func (s *Service) closeJobRanges(job *Job) {
 	job.RangeStates = nil
 	s.Mu.Unlock()
 	for _, state := range states {
+		state.flushMu.Lock()
 		state.mu.Lock()
 		state.closeFiles()
 		state.mu.Unlock()
+		state.flushMu.Unlock()
 	}
 }

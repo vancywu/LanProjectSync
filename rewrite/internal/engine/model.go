@@ -350,11 +350,10 @@ func LoadConfig(data, legacy string) (Config, error) {
 	NormalizeSavedPeers(&c)
 	return c, AtomicJSON(p, c)
 }
-func AtomicJSON(path string, v any) error {
-	b, e := json.Marshal(v)
-	if e != nil {
-		return e
-	}
+
+// AtomicBytes persists raw encoded JSON bytes via fsync and atomic rename.
+func AtomicBytes(path string, b []byte) error {
+	var e error
 	if e = os.MkdirAll(filepath.Dir(path), 0700); e != nil {
 		return e
 	}
@@ -381,6 +380,14 @@ func AtomicJSON(path string, v any) error {
 		}
 	}
 	return replaceFile(name, path)
+}
+
+func AtomicJSON(path string, v any) error {
+	b, e := json.Marshal(v)
+	if e != nil {
+		return e
+	}
+	return AtomicBytes(path, b)
 }
 
 type Progress struct {

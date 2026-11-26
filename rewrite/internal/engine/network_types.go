@@ -92,38 +92,41 @@ type JobView struct {
 }
 
 type Service struct {
-	Mu             sync.Mutex
-	ResumeStoreMu  sync.Mutex
-	Data           string
-	Config         *Config
-	Cache          *Cache
-	Completed      []JobView
-	Jobs           map[string]*Job
-	Locks          map[string]bool
-	Peers          map[string]Peer
-	Closed         map[string]map[string]bool
-	Nonces         map[string]time.Time
-	AuthFailures   map[string]authFailure
-	Key            []byte
-	Fingerprint    string
-	Listener       net.Listener
-	Server         *http.Server
-	TLSConfig      *tls.Config
-	Notify         func(string, any)
-	Progress       Progress
-	UDP            *net.UDPConn
-	ctx            context.Context
-	cancel         context.CancelFunc
-	Legacy         string
-	Reconfiguring  bool
-	Scanning       int
-	Updates        UpdateProvider
-	JobSlots       chan struct{}
-	BatchSlots     chan struct{}
-	DataSlots      chan struct{}
-	MetricsSlots   chan struct{}
-	RemoteTerminal *terminal.Manager
-	HostMetrics    MetricsProvider
+	Mu                sync.Mutex
+	ResumeStoreMu     sync.Mutex
+	Data              string
+	Config            *Config
+	Cache             *Cache
+	Completed         []JobView
+	Jobs              map[string]*Job
+	Locks             map[string]bool
+	Peers             map[string]Peer
+	Closed            map[string]map[string]bool
+	Nonces            map[string]time.Time
+	AuthFailures      map[string]authFailure
+	Key               []byte
+	Fingerprint       string
+	Listener          net.Listener
+	Server            *http.Server
+	TLSConfig         *tls.Config
+	Notify            func(string, any)
+	Progress          Progress
+	UDP               *net.UDPConn
+	ctx               context.Context
+	cancel            context.CancelFunc
+	Legacy            string
+	Reconfiguring     bool
+	Scanning          int
+	Updates           UpdateProvider
+	JobSlots          chan struct{}
+	BatchSlots        chan struct{}
+	DataSlots         chan struct{}
+	MetricsSlots      chan struct{}
+	RemoteTerminal    *terminal.Manager
+	HostMetrics       MetricsProvider
+	historyMu         sync.Mutex
+	completedSeq      uint64
+	writtenHistorySeq uint64
 }
 
 // MetricsProvider is implemented by the host monitor package. Keeping it as an

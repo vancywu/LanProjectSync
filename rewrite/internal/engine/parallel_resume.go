@@ -33,6 +33,7 @@ type parallelResumeMarker struct {
 }
 
 type parallelChunkState struct {
+	flushMu       sync.Mutex
 	mu            sync.Mutex
 	initialized   bool
 	finalized     bool
@@ -218,7 +219,7 @@ func (state *parallelChunkState) checkpoint(root *os.Root, force bool) error {
 	if len(state.pending) == 0 {
 		return nil
 	}
-	if !force && len(state.pending) < 8 && time.Since(state.checkpointAt) < time.Second && !parallelComplete(state) {
+	if !force && len(state.pending) < 16 && time.Since(state.checkpointAt) < 3*time.Second && !parallelComplete(state) {
 		return nil
 	}
 	err := state.flushCheckpoint(root)
@@ -232,13 +233,25 @@ func (state *parallelChunkState) flushCheckpoint(root *os.Root) error {
 	if state.data == nil {
 		return fmt.Errorf("续传数据文件已关闭")
 	}
-	if err := state.checkData(root); err != nil {
+	if err := flushParallelPendingToDisk(root, state.data, state.part, state.journalName, state.marker.Size, state.pending); err != nil {
 		return err
 	}
-	if err := state.data.Sync(); err != nil {
+	state.pending = state.pending[:0]
+	state.checkpointAt = time.Now()
+	return nil
+}
+
+func flushParallelPendingToDisk(root *os.Root, data *os.File, part, journalName string, expectedSize int64, pending []int64) error {
+	if len(pending) == 0 {
+		return nil
+	}
+	if err := checkParallelDataFile(root, data, part, expectedSize); err != nil {
 		return err
 	}
-	local, err := RootSafe(root, state.journalName)
+	if err := data.Sync(); err != nil {
+		return err
+	}
+	local, err := RootSafe(root, journalName)
 	if err != nil {
 		return err
 	}
@@ -246,8 +259,8 @@ func (state *parallelChunkState) flushCheckpoint(root *os.Root) error {
 	if err != nil {
 		return err
 	}
-	records := make([]byte, 8*len(state.pending))
-	for i, offset := range state.pending {
+	records := make([]byte, 8*len(pending))
+	for i, offset := range pending {
 		binary.BigEndian.PutUint64(records[i*8:], uint64(offset))
 	}
 	written, writeErr := file.Write(records)
@@ -261,12 +274,145 @@ func (state *parallelChunkState) flushCheckpoint(root *os.Root) error {
 	if writeErr != nil {
 		return writeErr
 	}
-	if closeErr != nil {
-		return closeErr
+	return closeErr
+}
+
+// recordParallelOffset records one completed chunk offset and performs disk
+// sync or final whole-file verification outside state.mu so sibling chunk
+// workers never queue behind FlushFileBuffers or SHA-256 hashing.
+func recordParallelOffset(ctx context.Context, root *os.Root, state *parallelChunkState, name string, expected Entry, offset int64, fast bool) (bool, string, error) {
+	state.mu.Lock()
+	if state.checkpointErr != nil {
+		err := state.checkpointErr
+		state.mu.Unlock()
+		return false, "", err
 	}
-	state.pending = state.pending[:0]
-	state.checkpointAt = time.Now()
-	return nil
+	if state.finalized {
+		hash := state.finalHash
+		state.mu.Unlock()
+		return true, hash, nil
+	}
+	if !state.hasOffset(offset) {
+		state.addOffset(offset)
+		state.pending = append(state.pending, offset)
+	}
+	complete := parallelComplete(state)
+	shouldFlush := len(state.pending) > 0 && (complete || len(state.pending) >= 16 || time.Since(state.checkpointAt) >= 3*time.Second)
+	state.mu.Unlock()
+	if !complete && !shouldFlush {
+		return false, "", nil
+	}
+	state.flushMu.Lock()
+	defer state.flushMu.Unlock()
+	return flushOrFinalizeParallelLocked(ctx, root, state, name, expected, fast)
+}
+
+func flushOrFinalizeParallelLocked(ctx context.Context, root *os.Root, state *parallelChunkState, name string, expected Entry, fast bool) (bool, string, error) {
+	for {
+		state.mu.Lock()
+		if state.checkpointErr != nil {
+			err := state.checkpointErr
+			state.mu.Unlock()
+			return false, "", err
+		}
+		if state.finalized {
+			hash := state.finalHash
+			state.mu.Unlock()
+			return true, hash, nil
+		}
+		completeNow := parallelComplete(state)
+		pending := append([]int64(nil), state.pending...)
+		state.pending = state.pending[:0]
+		data, part, journalName, markerSize := state.data, state.part, state.journalName, state.marker.Size
+		state.mu.Unlock()
+
+		if len(pending) > 0 {
+			if err := flushParallelPendingToDisk(root, data, part, journalName, markerSize, pending); err != nil {
+				state.mu.Lock()
+				state.checkpointErr = err
+				state.mu.Unlock()
+				return false, "", err
+			}
+			state.mu.Lock()
+			state.checkpointAt = time.Now()
+			completeNow = parallelComplete(state)
+			morePending := len(state.pending) > 0
+			state.mu.Unlock()
+			if !completeNow {
+				return false, "", nil
+			}
+			if morePending {
+				continue
+			}
+		}
+		if !completeNow {
+			return false, "", nil
+		}
+		return finalizeParallelUnlocked(ctx, root, state, name, expected, fast)
+	}
+}
+
+func finalizeParallelUnlocked(ctx context.Context, root *os.Root, state *parallelChunkState, name string, expected Entry, fast bool) (bool, string, error) {
+	state.mu.Lock()
+	if state.finalized {
+		hash := state.finalHash
+		state.mu.Unlock()
+		return true, hash, nil
+	}
+	data, part, markerSize := state.data, state.part, state.marker.Size
+	state.mu.Unlock()
+
+	if err := checkParallelDataFile(root, data, part, markerSize); err != nil {
+		return false, "", err
+	}
+	partPath, err := RootSafe(root, part)
+	if err != nil {
+		return false, "", err
+	}
+	digest, err := hashReaderArray(ctx, io.NewSectionReader(data, 0, expected.Size))
+	if err != nil {
+		return false, "", err
+	}
+	actual := hex.EncodeToString(digest[:])
+	if !fast && actual != expected.Hash() {
+		state.mu.Lock()
+		resetErr := state.resetOffsets(root)
+		state.mu.Unlock()
+		if resetErr != nil {
+			return false, "", resetErr
+		}
+		return false, "", fmt.Errorf("并行续传文件校验失败")
+	}
+	if dir := path.Dir(name); dir != "." {
+		localDir, safeErr := RootSafe(root, dir)
+		if safeErr != nil {
+			return false, "", safeErr
+		}
+		if err := root.MkdirAll(localDir, 0700); err != nil {
+			return false, "", err
+		}
+	}
+	local, err := RootSafe(root, name)
+	if err != nil {
+		return false, "", err
+	}
+	if err := checkParallelDataFile(root, data, part, markerSize); err != nil {
+		return false, "", err
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.finalized {
+		return true, state.finalHash, nil
+	}
+	state.closeFiles()
+	if err := renameRoot(root, partPath, local); err != nil {
+		return false, "", err
+	}
+	state.finalized = true
+	state.finalHash = actual
+	_ = root.Remove(state.markerName)
+	_ = root.Remove(state.journalName)
+	return true, actual, nil
 }
 
 func (state *parallelChunkState) closeFiles() {
@@ -277,10 +423,14 @@ func (state *parallelChunkState) closeFiles() {
 }
 
 func (state *parallelChunkState) checkData(root *os.Root) error {
-	if state.data == nil {
+	return checkParallelDataFile(root, state.data, state.part, state.marker.Size)
+}
+
+func checkParallelDataFile(root *os.Root, data *os.File, part string, expectedSize int64) error {
+	if data == nil {
 		return fmt.Errorf("续传数据文件已关闭")
 	}
-	local, err := RootSafe(root, state.part)
+	local, err := RootSafe(root, part)
 	if err != nil {
 		return err
 	}
@@ -288,8 +438,8 @@ func (state *parallelChunkState) checkData(root *os.Root) error {
 	if err != nil {
 		return err
 	}
-	held, err := state.data.Stat()
-	if err != nil || !os.SameFile(held, current) || held.Size() != state.marker.Size || !held.Mode().IsRegular() {
+	held, err := data.Stat()
+	if err != nil || !os.SameFile(held, current) || held.Size() != expectedSize || !held.Mode().IsRegular() {
 		return fmt.Errorf("续传数据文件已变化")
 	}
 	return nil

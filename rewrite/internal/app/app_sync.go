@@ -716,6 +716,7 @@ func (a *App) lockTransferPaths(root string, selections []string) (func(), error
 func waitApproval(ctx context.Context, c *engine.Client, jobID string) (engine.Status, error) {
 	var deadline time.Time
 	var state engine.Status
+	wait := 150 * time.Millisecond
 	for {
 		if e := engine.ContextError(ctx); e != nil {
 			return state, e
@@ -756,9 +757,10 @@ func waitApproval(ctx context.Context, c *engine.Client, jobID string) (engine.S
 		if !deadline.IsZero() && time.Now().After(deadline) {
 			return state, fmt.Errorf("等待对端批准超时")
 		}
-		if e := waitControlRetry(ctx, time.Second); e != nil {
+		if e := waitControlRetry(ctx, wait); e != nil {
 			return state, e
 		}
+		wait = min(time.Second, wait*2)
 	}
 }
 
@@ -850,6 +852,9 @@ func (a *App) submit(ctx context.Context, id string) error {
 		}
 		if ctx.Err() != nil {
 			return engine.ErrCancelled
+		}
+		if !engine.IsRetryableTransferError(e) {
+			break
 		}
 		time.Sleep(time.Duration(i+1) * 250 * time.Millisecond)
 	}

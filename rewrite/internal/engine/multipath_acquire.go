@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -229,13 +230,15 @@ func (p *TransferPaths) AcquireBytes(ctx context.Context, bytes int64) (*Client,
 					// so nothing is charged to it.
 				case pathErrorLink:
 					selected.failures++
-					selected.active = false
-					if legacyScheduler() {
-						// v1 relied on the 3 s probe loop to retry immediately.
-						selected.cooldownUntil = time.Time{}
-					} else {
-						selected.cooldownUntil = now.Add(pathCooldown(selected.failures))
-						p.rememberFailureLocked(selected, now)
+					if len(p.paths) > 1 {
+						selected.active = false
+						if legacyScheduler() {
+							// v1 relied on the 3 s probe loop to retry immediately.
+							selected.cooldownUntil = time.Time{}
+						} else {
+							selected.cooldownUntil = now.Add(pathCooldown(selected.failures))
+							p.rememberFailureLocked(selected, now)
+						}
 					}
 				}
 			}
@@ -368,7 +371,7 @@ const (
 // classifyPathError separates "this link is broken" from "the peer refused this
 // operation". Only the first kind is evidence about a route.
 func classifyPathError(err error) pathErrorClass {
-	if err == nil {
+	if err == nil || errors.Is(err, context.Canceled) {
 		return pathErrorNone
 	}
 	if transferStateRetry(err) {
@@ -480,8 +483,10 @@ func (p *TransferPaths) AcquireControl(ctx context.Context) (*Client, func(error
 			}
 		} else if classifyPathError(err) == pathErrorLink {
 			selected.failures++
-			selected.active = false
-			selected.cooldownUntil = time.Now().Add(pathCooldown(selected.failures))
+			if len(p.paths) > 1 {
+				selected.active = false
+				selected.cooldownUntil = time.Now().Add(pathCooldown(selected.failures))
+			}
 		}
 		p.mu.Unlock()
 	}, nil

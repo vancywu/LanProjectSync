@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -188,7 +189,9 @@ func (s *Service) Finish(j *Job, state, message string) {
 	if len(s.Completed) > 100 {
 		s.Completed = s.Completed[:100]
 	}
-	AtomicJSON(filepath.Join(s.Data, "incoming.json"), s.Completed)
+	s.completedSeq++
+	historySeq := s.completedSeq
+	completedBytes, marshalErr := json.Marshal(s.Completed)
 	if !busy {
 		if j.Req.Direction == "push" && len(j.Req.Plan.Actions) > 0 {
 			j.ResultPlan = j.Req.Plan
@@ -200,6 +203,9 @@ func (s *Service) Finish(j *Job, state, message string) {
 		j.Active = nil
 	}
 	s.Mu.Unlock()
+	if marshalErr == nil {
+		s.writeCompletedHistory(historySeq, completedBytes)
+	}
 	if err := s.removeInterrupted(j.ID); err != nil {
 		s.emit("log", "清理续传记录失败："+err.Error())
 	}
@@ -224,10 +230,23 @@ func (s *Service) Finish(j *Job, state, message string) {
 	s.emit("state", nil)
 }
 
+func (s *Service) writeCompletedHistory(seq uint64, data []byte) {
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
+	if seq <= s.writtenHistorySeq {
+		return
+	}
+	if AtomicBytes(filepath.Join(s.Data, "incoming.json"), data) == nil {
+		s.writtenHistorySeq = seq
+	}
+}
+
 // ClearHistory removes completed transfer records while preserving active
 // jobs, project files, backups, and logs. It persists the empty incoming
 // history so a restart does not restore it.
 func (s *Service) ClearHistory() error {
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
 	s.Mu.Lock()
 	old := s.Completed
 	s.Completed = []JobView{}
@@ -247,6 +266,8 @@ func (s *Service) ClearHistory() error {
 		s.Mu.Unlock()
 		return err
 	}
+	s.completedSeq++
+	s.writtenHistorySeq = s.completedSeq
 	s.Mu.Unlock()
 	s.emit("state", nil)
 	return nil
