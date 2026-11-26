@@ -5,10 +5,10 @@ import { formatBytes } from "@/lib/format";
 const useStyles = makeStyles({
   channel: {
     display: "grid",
-    gap: "10px",
-    padding: "14px 16px",
+    gap: "8px",
+    padding: "12px 14px",
     border: "1px solid " + tokens.colorNeutralStroke3,
-    borderRadius: "12px",
+    borderRadius: "9px",
     backgroundColor: tokens.colorNeutralBackground2,
   },
   head: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" },

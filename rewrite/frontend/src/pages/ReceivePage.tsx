@@ -1,14 +1,23 @@
+import { useState } from "react";
 import type { Job } from "@/api";
-import { Badge, Button, ProgressBar, Text, makeStyles, tokens } from "@/ui/fluent";
-import { MailInbox24Regular, Pause24Regular } from "@fluentui/react-icons";
+import * as api from "@/api";
+import { Badge, Button, MessageBar, ProgressBar, Text, makeStyles, tokens } from "@/ui/fluent";
+import {
+  ArrowDownload24Regular,
+  MailInbox24Regular,
+  Pause24Regular,
+  Play24Regular,
+  WindowConsole20Regular,
+} from "@fluentui/react-icons";
 import { runCommand, useAppState } from "@/app/state";
 import PageShell from "@/app/PageShell";
 import { formatBytes, formatDateTime } from "@/lib/format";
-import { jobFinished, jobPausable, jobResumable, jobWaiting } from "@/lib/jobs";
+import { jobFinished, jobPausable, jobResumable, jobRunning, jobWaiting } from "@/lib/jobs";
 import { jobStateLabel, percentOf, phaseLabel, progressSummary, remainingText } from "@/lib/progress";
 import EmptyState from "@/ui/EmptyState";
 import Panel from "@/ui/Panel";
 import MetricStrip from "@/ui/MetricStrip";
+import { List, ListRow } from "@/ui/List";
 
 const useStyles = makeStyles({
   meta: {
@@ -19,8 +28,8 @@ const useStyles = makeStyles({
   progress: {
     display: "grid",
     gap: "6px",
-    padding: "10px 12px",
-    borderRadius: "10px",
+    padding: "9px 12px",
+    borderRadius: "8px",
     backgroundColor: tokens.colorNeutralBackground2,
     border: "1px solid " + tokens.colorNeutralStroke3,
   },
@@ -44,19 +53,65 @@ function describe(job: Job): string {
 export default function ReceivePage({ onReview }: { onReview: (job: Job) => void }) {
   const styles = useStyles();
   const state = useAppState();
+  const [termError, setTermError] = useState("");
   const jobs = state.jobs.filter((job) => !job.outgoing && !jobFinished(job));
+  const waitingJobs = jobs.filter((job) => jobWaiting(job)).length;
+  const runningJobs = jobs.filter((job) => jobRunning(job)).length;
+  const termRequests = state.terminal.requests.filter((req) => req.state === "waiting");
+
+  async function actTerminal(op: "approve" | "reject", id: string) {
+    setTermError("");
+    try {
+      await api.terminal("", { op, id });
+    } catch (error) {
+      setTermError(String(error));
+    }
+  }
+
+  const totalPending = waitingJobs + termRequests.length;
 
   return (
     <PageShell
-      title="接收申请"
-      subtitle="审批来自对端设备的文件与项目同步请求"
-      badge={<Badge appearance="tint" color={jobs.length ? "warning" : "subtle"}>{jobs.length} 个任务</Badge>}
+      title="接收审批"
+      subtitle="统一处理来自对端设备的文件同步请求与远程终端接入申请"
+      badge={<Badge appearance="tint" color={totalPending ? "warning" : "subtle"}>{totalPending} 项待审批</Badge>}
     >
-      {jobs.length === 0 ? (
+      <MetricStrip items={[
+        { label: "待审批同步", value: waitingJobs, icon: <MailInbox24Regular /> },
+        { label: "进行中接收", value: runningJobs, icon: <ArrowDownload24Regular /> },
+        { label: "终端访问申请", value: termRequests.length, icon: <WindowConsole20Regular /> },
+      ]} />
+
+      {termRequests.length > 0 ? (
+        <Panel
+          title="远程终端接入申请"
+          icon={<WindowConsole20Regular />}
+          badge={<Badge appearance="tint" color="warning">{termRequests.length}</Badge>}
+          description="允许后对端可在授权范围内开启本机终端会话"
+        >
+          {termError ? <MessageBar intent="error">{termError}</MessageBar> : null}
+          <List>
+            {termRequests.map((request) => (
+              <ListRow
+                key={request.id}
+                title={request.name || "远程终端请求"}
+                subtitle={(request.device || "未知设备") + " · " + formatDateTime(request.created)}
+                badge={<Badge density="compact" appearance="tint" color="warning">等待批准</Badge>}
+                actions={<>
+                  <Button size="small" appearance="outline" onClick={() => void actTerminal("reject", request.id)}>拒绝</Button>
+                  <Button size="small" appearance="primary" onClick={() => void actTerminal("approve", request.id)}>允许</Button>
+                </>}
+              />
+            ))}
+          </List>
+        </Panel>
+      ) : null}
+
+      {jobs.length === 0 && termRequests.length === 0 ? (
         <EmptyState
           icon={<MailInbox24Regular />}
-          title="暂无接收申请"
-          text="当局域网设备向本机发送文件或请求同步时，申请卡片会出现在这里"
+          title="暂无待处理请求"
+          text="当局域网或异地设备向本机发送文件、发起项目同步或申请远程终端权限时，卡片会集中出现在这里"
         />
       ) : jobs.map((job) => {
         const progress = job.progress;
@@ -79,7 +134,7 @@ export default function ReceivePage({ onReview }: { onReview: (job: Job) => void
               <Button appearance="primary" onClick={() => onReview(job)}>查看{waiting ? "并确认" : "详情"}</Button>
               <span className={styles.spacer} />
               {jobPausable(job) ? <Button appearance="outline" icon={<Pause24Regular />} onClick={() => runCommand({ action: "pause-job", id: job.id })}>暂停</Button> : null}
-              {jobResumable(job) ? <Button appearance="outline" onClick={() => runCommand({ action: "resume-job", id: job.id })}>继续</Button> : null}
+              {jobResumable(job) ? <Button appearance="outline" icon={<Play24Regular />} onClick={() => runCommand({ action: "resume-job", id: job.id })}>继续</Button> : null}
               {job.state === "paused" && !job.can_resume ? <Text className={styles.meta}>等待对方继续</Text> : null}
             </>}
           >

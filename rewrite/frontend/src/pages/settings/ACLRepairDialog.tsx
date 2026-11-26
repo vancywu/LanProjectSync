@@ -9,7 +9,7 @@ const useStyles = makeStyles({
   hint: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, lineHeight: tokens.lineHeightBase200 },
   list: {
     border: "1px solid " + tokens.colorNeutralStroke2,
-    borderRadius: "10px",
+    borderRadius: "9px",
     backgroundColor: tokens.colorNeutralBackground1,
     maxHeight: "42vh",
     overflow: "auto",

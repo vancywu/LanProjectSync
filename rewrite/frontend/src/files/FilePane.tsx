@@ -14,7 +14,7 @@ import { formatBytes, formatShortDateTime } from "@/lib/format";
 import EmptyState from "@/ui/EmptyState";
 import { EntryIcon } from "./EntryIcon";
 
-const ROW_HEIGHT = 38;
+const ROW_HEIGHT = 34;
 const VIRTUAL_THRESHOLD = 200;
 const VIRTUAL_OVERSCAN = 12;
 
@@ -28,31 +28,31 @@ const useStyles = makeStyles({
     height: "100%",
     overflow: "hidden",
     border: "1px solid " + tokens.colorNeutralStroke2,
-    borderRadius: "14px",
+    borderRadius: "10px",
     backgroundColor: tokens.colorNeutralBackground1,
     boxShadow: "var(--gs-card-shadow, none)",
   },
   head: {
     display: "flex",
     alignItems: "center",
-    gap: "10px",
-    padding: "8px 14px",
-    minHeight: "48px",
+    gap: "8px",
+    padding: "6px 12px",
+    minHeight: "40px",
     flexShrink: 0,
     borderBottom: "1px solid " + tokens.colorNeutralStroke3,
     backgroundColor: tokens.colorNeutralBackground2,
   },
   sideIcon: {
-    width: "30px",
-    height: "30px",
+    width: "26px",
+    height: "26px",
     display: "grid",
     placeItems: "center",
     flexShrink: 0,
-    borderRadius: "9px",
+    borderRadius: "7px",
     color: tokens.colorBrandForeground1,
     backgroundColor: tokens.colorBrandBackground2,
     border: "1px solid " + tokens.colorBrandStroke2,
-    "& svg": { width: "17px", height: "17px" },
+    "& svg": { width: "15px", height: "15px" },
   },
   title: {
     minWidth: 0,
@@ -60,6 +60,7 @@ const useStyles = makeStyles({
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
+    fontSize: tokens.fontSizeBase300,
     fontWeight: tokens.fontWeightSemibold,
     color: tokens.colorNeutralForeground1,
   },
@@ -67,8 +68,8 @@ const useStyles = makeStyles({
     display: "flex",
     alignItems: "center",
     gap: "6px",
-    padding: "6px 10px",
-    minHeight: "42px",
+    padding: "5px 8px",
+    minHeight: "36px",
     flexShrink: 0,
     borderBottom: "1px solid " + tokens.colorNeutralStroke3,
   },
@@ -78,21 +79,21 @@ const useStyles = makeStyles({
     alignItems: "center",
     flex: 1,
     minWidth: 0,
-    minHeight: "32px",
-    padding: "0 9px",
+    minHeight: "28px",
+    padding: "0 8px",
     overflow: "hidden",
     border: "1px solid " + tokens.colorNeutralStroke2,
-    borderRadius: "9px",
+    borderRadius: "7px",
     backgroundColor: tokens.colorNeutralBackground2,
   },
   crumbs: { overflowX: "auto", whiteSpace: "nowrap", minWidth: 0, flex: 1 },
   content: { position: "relative", flex: 1, minHeight: 0, overflow: "auto", outlineStyle: "none" },
   columns: {
     display: "grid",
-    gridTemplateColumns: "minmax(0, 1fr) 142px 88px",
+    gridTemplateColumns: "minmax(0, 1fr) 128px 82px",
     alignItems: "center",
-    minHeight: "34px",
-    padding: "0 12px",
+    minHeight: "30px",
+    padding: "0 10px",
     borderBottom: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground2,
     color: tokens.colorNeutralForeground2,
@@ -107,11 +108,11 @@ const useStyles = makeStyles({
     alignItems: "center",
     gap: "4px",
     width: "100%",
-    minHeight: "28px",
+    minHeight: "24px",
     minWidth: 0,
     padding: "0 4px",
     border: 0,
-    borderRadius: "6px",
+    borderRadius: "5px",
     backgroundColor: "transparent",
     color: "inherit",
     fontFamily: "inherit",
@@ -124,11 +125,11 @@ const useStyles = makeStyles({
   list: { display: "flex", flexDirection: "column", minWidth: 0 },
   row: {
     display: "grid",
-    gridTemplateColumns: "minmax(0, 1fr) 142px 88px",
+    gridTemplateColumns: "minmax(0, 1fr) 128px 82px",
     alignItems: "center",
     minHeight: `${ROW_HEIGHT}px`,
     height: `${ROW_HEIGHT}px`,
-    padding: "0 12px",
+    padding: "0 10px",
     borderBottom: "1px solid " + tokens.colorNeutralStroke3,
     color: tokens.colorNeutralForeground1,
     fontSize: tokens.fontSizeBase300,
@@ -148,8 +149,8 @@ const useStyles = makeStyles({
     outlineOffset: "-2px",
     backgroundColor: tokens.colorBrandBackground2,
   },
-  nameCell: { display: "flex", alignItems: "center", gap: "9px", minWidth: 0, paddingInlineEnd: "10px" },
-  fileIcon: { display: "grid", placeItems: "center", width: "22px", height: "22px", flexShrink: 0 },
+  nameCell: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, paddingInlineEnd: "10px" },
+  fileIcon: { display: "grid", placeItems: "center", width: "20px", height: "20px", flexShrink: 0 },
   name: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   modified: {
     minWidth: 0,
@@ -170,7 +171,7 @@ const useStyles = makeStyles({
     fontSize: tokens.fontSizeBase200,
     fontVariantNumeric: "tabular-nums",
   },
-  empty: { display: "grid", placeItems: "center", minHeight: "220px", padding: "16px" },
+  empty: { display: "grid", placeItems: "center", minHeight: "200px", padding: "16px" },
   error: { margin: "10px 12px 0" },
   marquee: {
     position: "fixed",
@@ -185,8 +186,8 @@ const useStyles = makeStyles({
     display: "flex",
     alignItems: "center",
     gap: "10px",
-    padding: "0 14px",
-    minHeight: "32px",
+    padding: "0 12px",
+    minHeight: "28px",
     flexShrink: 0,
     borderTop: "1px solid " + tokens.colorNeutralStroke3,
     backgroundColor: tokens.colorNeutralBackground2,
@@ -397,7 +398,7 @@ export default function FilePane(props: Props) {
         </div>
         <div className={styles.address}>
           <div className={mergeClasses(styles.crumbs, "file-path-scroll")}>
-            <Breadcrumb aria-label={props.label + "路径"}>
+            <Breadcrumb aria-label={props.label + "路径"} size="small">
               <BreadcrumbItem>
                 <BreadcrumbButton onClick={() => props.onCrumb("")}>{props.side === "local" ? "此电脑" : "共享根"}</BreadcrumbButton>
               </BreadcrumbItem>
@@ -502,7 +503,7 @@ export default function FilePane(props: Props) {
                     title={entry.path}
                   >
                     <span className={styles.nameCell}>
-                      <span className={styles.fileIcon}><EntryIcon entry={entry} size={20} /></span>
+                      <span className={styles.fileIcon}><EntryIcon entry={entry} size={18} /></span>
                       <span className={styles.name}>{entry.name}</span>
                     </span>
                     <span className={mergeClasses(styles.modified, "file-column-modified")} title={formatShortDateTime(entry.modified)}>

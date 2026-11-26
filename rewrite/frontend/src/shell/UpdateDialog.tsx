@@ -8,9 +8,9 @@ import AppDialog from "@/ui/AppDialog";
 const useStyles = makeStyles({
   intro: {
     display: "grid",
-    gap: "6px",
-    padding: "12px 14px",
-    borderRadius: "10px",
+    gap: "5px",
+    padding: "10px 12px",
+    borderRadius: "8px",
     backgroundColor: tokens.colorNeutralBackground2,
     border: "1px solid " + tokens.colorNeutralStroke3,
   },
@@ -22,8 +22,8 @@ const useStyles = makeStyles({
     overflowWrap: "anywhere",
     maxHeight: "240px",
     overflowY: "auto",
-    padding: "12px 14px",
-    borderRadius: "10px",
+    padding: "10px 12px",
+    borderRadius: "8px",
     backgroundColor: tokens.colorNeutralBackground2,
     border: "1px solid " + tokens.colorNeutralStroke3,
     lineHeight: tokens.lineHeightBase300,

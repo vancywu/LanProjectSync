@@ -3,6 +3,8 @@ import { Badge, Button, Tooltip, WindowControl, makeStyles, mergeClasses, tokens
 import {
   DocumentQueue24Regular,
   FolderSync24Regular,
+  MailInbox24Regular,
+  Search24Regular,
   Square24Regular,
   SquareMultiple24Regular,
   Subtract24Regular,
@@ -12,16 +14,22 @@ import {
 } from "@fluentui/react-icons";
 import { useAppState } from "@/app/state";
 import { useShell } from "@/app/AppProvider";
+import { buildDeviceViews, devicePresenceTone } from "@/lib/devices";
+import { percentOf } from "@/lib/progress";
+import { formatBytes } from "@/lib/format";
+import PresenceDot from "@/ui/PresenceDot";
+import type { DeviceTab, NavTarget } from "@/types";
 import { Quit, WindowIsMaximised, WindowMinimise, WindowToggleMaximise } from "../../wailsjs/runtime/runtime";
 
 const useStyles = makeStyles({
   root: {
-    display: "flex",
+    display: "grid",
+    gridTemplateColumns: "auto minmax(180px, 1fr) auto",
     alignItems: "center",
     gap: "12px",
-    height: "48px",
+    height: "44px",
     flexShrink: 0,
-    padding: "0 16px",
+    padding: "0 14px",
     borderBottom: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground1,
     userSelect: "none",
@@ -30,103 +38,119 @@ const useStyles = makeStyles({
   brand: {
     display: "flex",
     alignItems: "center",
-    gap: "10px",
+    gap: "9px",
     minWidth: 0,
     flexShrink: 0,
   },
   mark: {
     display: "grid",
     placeItems: "center",
-    width: "30px",
-    height: "30px",
+    width: "26px",
+    height: "26px",
     flexShrink: 0,
-    borderRadius: "9px",
+    borderRadius: "7px",
     backgroundColor: tokens.colorBrandBackground,
-    backgroundImage: "linear-gradient(135deg, var(--gs-accent-from, #1F6FE5), var(--gs-accent-to, #0E4DA4))",
+    backgroundImage: "linear-gradient(135deg, var(--gs-accent-from, #1860D8), var(--gs-accent-to, #103D8C))",
     color: tokens.colorNeutralForegroundOnBrand,
     boxShadow: "var(--gs-primary-shadow, none)",
-    "& svg": { width: "18px", height: "18px" },
-  },
-  titleGroup: {
-    display: "flex",
-    alignItems: "baseline",
-    gap: "8px",
-    minWidth: 0,
+    "& svg": { width: "16px", height: "16px" },
   },
   name: {
     fontWeight: tokens.fontWeightBold,
-    fontSize: tokens.fontSizeBase400,
+    fontSize: tokens.fontSizeBase300,
     letterSpacing: "-0.015em",
     whiteSpace: "nowrap",
     color: tokens.colorNeutralForeground1,
   },
-  edition: {
-    fontSize: tokens.fontSizeBase100,
-    color: tokens.colorNeutralForeground3,
-    whiteSpace: "nowrap",
-    "@media (max-width: 720px)": { display: "none" },
+  centerWrap: {
+    display: "flex",
+    justifyContent: "center",
+    minWidth: 0,
   },
-  status: {
-    display: "inline-flex",
+  paletteTrigger: {
+    display: "flex",
     alignItems: "center",
     gap: "8px",
-    minHeight: "30px",
-    maxWidth: "280px",
-    padding: "4px 13px",
-    border: "1px solid " + tokens.colorBrandStroke2,
-    borderRadius: tokens.borderRadiusCircular,
-    backgroundColor: tokens.colorBrandBackground2,
-    color: tokens.colorBrandForeground1,
-    fontSize: tokens.fontSizeBase200,
-    fontWeight: tokens.fontWeightMedium,
-    whiteSpace: "nowrap",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    transitionDuration: "140ms",
-    transitionProperty: "background-color, border-color",
-  },
-  statusDisconnected: {
+    width: "100%",
+    maxWidth: "420px",
+    height: "30px",
+    padding: "0 10px",
+    borderRadius: "8px",
     border: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground2,
     color: tokens.colorNeutralForeground2,
-    fontWeight: tokens.fontWeightRegular,
+    cursor: "pointer",
+    textAlign: "left",
+    fontSize: tokens.fontSizeBase200,
+    transitionProperty: "background-color, border-color, color",
+    transitionDuration: "130ms",
+    ":hover": {
+      backgroundColor: tokens.colorNeutralBackground1Hover,
+      border: "1px solid " + tokens.colorNeutralStroke1,
+      color: tokens.colorNeutralForeground1,
+    },
+    "& svg": { width: "14px", height: "14px", flexShrink: 0, color: tokens.colorNeutralForeground3 },
   },
-  dot: {
-    width: "8px",
-    height: "8px",
-    borderRadius: "50%",
+  paletteText: {
+    flex: 1,
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    display: "flex",
+    alignItems: "center",
+    gap: "6px",
+  },
+  kbd: {
+    padding: "1px 6px",
+    borderRadius: "5px",
+    border: "1px solid " + tokens.colorNeutralStroke2,
+    backgroundColor: tokens.colorNeutralBackground1,
+    color: tokens.colorNeutralForeground3,
+    fontFamily: tokens.fontFamilyMonospace,
+    fontSize: "11px",
+    lineHeight: "16px",
     flexShrink: 0,
+    "@media (max-width: 820px)": { display: "none" },
   },
-  dotConnected: {
-    backgroundColor: tokens.colorPaletteGreenForeground1,
-    boxShadow: "0 0 0 3px " + tokens.colorPaletteGreenBackground1,
+  rightCluster: {
+    display: "flex",
+    alignItems: "center",
+    gap: "6px",
+    justifySelf: "end",
   },
-  dotIdle: {
-    backgroundColor: tokens.colorPaletteYellowForeground1,
-  },
-  spacer: { flex: 1 },
   actions: {
     display: "flex",
     alignItems: "center",
-    gap: "4px",
-    padding: "3px",
-    borderRadius: "10px",
+    gap: "3px",
+    padding: "2px",
+    borderRadius: "8px",
     backgroundColor: tokens.colorNeutralBackground2,
     border: "1px solid " + tokens.colorNeutralStroke3,
   },
   iconButton: {
-    minWidth: "32px",
-    minHeight: "30px",
-    paddingInline: "8px",
-    borderRadius: "7px",
+    minWidth: "28px",
+    minHeight: "26px",
+    paddingInline: "7px",
+    borderRadius: "6px",
   },
-  queueIcon: { position: "relative", display: "grid", placeItems: "center", width: "18px", height: "18px" },
+  liveQueueBtn: {
+    minHeight: "26px",
+    paddingInline: "9px",
+    borderRadius: "6px",
+    gap: "6px",
+    fontSize: tokens.fontSizeBase200,
+    fontVariantNumeric: "tabular-nums",
+    color: tokens.colorBrandForeground1,
+    backgroundColor: tokens.colorBrandBackground2,
+  },
+  iconWrap: { position: "relative", display: "grid", placeItems: "center", width: "16px", height: "16px" },
   badge: {
     position: "absolute",
     top: "-6px",
-    right: "-9px",
-    minWidth: "18px",
-    minHeight: "18px",
+    right: "-8px",
+    minWidth: "16px",
+    minHeight: "16px",
     paddingInline: "4px",
     paddingBlock: "0px",
     pointerEvents: "none",
@@ -134,22 +158,43 @@ const useStyles = makeStyles({
   windowControls: {
     display: "flex",
     alignSelf: "stretch",
-    marginInlineStart: "6px",
-    marginInlineEnd: "-16px",
+    height: "44px",
+    marginBlock: "-7px",
+    marginInlineStart: "4px",
+    marginInlineEnd: "-14px",
     borderLeft: "1px solid " + tokens.colorNeutralStroke3,
   },
 });
 
+const DEVICE_TAB_LABELS: Record<DeviceTab, string> = {
+  overview: "概览",
+  sync: "项目同步",
+  files: "文件管理",
+  terminal: "远程终端",
+};
+
 interface Props {
+  target: NavTarget;
+  activeDeviceKey: string;
+  deviceTab: DeviceTab;
+  pendingCount: number;
   queueCount: number;
   onQueue: () => void;
+  onReceive: () => void;
+  onCommandPalette: () => void;
 }
 
-export default function AppHeader({ queueCount, onQueue }: Props) {
+export default function AppHeader({
+  target, activeDeviceKey, deviceTab, pendingCount, queueCount, onQueue, onReceive, onCommandPalette,
+}: Props) {
   const styles = useStyles();
   const state = useAppState();
   const { mode, toggleMode } = useShell();
-  const peer = state.peer;
+  const devices = buildDeviceViews(state);
+  const focusedDevice = target === "device"
+    ? devices.find((d) => d.key === activeDeviceKey) || null
+    : devices.find((d) => d.activePeer) || null;
+
   const desktopWindow = typeof window !== "undefined"
     ? window as Window & { go?: { main?: { App?: unknown } }; runtime?: { WindowMinimise?: () => void } }
     : null;
@@ -176,65 +221,119 @@ export default function AppHeader({ queueCount, onQueue }: Props) {
     toggleMaximise();
   }
 
+  const transferring = state.busy || state.receiving || state.file_transfer.active;
+  const progressPct = state.file_transfer.active && state.file_transfer.file_total > 0
+    ? Math.round((state.file_transfer.file_done / state.file_transfer.file_total) * 100)
+    : percentOf(state.progress);
+  const speed = state.file_transfer.active ? state.file_transfer.speed : state.progress.speed;
+
   return (
     <header className={mergeClasses(styles.root, "app-header")} onDoubleClick={onDoubleClick}>
       <div className={styles.brand}>
         <div className={styles.mark}><FolderSync24Regular /></div>
-        <div className={styles.titleGroup}>
-          <span className={styles.name}>GeneralStore</span>
-          <span className={styles.edition}>局域网协作工作台</span>
-        </div>
+        <span className={styles.name}>GeneralStore</span>
       </div>
 
-      <span
-        className={mergeClasses(styles.status, !peer && styles.statusDisconnected)}
-        title={peer ? peer.name : state.name}
-      >
-        <span className={mergeClasses(styles.dot, peer ? styles.dotConnected : styles.dotIdle)} />
-        {peer ? "已连接 " + peer.name : "未连接设备"}
-      </span>
-
-      <div className={styles.spacer} />
-
-      <div className={styles.actions}>
-        <Tooltip content="传输队列" relationship="label">
-          <Button
-            className={styles.iconButton}
-            appearance="subtle"
-            size="small"
-            icon={
-              <span className={styles.queueIcon}>
-                <DocumentQueue24Regular />
-                {queueCount > 0 ? (
-                  <Badge density="compact" className={styles.badge} appearance="filled" color="danger" size="small">
-                    {queueCount}
-                  </Badge>
-                ) : null}
-              </span>
-            }
-            onClick={onQueue}
-            aria-label="传输队列"
-          />
-        </Tooltip>
-        <Tooltip content={mode === "dark" ? "切换到浅色主题" : "切换到深色主题"} relationship="label">
-          <Button
-            className={styles.iconButton}
-            appearance="subtle"
-            size="small"
-            icon={mode === "dark" ? <WeatherSunny24Regular /> : <WeatherMoon24Regular />}
-            onClick={toggleMode}
-            aria-label="切换主题"
-          />
-        </Tooltip>
+      <div className={styles.centerWrap}>
+        <button
+          type="button"
+          className={styles.paletteTrigger}
+          onClick={onCommandPalette}
+          aria-label="打开命令面板"
+          title="快速搜索设备、工作区或操作 (Ctrl+K)"
+        >
+          <Search24Regular />
+          <span className={styles.paletteText}>
+            {focusedDevice ? (
+              <>
+                <PresenceDot tone={devicePresenceTone(focusedDevice)} size="sm" />
+                <span>{focusedDevice.name}</span>
+                {target === "device" ? <span style={{ opacity: 0.65 }}>· {DEVICE_TAB_LABELS[deviceTab]}</span> : null}
+              </>
+            ) : (
+              <span>搜索设备、切换页面或运行操作…</span>
+            )}
+          </span>
+          <span className={styles.kbd}>Ctrl K</span>
+        </button>
       </div>
 
-      {desktop ? (
-        <div className={styles.windowControls}>
-          <WindowControl icon={<Subtract24Regular />} title="最小化" aria-label="最小化" onClick={() => { if (canControlWindow) WindowMinimise(); }} />
-          <WindowControl icon={maximised ? <SquareMultiple24Regular /> : <Square24Regular />} title={maximised ? "还原" : "最大化"} aria-label={maximised ? "还原" : "最大化"} onClick={toggleMaximise} />
-          <WindowControl close icon={<Dismiss24Regular />} title="关闭" aria-label="关闭" onClick={() => { if (canControlWindow) Quit(); }} />
+      <div className={styles.rightCluster}>
+        <div className={styles.actions}>
+          <Tooltip content={pendingCount > 0 ? `${pendingCount} 项待审批请求` : "接收审批"} relationship="label">
+            <Button
+              className={styles.iconButton}
+              appearance="subtle"
+              size="small"
+              icon={
+                <span className={styles.iconWrap}>
+                  <MailInbox24Regular />
+                  {pendingCount > 0 ? (
+                    <Badge density="compact" className={styles.badge} appearance="filled" color="danger" size="small">
+                      {pendingCount}
+                    </Badge>
+                  ) : null}
+                </span>
+              }
+              onClick={onReceive}
+              aria-label="接收审批"
+            />
+          </Tooltip>
+
+          <Tooltip content="传输队列" relationship="label">
+            {transferring ? (
+              <Button
+                className={styles.liveQueueBtn}
+                appearance="subtle"
+                size="small"
+                icon={<DocumentQueue24Regular />}
+                onClick={onQueue}
+                aria-label="传输队列"
+              >
+                {progressPct !== undefined ? `${Math.round(progressPct)}%` : "传输中"}
+                {speed > 0 ? ` · ${formatBytes(speed)}/s` : ""}
+              </Button>
+            ) : (
+              <Button
+                className={styles.iconButton}
+                appearance="subtle"
+                size="small"
+                icon={
+                  <span className={styles.iconWrap}>
+                    <DocumentQueue24Regular />
+                    {queueCount > 0 ? (
+                      <Badge density="compact" className={styles.badge} appearance="filled" color="brand" size="small">
+                        {queueCount}
+                      </Badge>
+                    ) : null}
+                  </span>
+                }
+                onClick={onQueue}
+                aria-label="传输队列"
+              />
+            )}
+          </Tooltip>
+
+          <Tooltip content={mode === "dark" ? "切换到浅色主题" : "切换到深色主题"} relationship="label">
+            <Button
+              className={styles.iconButton}
+              appearance="subtle"
+              size="small"
+              icon={mode === "dark" ? <WeatherSunny24Regular /> : <WeatherMoon24Regular />}
+              onClick={toggleMode}
+              aria-label="切换主题"
+            />
+          </Tooltip>
         </div>
-      ) : null}
+
+        {desktop ? (
+          <div className={styles.windowControls}>
+            <WindowControl icon={<Subtract24Regular />} title="最小化" aria-label="最小化" onClick={() => { if (canControlWindow) WindowMinimise(); }} />
+            <WindowControl icon={maximised ? <SquareMultiple24Regular /> : <Square24Regular />} title={maximised ? "还原" : "最大化"} aria-label={maximised ? "还原" : "最大化"} onClick={toggleMaximise} />
+            <WindowControl close icon={<Dismiss24Regular />} title="关闭" aria-label="关闭" onClick={() => { if (canControlWindow) Quit(); }} />
+          </div>
+        ) : null}
+      </div>
     </header>
   );
 }

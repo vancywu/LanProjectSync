@@ -9,17 +9,32 @@ import {
   Select, Spinner, Text, Tooltip, makeStyles, tokens,
 } from "@/ui/fluent";
 import {
-  ArrowClockwise24Regular, ArrowDownload24Regular, ArrowUpload24Regular, ClipboardPaste24Regular,
-  Copy24Regular, Delete24Regular, Dismiss24Regular, DocumentText24Regular,
-  FolderAdd24Regular, FolderOpen24Regular, Pause24Regular, Play24Regular,
-  Rename24Regular, Save24Regular, Search24Regular,
+  ArrowClockwise24Regular,
+  ArrowDownload24Regular,
+  ArrowUpload24Regular,
+  ChevronDown16Regular,
+  ChevronUp16Regular,
+  ClipboardPaste24Regular,
+  Copy24Regular,
+  Delete24Regular,
+  Dismiss24Regular,
+  DocumentText24Regular,
+  FolderAdd24Regular,
+  FolderOpen24Regular,
+  Pause24Regular,
+  Play24Regular,
+  PlugConnected24Regular,
+  Rename24Regular,
+  Save24Regular,
+  Search24Regular,
 } from "@fluentui/react-icons";
 import * as api from "@/api";
 import type { FileEntry, FileListing, FileRoot, Peer } from "@/api";
 import { runCommand, useAppState } from "@/app/state";
 import { useShell } from "@/app/AppProvider";
 import { fileQueue, useFileQueue } from "@/files/queue";
-import { formatBytes, formatShortDateTime } from "@/lib/format";
+import type { DeviceView } from "@/lib/devices";
+import { formatBytes } from "@/lib/format";
 import { isTextFile, parentRemotePath, sortEntries } from "@/lib/explorer";
 import FilePane from "@/files/FilePane";
 import type { Crumb } from "@/files/FilePane";
@@ -32,26 +47,26 @@ const useStyles = makeStyles({
     height: "100%",
     minHeight: 0,
     overflow: "hidden",
-    backgroundColor: tokens.colorNeutralBackground2,
+    backgroundColor: "transparent",
   },
   toolbar: {
     display: "flex",
     alignItems: "center",
-    gap: "10px",
+    gap: "8px",
     flexWrap: "wrap",
-    padding: "10px 16px",
+    padding: "8px 14px",
     flexShrink: 0,
-    borderBottom: "1px solid " + tokens.colorNeutralStroke3,
+    borderBottom: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground1,
   },
   group: {
     display: "flex",
     alignItems: "center",
-    gap: "8px",
+    gap: "6px",
     minWidth: 0,
     flexShrink: 0,
-    padding: "4px 8px",
-    borderRadius: "10px",
+    padding: "3px 7px",
+    borderRadius: "8px",
     backgroundColor: tokens.colorNeutralBackground2,
     border: "1px solid " + tokens.colorNeutralStroke3,
   },
@@ -61,24 +76,17 @@ const useStyles = makeStyles({
     fontWeight: tokens.fontWeightSemibold,
     whiteSpace: "nowrap",
   },
-  rootSelect: { width: "180px", minWidth: "150px" },
-  deviceSelect: { width: "175px", minWidth: "145px" },
-  projectSelect: { width: "165px", minWidth: "130px" },
-  search: { width: "min(230px, 24vw)", minWidth: "150px", marginInlineStart: "auto" },
-  actionBar: {
+  rootSelect: { width: "168px", minWidth: "136px" },
+  deviceSelect: { width: "165px", minWidth: "136px" },
+  projectSelect: { width: "160px", minWidth: "124px" },
+  transferCluster: {
     display: "flex",
     alignItems: "center",
-    justifyContent: "center",
-    gap: "10px",
-    padding: "8px 16px",
-    minHeight: "50px",
-    flexShrink: 0,
-    borderBottom: "1px solid " + tokens.colorNeutralStroke3,
-    backgroundColor: tokens.colorNeutralBackground2,
+    gap: "6px",
+    marginInline: "auto",
   },
-  actionButton: { minWidth: "148px" },
-  actionHint: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
-  panes: { flex: 1, display: "flex", gap: "12px", minHeight: 0, minWidth: 0, padding: "12px 16px", overflow: "hidden" },
+  search: { width: "min(200px, 20vw)", minWidth: "136px" },
+  panes: { flex: 1, display: "flex", gap: "10px", minHeight: 0, minWidth: 0, padding: "10px 14px", overflow: "hidden" },
   paneWrap: { flex: 1, minWidth: 0, minHeight: 0, display: "flex" },
   remoteEmpty: {
     flex: 1,
@@ -87,7 +95,7 @@ const useStyles = makeStyles({
     display: "grid",
     placeItems: "center",
     border: "1px solid " + tokens.colorNeutralStroke2,
-    borderRadius: "14px",
+    borderRadius: "10px",
     backgroundColor: tokens.colorNeutralBackground1,
     boxShadow: "var(--gs-card-shadow, none)",
   },
@@ -96,14 +104,17 @@ const useStyles = makeStyles({
     flexDirection: "column",
     gap: "6px",
     flexShrink: 0,
-    maxHeight: "168px",
-    minHeight: "80px",
-    padding: "10px 16px",
+    padding: "6px 14px",
     borderTop: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground1,
   },
-  queueHead: { display: "flex", alignItems: "center", gap: "8px", minHeight: "28px", flexShrink: 0 },
-  queueTitle: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase300 },
+  queueExpanded: {
+    maxHeight: "152px",
+    minHeight: "76px",
+    padding: "8px 14px",
+  },
+  queueHead: { display: "flex", alignItems: "center", gap: "8px", minHeight: "26px", flexShrink: 0 },
+  queueTitle: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase200 },
   queueMeta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   queueActions: { display: "flex", alignItems: "center", gap: "4px", marginInlineStart: "auto" },
   queueBody: { display: "grid", gap: "5px", minHeight: 0, overflowY: "auto", scrollbarGutter: "stable" },
@@ -122,9 +133,9 @@ const useStyles = makeStyles({
     display: "flex",
     alignItems: "center",
     gap: "8px",
-    minHeight: "30px",
-    padding: "4px 8px",
-    borderRadius: "8px",
+    minHeight: "28px",
+    padding: "3px 8px",
+    borderRadius: "7px",
     backgroundColor: tokens.colorNeutralBackground2,
     border: "1px solid " + tokens.colorNeutralStroke3,
   },
@@ -188,10 +199,17 @@ function durationText(seconds: number): string {
 }
 
 interface Props {
+  embedded?: boolean;
+  device?: DeviceView;
+  preferredRemoteProject?: string;
+  connecting?: boolean;
+  onConnect?: () => void;
   onOpenTerminal?: (hostKey: string, project: string, dir: string) => void;
 }
 
-export default function FilesPage({ onOpenTerminal }: Props) {
+export default function FilesPage({
+  embedded = false, device, preferredRemoteProject, connecting: extConnecting = false, onConnect, onOpenTerminal,
+}: Props) {
   const styles = useStyles();
   const state = useAppState();
   const queue = useFileQueue();
@@ -216,14 +234,17 @@ export default function FilesPage({ onOpenTerminal }: Props) {
   const [prompt, setPrompt] = useState<Prompt>(null);
   const [clip, setClip] = useState<Clip | null>(null);
   const [dropTarget, setDropTarget] = useState("");
+  const [queueExpanded, setQueueExpanded] = useState(false);
   const [editor, setEditor] = useState<EditorState>({ open: false, side: "local", project: "", entry: null, content: "", hash: "", size: 0, loading: false, saving: false, error: "" });
 
   const drag = useRef<{ side: Side; entries: FileEntry[]; project?: string; hostId?: string; copy: boolean } | null>(null);
   const last = useRef<Record<Side, string | null>>({ local: null, remote: null });
   const seqLocal = useRef(0);
   const seqRemote = useRef(0);
-  const routeRef = useRef({ localPath, remotePath, remoteProject, peerId: state.peer?.id || "" });
-  routeRef.current = { localPath, remotePath, remoteProject, peerId: state.peer?.id || "" };
+
+  const peerReady = device ? device.activePeer && !!state.peer : !!state.peer;
+  const routeRef = useRef({ localPath, remotePath, remoteProject, peerId: peerReady ? state.peer?.id || "" : "" });
+  routeRef.current = { localPath, remotePath, remoteProject, peerId: peerReady ? state.peer?.id || "" : "" };
 
   const localEntries = useMemo(() => sortEntries(localListing), [localListing]);
   const remoteEntries = useMemo(() => sortEntries(remoteListing), [remoteListing]);
@@ -239,16 +260,16 @@ export default function FilesPage({ onOpenTerminal }: Props) {
     );
   }, [roots, localPath]);
   const localWritable = activeLocalRoot?.writable ?? true;
-  const peerProjects = state.peer?.projects ?? [];
+  const peerProjects = peerReady ? (state.peer?.projects ?? []) : [];
   const activeRemoteProject = useMemo(
     () => peerProjects.find((project) => project.id === remoteProject),
     [peerProjects, remoteProject],
   );
-  const remoteWritable = !!activeRemoteProject?.file_write && !!remoteListing && !remoteListing.read_only;
-  const remoteReady = !!state.peer && !!activeRemoteProject;
+  const remoteWritable = peerReady && !!activeRemoteProject?.file_write && !!remoteListing && !remoteListing.read_only;
+  const remoteReady = peerReady && !!activeRemoteProject;
   const deviceOptions = useMemo<DeviceOption[]>(() => {
     const list: DeviceOption[] = state.devices.map(({ id, name, address, connected, verified }) => ({ id, name, address, connected, verified }));
-    if (state.peer && !list.some((device) => device.id === state.peer?.id)) {
+    if (state.peer && !list.some((item) => item.id === state.peer?.id)) {
       list.unshift({ id: state.peer.id, name: state.peer.name, address: "", connected: true, verified: true });
     }
     return list;
@@ -264,7 +285,7 @@ export default function FilesPage({ onOpenTerminal }: Props) {
   }, []);
 
   useEffect(() => {
-    if (!state.peer) {
+    if (!peerReady || !state.peer) {
       seqRemote.current += 1;
       setMenu(null);
       setRemoteListing(null);
@@ -277,17 +298,19 @@ export default function FilesPage({ onOpenTerminal }: Props) {
       return;
     }
     setSelectedDevice(state.peer.id);
-    const first = state.peer.projects[0]?.id || "";
-    setRemoteProject(first);
+    const chosen = (preferredRemoteProject && state.peer.projects.some((p) => p.id === preferredRemoteProject))
+      ? preferredRemoteProject
+      : (state.peer.projects[0]?.id || "");
+    setRemoteProject(chosen);
     setRemotePath("");
     setRemoteListing(null);
     setRemoteError("");
     setMenu(null);
     setSelection((current) => ({ ...current, remote: [] }));
     setHistory((current) => ({ ...current, remote: { items: [], index: -1 } }));
-    if (first) void loadRemote(first, "");
+    if (chosen) void loadRemote(chosen, "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.peer?.id]);
+  }, [peerReady, state.peer?.id, preferredRemoteProject]);
 
   function pushHistory(side: Side, path: string) {
     setHistory((current) => {
@@ -664,10 +687,10 @@ export default function FilesPage({ onOpenTerminal }: Props) {
   }
 
   async function connectSelectedDevice() {
-    const device = deviceOptions.find((item) => item.id === selectedDevice);
-    if (!device?.address || device.id === state.peer?.id) return;
+    const chosen = deviceOptions.find((item) => item.id === selectedDevice);
+    if (!chosen?.address || chosen.id === state.peer?.id) return;
     setConnecting(true);
-    try { await runCommand({ action: "connect", address: device.address }); }
+    try { await runCommand({ action: "connect", address: chosen.address }); }
     finally { setConnecting(false); }
   }
 
@@ -686,33 +709,64 @@ export default function FilesPage({ onOpenTerminal }: Props) {
     ? Math.min(1, (currentProgress.done + currentFileProgress) / currentProgress.total)
     : currentProgress.file_total > 0 ? Math.min(1, currentFileProgress) : undefined;
   const queueTasks = queue.tasks.filter((task) => task.status !== "done").slice(-6).reverse();
+  const hasFailed = queueTasks.some((t) => t.status === "failed");
+  const showQueueBody = queueExpanded || currentProgress.active || activeQueueCount > 0 || hasFailed;
+  const effectiveConnecting = connecting || extConnecting;
 
   return (
     <div className={styles.root}>
       <div className={styles.toolbar}>
         <div className={styles.group}>
           <span className={styles.groupLabel}>本机</span>
-          <Select className={styles.rootSelect} value={activeLocalRoot?.path || ""} onChange={(event) => navigate("local", event.target.value)} aria-label="本机目录">
+          <Select size="small" className={styles.rootSelect} value={activeLocalRoot?.path || ""} onChange={(event) => navigate("local", event.target.value)} aria-label="本机目录">
             {roots.map((root) => <option key={root.id} value={root.path}>{root.kind === "project" ? "项目 · " + root.name : root.name}</option>)}
           </Select>
         </div>
+
+        <div className={styles.transferCluster}>
+          <Button
+            size="small"
+            appearance="primary"
+            icon={<ArrowUpload24Regular />}
+            disabled={!remoteReady || !remoteWritable || localSelectedCount === 0}
+            onClick={uploadSelection}
+          >
+            上传 {localSelectedCount ? localSelectedCount + " 项" : "所选"} →
+          </Button>
+          <Button
+            size="small"
+            appearance="secondary"
+            icon={<ArrowDownload24Regular />}
+            disabled={!remoteReady || remoteSelectedCount === 0}
+            onClick={downloadSelection}
+          >
+            ← 下载 {remoteSelectedCount ? remoteSelectedCount + " 项" : "所选"}
+          </Button>
+        </div>
+
         <div className={styles.group}>
-          <span className={styles.groupLabel}>对端</span>
-          <Select className={styles.deviceSelect} value={selectedDevice} disabled={queueBusy} onChange={(event) => {
-            const id = event.target.value;
-            setSelectedDevice(id);
-            const device = deviceOptions.find((item) => item.id === id);
-            if (device?.address && device.id !== state.peer?.id) {
-              setConnecting(true);
-              void runCommand({ action: "connect", address: device.address }).finally(() => setConnecting(false));
-            }
-          }} aria-label="远程设备">
-            <option value="">选择设备</option>
-            {deviceOptions.map((device) => <option key={device.id} value={device.id}>{device.name}{device.connected ? " · 在线" : device.verified ? " · 已配对" : " · 未配对"}</option>)}
-          </Select>
-          {state.peer && selectedDevice === state.peer.id ? <Badge size="small" appearance="tint" color="success">已连接</Badge>
-            : <Button size="small" appearance="secondary" disabled={!selectedDevice || connecting} onClick={() => void connectSelectedDevice()}>{connecting ? "连接中" : "连接"}</Button>}
-          <Select className={styles.projectSelect} value={remoteProject} disabled={!state.peer || queueBusy} onChange={(event) => {
+          {!embedded ? (
+            <>
+              <span className={styles.groupLabel}>对端</span>
+              <Select size="small" className={styles.deviceSelect} value={selectedDevice} disabled={queueBusy} onChange={(event) => {
+                const id = event.target.value;
+                setSelectedDevice(id);
+                const chosen = deviceOptions.find((item) => item.id === id);
+                if (chosen?.address && chosen.id !== state.peer?.id) {
+                  setConnecting(true);
+                  void runCommand({ action: "connect", address: chosen.address }).finally(() => setConnecting(false));
+                }
+              }} aria-label="远程设备">
+                <option value="">选择设备</option>
+                {deviceOptions.map((item) => <option key={item.id} value={item.id}>{item.name}{item.connected ? " · 在线" : item.verified ? " · 已配对" : " · 未配对"}</option>)}
+              </Select>
+              {peerReady && selectedDevice === state.peer?.id ? null
+                : <Button size="small" appearance="secondary" disabled={!selectedDevice || effectiveConnecting} onClick={() => void connectSelectedDevice()}>{effectiveConnecting ? "连接中" : "连接"}</Button>}
+            </>
+          ) : (
+            <span className={styles.groupLabel}>{device?.name || "对端"}</span>
+          )}
+          <Select size="small" className={styles.projectSelect} value={remoteProject} disabled={!peerReady || queueBusy} onChange={(event) => {
             const project = event.target.value;
             setRemoteProject(project);
             setRemotePath("");
@@ -727,30 +781,9 @@ export default function FilesPage({ onOpenTerminal }: Props) {
             {peerProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
           </Select>
         </div>
-        <Input className={styles.search} value={search} contentBefore={<Search24Regular />} placeholder="筛选两侧当前目录" aria-label="筛选文件"
-          onChange={(_, data) => changeSearch(data.value)} />
-      </div>
 
-      <div className={styles.actionBar}>
-        <Button
-          className={styles.actionButton}
-          appearance="primary"
-          icon={<ArrowUpload24Regular />}
-          disabled={!remoteReady || !remoteWritable || localSelectedCount === 0}
-          onClick={uploadSelection}
-        >
-          上传 {localSelectedCount ? localSelectedCount + " 项" : "所选文件"} →
-        </Button>
-        <Button
-          className={styles.actionButton}
-          appearance="secondary"
-          icon={<ArrowDownload24Regular />}
-          disabled={!remoteReady || remoteSelectedCount === 0}
-          onClick={downloadSelection}
-        >
-          ← 下载 {remoteSelectedCount ? remoteSelectedCount + " 项" : "所选文件"}
-        </Button>
-        <Text className={styles.actionHint}>也可拖动文件到另一侧 · 双击文件夹进入</Text>
+        <Input size="small" className={styles.search} value={search} contentBefore={<Search24Regular />} placeholder="筛选当前目录" aria-label="筛选文件"
+          onChange={(_, data) => changeSearch(data.value)} />
       </div>
 
       <div className={styles.panes}>
@@ -787,54 +820,74 @@ export default function FilesPage({ onOpenTerminal }: Props) {
               emptyHint={remoteWritable ? "把本机文件拖到这里即可上传" : "该共享项目为只读，可浏览和下载"} />
           ) : (
             <div className={styles.remoteEmpty}>
-              <EmptyState icon={<FolderOpen24Regular />} title={state.peer ? "此设备没有共享项目" : "选择或连接一台设备"}
-                text={state.peer ? "当前设备未共享可浏览的项目目录" : "可在上方选择设备并连接，无需离开文件管理"}
-                action={connecting ? <Spinner size="small" label="正在连接" /> : undefined} />
+              <EmptyState
+                icon={peerReady ? <FolderOpen24Regular /> : <PlugConnected24Regular />}
+                title={peerReady ? "此设备没有共享项目" : device ? `尚未连接到 ${device.name}` : "选择或连接一台设备"}
+                text={peerReady ? "当前设备未共享可浏览的项目目录" : device ? "连接该设备后即可在此浏览其共享目录并拖拽双向传输" : "可在上方选择设备并连接，无需离开文件管理"}
+                action={effectiveConnecting ? <Spinner size="small" label="正在连接" /> : onConnect && device?.address ? (
+                  <Button appearance="primary" icon={<PlugConnected24Regular />} onClick={onConnect}>
+                    {device.verified ? "连接设备" : "配对并连接"}
+                  </Button>
+                ) : undefined}
+              />
             </div>
           )}
         </div>
       </div>
 
-      <section className={styles.queue} aria-label="文件传输队列">
+      <section className={showQueueBody ? `${styles.queue} ${styles.queueExpanded}` : styles.queue} aria-label="文件传输队列">
         <div className={styles.queueHead}>
+          <Button
+            size="small"
+            appearance="subtle"
+            icon={showQueueBody ? <ChevronDown16Regular /> : <ChevronUp16Regular />}
+            onClick={() => setQueueExpanded((v) => !v)}
+            aria-label={showQueueBody ? "收起传输队列" : "展开传输队列"}
+          />
           <Text className={styles.queueTitle}>文件传输</Text>
-          {activeQueueCount ? <Badge size="small" appearance="tint">{activeQueueCount} 项进行中或等待</Badge> : <Text className={styles.queueMeta}>{queue.tasks.filter((task) => task.status === "done").length ? "最近任务已完成" : "空闲"}</Text>}
-          {queue.paused ? <Badge size="small" appearance="tint" color="warning">队列已暂停</Badge> : null}
+          {activeQueueCount ? <Badge density="compact" size="small" appearance="tint" color="brand">{activeQueueCount} 项进行中</Badge> : <Text className={styles.queueMeta}>{queue.tasks.filter((task) => task.status === "done").length ? "最近任务已完成" : "空闲 · 支持拖拽跨栏或 Shift 多选"}</Text>}
+          {queue.paused ? <Badge density="compact" size="small" appearance="tint" color="warning">队列已暂停</Badge> : null}
           <span className={styles.grow} />
           <div className={styles.queueActions}>
-            <Tooltip content={queue.paused ? "继续排队任务" : "暂停后续任务"} relationship="label">
-              <Button size="small" appearance="subtle" icon={queue.paused ? <Play24Regular /> : <Pause24Regular />}
-                disabled={activeQueueCount === 0 && !queue.paused} onClick={() => queue.paused ? fileQueue.resume() : fileQueue.pause()} aria-label={queue.paused ? "继续队列" : "暂停队列"} />
-            </Tooltip>
-            <Button size="small" appearance="subtle" icon={<Dismiss24Regular />} disabled={!activeTask} onClick={() => void fileQueue.cancelCurrent()}>取消当前</Button>
-            <Button size="small" appearance="subtle" disabled={activeQueueCount === 0} onClick={() => void fileQueue.cancelAll()}>取消全部</Button>
-            <Button size="small" appearance="subtle" disabled={!queue.tasks.some((task) => task.status === "done" || task.status === "failed" || task.status === "cancelled")} onClick={() => fileQueue.clear()}>清理已结束</Button>
+            {(activeQueueCount > 0 || queue.paused) ? (
+              <Tooltip content={queue.paused ? "继续排队任务" : "暂停后续任务"} relationship="label">
+                <Button size="small" appearance="subtle" icon={queue.paused ? <Play24Regular /> : <Pause24Regular />}
+                  onClick={() => queue.paused ? fileQueue.resume() : fileQueue.pause()} aria-label={queue.paused ? "继续队列" : "暂停队列"} />
+              </Tooltip>
+            ) : null}
+            {activeTask ? <Button size="small" appearance="subtle" icon={<Dismiss24Regular />} onClick={() => void fileQueue.cancelCurrent()}>取消当前</Button> : null}
+            {activeQueueCount > 0 ? <Button size="small" appearance="subtle" onClick={() => void fileQueue.cancelAll()}>取消全部</Button> : null}
+            {queue.tasks.some((task) => task.status === "done" || task.status === "failed" || task.status === "cancelled") ? (
+              <Button size="small" appearance="subtle" onClick={() => fileQueue.clear()}>清理已结束</Button>
+            ) : null}
           </div>
         </div>
-        <div className={styles.queueBody}>
-          {currentProgress.active ? (
-            <div className={styles.progressLine}>
-              <div className={styles.progressMeta}>
-                <Text className={styles.progressName}>{currentProgress.op} · {currentProgress.current || activeTask?.label || "正在传输"}</Text>
-                {currentProgress.total > 0 ? <span>{currentProgress.done} / {currentProgress.total} 个文件</span> : null}
-                {currentProgress.file_total > 0 ? <span>{formatBytes(currentProgress.file_done)} / {formatBytes(currentProgress.file_total)}</span> : null}
-                {currentProgress.speed > 0 ? <span>{formatBytes(currentProgress.speed)}/秒</span> : null}
-                {currentProgress.remaining > 0 ? <span>剩余 {durationText(currentProgress.remaining)}</span> : null}
+        {showQueueBody ? (
+          <div className={styles.queueBody}>
+            {currentProgress.active ? (
+              <div className={styles.progressLine}>
+                <div className={styles.progressMeta}>
+                  <Text className={styles.progressName}>{currentProgress.op} · {currentProgress.current || activeTask?.label || "正在传输"}</Text>
+                  {currentProgress.total > 0 ? <span>{currentProgress.done} / {currentProgress.total} 个文件</span> : null}
+                  {currentProgress.file_total > 0 ? <span>{formatBytes(currentProgress.file_done)} / {formatBytes(currentProgress.file_total)}</span> : null}
+                  {currentProgress.speed > 0 ? <span>{formatBytes(currentProgress.speed)}/秒</span> : null}
+                  {currentProgress.remaining > 0 ? <span>剩余 {durationText(currentProgress.remaining)}</span> : null}
+                </div>
+                {progress !== undefined ? <ProgressBar value={progress} thickness="medium" /> : <ProgressBar thickness="medium" />}
               </div>
-              {progress !== undefined ? <ProgressBar value={progress} thickness="medium" /> : <ProgressBar thickness="medium" />}
-            </div>
-          ) : null}
-          {queueTasks.length ? queueTasks.map((task) => (
-            <div className={styles.task} key={task.id}>
-              <Text className={styles.taskName}>{task.label}</Text>
-              <Badge size="small" appearance="tint" color={task.status === "failed" ? "danger" : task.status === "done" ? "success" : task.status === "cancelled" ? "subtle" : "informative"}>
-                {task.status === "running" ? "正在传输" : task.status === "pending" ? "等待中" : task.status === "failed" ? "失败" : task.status === "cancelled" ? "已取消" : "已完成"}
-              </Badge>
-              {task.error ? <Text className={styles.taskError} title={task.error}>{task.error}</Text> : null}
-              {task.status === "failed" ? <Button size="small" appearance="subtle" onClick={() => fileQueue.retry(task)}>重试</Button> : null}
-            </div>
-          )) : !currentProgress.active ? <Text className={styles.queueMeta}>选择文件后，上传和下载进度会显示在这里。</Text> : null}
-        </div>
+            ) : null}
+            {queueTasks.length ? queueTasks.map((task) => (
+              <div className={styles.task} key={task.id}>
+                <Text className={styles.taskName}>{task.label}</Text>
+                <Badge density="compact" size="small" appearance="tint" color={task.status === "failed" ? "danger" : task.status === "done" ? "success" : task.status === "cancelled" ? "subtle" : "informative"}>
+                  {task.status === "running" ? "正在传输" : task.status === "pending" ? "等待中" : task.status === "failed" ? "失败" : task.status === "cancelled" ? "已取消" : "已完成"}
+                </Badge>
+                {task.error ? <Text className={styles.taskError} title={task.error}>{task.error}</Text> : null}
+                {task.status === "failed" ? <Button size="small" appearance="subtle" onClick={() => fileQueue.retry(task)}>重试</Button> : null}
+              </div>
+            )) : !currentProgress.active ? <Text className={styles.queueMeta}>选择文件后，上传和下载进度会显示在这里。</Text> : null}
+          </div>
+        ) : null}
       </section>
 
       <ContextMenu at={menu} onClose={() => setMenu(null)}>{contextItems()}</ContextMenu>

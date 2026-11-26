@@ -1,11 +1,21 @@
-export type NavTarget =
-  | "center"
+export type DeviceTab = "overview" | "sync" | "files" | "terminal";
+
+export type SettingsSection =
+  | "device"
   | "sync"
-  | "files"
-  | "receive"
+  | "projects"
+  | "access"
   | "terminal"
-  | "netbird"
+  | "updates"
+  | "maintenance"
+  | "logs";
+
+export type NavTarget =
+  | "overview"
+  | "device"
+  | "receive"
   | "history"
+  | "netbird"
   | "ayakaleaf"
   | "settings";
 

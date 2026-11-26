@@ -4,13 +4,14 @@ import {
   Select, Spinner, Text, Tooltip, makeStyles, tokens,
 } from "@/ui/fluent";
 import {
-  Add24Regular, Dismiss24Regular, Grid24Regular, Search24Regular,
+  Add24Regular, Dismiss24Regular, Grid24Regular, PlugConnected24Regular, Search24Regular,
   Send24Regular, SplitHorizontal24Regular, SplitVertical24Regular, WindowConsole20Regular,
 } from "@fluentui/react-icons";
 import type { HostMetrics } from "@/api";
 import * as api from "@/api";
 import { useAppState } from "@/app/state";
 import { useShell } from "@/app/AppProvider";
+import type { DeviceView } from "@/lib/devices";
 import { formatBytes } from "@/lib/format";
 import { STORAGE_KEYS, TERMINAL_MONITOR_POLL_MS } from "@/lib/constants";
 import TerminalPane, { type TerminalPaneHandle } from "@/terminal/TerminalPane";
@@ -26,7 +27,7 @@ import EmptyState from "@/ui/EmptyState";
 import PageBar from "@/ui/PageBar";
 
 const useStyles = makeStyles({
-  root: { display: "flex", flexDirection: "column", height: "100%", minHeight: 0, backgroundColor: tokens.colorNeutralBackground2 },
+  root: { display: "flex", flexDirection: "column", height: "100%", minHeight: 0, backgroundColor: "transparent" },
   body: { flex: 1, display: "flex", minHeight: 0 },
   main: { flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 },
   grow: { flex: 1 },
@@ -37,7 +38,7 @@ const useStyles = makeStyles({
     minWidth: 0,
     minHeight: 0,
     border: "1px solid " + tokens.colorNeutralStroke2,
-    borderRadius: "12px",
+    borderRadius: "10px",
     overflow: "hidden",
     backgroundColor: tokens.colorNeutralBackground1,
     boxShadow: "var(--gs-card-shadow, none)",
@@ -50,7 +51,7 @@ const useStyles = makeStyles({
     alignItems: "center",
     gap: "8px",
     padding: "4px 8px 4px 12px",
-    minHeight: "34px",
+    minHeight: "32px",
     backgroundColor: tokens.colorNeutralBackground2,
     borderBottom: "1px solid " + tokens.colorNeutralStroke3,
     fontSize: tokens.fontSizeBase200,
@@ -62,7 +63,7 @@ const useStyles = makeStyles({
   gate: { flex: 1, display: "grid", placeItems: "center", padding: "24px", textAlign: "center" },
   gateInner: { display: "grid", gap: "10px", maxWidth: "420px", justifyItems: "center" },
   side: {
-    width: "310px",
+    width: "296px",
     flexShrink: 0,
     borderLeft: "1px solid " + tokens.colorNeutralStroke2,
     display: "flex",
@@ -74,8 +75,8 @@ const useStyles = makeStyles({
     display: "flex",
     alignItems: "center",
     gap: "8px",
-    minHeight: "50px",
-    padding: "0 10px 0 14px",
+    minHeight: "44px",
+    padding: "0 10px 0 12px",
     borderBottom: "1px solid " + tokens.colorNeutralStroke3,
     fontWeight: tokens.fontWeightSemibold,
   },
@@ -83,19 +84,19 @@ const useStyles = makeStyles({
     flex: 1,
     overflow: "auto",
     scrollbarGutter: "stable",
-    padding: "12px",
+    padding: "10px",
     display: "grid",
-    gap: "10px",
+    gap: "8px",
     alignContent: "start",
   },
   cmd: {
     display: "grid",
     gap: "3px",
-    padding: "10px 12px",
+    padding: "9px 11px",
     width: "100%",
     minHeight: "unset",
     border: "1px solid " + tokens.colorNeutralStroke2,
-    borderRadius: "10px",
+    borderRadius: "8px",
     backgroundColor: tokens.colorNeutralBackground2,
     cursor: "pointer",
     textAlign: "left",
@@ -106,9 +107,9 @@ const useStyles = makeStyles({
   metric: {
     display: "grid",
     gap: "5px",
-    padding: "10px 12px",
+    padding: "9px 11px",
     border: "1px solid " + tokens.colorNeutralStroke2,
-    borderRadius: "10px",
+    borderRadius: "8px",
     backgroundColor: tokens.colorNeutralBackground2,
     fontVariantNumeric: "tabular-nums",
   },
@@ -117,13 +118,19 @@ const useStyles = makeStyles({
 
 type MenuState = { x: number; y: number; hasSelection: boolean } | null;
 
-export default function TerminalPage() {
+interface Props {
+  embedded?: boolean;
+  device?: DeviceView;
+  onConnect?: () => void;
+}
+
+export default function TerminalPage({ embedded = false, device, onConnect }: Props) {
   const styles = useStyles();
   const snapshot = useTerminalStore();
   const state = useAppState();
   const settings = useTerminalSettings();
   const { notify, ask } = useShell();
-  const tab = snapshot.tabs.find((item) => item.id === snapshot.active) || null;
+  const [scope, setScope] = useState<"device" | "all">(embedded && device ? "device" : "all");
   const panesRef = useRef(new Map<string, TerminalPaneHandle | null>());
   const [menu, setMenu] = useState<MenuState>(null);
   const [quickOpen, setQuickOpen] = useState(false);
@@ -141,13 +148,32 @@ export default function TerminalPage() {
   const [metrics, setMetrics] = useState<HostMetrics | null>(null);
   const [metricsError, setMetricsError] = useState("");
 
+  useEffect(() => {
+    if (embedded && device?.key === "__hosted__") {
+      setScope("all");
+    }
+  }, [embedded, device?.key]);
+
+  const visibleTabs = useMemo(() => {
+    if (!device || scope === "all") return snapshot.tabs;
+    return snapshot.tabs.filter((item) => item.hostKey === device.key);
+  }, [snapshot.tabs, device, scope]);
+
+  const tab = useMemo(() => {
+    const active = visibleTabs.find((item) => item.id === snapshot.active);
+    return active || visibleTabs[0] || null;
+  }, [visibleTabs, snapshot.active]);
+
   const devices = useMemo(() => {
     const map = new Map<string, { key: string; name: string; address: string; online: boolean }>();
     if (state.peer) map.set(state.peer.id, { key: state.peer.id, name: state.peer.name, address: "", online: true });
     for (const connection of state.connections) map.set(connection.id, { key: connection.id, name: connection.name, address: connection.address, online: true });
-    for (const device of state.devices) if (device.connected && !map.has(device.id)) map.set(device.id, { key: device.id, name: device.name, address: device.address, online: true });
+    for (const item of state.devices) if (item.connected && !map.has(item.id)) map.set(item.id, { key: item.id, name: item.name, address: item.address, online: true });
+    if (device && (device.online || device.verified) && device.key !== "__hosted__" && !map.has(device.key)) {
+      map.set(device.key, { key: device.key, name: device.name, address: device.address, online: device.online });
+    }
     return [...map.values()];
-  }, [state.peer, state.connections, state.devices]);
+  }, [state.peer, state.connections, state.devices, device]);
 
   const activePane = tab?.panes.find((pane) => pane.id === tab.activePane) || tab?.panes[0];
 
@@ -172,17 +198,26 @@ export default function TerminalPage() {
   }
 
   function openPicker() {
-    setPickerHost(devices[0]?.key || state.peer?.id || "");
-    setPickerProject(state.peer?.projects[0]?.id || "");
+    const preferred = device && device.key !== "__hosted__" ? device.key : (devices[0]?.key || state.peer?.id || "");
+    setPickerHost(preferred);
+    setPickerProject(state.peer?.id === preferred ? (state.peer?.projects[0]?.id || "") : "");
     setPickerDir("");
     setPickerOpen(true);
   }
 
   function confirmPicker() {
-    const device = devices.find((item) => item.key === pickerHost);
-    if (!device) { notify("请选择已连接的设备", "warning"); return; }
+    const chosen = devices.find((item) => item.key === pickerHost);
+    if (!chosen) { notify("请选择已连接的设备", "warning"); return; }
     setPickerOpen(false);
-    void openTerminal({ hostKey: device.key, hostName: device.name, address: device.address, project: pickerProject, projectName: state.peer?.projects.find((project) => project.id === pickerProject)?.name, dir: pickerDir, newTab: true });
+    void openTerminal({
+      hostKey: chosen.key,
+      hostName: chosen.name,
+      address: chosen.address,
+      project: pickerProject,
+      projectName: state.peer?.projects.find((project) => project.id === pickerProject)?.name,
+      dir: pickerDir,
+      newTab: true,
+    });
   }
 
   function requestClose(id: string) {
@@ -198,19 +233,29 @@ export default function TerminalPage() {
   }
 
   const runningCount = tab?.panes.filter((pane) => pane.state === "running").length || 0;
+  const canLaunchOnDevice = !device || device.key === "__hosted__" || device.connected || (device.online && device.verified);
 
   return (
     <div className={styles.root}>
       <div className={styles.body}>
-        <TerminalSidebar tabs={snapshot.tabs} active={snapshot.active}
-          onSelect={focusTab} onClose={requestClose} onNew={openPicker} />
+        <TerminalSidebar
+          tabs={visibleTabs}
+          allCount={snapshot.tabs.length}
+          scope={scope}
+          onScopeChange={setScope}
+          showScopeSwitch={!!device && device.key !== "__hosted__"}
+          active={tab?.id || null}
+          onSelect={focusTab}
+          onClose={requestClose}
+          onNew={openPicker}
+        />
         <div className={styles.main}>
           {tab ? (
             <PageBar
               title={tab.title}
               icon={<WindowConsole20Regular />}
               meta={tab.hostName + (tab.projectName ? " · " + tab.projectName : "") + (tab.dir ? " / " + tab.dir : "")}
-              badge={<Badge appearance="tint" color={tab.status === "ready" ? (runningCount ? "success" : "subtle") : tab.status === "error" || tab.status === "rejected" ? "danger" : "warning"}>{tab.status === "ready" ? (runningCount ? runningCount + " 会话" : tab.panes.some((pane) => pane.state === "ended") ? "已终止" : "已退出") : tab.status === "waiting" ? "等待批准" : tab.status === "requesting" ? "申请授权" : tab.status === "rejected" ? "已拒绝" : "连接异常"}</Badge>}
+              badge={<Badge density="compact" appearance="tint" color={tab.status === "ready" ? (runningCount ? "success" : "subtle") : tab.status === "error" || tab.status === "rejected" ? "danger" : "warning"}>{tab.status === "ready" ? (runningCount ? runningCount + " 会话" : tab.panes.some((pane) => pane.state === "ended") ? "已终止" : "已退出") : tab.status === "waiting" ? "等待批准" : tab.status === "requesting" ? "申请授权" : tab.status === "rejected" ? "已拒绝" : "连接异常"}</Badge>}
               actions={<>
                 <Tooltip content="新窗格" relationship="label"><Button size="small" appearance="subtle" icon={<Add24Regular />} disabled={tab.status !== "ready" || tab.panes.length >= 4} onClick={() => void addPane(tab.id)} aria-label="新窗格" /></Tooltip>
                 <Tooltip content={tab.layout === "row" ? "上下分屏" : "左右分屏"} relationship="label"><Button size="small" appearance="subtle" icon={<SplitHorizontal24Regular />} disabled={tab.status !== "ready" || tab.panes.length >= 4} onClick={async () => { setLayout(tab.id, tab.layout === "row" ? "column" : "row"); if (tab.panes.length < 2) await addPane(tab.id); }} aria-label="切换分屏" /></Tooltip>
@@ -225,9 +270,13 @@ export default function TerminalPage() {
               <div className={styles.gate}>
                 <EmptyState
                   icon={<WindowConsole20Regular />}
-                  title="终端工作区"
-                  text="新建远程终端，首次连接需要对方批准"
-                  action={<Button appearance="primary" icon={<Add24Regular />} onClick={openPicker}>新建终端</Button>}
+                  title={device && device.key !== "__hosted__" ? `${device.name} · 远程终端` : "终端工作区"}
+                  text={canLaunchOnDevice ? "新建远程终端，首次连接需要对方批准" : `请先配对并连接 ${device?.name} 后再打开远程终端`}
+                  action={canLaunchOnDevice ? (
+                    <Button appearance="primary" icon={<Add24Regular />} onClick={openPicker}>新建终端</Button>
+                  ) : onConnect ? (
+                    <Button appearance="primary" icon={<PlugConnected24Regular />} onClick={onConnect}>配对并连接</Button>
+                  ) : undefined}
                 />
               </div>
             ) : tab.panes.length === 0 ? (
@@ -246,7 +295,7 @@ export default function TerminalPage() {
                 onClick={() => setActivePane(tab.id, pane.id)}>
                 <div className={styles.paneHead}>
                   <span>{pane.name}</span>
-                  <Badge size="small" appearance="tint" color={pane.state === "running" ? "success" : pane.state === "ended" ? "danger" : "subtle"}>{pane.state === "running" ? "运行中" : pane.state === "ended" ? "对端已终止" : "已退出 " + pane.exit}</Badge>
+                  <Badge density="compact" size="small" appearance="tint" color={pane.state === "running" ? "success" : pane.state === "ended" ? "danger" : "subtle"}>{pane.state === "running" ? "运行中" : pane.state === "ended" ? "对端已终止" : "已退出 " + pane.exit}</Badge>
                   <span className={styles.grow} />
                   <Button size="small" appearance="subtle" icon={<Dismiss24Regular />} aria-label={pane.viewOnly ? "关闭终端视图" : "结束终端"} onClick={() => requestClosePane(tab.id, pane.id)} />
                 </div>
@@ -329,7 +378,7 @@ export default function TerminalPage() {
       >
         <Field label="设备" hint="首次连接需对方批准">
           <Select value={pickerHost} onChange={(event) => { setPickerHost(event.target.value); setPickerProject(""); }}>
-            {devices.map((device) => <option key={device.key} value={device.key}>{device.name}{device.address ? " · " + device.address : ""}</option>)}
+            {devices.map((item) => <option key={item.key} value={item.key}>{item.name}{item.address ? " · " + item.address : ""}</option>)}
           </Select>
         </Field>
         <Field label="项目（可选）">

@@ -1,8 +1,9 @@
 import { test, expect } from "@playwright/test";
 
-// Smoke coverage for the Fluent/React shell. The Wails bridge is replaced with a
-// deterministic stub before the app boots, so these tests exercise routing,
-// rendering and dialogs without a Go backend.
+// End-to-end smoke suite for the device-centric Fluent/React UI. The Wails
+// bridge is replaced with a deterministic stub before the app boots, so these
+// tests exercise routing, device workspace context, command palette, rendering,
+// and dialogs without a Go backend.
 
 const state = {
   id: "self-1", name: "工作机", mappings: {}, projects: [{ id: "p1", name: "LanProjectSync", path: "D:\\code\\LanProjectSync", excludes: [] }],
@@ -16,10 +17,10 @@ const state = {
   jobs: [], retries: [], resumes: [], conflicts: [], backups: [], transfer_result: null, acl_repair: null,
   file_transfer: { active: false, op: "", current: "", done: 0, total: 0, bytes: 0, file_done: 0, file_total: 0, speed: 0, remaining: 0 },
   auto_sync: [], parallel: 32, backup_enabled: true, full_check: false, resume_enabled: false, code: "ABCD-EFGH", fingerprint: "AA:BB", port: 47831,
-  logs: [], version: "0.10.9", sync_authorizations: [],
+  logs: [], version: "0.13.2", sync_authorizations: [],
   terminal: { supported: true, requests: [], grants: [], sessions: [] },
   update: {
-    current_version: "0.12.8", latest_version: "0.12.8", source: "", source_name: "", gitee_version: "", gitee_sequence: 0,
+    current_version: "0.13.2", latest_version: "0.13.2", source: "", source_name: "", gitee_version: "", gitee_sequence: 0,
     gitee_available: false, downgrade: false, available: false, status: "ready", error: "", notes: "", progress: 0, total: 0,
     downloaded: false, can_install: false, has_key: false, last_checked: 0, preferences: { auto_check: true, auto_download: false },
   },
@@ -57,7 +58,7 @@ test.beforeEach(async ({ page }) => {
       },
       PreviewFiles: async (id, page) => ({ page, total: 0, all: 0, counts: { new: 0, overwrite: 0, delete: 0 }, dirs: [], rows: [] }),
       PingHost: async () => 3,
-      HostMetrics: async () => ({ time: Date.now(), host: { name: "书房主机", os: "windows", platform: "Windows 11", version: "26200", kernel: "", arch: "amd64", uptime: 10, boot_time: 0, timezone: "Asia/Shanghai", offset: 8, cpu_model: "", cores: 8, threads: 16, mhz: 3200, memory: 1 }, cpu: { percent: 10, per_core: [], user: 0, system: 0, idle: 0, model: "", cores: 8, threads: 16, mhz: 3200 }, memory: { total: 1, used: 0, free: 0, available: 0, cached: 0, percent: 20, swap_total: 0, swap_used: 0, swap_percent: 0 }, network: { upload_rate: 0, download_rate: 0, sent: 0, recv: 0, interfaces: [] }, disks: [], processes: [] }),
+      HostMetrics: async () => ({ time: Date.now(), host: { name: "书房主机", os: "windows", platform: "Windows 11", version: "26200", kernel: "", arch: "amd64", uptime: 3600, boot_time: 0, timezone: "Asia/Shanghai", offset: 8, cpu_model: "", cores: 8, threads: 16, mhz: 3200, memory: 34359738368 }, cpu: { percent: 18, per_core: [], user: 0, system: 0, idle: 0, model: "", cores: 8, threads: 16, mhz: 3200 }, memory: { total: 34359738368, used: 10737418240, free: 23622320128, available: 23622320128, cached: 0, percent: 31, swap_total: 0, swap_used: 0, swap_percent: 0 }, network: { upload_rate: 1024, download_rate: 4096, sent: 1048576, recv: 2097152, interfaces: [] }, disks: [{ mount: "C:", device: "C:", fstype: "NTFS", total: 500000000000, used: 200000000000, free: 300000000000, percent: 40, read_rate: 0, write_rate: 0 }], processes: [] }),
     } } };
     window.runtime = { EventsOn: (_name, callback) => { (window as any).__stateListener = callback; return () => {}; }, ClipboardGetText: async () => "", ClipboardSetText: async () => true, WindowMinimise: () => { (window as any).__minimised = true; }, WindowToggleMaximise: () => {}, WindowIsMaximised: async () => false, Quit: () => {} };
   }, { fake: state });
@@ -65,15 +66,21 @@ test.beforeEach(async ({ page }) => {
   await expect(page.getByRole("heading", { name: "主机总览" })).toBeVisible();
 });
 
-test("主机总览显示已连接设备", async ({ page }) => {
+test("主机总览显示已连接设备并支持进入设备工作区", async ({ page }) => {
   await expect(page.getByText("在线设备")).toBeVisible();
   await expect(page.getByText("书房主机").first()).toBeVisible();
+  await page.getByRole("button", { name: "进入工作区" }).first().click();
+  await expect(page.getByText("CPU 负载")).toBeVisible();
+  await expect(page.getByText("对端共享项目")).toBeVisible();
+  await page.getByRole("tab", { name: "项目同步" }).click();
+  await expect(page.getByRole("button", { name: "检查变更并同步" })).toBeVisible();
 });
 
-test("文件页框选范围后逐项完成上传", async ({ page }) => {
-  await page.getByRole("button", { name: "文件" }).first().click();
-  await expect(page.getByText("本机").first()).toBeVisible();
-  await expect(page.getByText("对端").first()).toBeVisible();
+test("设备文件管理框选范围后逐项完成上传", async ({ page }) => {
+  await page.locator('nav[aria-label="主导航"]').getByRole("button", { name: "书房主机" }).click();
+  await page.getByRole("tab", { name: "文件管理" }).click();
+  await expect(page.getByText("本机 · LanProjectSync")).toBeVisible();
+  await expect(page.getByText("书房主机 · LanProjectSync")).toBeVisible();
   await expect(page.getByText("README.md").first()).toBeVisible();
   const localFiles = page.getByRole("listbox", { name: /本机/ });
   const entries = localFiles.getByRole("option");
@@ -88,34 +95,46 @@ test("文件页框选范围后逐项完成上传", async ({ page }) => {
   ]);
 });
 
-test("终端页空状态可打开新建终端对话框", async ({ page }) => {
-  await page.getByRole("button", { name: "终端" }).first().click();
-  await expect(page.getByText("终端工作区")).toBeVisible();
+test("设备远程终端空状态可打开新建终端对话框", async ({ page }) => {
+  await page.locator('nav[aria-label="主导航"]').getByRole("button", { name: "书房主机" }).click();
+  await page.getByRole("tab", { name: "远程终端" }).click();
+  await expect(page.getByText("书房主机 · 远程终端")).toBeVisible();
   await expect(page.getByLabel("终端列表")).toBeVisible();
   await expect(page.getByText("暂无终端")).toBeVisible();
   await page.getByRole("button", { name: "新建终端" }).last().click();
   await expect(page.getByRole("dialog").getByText("设备")).toBeVisible();
 });
 
+test("Ctrl+K 命令面板可搜索并跳转页面", async ({ page }) => {
+  await page.keyboard.press("Control+k");
+  const search = page.getByLabel("命令面板搜索");
+  await expect(search).toBeVisible();
+  await search.fill("异地组网");
+  await page.getByRole("option", { name: /异地组网/ }).click();
+  await expect(page.getByRole("heading", { name: "异地组网" })).toBeVisible();
+});
+
 test("设置页显示应用日志", async ({ page }) => {
-  await page.getByRole("button", { name: "设置" }).first().click();
+  await page.getByRole("button", { name: "软件设置" }).first().click();
   await page.getByRole("button", { name: "日志" }).click();
   await expect(page.getByText("[info] 应用已启动")).toBeVisible();
 });
 
 test("设置页包含终端外观", async ({ page }) => {
-  await page.getByRole("button", { name: "设置" }).first().click();
+  await page.getByRole("button", { name: "软件设置" }).first().click();
   await page.getByRole("button", { name: "终端", exact: true }).click();
   await expect(page.getByText("字体", { exact: true })).toBeVisible();
   await expect(page.getByText("光标闪烁")).toBeVisible();
 });
+
 test("状态栏可打开托管终端", async ({ page }) => {
   await page.getByRole("button", { name: /托管终端/ }).last().click();
   await expect(page.getByRole("dialog").getByText("访问申请", { exact: false })).toBeVisible();
   await expect(page.getByText("当前没有托管会话")).toBeVisible();
 });
-test("1024 窗口下侧栏不越界且页面无横向滚动", async ({ page }) => {
-  await page.setViewportSize({ width: 1024, height: 800 });
+
+test("1040 窗口下侧栏不越界且页面无横向滚动", async ({ page }) => {
+  await page.setViewportSize({ width: 1040, height: 760 });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "主机总览" })).toBeVisible();
   const overflow = await page.evaluate(() => {
@@ -127,6 +146,7 @@ test("1024 窗口下侧栏不越界且页面无横向滚动", async ({ page }) =
   });
   expect(overflow).toEqual({ nav: false, page: false, inside: true });
 });
+
 test("设置页在空数组为 null 时仍可渲染", async ({ page }) => {
   await page.waitForFunction(() => typeof (window as any).__stateListener === "function");
   await page.evaluate(async () => {
@@ -137,10 +157,11 @@ test("设置页在空数组为 null 时仍可渲染", async ({ page }) => {
     current.sync_authorizations = null;
     (window as any).__stateListener(current);
   });
-  await page.getByRole("button", { name: "设置" }).first().click();
+  await page.getByRole("button", { name: "软件设置" }).first().click();
   await expect(page.getByLabel("设备名称")).toBeVisible();
   await expect(page.getByText("本机证书指纹")).toBeVisible();
 });
+
 test("无边框窗口控制按钮可用", async ({ page }) => {
   await expect(page.getByRole("button", { name: "最小化" })).toBeVisible();
   await expect(page.getByRole("button", { name: "最大化" })).toBeVisible();

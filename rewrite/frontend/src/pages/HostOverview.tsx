@@ -1,47 +1,107 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Badge, Button, Field, Input, Menu, MenuDivider, MenuItem, MenuList, MenuPopover, MenuTrigger,
+  Badge, Button, Input, Menu, MenuDivider, MenuItem, MenuList, MenuPopover, MenuTrigger,
   Spinner, Tab, TabList, Text, Tooltip, makeStyles, mergeClasses, tokens,
 } from "@/ui/fluent";
 import {
-  Add24Regular, ArrowClockwise24Regular, ArrowSync24Regular, ArrowUpload24Regular, Search24Regular,
-  Copy24Regular, Delete24Regular, DesktopRegular, Folder24Regular, FolderOpen24Regular, MoreHorizontal24Regular,
-  PlugConnected24Regular, Star24Filled, Star24Regular, WindowConsoleRegular,
+  Add24Regular,
+  ArrowClockwise24Regular,
+  ArrowDownload24Regular,
+  ArrowRight20Regular,
+  ArrowSync24Regular,
+  ArrowUpload24Regular,
+  Copy24Regular,
+  Delete24Regular,
+  Desktop24Regular,
+  DesktopRegular,
+  Eye24Regular,
+  EyeOff24Regular,
+  Folder24Regular,
+  FolderOpen24Regular,
+  Laptop24Regular,
+  MoreHorizontal24Regular,
+  PlugConnected24Regular,
+  Search24Regular,
+  Settings24Regular,
+  Star24Filled,
+  Star24Regular,
+  WindowConsoleRegular,
 } from "@fluentui/react-icons";
 import * as api from "@/api";
-import type { Peer, HostMetrics } from "@/api";
+import type { HostMetrics } from "@/api";
 import { runCommand, useAppState } from "@/app/state";
 import PageShell from "@/app/PageShell";
 import { useShell } from "@/app/AppProvider";
-import { formatBytes, formatRelativeTime } from "@/lib/format";
-import type { HostRef } from "@/types";
-import AppDialog from "@/ui/AppDialog";
+import { buildDeviceViews, devicePresenceTone, deviceStatusLabel, type DeviceView } from "@/lib/devices";
+import { formatBytes } from "@/lib/format";
+import { jobWaiting } from "@/lib/jobs";
+import type { DeviceTab, HostRef, NavTarget, SettingsSection } from "@/types";
 import EmptyState from "@/ui/EmptyState";
 import Panel from "@/ui/Panel";
-import { DEVICE_ONLINE_SECONDS, MAX_METRIC_HOSTS, METRICS_CACHE_MS, METRICS_POLL_MS, DEVICE_PLACEHOLDER_ADDRESS, DEFAULT_PORT } from "@/lib/constants";
 import MetricStrip from "@/ui/MetricStrip";
+import PresenceDot from "@/ui/PresenceDot";
+import { MAX_METRIC_HOSTS, METRICS_CACHE_MS, METRICS_POLL_MS } from "@/lib/constants";
 
 const useStyles = makeStyles({
-  toolbar: {
+  localCard: {
     display: "flex",
     alignItems: "center",
     gap: "12px",
     flexWrap: "wrap",
     padding: "10px 14px",
-    borderRadius: "14px",
+    borderRadius: "10px",
     backgroundColor: tokens.colorNeutralBackground1,
     border: "1px solid " + tokens.colorNeutralStroke2,
-    boxShadow: "var(--gs-card-shadow, none)",
+    boxShadow: "var(--gs-card-shadow)",
   },
-  search: { flex: "1 1 220px", maxWidth: "340px" },
-  toolbarSpacer: { flex: 1 },
-  grid: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(332px, 1fr))", gap: "14px" },
+  localIcon: {
+    width: "32px",
+    height: "32px",
+    borderRadius: "8px",
+    backgroundColor: tokens.colorBrandBackground2,
+    color: tokens.colorBrandForeground1,
+    display: "grid",
+    placeItems: "center",
+    flexShrink: 0,
+  },
+  localInfo: { display: "grid", gap: "1px", minWidth: "140px" },
+  localTitle: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase300 },
+  localSub: { fontSize: "12px", color: tokens.colorNeutralForeground3, fontVariantNumeric: "tabular-nums" },
+  codeBox: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "6px",
+    padding: "3px 8px",
+    borderRadius: "7px",
+    backgroundColor: tokens.colorNeutralBackground2,
+    border: "1px solid " + tokens.colorNeutralStroke3,
+    fontSize: "12px",
+  },
+  codeMono: {
+    fontFamily: tokens.fontFamilyMonospace,
+    color: tokens.colorNeutralForeground1,
+    letterSpacing: "0.02em",
+  },
+  spacer: { flex: 1 },
+  toolbar: {
+    display: "flex",
+    alignItems: "center",
+    gap: "10px",
+    flexWrap: "wrap",
+    padding: "8px 12px",
+    borderRadius: "10px",
+    backgroundColor: tokens.colorNeutralBackground1,
+    border: "1px solid " + tokens.colorNeutralStroke2,
+    boxShadow: "var(--gs-card-shadow)",
+  },
+  search: { flex: "1 1 210px", maxWidth: "320px" },
+  grid: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(310px, 1fr))", gap: "12px" },
   card: {
     height: "100%",
-    transitionDuration: "150ms",
+    transitionDuration: "140ms",
     transitionProperty: "box-shadow, border-color",
     ":hover": {
-      boxShadow: "var(--gs-card-hover-shadow, none)",
+      boxShadow: "var(--gs-card-hover-shadow)",
       border: "1px solid " + tokens.colorBrandStroke2,
     },
   },
@@ -54,108 +114,78 @@ const useStyles = makeStyles({
     position: "absolute",
     right: "-2px",
     bottom: "-2px",
-    width: "9px",
-    height: "9px",
-    borderRadius: "50%",
     border: "2px solid " + tokens.colorNeutralBackground1,
-    backgroundColor: tokens.colorNeutralForeground4,
+    borderRadius: "50%",
   },
-  onlineDotOn: { backgroundColor: tokens.colorPaletteGreenForeground1 },
   address: {
     fontFamily: tokens.fontFamilyMonospace,
-    fontSize: tokens.fontSizeBase200,
+    fontSize: "11px",
     color: tokens.colorNeutralForeground3,
   },
-  badges: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center", minHeight: "22px" },
+  statusRow: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" },
   specs: {
     display: "flex",
-    gap: "8px",
+    gap: "6px",
     flexWrap: "wrap",
     alignItems: "center",
-    color: tokens.colorNeutralForeground3,
-    fontSize: tokens.fontSizeBase200,
+    fontSize: "11px",
     fontVariantNumeric: "tabular-nums",
   },
   specChip: {
     display: "inline-flex",
     alignItems: "center",
     gap: "4px",
-    padding: "2px 8px",
-    borderRadius: "6px",
+    padding: "2px 7px",
+    borderRadius: "5px",
     backgroundColor: tokens.colorNeutralBackground2,
     border: "1px solid " + tokens.colorNeutralStroke3,
     color: tokens.colorNeutralForeground2,
-    fontSize: "11px",
   },
   footerRow: { display: "flex", alignItems: "center", gap: "6px", width: "100%" },
-  connect: { flex: 1, minWidth: 0 },
-  quickIconBtn: { minWidth: "32px", paddingInline: "6px" },
-  dialogText: { color: tokens.colorNeutralForeground2 },
-  emptyState: {
-    "& > span:first-child": { width: "52px", height: "52px" },
-    "& > span:first-child svg": { width: "28px", height: "28px" },
-  },
+  primaryBtn: { flex: 1, minWidth: 0 },
+  quickIconBtn: { minWidth: "28px", paddingInline: "5px" },
 });
 
-type Row = {
-  key: string; id: string; name: string; address: string; online: boolean; verified: boolean;
-  favorite: boolean; connected: boolean; seen: number; latency: number; platform: string;
-  version: string; cores: number; memory: number; infoState: "idle" | "ready";
-};
-
-type Filter = "all" | "online" | "favorite";
+type Filter = "all" | "online" | "connected" | "favorite";
 
 interface Props {
-  onOpenSync: (host: HostRef) => void;
-  onOpenFiles: (host: HostRef) => void;
+  onOpenDevice: (host: HostRef, tab?: DeviceTab) => void;
   onOpenTerminal: (host: HostRef) => void;
   onSend: (host: HostRef, kind: "file" | "directory") => void;
+  onAddDevice: () => void;
+  onNavigateGlobal: (target: Exclude<NavTarget, "device">, section?: SettingsSection) => void;
 }
 
-export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, onSend }: Props) {
+export default function HostOverview({
+  onOpenDevice, onOpenTerminal, onSend, onAddDevice, onNavigateGlobal,
+}: Props) {
   const styles = useStyles();
   const state = useAppState();
   const { notify, ask } = useShell();
   const [filter, setFilter] = useState<Filter>("all");
-  const [manualOpen, setManualOpen] = useState(false);
-  const [manualAddress, setManualAddress] = useState("");
-  const [manualName, setManualName] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [metricsVersion, setMetricsVersion] = useState(0);
   const [search, setSearch] = useState("");
+  const [showCode, setShowCode] = useState(false);
   const metrics = useRef(new Map<string, { at: number; data: HostMetrics; latency: number }>());
   const [menuKey, setMenuKey] = useState("");
 
-  const rows = useMemo<Row[]>(() => state.devices.map((device: Peer) => {
-    const key = device.id || device.address;
-    const cached = metrics.current.get(key);
-    return {
-      key,
-      id: device.id,
-      name: device.name || device.address,
-      address: device.address,
-      online: Date.now() / 1000 - (device.seen || 0) < DEVICE_ONLINE_SECONDS,
-      verified: device.verified,
-      favorite: device.favorite,
-      connected: device.connected || key === state.peer?.id,
-      seen: device.seen,
-      latency: cached?.latency || 0,
-      platform: cached?.data.host.platform || "Windows",
-      version: cached?.data.host.version || "",
-      cores: cached?.data.host.cores || cached?.data.cpu.cores || 0,
-      memory: cached?.data.host.memory || 0,
-      infoState: cached ? "ready" : "idle",
-    };
-  }), [state.devices, state.peer?.id, metricsVersion]);
+  const devices = useMemo(() => buildDeviceViews(state), [state]);
 
-  const visibleRows = useMemo(() => rows
-    .filter((row) => filter === "all" ? true : filter === "online" ? row.online : row.favorite)
-    .filter((row) => !search.trim() || `${row.name} ${row.address}`.toLowerCase().includes(search.trim().toLowerCase()))
-    .sort((a, b) => (Number(b.online) - Number(a.online)) || (Number(b.favorite) - Number(a.favorite)) || a.name.localeCompare(b.name, "zh-CN")),
-  [rows, filter, search]);
+  const visibleRows = useMemo(() => devices
+    .filter((row) => {
+      if (filter === "online") return row.online;
+      if (filter === "connected") return row.connected;
+      if (filter === "favorite") return row.favorite;
+      return true;
+    })
+    .filter((row) => !search.trim() || `${row.name} ${row.address}`.toLowerCase().includes(search.trim().toLowerCase())),
+  [devices, filter, search]);
 
-  const onlineCount = rows.filter((row) => row.online).length;
-  const pairedCount = rows.filter((row) => row.verified).length;
+  const onlineCount = devices.filter((row) => row.online).length;
+  const pendingCount = state.jobs.filter((job) => !job.outgoing && jobWaiting(job) && !job.auto_approved).length +
+    state.terminal.requests.filter((req) => req.state === "waiting").length;
+  const activePeer = devices.find((row) => row.activePeer) || null;
 
   async function refreshMetrics(force = false) {
     if (refreshing) return;
@@ -183,245 +213,269 @@ export default function HostOverview({ onOpenSync, onOpenFiles, onOpenTerminal, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.devices.length, state.peer?.id]);
 
-  function hostRef(row: Row): HostRef {
-    return { key: row.key, name: row.name, address: row.address, online: row.online };
+  function hostRef(row: DeviceView): HostRef {
+    return { key: row.key, name: row.name, address: row.address, online: row.online, projects: row.projects };
   }
 
-  function statusText(row: Row): string {
-    if (!row.online) {
-      if (!row.verified) return "未配对 · 离线";
-      return row.seen ? "上次在线 " + formatRelativeTime(row.seen) : "已配对 · 当前离线";
-    }
-    if (!row.verified) return "未配对";
-    return row.latency ? row.latency + " ms" : "LAN 直连";
-  }
-
-  async function connect(row: Row) {
-    if (row.connected) { void runCommand({ action: "disconnect", address: row.address }); return; }
-    if (!row.address || (!row.online && !row.verified)) return;
+  async function connectOrPair(row: DeviceView) {
+    if (!row.address) return;
     if (!row.verified) notify("首次连接需要配对，请在弹窗中输入对方配对码");
     await runCommand({ action: "connect", address: row.address });
   }
 
-  async function favorite(row: Row) {
+  async function favorite(row: DeviceView) {
     setMenuKey("");
     await runCommand({ action: "favorite", address: row.address });
     notify(row.favorite ? "已取消收藏" : "已加入收藏", "success");
   }
 
-  async function forget(row: Row) {
+  async function forget(row: DeviceView) {
     setMenuKey("");
     ask("移除设备", "移除设备并清除证书信任，下次连接需要重新配对", () => {
       void runCommand({ action: "forget-peer", address: row.address });
     });
   }
 
-  function copyAddress(row: Row) {
+  function copyAddress(row: DeviceView) {
     setMenuKey("");
     navigator.clipboard?.writeText(row.address).then(() => notify("地址已复制", "success")).catch(() => notify("无法写入剪贴板", "error"));
   }
 
-  function submitManual() {
-    const address = manualAddress.trim();
-    if (!address) return;
-    setManualOpen(false);
-    if (manualName.trim()) notify("连接 " + manualName.trim() + " …");
-    void runCommand({ action: "connect", address });
-    setManualAddress("");
-    setManualName("");
+  function copyLocalCode() {
+    if (!navigator.clipboard?.writeText) { void runCommand({ action: "copy-code" }); return; }
+    navigator.clipboard.writeText(state.code).then(() => notify("本机配对码已复制", "success")).catch(() => void runCommand({ action: "copy-code" }));
   }
+
+  // Trigger dependency read for metricsVersion so cards re-render when cache updates.
+  void metricsVersion;
 
   return (
     <PageShell
       title="主机总览"
-      subtitle="局域网自动发现与协作节点"
+      subtitle="选择任意设备进入专属工作区，进行项目同步、文件传输与远程终端"
       actions={<>
         <Button icon={<ArrowClockwise24Regular />} onClick={() => void refreshMetrics(true)} disabled={refreshing}>
           {refreshing ? "刷新中" : "刷新"}
         </Button>
-        <Button appearance="primary" icon={<Add24Regular />} onClick={() => setManualOpen(true)}>添加设备</Button>
+        <Button appearance="primary" icon={<Add24Regular />} onClick={onAddDevice}>添加设备</Button>
       </>}
     >
       <MetricStrip items={[
-        { label: "在线设备", value: onlineCount },
-        { label: "已配对", value: pairedCount },
-        { label: "当前连接", value: state.peer?.name || "—" },
+        { label: "在线设备", value: onlineCount, icon: <Desktop24Regular />, hint: `共发现 ${devices.length} 台设备` },
+        {
+          label: "当前连接",
+          value: activePeer?.name || state.peer?.name || "未连接",
+          icon: <PlugConnected24Regular />,
+          hint: activePeer ? "点击进入设备工作区" : "选择下方设备建立连接",
+          onClick: activePeer ? () => onOpenDevice(hostRef(activePeer), "overview") : undefined,
+        },
+        {
+          label: "待审批申请",
+          value: pendingCount,
+          icon: <ArrowDownload24Regular />,
+          hint: pendingCount > 0 ? "点击前往审批" : "暂无待处理申请",
+          onClick: () => onNavigateGlobal("receive"),
+        },
+        {
+          label: "本机共享项目",
+          value: state.projects.length,
+          icon: <FolderOpen24Regular />,
+          hint: "点击管理共享目录与排除规则",
+          onClick: () => onNavigateGlobal("settings", "projects"),
+        },
       ]} />
+
+      <div className={styles.localCard}>
+        <span className={styles.localIcon}><Laptop24Regular /></span>
+        <div className={styles.localInfo}>
+          <Text className={styles.localTitle}>本机 · {state.name || "工作站"}</Text>
+          <Text className={styles.localSub}>监听端口 :{state.port} · 指纹 {state.fingerprint ? state.fingerprint.slice(0, 11) + "…" : "未生成"}</Text>
+        </div>
+        <div className={styles.codeBox}>
+          <Text style={{ color: tokens.colorNeutralForeground3, fontSize: "11px" }}>配对码</Text>
+          <span className={styles.codeMono}>{showCode ? (state.code || "—") : "••••••••••••"}</span>
+          <Button size="small" appearance="subtle" icon={showCode ? <EyeOff24Regular /> : <Eye24Regular />} onClick={() => setShowCode((v) => !v)} aria-label={showCode ? "隐藏配对码" : "显示配对码"} />
+          <Button size="small" appearance="subtle" icon={<Copy24Regular />} onClick={copyLocalCode} aria-label="复制本机配对码" />
+        </div>
+        <span className={styles.spacer} />
+        <Button size="small" appearance="subtle" icon={<Settings24Regular />} onClick={() => onNavigateGlobal("settings", "device")}>
+          本机设置
+        </Button>
+      </div>
 
       <div className={styles.toolbar}>
         <Input
           className={styles.search}
           value={search}
-          placeholder="搜索设备名或地址"
+          placeholder="搜索设备名或 IP 地址"
           contentBefore={<Search24Regular />}
           onChange={(_, data) => setSearch(data.value)}
           aria-label="搜索设备"
         />
         <TabList selectedValue={filter} onTabSelect={(_, data) => setFilter(data.value as Filter)}>
-          <Tab value="all">全部</Tab>
-          <Tab value="online">在线</Tab>
+          <Tab value="all">全部 {devices.length}</Tab>
+          <Tab value="online">在线 {onlineCount}</Tab>
+          <Tab value="connected">已连接</Tab>
           <Tab value="favorite">收藏</Tab>
         </TabList>
-        <span className={styles.toolbarSpacer} />
-        {refreshing ? <Spinner size="tiny" label="读取主机信息" /> : null}
+        <span className={styles.spacer} />
+        {refreshing ? <Spinner size="tiny" label="读取主机指标" /> : null}
       </div>
 
       {visibleRows.length ? (
         <div className={styles.grid}>
-          {visibleRows.map((row) => (
-            <Panel
-              key={row.key}
-              className={mergeClasses(styles.card, row.connected && styles.cardConnected)}
-              icon={
-                <span className={styles.avatarWrap}>
-                  <DesktopRegular className={styles.avatar} />
-                  <span
-                    className={mergeClasses(styles.onlineDot, row.online && styles.onlineDotOn)}
-                    title={row.online ? "在线" : row.verified ? "已配对，当前离线" : "离线"}
-                  />
-                </span>
-              }
-              title={row.name}
-              description={<span className={styles.address}>{row.address}</span>}
-              actions={<>
-                <Button
-                  appearance="subtle"
-                  size="small"
-                  icon={row.favorite ? <Star24Filled /> : <Star24Regular />}
-                  onClick={() => void favorite(row)}
-                  aria-label={row.favorite ? "取消收藏" : "收藏设备"}
-                />
-                <Menu open={menuKey === row.key} onOpenChange={(_, data) => setMenuKey(data.open ? row.key : "")}>
-                  <MenuTrigger disableButtonEnhancement>
-                    <Button appearance="subtle" size="small" icon={<MoreHorizontal24Regular />} aria-label="更多操作" />
-                  </MenuTrigger>
-                  <MenuPopover>
-                    <MenuList>
-                      <MenuItem icon={<ArrowSync24Regular />} onClick={() => { setMenuKey(""); onOpenSync(hostRef(row)); }}>项目同步</MenuItem>
-                      <MenuItem icon={<FolderOpen24Regular />} onClick={() => { setMenuKey(""); onOpenFiles(hostRef(row)); }}>文件工作区</MenuItem>
-                      <MenuItem icon={<WindowConsoleRegular />} onClick={() => { setMenuKey(""); onOpenTerminal(hostRef(row)); }}>打开终端</MenuItem>
-                      <MenuDivider />
-                      <MenuItem icon={<ArrowUpload24Regular />} onClick={() => { setMenuKey(""); onSend(hostRef(row), "file"); }}>发送文件</MenuItem>
-                      <MenuItem icon={<Folder24Regular />} onClick={() => { setMenuKey(""); onSend(hostRef(row), "directory"); }}>发送文件夹</MenuItem>
-                      <MenuDivider />
-                      <MenuItem icon={row.favorite ? <Star24Filled /> : <Star24Regular />} onClick={() => void favorite(row)}>{row.favorite ? "取消收藏" : "加入收藏"}</MenuItem>
-                      <MenuItem icon={<Copy24Regular />} onClick={() => copyAddress(row)}>复制地址</MenuItem>
-                      <MenuItem icon={<Delete24Regular />} onClick={() => void forget(row)}>移除设备</MenuItem>
-                    </MenuList>
-                  </MenuPopover>
-                </Menu>
-              </>}
-              footer={
-                <div className={styles.footerRow}>
+          {visibleRows.map((row) => {
+            const cached = metrics.current.get(row.key);
+            const latency = cached?.latency || 0;
+            const hostInfo = cached?.data.host;
+            const cpuPct = cached?.data.cpu?.percent;
+            const memPct = cached?.data.memory?.percent;
+            const canQuickAction = !!row.address && (row.online || row.verified || row.connected);
+
+            return (
+              <Panel
+                key={row.key}
+                tight
+                className={mergeClasses(styles.card, row.activePeer && styles.cardConnected)}
+                icon={
+                  <span className={styles.avatarWrap}>
+                    <DesktopRegular className={styles.avatar} />
+                    <PresenceDot
+                      tone={devicePresenceTone(row)}
+                      size="sm"
+                      className={styles.onlineDot}
+                      title={deviceStatusLabel(row, latency)}
+                    />
+                  </span>
+                }
+                title={row.name}
+                description={<span className={styles.address}>{row.address}</span>}
+                actions={<>
                   <Button
-                    className={styles.connect}
-                    appearance={row.connected ? "secondary" : "primary"}
-                    disabled={!row.address || (!row.online && !row.verified)}
-                    icon={<PlugConnected24Regular />}
-                    onClick={() => void connect(row)}
+                    appearance="subtle"
+                    size="small"
+                    icon={row.favorite ? <Star24Filled style={{ color: tokens.colorPaletteYellowForeground1 }} /> : <Star24Regular />}
+                    onClick={() => void favorite(row)}
+                    aria-label={row.favorite ? "取消收藏" : "收藏设备"}
+                  />
+                  <Menu open={menuKey === row.key} onOpenChange={(_, data) => setMenuKey(data.open ? row.key : "")}>
+                    <MenuTrigger disableButtonEnhancement>
+                      <Button appearance="subtle" size="small" icon={<MoreHorizontal24Regular />} aria-label="更多操作" />
+                    </MenuTrigger>
+                    <MenuPopover>
+                      <MenuList>
+                        <MenuItem icon={<Desktop24Regular />} onClick={() => { setMenuKey(""); onOpenDevice(hostRef(row), "overview"); }}>进入设备工作区</MenuItem>
+                        <MenuItem icon={<ArrowSync24Regular />} onClick={() => { setMenuKey(""); onOpenDevice(hostRef(row), "sync"); }}>项目同步</MenuItem>
+                        <MenuItem icon={<FolderOpen24Regular />} onClick={() => { setMenuKey(""); onOpenDevice(hostRef(row), "files"); }}>文件工作区</MenuItem>
+                        <MenuItem icon={<WindowConsoleRegular />} onClick={() => { setMenuKey(""); onOpenTerminal(hostRef(row)); }}>打开终端</MenuItem>
+                        <MenuDivider />
+                        <MenuItem icon={<ArrowUpload24Regular />} onClick={() => { setMenuKey(""); onSend(hostRef(row), "file"); }}>发送文件</MenuItem>
+                        <MenuItem icon={<Folder24Regular />} onClick={() => { setMenuKey(""); onSend(hostRef(row), "directory"); }}>发送文件夹</MenuItem>
+                        <MenuDivider />
+                        {row.activePeer ? (
+                          <MenuItem icon={<PlugConnected24Regular />} onClick={() => { setMenuKey(""); void runCommand({ action: "disconnect", address: row.address }); }}>断开连接</MenuItem>
+                        ) : (
+                          <MenuItem icon={<PlugConnected24Regular />} disabled={!row.address} onClick={() => { setMenuKey(""); void connectOrPair(row); }}>{row.verified ? "连接设备" : "配对并连接"}</MenuItem>
+                        )}
+                        <MenuItem icon={<Copy24Regular />} onClick={() => copyAddress(row)}>复制地址</MenuItem>
+                        <MenuItem icon={<Delete24Regular />} onClick={() => void forget(row)}>移除设备</MenuItem>
+                      </MenuList>
+                    </MenuPopover>
+                  </Menu>
+                </>}
+                footer={
+                  <div className={styles.footerRow}>
+                    {row.verified || row.connected ? (
+                      <Button
+                        className={styles.primaryBtn}
+                        appearance={row.activePeer ? "primary" : "secondary"}
+                        icon={<ArrowRight20Regular />}
+                        iconPosition="after"
+                        onClick={() => onOpenDevice(hostRef(row), "overview")}
+                      >
+                        {row.activePeer ? "进入工作区" : row.online ? "进入工作区" : "查看设备"}
+                      </Button>
+                    ) : (
+                      <Button
+                        className={styles.primaryBtn}
+                        appearance="primary"
+                        disabled={!row.address || !row.online}
+                        icon={<PlugConnected24Regular />}
+                        onClick={() => void connectOrPair(row)}
+                      >
+                        配对并连接
+                      </Button>
+                    )}
+
+                    <Tooltip content="项目同步" relationship="label">
+                      <Button
+                        className={styles.quickIconBtn}
+                        appearance="subtle"
+                        size="small"
+                        icon={<ArrowSync24Regular />}
+                        disabled={!canQuickAction}
+                        onClick={() => onOpenDevice(hostRef(row), "sync")}
+                        aria-label="快速打开项目同步"
+                      />
+                    </Tooltip>
+                    <Tooltip content="文件管理" relationship="label">
+                      <Button
+                        className={styles.quickIconBtn}
+                        appearance="subtle"
+                        size="small"
+                        icon={<FolderOpen24Regular />}
+                        disabled={!canQuickAction}
+                        onClick={() => onOpenDevice(hostRef(row), "files")}
+                        aria-label="快速打开文件工作区"
+                      />
+                    </Tooltip>
+                    <Tooltip content="远程终端" relationship="label">
+                      <Button
+                        className={styles.quickIconBtn}
+                        appearance="subtle"
+                        size="small"
+                        icon={<WindowConsoleRegular />}
+                        disabled={!canQuickAction}
+                        onClick={() => onOpenTerminal(hostRef(row))}
+                        aria-label="快速打开远程终端"
+                      />
+                    </Tooltip>
+                  </div>
+                }
+              >
+                <div className={styles.statusRow}>
+                  <Badge
+                    density="compact"
+                    appearance="tint"
+                    color={row.activePeer || row.connected ? "brand" : row.online ? (row.verified ? "success" : "warning") : "subtle"}
                   >
-                    {row.connected ? "断开" : row.online ? "连接" : "重连"}
-                  </Button>
-                  <Tooltip content="项目同步" relationship="label">
-                    <Button
-                      className={styles.quickIconBtn}
-                      appearance="subtle"
-                      icon={<ArrowSync24Regular />}
-                      disabled={!row.address || (!row.online && !row.verified)}
-                      onClick={() => onOpenSync(hostRef(row))}
-                      aria-label="快速打开项目同步"
-                    />
-                  </Tooltip>
-                  <Tooltip content="文件工作区" relationship="label">
-                    <Button
-                      className={styles.quickIconBtn}
-                      appearance="subtle"
-                      icon={<FolderOpen24Regular />}
-                      disabled={!row.address || (!row.online && !row.verified)}
-                      onClick={() => onOpenFiles(hostRef(row))}
-                      aria-label="快速打开文件工作区"
-                    />
-                  </Tooltip>
-                  <Tooltip content="打开终端" relationship="label">
-                    <Button
-                      className={styles.quickIconBtn}
-                      appearance="subtle"
-                      icon={<WindowConsoleRegular />}
-                      disabled={!row.address || (!row.online && !row.verified)}
-                      onClick={() => onOpenTerminal(hostRef(row))}
-                      aria-label="快速打开远程终端"
-                    />
-                  </Tooltip>
+                    {deviceStatusLabel(row, latency)}
+                  </Badge>
+                  {row.projects.length > 0 ? (
+                    <Badge density="compact" appearance="tint" color="subtle">{row.projects.length} 个共享项目</Badge>
+                  ) : null}
                 </div>
-              }
-            >
-              <div className={styles.badges}>
-                {row.verified ? <Badge appearance="tint" color="success">已配对</Badge> : <Badge appearance="tint" color="warning">未配对</Badge>}
-                {row.connected ? <Badge appearance="tint" color="brand">已连接</Badge> : null}
-                {row.favorite ? <Badge appearance="tint" color="informative">收藏</Badge> : null}
-                <Badge appearance="tint" color={row.online ? "subtle" : "subtle"}>{statusText(row)}</Badge>
-              </div>
-              {row.infoState === "ready" && row.cores ? (
-                <div className={styles.specs}>
-                  <span className={styles.specChip}>{row.platform} {row.version}</span>
-                  <span className={styles.specChip}>{row.cores} 核</span>
-                  <span className={styles.specChip}>{formatBytes(row.memory)} 内存</span>
-                </div>
-              ) : null}
-            </Panel>
-          ))}
+                {hostInfo && hostInfo.cores ? (
+                  <div className={styles.specs}>
+                    <span className={styles.specChip}>{hostInfo.platform}</span>
+                    <span className={styles.specChip}>{hostInfo.cores} 核 · {formatBytes(hostInfo.memory, 0)}</span>
+                    {cpuPct !== undefined && memPct !== undefined ? (
+                      <span className={styles.specChip}>CPU {cpuPct.toFixed(0)}% · 内存 {memPct.toFixed(0)}%</span>
+                    ) : null}
+                  </div>
+                ) : null}
+              </Panel>
+            );
+          })}
         </div>
       ) : (
         <EmptyState
-          className={styles.emptyState}
           icon={<DesktopRegular />}
-          title={filter === "all" ? "还没有发现设备" : filter === "online" ? "没有在线设备" : "还没有收藏设备"}
+          title={filter === "all" ? "还没有发现设备" : filter === "online" ? "没有在线设备" : filter === "connected" ? "暂无已连接设备" : "还没有收藏设备"}
           text="局域网设备会自动发现，也可以手动输入 IP 和端口添加"
-          action={<Button appearance="primary" icon={<Add24Regular />} onClick={() => setManualOpen(true)}>添加设备</Button>}
+          action={<Button appearance="primary" icon={<Add24Regular />} onClick={onAddDevice}>添加设备</Button>}
         />
       )}
-
-      <AppDialog
-        open={manualOpen}
-        onClose={() => setManualOpen(false)}
-        title="添加设备"
-        size="small"
-        footer={<>
-          <Button appearance="secondary" onClick={() => setManualOpen(false)}>取消</Button>
-          <Button appearance="primary" disabled={!manualAddress.trim()} onClick={submitManual}>连接</Button>
-        </>}
-      >
-        <Field label="对端地址">
-          <Input
-            autoFocus
-            value={manualAddress}
-            placeholder={DEVICE_PLACEHOLDER_ADDRESS + ":" + DEFAULT_PORT}
-            onChange={(_, data) => setManualAddress(data.value)}
-            onKeyDown={(event) => { if (event.key === "Enter") submitManual(); }}
-          />
-        </Field>
-        <Field label="备注名称（可选）">
-          <Input value={manualName} onChange={(_, data) => setManualName(data.value)} />
-        </Field>
-        {state.devices.length ? (
-          <div className={mergeClasses(styles.badges, styles.dialogText)}>
-            <Text size={200}>最近设备</Text>
-            {state.devices.slice(0, 4).map((device) => (
-              <Button
-                key={device.id || device.address}
-                size="small"
-                appearance="outline"
-                onClick={() => {
-                  setManualAddress(device.address);
-                  setManualName(device.name || "");
-                }}
-              >
-                {device.name || device.address}
-              </Button>
-            ))}
-          </div>
-        ) : null}
-      </AppDialog>
     </PageShell>
   );
 }

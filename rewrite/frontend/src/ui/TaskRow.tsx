@@ -4,8 +4,8 @@ import type { BadgeProps } from "@/ui/fluent";
 
 const useStyles = makeStyles({
   row: {
-    display: "grid", gap: "8px", padding: "12px 14px",
-    borderRadius: "10px",
+    display: "grid", gap: "6px", padding: "10px 12px",
+    borderRadius: "8px",
     border: "1px solid " + tokens.colorNeutralStroke3,
     backgroundColor: tokens.colorNeutralBackground2,
   },

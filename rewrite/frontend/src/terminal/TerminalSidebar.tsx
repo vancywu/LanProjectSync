@@ -1,10 +1,11 @@
-import { Badge, Button, Text, Tooltip, makeStyles, mergeClasses, tokens } from "@/ui/fluent";
+import { Badge, Button, Tab, TabList, Text, Tooltip, makeStyles, mergeClasses, tokens } from "@/ui/fluent";
 import { Add24Regular, Dismiss24Regular, WindowConsole20Regular } from "@fluentui/react-icons";
+import PresenceDot, { type PresenceTone } from "@/ui/PresenceDot";
 import type { TermTab } from "./store";
 
 const useStyles = makeStyles({
   root: {
-    width: "236px",
+    width: "224px",
     flexShrink: 0,
     minHeight: 0,
     display: "flex",
@@ -16,8 +17,8 @@ const useStyles = makeStyles({
     display: "flex",
     alignItems: "center",
     gap: "8px",
-    minHeight: "50px",
-    padding: "0 10px 0 14px",
+    minHeight: "44px",
+    padding: "0 10px 0 12px",
     borderBottom: "1px solid " + tokens.colorNeutralStroke3,
   },
   heading: {
@@ -26,22 +27,31 @@ const useStyles = makeStyles({
     fontSize: tokens.fontSizeBase300,
     lineHeight: tokens.lineHeightBase300,
   },
+  scopeBar: {
+    padding: "6px 8px",
+    borderBottom: "1px solid " + tokens.colorNeutralStroke3,
+  },
+  scopeTabs: {
+    width: "100%",
+    display: "grid",
+    gridTemplateColumns: "1fr 1fr",
+  },
   body: {
     flex: 1,
     minHeight: 0,
     overflow: "auto",
     scrollbarGutter: "stable",
-    padding: "10px 8px",
+    padding: "8px 6px",
     display: "grid",
     gap: "4px",
     alignContent: "start",
   },
   section: {
-    padding: "4px 8px",
+    padding: "3px 8px",
     color: tokens.colorNeutralForeground3,
     fontSize: "11px",
     fontWeight: tokens.fontWeightSemibold,
-    letterSpacing: "0.06em",
+    letterSpacing: "0.05em",
     textTransform: "uppercase",
   },
   row: {
@@ -50,9 +60,9 @@ const useStyles = makeStyles({
     gridTemplateColumns: "minmax(0, 1fr) 26px",
     alignItems: "center",
     paddingRight: "4px",
-    borderRadius: "10px",
+    borderRadius: "8px",
     border: "1px solid transparent",
-    transitionDuration: "130ms",
+    transitionDuration: "120ms",
     transitionProperty: "background-color, border-color",
     ":hover": { backgroundColor: tokens.colorNeutralBackground2 },
   },
@@ -66,21 +76,20 @@ const useStyles = makeStyles({
     display: "grid",
     gridTemplateColumns: "8px minmax(0, 1fr)",
     alignItems: "center",
-    gap: "9px",
-    padding: "8px 4px 8px 10px",
+    gap: "8px",
+    padding: "7px 4px 7px 9px",
     background: "transparent",
     border: 0,
     textAlign: "left",
     cursor: "pointer",
     color: tokens.colorNeutralForeground2,
-    borderRadius: "10px",
+    borderRadius: "8px",
   },
   mainActive: { color: tokens.colorBrandForeground1 },
-  dot: { width: "7px", height: "7px", borderRadius: "50%", backgroundColor: tokens.colorNeutralForeground4 },
   copy: { display: "grid", gap: "1px", minWidth: 0 },
   title: {
-    fontSize: tokens.fontSizeBase300,
-    lineHeight: tokens.lineHeightBase300,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
     fontWeight: tokens.fontWeightSemibold,
     overflow: "hidden",
     textOverflow: "ellipsis",
@@ -88,20 +97,20 @@ const useStyles = makeStyles({
   },
   meta: {
     fontSize: "11px",
-    lineHeight: "16px",
+    lineHeight: "15px",
     color: tokens.colorNeutralForeground3,
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
   },
-  hint: { padding: "12px", fontSize: tokens.fontSizeBase200, color: tokens.colorNeutralForeground4, textAlign: "center" },
+  hint: { padding: "12px", fontSize: tokens.fontSizeBase200, color: tokens.colorNeutralForeground3, textAlign: "center" },
 });
 
-function tone(tab: TermTab) {
-  if (tab.status === "error" || tab.status === "rejected") return tokens.colorPaletteRedForeground1;
-  if (tab.panes.some((pane) => pane.state === "ended")) return tokens.colorPaletteRedForeground1;
-  if (tab.status === "ready") return tab.panes.some((pane) => pane.state === "running") ? tokens.colorPaletteGreenForeground1 : tokens.colorNeutralForeground4;
-  return tokens.colorPaletteYellowForeground1;
+function tone(tab: TermTab): PresenceTone {
+  if (tab.status === "error" || tab.status === "rejected") return "error";
+  if (tab.panes.some((pane) => pane.state === "ended")) return "error";
+  if (tab.status === "ready") return tab.panes.some((pane) => pane.state === "running") ? "online" : "offline";
+  return "warning";
 }
 
 function stateText(tab: TermTab) {
@@ -115,13 +124,19 @@ function stateText(tab: TermTab) {
 
 interface Props {
   tabs: TermTab[];
+  allCount?: number;
+  scope?: "device" | "all";
+  onScopeChange?: (scope: "device" | "all") => void;
+  showScopeSwitch?: boolean;
   active: string | null;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
   onNew: () => void;
 }
 
-export default function TerminalSidebar({ tabs, active, onSelect, onClose, onNew }: Props) {
+export default function TerminalSidebar({
+  tabs, allCount, scope = "all", onScopeChange, showScopeSwitch = false, active, onSelect, onClose, onNew,
+}: Props) {
   const styles = useStyles();
 
   return (
@@ -129,11 +144,24 @@ export default function TerminalSidebar({ tabs, active, onSelect, onClose, onNew
       <div className={styles.head}>
         <WindowConsole20Regular />
         <Text className={styles.heading}>终端</Text>
-        <Badge size="small" appearance="tint" color="subtle">{tabs.length}</Badge>
+        <Badge density="compact" size="small" appearance="tint" color="subtle">{tabs.length}</Badge>
         <Tooltip content="新建终端" relationship="label">
           <Button size="small" appearance="subtle" icon={<Add24Regular />} onClick={onNew} aria-label="新建终端" />
         </Tooltip>
       </div>
+      {showScopeSwitch && onScopeChange ? (
+        <div className={styles.scopeBar}>
+          <TabList
+            size="small"
+            className={styles.scopeTabs}
+            selectedValue={scope}
+            onTabSelect={(_, data) => onScopeChange(data.value as "device" | "all")}
+          >
+            <Tab value="device">当前设备</Tab>
+            <Tab value="all">全部 {allCount ?? tabs.length}</Tab>
+          </TabList>
+        </div>
+      ) : null}
       <div className={mergeClasses(styles.body, "stable-scroll")}>
         {tabs.length ? (
           <>
@@ -148,7 +176,7 @@ export default function TerminalSidebar({ tabs, active, onSelect, onClose, onNew
                   onClick={() => onSelect(tab.id)}
                   aria-current={tab.id === active ? "true" : undefined}
                 >
-                  <span className={styles.dot} style={{ backgroundColor: tone(tab) }} />
+                  <PresenceDot tone={tone(tab)} size="sm" />
                   <span className={styles.copy}>
                     <span className={styles.title}>{tab.title}</span>
                     <span className={styles.meta}>{tab.hostName} · {stateText(tab)}</span>

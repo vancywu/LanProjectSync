@@ -1,69 +1,105 @@
-import { Badge, Button, Text, makeStyles, mergeClasses, tokens } from "@/ui/fluent";
+import { useMemo } from "react";
+import { Badge, Button, Text, Tooltip, makeStyles, mergeClasses, tokens } from "@/ui/fluent";
 import {
+  Add20Regular,
   ArrowDownload24Regular,
-  ArrowSync24Regular,
   BookOpen24Regular,
-  FolderOpen24Regular,
+  Desktop20Regular,
   Globe24Regular,
   History24Regular,
   Home24Regular,
   Laptop20Regular,
+  PanelLeftContract20Regular,
+  PanelLeftExpand20Regular,
   Settings24Regular,
-  WindowConsole20Regular,
 } from "@fluentui/react-icons";
 import type { ReactElement } from "react";
 import { useAppState } from "@/app/state";
+import { buildDeviceViews, devicePresenceTone, deviceStatusLabel } from "@/lib/devices";
+import PresenceDot from "@/ui/PresenceDot";
 import type { NavTarget } from "@/types";
 
 const useStyles = makeStyles({
   root: {
-    width: "228px",
-    flex: "0 0 228px",
+    width: "220px",
+    flex: "0 0 220px",
     height: "100%",
     zIndex: 2,
-    padding: "14px 10px 12px",
+    padding: "10px 8px 10px",
     borderRight: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground1,
     display: "flex",
     flexDirection: "column",
-    gap: "8px",
+    gap: "6px",
     overflowY: "auto",
     overflowX: "hidden",
     boxSizing: "border-box",
+    transitionProperty: "width, flex-basis",
+    transitionDuration: "160ms",
+    transitionTimingFunction: "cubic-bezier(0.2, 0.8, 0.2, 1)",
   },
-  navigation: { display: "flex", flexDirection: "column", gap: "3px", minWidth: 0, flex: 1 },
-  footerSection: {
+  rootCollapsed: {
+    width: "58px",
+    flex: "0 0 58px",
+    padding: "10px 6px",
+  },
+  navigation: { display: "flex", flexDirection: "column", gap: "2px", minWidth: 0, flex: 1 },
+  topRow: {
     display: "flex",
-    flexDirection: "column",
-    gap: "6px",
+    alignItems: "center",
+    gap: "4px",
     minWidth: 0,
-    paddingTop: "10px",
-    borderTop: "1px solid " + tokens.colorNeutralStroke3,
+  },
+  collapseBtn: {
+    minWidth: "28px",
+    width: "28px",
+    height: "28px",
+    padding: 0,
+    flexShrink: 0,
+    color: tokens.colorNeutralForeground3,
+  },
+  sectionHead: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    padding: "8px 8px 3px",
+    minHeight: "26px",
   },
   sectionLabel: {
-    padding: "6px 10px 3px",
     color: tokens.colorNeutralForeground3,
     fontSize: "11px",
     fontWeight: tokens.fontWeightSemibold,
-    letterSpacing: "0.06em",
+    letterSpacing: "0.05em",
     textTransform: "uppercase",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+  },
+  addDeviceBtn: {
+    minWidth: "22px",
+    width: "22px",
+    minHeight: "22px",
+    height: "22px",
+    padding: 0,
+    borderRadius: "6px",
+    color: tokens.colorNeutralForeground3,
   },
   item: {
     position: "relative",
     display: "flex",
     alignItems: "center",
     justifyContent: "flex-start",
-    gap: "11px",
+    gap: "10px",
     width: "100%",
-    minHeight: "40px",
-    paddingInline: "12px",
-    borderRadius: "10px",
+    minWidth: 0,
+    minHeight: "34px",
+    paddingInline: "10px",
+    borderRadius: "8px",
     color: tokens.colorNeutralForeground2,
     fontSize: tokens.fontSizeBase300,
     lineHeight: tokens.lineHeightBase300,
     backgroundColor: "transparent",
     boxSizing: "border-box",
-    transitionDuration: "130ms",
+    transitionDuration: "120ms",
     transitionProperty: "background-color, color",
     ":hover": {
       backgroundColor: tokens.colorNeutralBackground2,
@@ -77,11 +113,11 @@ const useStyles = makeStyles({
     "&[aria-current='page']::before": {
       content: "\"\"",
       position: "absolute",
-      left: "3px",
+      left: "2px",
       top: "50%",
       transform: "translateY(-50%)",
       width: "3px",
-      height: "18px",
+      height: "16px",
       borderRadius: tokens.borderRadiusCircular,
       backgroundColor: tokens.colorBrandBackground,
     },
@@ -90,41 +126,91 @@ const useStyles = makeStyles({
       backgroundColor: tokens.colorBrandBackground2,
     },
     "& .fui-Button__icon": {
-      width: "20px",
-      height: "20px",
+      width: "18px",
+      height: "18px",
       marginInlineEnd: 0,
       flexShrink: 0,
       display: "flex",
       alignItems: "center",
       justifyContent: "center",
     },
-    "& svg": { width: "19px", height: "19px" },
+    "& svg": { width: "18px", height: "18px" },
   },
-  itemText: { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
-  pendingBadge: { marginInlineStart: "auto" },
-  divider: { height: "1px", margin: "6px 10px", backgroundColor: tokens.colorNeutralStroke3 },
+  itemCollapsed: {
+    justifyContent: "center",
+    paddingInline: 0,
+  },
+  itemText: { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 },
+  trailing: { marginInlineStart: "auto", flexShrink: 0 },
+  deviceTag: {
+    marginInlineStart: "auto",
+    fontSize: "10px",
+    lineHeight: "14px",
+    padding: "1px 5px",
+    borderRadius: "4px",
+    backgroundColor: tokens.colorPaletteGreenBackground1,
+    color: tokens.colorPaletteGreenForeground1,
+    fontWeight: tokens.fontWeightSemibold,
+    flexShrink: 0,
+  },
+  deviceList: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "2px",
+    minWidth: 0,
+    maxHeight: "230px",
+    overflowY: "auto",
+  },
+  deviceEmpty: {
+    padding: "6px 10px",
+    fontSize: "11px",
+    color: tokens.colorNeutralForeground3,
+  },
+  divider: { height: "1px", margin: "6px 8px", backgroundColor: tokens.colorNeutralStroke3 },
+  footerSection: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "4px",
+    minWidth: 0,
+    paddingTop: "8px",
+    borderTop: "1px solid " + tokens.colorNeutralStroke3,
+  },
   hostCard: {
     display: "flex",
     alignItems: "center",
-    gap: "9px",
-    padding: "8px 10px",
-    borderRadius: "10px",
+    gap: "8px",
+    width: "100%",
+    padding: "7px 8px",
+    borderRadius: "8px",
     backgroundColor: tokens.colorNeutralBackground2,
     border: "1px solid " + tokens.colorNeutralStroke3,
+    cursor: "pointer",
+    textAlign: "left",
     minWidth: 0,
+    transitionProperty: "background-color, border-color",
+    transitionDuration: "120ms",
+    ":hover": {
+      backgroundColor: tokens.colorNeutralBackground1Hover,
+      border: "1px solid " + tokens.colorNeutralStroke2,
+    },
+  },
+  hostCardCollapsed: {
+    justifyContent: "center",
+    padding: "6px",
   },
   hostIcon: {
-    width: "28px",
-    height: "28px",
-    borderRadius: "8px",
+    width: "26px",
+    height: "26px",
+    borderRadius: "7px",
     backgroundColor: tokens.colorNeutralBackground1,
     color: tokens.colorBrandForeground1,
     border: "1px solid " + tokens.colorNeutralStroke2,
     display: "grid",
     placeItems: "center",
     flexShrink: 0,
+    "& svg": { width: "15px", height: "15px" },
   },
-  hostText: { display: "grid", minWidth: 0, gap: "1px" },
+  hostText: { display: "grid", minWidth: 0, gap: "1px", flex: 1 },
   hostName: {
     fontSize: tokens.fontSizeBase200,
     fontWeight: tokens.fontWeightSemibold,
@@ -143,72 +229,172 @@ const useStyles = makeStyles({
   },
 });
 
-const MAIN_ITEMS: { value: NavTarget; label: string; icon: ReactElement }[] = [
-  { value: "center", label: "设备总览", icon: <Home24Regular /> },
-  { value: "sync", label: "项目同步", icon: <ArrowSync24Regular /> },
-  { value: "files", label: "文件管理", icon: <FolderOpen24Regular /> },
-  { value: "receive", label: "接收申请", icon: <ArrowDownload24Regular /> },
-];
-
-const TOOL_ITEMS: { value: NavTarget; label: string; icon: ReactElement }[] = [
-  { value: "terminal", label: "远程终端", icon: <WindowConsole20Regular /> },
-  { value: "history", label: "传输历史", icon: <History24Regular /> },
-  { value: "netbird", label: "异地组网", icon: <Globe24Regular /> },
-  { value: "ayakaleaf", label: "论文写作", icon: <BookOpen24Regular /> },
-];
-
 interface Props {
   active: NavTarget;
+  activeDeviceKey: string;
   pending: number;
+  historyBadge: number;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
   onSelect: (target: NavTarget) => void;
+  onSelectDevice: (deviceKey: string) => void;
+  onAddDevice: () => void;
+  onOpenHostIdentity: () => void;
 }
 
-export default function SideRail({ active, pending, onSelect }: Props) {
+export default function SideRail({
+  active, activeDeviceKey, pending, historyBadge, collapsed, onToggleCollapse,
+  onSelect, onSelectDevice, onAddDevice, onOpenHostIdentity,
+}: Props) {
   const styles = useStyles();
   const state = useAppState();
+  const devices = useMemo(() => buildDeviceViews(state), [state]);
 
-  function item(value: NavTarget, label: string, icon: ReactElement, badge?: number) {
-    return (
+  function navItem(value: Exclude<NavTarget, "device">, label: string, icon: ReactElement, badge?: number, dot?: boolean) {
+    const isCurrent = active === value;
+    const button = (
       <Button
         type="button"
         key={value}
         appearance="transparent"
         icon={icon}
         onClick={() => onSelect(value)}
-        className={styles.item}
+        className={mergeClasses(styles.item, collapsed && styles.itemCollapsed)}
         aria-label={label}
-        aria-current={active === value ? "page" : undefined}
-        title={label}
+        aria-current={isCurrent ? "page" : undefined}
+        title={collapsed ? label : undefined}
       >
-        <span className={styles.itemText}>{label}</span>
-        {badge ? (
-          <Badge density="compact" className={styles.pendingBadge} size="small" appearance="filled" color="danger">
-            {badge}
-          </Badge>
+        {!collapsed ? (
+          <>
+            <span className={styles.itemText}>{label}</span>
+            {badge ? (
+              <Badge density="compact" className={styles.trailing} size="small" appearance="filled" color={value === "receive" ? "danger" : "warning"}>
+                {badge}
+              </Badge>
+            ) : dot ? (
+              <span className={styles.trailing}><PresenceDot tone="online" size="sm" /></span>
+            ) : null}
+          </>
         ) : null}
       </Button>
     );
+    return collapsed ? <Tooltip key={value} content={label} relationship="label" positioning="after">{button}</Tooltip> : button;
   }
 
   return (
-    <aside className={mergeClasses(styles.root, "stable-scroll")}>
+    <aside className={mergeClasses(styles.root, collapsed && styles.rootCollapsed, "stable-scroll")}>
       <nav className={styles.navigation} aria-label="主导航">
-        <div className={styles.sectionLabel}>工作区</div>
-        {MAIN_ITEMS.map((entry) => item(entry.value, entry.label, entry.icon, entry.value === "receive" && pending > 0 ? pending : undefined))}
-        <div className={styles.divider} role="separator" />
-        <div className={styles.sectionLabel}>工具</div>
-        {TOOL_ITEMS.map((entry) => item(entry.value, entry.label, entry.icon))}
-      </nav>
-      <div className={styles.footerSection}>
-        <div className={styles.hostCard} title={`${state.name || "本机"} · 端口 ${state.port}`}>
-          <span className={styles.hostIcon}><Laptop20Regular /></span>
-          <span className={styles.hostText}>
-            <Text className={styles.hostName}>{state.name || "本机工作站"}</Text>
-            <Text className={styles.hostSub}>{`本机服务 :${state.port}`}</Text>
-          </span>
+        <div className={styles.topRow}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            {navItem("overview", "设备总览", <Home24Regular />)}
+          </div>
+          {!collapsed ? (
+            <Tooltip content="收起导航栏" relationship="label">
+              <Button
+                type="button"
+                appearance="subtle"
+                size="small"
+                className={styles.collapseBtn}
+                icon={<PanelLeftContract20Regular />}
+                onClick={onToggleCollapse}
+                aria-label="收起导航栏"
+              />
+            </Tooltip>
+          ) : null}
         </div>
+        {collapsed ? (
+          <Tooltip content="展开导航栏" relationship="label" positioning="after">
+            <Button
+              type="button"
+              appearance="subtle"
+              size="small"
+              className={styles.item}
+              style={{ justifyContent: "center", paddingInline: 0 }}
+              icon={<PanelLeftExpand20Regular />}
+              onClick={onToggleCollapse}
+              aria-label="展开导航栏"
+            />
+          </Tooltip>
+        ) : null}
+
+        {!collapsed ? (
+          <div className={styles.sectionHead}>
+            <span className={styles.sectionLabel}>协作设备</span>
+            <Tooltip content="添加设备" relationship="label">
+              <Button
+                type="button"
+                size="small"
+                appearance="subtle"
+                className={styles.addDeviceBtn}
+                icon={<Add20Regular />}
+                onClick={onAddDevice}
+                aria-label="侧栏添加设备"
+              />
+            </Tooltip>
+          </div>
+        ) : <div className={styles.divider} role="separator" />}
+
+        <div className={styles.deviceList}>
+          {devices.length === 0 ? (
+            !collapsed ? <div className={styles.deviceEmpty}>暂无设备 · 自动发现中</div> : null
+          ) : devices.map((device) => {
+            const isCurrent = active === "device" && activeDeviceKey === device.key;
+            const statusHint = deviceStatusLabel(device);
+            const btn = (
+              <Button
+                type="button"
+                key={device.key}
+                appearance="transparent"
+                icon={collapsed ? <Desktop20Regular /> : <PresenceDot tone={devicePresenceTone(device)} size="sm" />}
+                onClick={() => onSelectDevice(device.key)}
+                className={mergeClasses(styles.item, collapsed && styles.itemCollapsed)}
+                aria-label={device.name}
+                aria-current={isCurrent ? "page" : undefined}
+                title={collapsed ? `${device.name} · ${statusHint}` : undefined}
+              >
+                {!collapsed ? (
+                  <>
+                    <span className={styles.itemText}>{device.name}</span>
+                    {device.activePeer ? <span className={styles.deviceTag}>当前</span> : null}
+                  </>
+                ) : null}
+              </Button>
+            );
+            return collapsed
+              ? <Tooltip key={device.key} content={`${device.name} · ${statusHint}`} relationship="label" positioning="after">{btn}</Tooltip>
+              : btn;
+          })}
+        </div>
+
+        <div className={styles.divider} role="separator" />
+        {!collapsed ? (
+          <div className={styles.sectionHead}><span className={styles.sectionLabel}>协作工具</span></div>
+        ) : null}
+        {navItem("receive", "接收审批", <ArrowDownload24Regular />, pending > 0 ? pending : undefined)}
+        {navItem("history", "传输历史", <History24Regular />, historyBadge > 0 ? historyBadge : undefined)}
+        {navItem("netbird", "异地组网", <Globe24Regular />, undefined, state.netbird.active)}
+        {navItem("ayakaleaf", "论文写作", <BookOpen24Regular />, undefined, state.ayakaleaf.running)}
+      </nav>
+
+      <div className={styles.footerSection}>
+        <Tooltip content={`${state.name || "本机"} · 端口 :${state.port}（点击查看本机身份）`} relationship="label" positioning={collapsed ? "after" : "above"}>
+          <button
+            type="button"
+            className={mergeClasses(styles.hostCard, collapsed && styles.hostCardCollapsed)}
+            onClick={onOpenHostIdentity}
+            aria-label="本机身份设置"
+          >
+            <span className={styles.hostIcon}><Laptop20Regular /></span>
+            {!collapsed ? (
+              <span className={styles.hostText}>
+                <Text className={styles.hostName}>{state.name || "本机工作站"}</Text>
+                <Text className={styles.hostSub}>{`本机服务 :${state.port}`}</Text>
+              </span>
+            ) : null}
+          </button>
+        </Tooltip>
         <nav aria-label="偏好设置">
-          {item("settings", "软件设置", <Settings24Regular />)}
+          {navItem("settings", "软件设置", <Settings24Regular />)}
         </nav>
       </div>
     </aside>

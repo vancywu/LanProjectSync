@@ -4,15 +4,16 @@ import { useAppState, runCommand } from "@/app/state";
 import { formatBytes } from "@/lib/format";
 import { jobPausable, jobResumable, jobRunning } from "@/lib/jobs";
 import { percentOf, phaseLabel, progressSummary, remainingText } from "@/lib/progress";
+import PresenceDot from "@/ui/PresenceDot";
 
 const useStyles = makeStyles({
   root: {
     display: "flex",
     alignItems: "center",
     gap: "10px",
-    height: "38px",
+    height: "32px",
     flexShrink: 0,
-    padding: "0 16px",
+    padding: "0 14px",
     borderTop: "1px solid " + tokens.colorNeutralStroke2,
     backgroundColor: tokens.colorNeutralBackground1,
     color: tokens.colorNeutralForeground2,
@@ -27,33 +28,21 @@ const useStyles = makeStyles({
     maxWidth: "240px",
     "@media (max-width: 900px)": { maxWidth: "170px" },
   },
-  dot: {
-    width: "7px",
-    height: "7px",
-    borderRadius: "50%",
-    backgroundColor: tokens.colorPaletteGreenForeground1,
-    flexShrink: 0,
-  },
-  dotError: { backgroundColor: tokens.colorPaletteRedForeground1 },
-  dotBusy: {
-    backgroundColor: tokens.colorBrandForeground1,
-    boxShadow: "0 0 0 3px " + tokens.colorBrandBackground2,
-  },
-  dotPaused: { backgroundColor: tokens.colorPaletteYellowForeground1 },
   message: {
     minWidth: 0,
     whiteSpace: "nowrap",
     overflow: "hidden",
     textOverflow: "ellipsis",
     color: tokens.colorNeutralForeground2,
+    fontSize: tokens.fontSizeBase200,
   },
   progress: {
     flexGrow: 3,
     flexShrink: 0,
     minWidth: "160px",
-    maxWidth: "440px",
-    "@media (max-width: 900px)": { flexGrow: 2, minWidth: "130px", maxWidth: "320px" },
-    "@media (max-width: 650px)": { flexGrow: 2, minWidth: "100px", maxWidth: "240px" },
+    maxWidth: "420px",
+    "@media (max-width: 900px)": { flexGrow: 2, minWidth: "130px", maxWidth: "300px" },
+    "@media (max-width: 650px)": { flexGrow: 2, minWidth: "100px", maxWidth: "220px" },
   },
   stats: {
     whiteSpace: "nowrap",
@@ -65,8 +54,8 @@ const useStyles = makeStyles({
     "@media (max-width: 650px)": { display: "none" },
   },
   actionBtn: {
-    minWidth: "26px",
-    minHeight: "26px",
+    minWidth: "24px",
+    minHeight: "24px",
     paddingInline: "4px",
   },
   grow: { flex: 1 },
@@ -82,25 +71,26 @@ const useStyles = makeStyles({
     display: "inline-flex",
     alignItems: "center",
     gap: "6px",
-    padding: "2px 9px",
+    padding: "2px 8px",
     borderRadius: tokens.borderRadiusCircular,
     backgroundColor: tokens.colorNeutralBackground2,
     border: "1px solid " + tokens.colorNeutralStroke3,
     color: tokens.colorNeutralForeground2,
     fontSize: "11px",
   },
-  onlineDot: {
-    width: "6px",
-    height: "6px",
-    borderRadius: "50%",
-    backgroundColor: tokens.colorPaletteGreenForeground1,
-  },
   hostedBtn: {
-    minHeight: "26px",
+    minHeight: "24px",
     paddingInline: "8px",
-    borderRadius: "8px",
+    borderRadius: "6px",
     gap: "5px",
     fontVariantNumeric: "tabular-nums",
+    position: "relative",
+  },
+  version: {
+    color: tokens.colorNeutralForeground3,
+    fontSize: "11px",
+    fontVariantNumeric: "tabular-nums",
+    "@media (max-width: 780px)": { display: "none" },
   },
 });
 
@@ -131,22 +121,17 @@ export default function StatusBar({ online, hosted, onHosted }: Props) {
   const eta = !paused ? remainingText(progress) : "";
   const speedText = !paused && progress.phase === "transfer" && progress.speed ? " · " + formatBytes(progress.speed) + "/s" : "";
   const statsText = (summary || "准备就绪") + speedText + (eta ? " · 剩余 " + eta : "");
+  const waitingRequests = state.terminal?.requests?.filter((item) => item.state === "waiting").length || 0;
 
   return (
     <footer className={styles.root}>
       <span className={styles.statusPill}>
-        <span
-          className={mergeClasses(
-            styles.dot,
-            state.error ? styles.dotError : paused ? styles.dotPaused : busy ? styles.dotBusy : undefined,
-          )}
-          aria-hidden="true"
-        />
+        <PresenceDot tone={state.error ? "error" : paused ? "warning" : busy ? "connected" : "online"} size="sm" />
         <Text className={styles.message} title={label}>{label}</Text>
       </span>
       {visible ? (
         <>
-          {paused ? <Badge appearance="tint" color="warning" size="small">已暂停</Badge> : null}
+          {paused ? <Badge density="compact" appearance="tint" color="warning" size="small">已暂停</Badge> : null}
           <ProgressBar
             className={styles.progress}
             thickness="medium"
@@ -195,10 +180,10 @@ export default function StatusBar({ online, hosted, onHosted }: Props) {
       <span className={styles.grow} />
       <div className={styles.meta}>
         {state.progress.scheduling && state.progress.scheduling.paths.length > 1 ? (
-          <Badge appearance="tint" size="small" color="informative">{state.progress.scheduling.paths.length} 条链路</Badge>
+          <Badge density="compact" appearance="tint" size="small" color="informative">{state.progress.scheduling.paths.length} 条链路</Badge>
         ) : null}
         <span className={styles.onlineChip}>
-          <span className={styles.onlineDot} aria-hidden="true" />
+          <PresenceDot tone={online > 0 ? "online" : "offline"} size="sm" />
           {online} 在线
         </span>
         <Tooltip content="查看本机托管终端" relationship="label">
@@ -211,8 +196,10 @@ export default function StatusBar({ online, hosted, onHosted }: Props) {
             aria-label="本机托管终端"
           >
             {hosted > 0 ? hosted : null}
+            {waitingRequests > 0 ? <Badge density="compact" size="small" appearance="filled" color="warning">{waitingRequests}</Badge> : null}
           </Button>
         </Tooltip>
+        {state.version ? <span className={mergeClasses(styles.version)}>v{state.version}</span> : null}
       </div>
     </footer>
   );
