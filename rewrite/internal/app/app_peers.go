@@ -362,8 +362,17 @@ func (a *App) relay(ctx context.Context, client *engine.Client, phase string, sh
 				}
 				var remote engine.Progress
 				if peer.Call(q, "GET", "/progress?task="+url.QueryEscape(task), nil, &remote, "") == nil && engine.ShareableProgress(remote.Phase) && remote.Updated > lastRemote && remote.Age <= time.Since(started).Seconds()+2 {
-					lastRemote = remote.Updated
-					a.report(remote)
+					accept := true
+					if share {
+						switch value.Phase {
+						case "transfer", "apply-wait", "verify", "apply":
+							accept = remote.Phase == "verify" || remote.Phase == "apply"
+						}
+					}
+					if accept {
+						lastRemote = remote.Updated
+						a.report(remote)
+					}
 				}
 				cn()
 			}

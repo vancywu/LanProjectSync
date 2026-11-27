@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $source = [IO.Path]::GetFullPath($SourceDir)
 $target = [IO.Path]::GetFullPath($InstallDir)
 $exeSource = Join-Path $source 'GeneralStore.exe'
+$termHostSource = Join-Path $source 'GeneralStore-TermHost.exe'
 $manifestSource = Join-Path $source 'update-manifest.json'
 if (-not (Test-Path -LiteralPath $exeSource)) { throw "missing $exeSource" }
 
@@ -16,6 +17,9 @@ New-Item -ItemType Directory -Path $target -Force | Out-Null
 $running = Get-Process -Name GeneralStore,LanProjectSync -ErrorAction SilentlyContinue
 if ($running) { throw 'GeneralStore is running. Close it before installing.' }
 Copy-Item -LiteralPath $exeSource -Destination (Join-Path $target 'GeneralStore.exe') -Force
+if (Test-Path -LiteralPath $termHostSource) {
+    Copy-Item -LiteralPath $termHostSource -Destination (Join-Path $target 'GeneralStore-TermHost.exe') -Force
+}
 Remove-Item -LiteralPath (Join-Path $target 'engine') -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath (Join-Path $target 'SubnetDesk-LICENCE.txt') -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath (Join-Path $target 'LanProjectSync.exe') -Force -ErrorAction SilentlyContinue

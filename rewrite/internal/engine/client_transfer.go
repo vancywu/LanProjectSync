@@ -364,6 +364,9 @@ func transferControlled(req transferRequest) (Status, error) {
 	if direction == "pull" {
 		return finish.pull()
 	}
+	if report != nil {
+		report(Progress{Phase: "apply-wait"})
+	}
 	status, e := finish.push()
 	// pollRemoteStatus may have stopped on its last in-flight (pre-completion)
 	// poll. The commit response carries the receiver's final apply progress,
@@ -389,7 +392,7 @@ func pollRemoteStatus(ctx context.Context, c *Client, id string, control *Transf
 				return false
 			}
 			control.Observe(state.PausedBy)
-			if report != nil && state.Progress.Phase != "" {
+			if report != nil && (state.State == "applying" || state.Progress.Phase == "verify" || state.Progress.Phase == "apply") {
 				report(state.Progress)
 			}
 			if state.State == "failed" || state.State == "cancelled" || state.State == "rejected" || state.State == "expired" {
@@ -1062,17 +1065,50 @@ func effectiveTransferWorkers(c *Client, workers int) int {
 	return min(maxWorkers, workers, parallel)
 }
 
+const transferSpeedWindow = 2500 * time.Millisecond
+
+type transferSpeedSample struct {
+	at    time.Time
+	bytes int64
+}
+
 type atomicTransferProgress struct {
 	done        atomic.Int64
 	displayDone atomic.Int64
+	wireBytes   atomic.Int64
 	total       int64
 	started     time.Time
 	limit       throttle
 	paths       *TransferPaths
 	report      func(Progress)
+	speedMu     sync.Mutex
+	samples     []transferSpeedSample
+}
+
+func (p *atomicTransferProgress) windowSpeed(now time.Time, curBytes int64) float64 {
+	p.speedMu.Lock()
+	defer p.speedMu.Unlock()
+	p.samples = append(p.samples, transferSpeedSample{at: now, bytes: curBytes})
+	cutoff := now.Add(-transferSpeedWindow)
+	drop := 0
+	for drop+1 < len(p.samples) && p.samples[drop+1].at.Before(cutoff) {
+		drop++
+	}
+	if drop > 0 {
+		copy(p.samples, p.samples[drop:])
+		p.samples = p.samples[:len(p.samples)-drop]
+	}
+	anchor := p.samples[0]
+	if dt := now.Sub(anchor.at).Seconds(); dt >= 0.2 && curBytes >= anchor.bytes {
+		return float64(curBytes-anchor.bytes) / dt
+	}
+	return float64(curBytes) / max(.05, now.Sub(p.started).Seconds())
 }
 
 func (p *atomicTransferProgress) tick(n int64, name string) {
+	if n > 0 {
+		p.wireBytes.Add(n)
+	}
 	var cur int64
 	for {
 		prev := p.done.Load()
@@ -1095,12 +1131,13 @@ func (p *atomicTransferProgress) tick(n int64, name string) {
 		}
 	}
 	if p.report != nil && p.limit.allow(display == p.total) {
+		now := time.Now()
 		value := Progress{
 			Phase: "transfer",
 			Done:  display,
 			Total: p.total,
 			Path:  name,
-			Speed: float64(display) / max(.01, time.Since(p.started).Seconds()),
+			Speed: p.windowSpeed(now, p.wireBytes.Load()),
 		}
 		if p.paths != nil {
 			value.Scheduling = p.paths.Scheduling()

@@ -63,6 +63,9 @@ func (a *App) setFileTransferBytes(done, total int64) {
 		a.fileTransferMu.Unlock()
 		return
 	}
+	if total > 0 && total == a.fileTransfer.FileTotal && done < a.fileTransfer.FileDone {
+		done = a.fileTransfer.FileDone
+	}
 	now := time.Now()
 	if done < total && now.Sub(a.fileProgressAt) < 200*time.Millisecond {
 		a.fileTransferMu.Unlock()

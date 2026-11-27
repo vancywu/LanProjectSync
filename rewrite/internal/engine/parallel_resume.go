@@ -18,8 +18,10 @@ import (
 )
 
 const (
-	parallelChunkBytes = 8 * Chunk
-	maxParallelChunks  = 500_000
+	parallelChunkBytes         = 8 * Chunk
+	maxParallelChunks          = 500_000
+	parallelCheckpointChunks   = 64
+	parallelCheckpointInterval = 15 * time.Second
 )
 
 type parallelResumeMarker struct {
@@ -219,7 +221,7 @@ func (state *parallelChunkState) checkpoint(root *os.Root, force bool) error {
 	if len(state.pending) == 0 {
 		return nil
 	}
-	if !force && len(state.pending) < 16 && time.Since(state.checkpointAt) < 3*time.Second && !parallelComplete(state) {
+	if !force && len(state.pending) < parallelCheckpointChunks && time.Since(state.checkpointAt) < parallelCheckpointInterval && !parallelComplete(state) {
 		return nil
 	}
 	err := state.flushCheckpoint(root)
@@ -297,12 +299,15 @@ func recordParallelOffset(ctx context.Context, root *os.Root, state *parallelChu
 		state.pending = append(state.pending, offset)
 	}
 	complete := parallelComplete(state)
-	shouldFlush := len(state.pending) > 0 && (complete || len(state.pending) >= 16 || time.Since(state.checkpointAt) >= 3*time.Second)
+	shouldFlush := len(state.pending) > 0 && (len(state.pending) >= parallelCheckpointChunks || time.Since(state.checkpointAt) >= parallelCheckpointInterval)
 	state.mu.Unlock()
-	if !complete && !shouldFlush {
-		return false, "", nil
+	if !complete {
+		if !shouldFlush || !state.flushMu.TryLock() {
+			return false, "", nil
+		}
+	} else {
+		state.flushMu.Lock()
 	}
-	state.flushMu.Lock()
 	defer state.flushMu.Unlock()
 	return flushOrFinalizeParallelLocked(ctx, root, state, name, expected, fast)
 }
@@ -321,6 +326,14 @@ func flushOrFinalizeParallelLocked(ctx context.Context, root *os.Root, state *pa
 			return true, hash, nil
 		}
 		completeNow := parallelComplete(state)
+		if completeNow {
+			// Skip writing the transient .map journal once every chunk is in
+			// memory; finalize verifies the whole file, syncs it, and deletes
+			// the journal right after rename.
+			state.pending = state.pending[:0]
+			state.mu.Unlock()
+			return finalizeParallelUnlocked(ctx, root, state, name, expected, fast)
+		}
 		pending := append([]int64(nil), state.pending...)
 		state.pending = state.pending[:0]
 		data, part, journalName, markerSize := state.data, state.part, state.journalName, state.marker.Size
@@ -336,19 +349,12 @@ func flushOrFinalizeParallelLocked(ctx context.Context, root *os.Root, state *pa
 			state.mu.Lock()
 			state.checkpointAt = time.Now()
 			completeNow = parallelComplete(state)
-			morePending := len(state.pending) > 0
 			state.mu.Unlock()
-			if !completeNow {
-				return false, "", nil
-			}
-			if morePending {
+			if completeNow {
 				continue
 			}
 		}
-		if !completeNow {
-			return false, "", nil
-		}
-		return finalizeParallelUnlocked(ctx, root, state, name, expected, fast)
+		return false, "", nil
 	}
 }
 
@@ -369,6 +375,7 @@ func finalizeParallelUnlocked(ctx context.Context, root *os.Root, state *paralle
 	if err != nil {
 		return false, "", err
 	}
+	// Hash while chunks are still hot in the OS page cache before flushing to disk.
 	digest, err := hashReaderArray(ctx, io.NewSectionReader(data, 0, expected.Size))
 	if err != nil {
 		return false, "", err
@@ -382,6 +389,9 @@ func finalizeParallelUnlocked(ctx context.Context, root *os.Root, state *paralle
 			return false, "", resetErr
 		}
 		return false, "", fmt.Errorf("并行续传文件校验失败")
+	}
+	if err := data.Sync(); err != nil {
+		return false, "", err
 	}
 	if dir := path.Dir(name); dir != "." {
 		localDir, safeErr := RootSafe(root, dir)

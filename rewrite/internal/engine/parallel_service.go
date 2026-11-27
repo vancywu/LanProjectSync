@@ -110,28 +110,37 @@ func (s *Service) receiveParallelChunk(w http.ResponseWriter, r *http.Request, j
 		}
 	}()
 	state := s.rangeState(j, name)
-	state.flushMu.Lock()
 	state.mu.Lock()
-	if err := initializeParallelState(root, state, j.ID, name, *expected); err != nil {
+	if !state.initialized {
 		state.mu.Unlock()
+		state.flushMu.Lock()
+		state.mu.Lock()
+		if err := initializeParallelState(root, state, j.ID, name, *expected); err != nil {
+			state.mu.Unlock()
+			state.flushMu.Unlock()
+			return err
+		}
 		state.flushMu.Unlock()
+	}
+	if state.checkpointErr != nil {
+		err := state.checkpointErr
+		state.mu.Unlock()
 		return err
 	}
 	if state.finalized || state.hasOffset(offset) {
-		var actual string
+		actual := state.finalHash
 		fileComplete := state.finalized
-		if !fileComplete && parallelComplete(state) {
+		needsFinalize := !fileComplete && parallelComplete(state)
+		state.mu.Unlock()
+		if needsFinalize {
+			state.flushMu.Lock()
 			var finalizeErr error
-			actual, finalizeErr = finalizeParallelState(j.Ctx, root, state, name, *expected, (j.Req.Fast || j.Req.Plan.Quick))
+			fileComplete, actual, finalizeErr = flushOrFinalizeParallelLocked(j.Ctx, root, state, name, *expected, (j.Req.Fast || j.Req.Plan.Quick))
+			state.flushMu.Unlock()
 			if finalizeErr != nil {
-				state.mu.Unlock()
-				state.flushMu.Unlock()
 				return finalizeErr
 			}
-			fileComplete = true
 		}
-		state.mu.Unlock()
-		state.flushMu.Unlock()
 		hasher := sha256.New()
 		read, readErr := io.CopyN(hasher, r.Body, length)
 		if readErr != nil || read != length {
@@ -154,7 +163,6 @@ func (s *Service) receiveParallelChunk(w http.ResponseWriter, r *http.Request, j
 	part := state.part
 	out := state.data
 	state.mu.Unlock()
-	state.flushMu.Unlock()
 
 	_, err := RootSafe(root, part)
 	if err != nil {

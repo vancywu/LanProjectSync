@@ -468,10 +468,10 @@ export function subscribe(callback: (s: State) => void): () => void {
 
 export type TerminalSession = {
  id: string; name: string; project: string; dir?: string; shell: string;
- state: string; created: number; cols: number; rows: number; exit: number;
+ state: string; created: number; cols: number; rows: number; exit: number; persistent?: boolean;
 };
 export type TerminalPermission = {id: string; name: string; device: string; state: string; created: number};
-export type TerminalLocal = {supported: boolean; requests: TerminalPermission[]; grants: TerminalPermission[]; sessions: TerminalSession[]};
+export type TerminalLocal = {supported: boolean; persistent?: boolean; requests: TerminalPermission[]; grants: TerminalPermission[]; sessions: TerminalSession[]};
 export type TerminalCommand = {op: string; id?: string; project?: string; dir?: string; shell?: string; name?: string; data?: string; offset?: number; cols?: number; rows?: number; snapshot?: boolean};
 export type TerminalReply = {state?: string; id?: string; name?: string; sessions?: TerminalSession[]; data?: string; offset: number; reset?: boolean; cols?: number; rows?: number; exit: number};
 export async function terminal(host: string, c: TerminalCommand): Promise<TerminalReply> {

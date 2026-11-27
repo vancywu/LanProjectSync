@@ -298,7 +298,7 @@ func sameNetworkSegment(local, remote NetworkPath) bool {
 
 func networkNameRank(name string) int {
 	name = strings.ToLower(name)
-	for _, virtual := range []string{"virtual", "vmware", "virtualbox", "hyper-v", "vethernet", "wsl", "vpn", "loopback", "bridge", "docker", "tailscale", "zerotier"} {
+	for _, virtual := range []string{"virtual", "vmware", "virtualbox", "hyper-v", "vethernet", "wsl", "vpn", "loopback", "bridge", "docker", "tailscale", "zerotier", "netbird", "wintun", "wtun", "wireguard", "clash", "mihomo", "sing-box", "singbox", "utun", "radmin", "hamachi", "nordlynx", "mullvad", "openvpn", "tap-windows"} {
 		if strings.Contains(name, virtual) {
 			return 0
 		}

@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
@@ -548,5 +550,329 @@ func BenchmarkRootWriteStageBatch(b *testing.B) {
 				b.Fatal(err)
 			}
 		}
+	}
+}
+
+func TestPollRemoteStatusIgnoresStaleTransferProgress(t *testing.T) {
+	_, _, _, s, c := fixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	job := &Job{
+		ID:       ID(),
+		State:    "transferring",
+		Progress: Progress{TaskID: "req-1", Phase: "transfer", Done: 50, Total: 100, Updated: Now()},
+		Ctx:      ctx,
+		Cancel:   cancel,
+	}
+	s.Mu.Lock()
+	s.Jobs[job.ID] = job
+	s.Mu.Unlock()
+
+	var reportedMu sync.Mutex
+	var reported []Progress
+	report := func(p Progress) {
+		reportedMu.Lock()
+		reported = append(reported, p)
+		reportedMu.Unlock()
+	}
+
+	pollCtx, pollCancel := context.WithCancel(context.Background())
+	var remoteMu sync.Mutex
+	var remoteErr error
+	done := pollRemoteStatus(pollCtx, c, job.ID, NewTransferControl(), report, pollCancel, &remoteMu, &remoteErr)
+
+	time.Sleep(150 * time.Millisecond)
+	reportedMu.Lock()
+	for _, p := range reported {
+		if p.Phase == "transfer" {
+			reportedMu.Unlock()
+			pollCancel()
+			<-done
+			t.Fatalf("pollRemoteStatus leaked stale transfer progress: %+v", p)
+		}
+	}
+	reportedMu.Unlock()
+
+	s.Mu.Lock()
+	job.State = "applying"
+	job.Progress = Progress{Phase: "apply", Done: 1, Total: 2}
+	s.Mu.Unlock()
+
+	deadline := time.Now().Add(3 * time.Second)
+	seenApply := false
+	for time.Now().Before(deadline) {
+		reportedMu.Lock()
+		for _, p := range reported {
+			if p.Phase == "apply" && p.Done == 1 && p.Total == 2 {
+				seenApply = true
+				break
+			}
+		}
+		reportedMu.Unlock()
+		if seenApply {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	pollCancel()
+	<-done
+	if !seenApply {
+		t.Fatal("pollRemoteStatus did not forward receiver apply progress")
+	}
+}
+
+func TestAtomicTransferProgressWindowedSpeedReflectsLiveRate(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+	tracker := &atomicTransferProgress{
+		total:   500 << 20,
+		started: t0.Add(-10 * time.Second),
+	}
+	const mib = int64(1 << 20)
+	if speed := tracker.windowSpeed(t0, 0); speed != 0 {
+		t.Fatalf("initial windowSpeed = %v, want 0", speed)
+	}
+	// Run at 100 MiB/s from t0..t0+2s, then slow down to 10 MiB/s from t0+2s..t0+5s.
+	_ = tracker.windowSpeed(t0.Add(1*time.Second), 100*mib)
+	_ = tracker.windowSpeed(t0.Add(2*time.Second), 200*mib)
+	_ = tracker.windowSpeed(t0.Add(3*time.Second), 210*mib)
+	_ = tracker.windowSpeed(t0.Add(4*time.Second), 220*mib)
+	got := tracker.windowSpeed(t0.Add(5*time.Second), 230*mib)
+	want := float64(10 * mib)
+	if got < want*0.95 || got > want*1.05 {
+		t.Fatalf("windowSpeed after slowdown = %.0f B/s, want ~%.0f B/s", got, want)
+	}
+}
+
+func TestReceiveParallelChunkDoesNotBlockOnPeriodicFlush(t *testing.T) {
+	stageRoot, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stageRoot.Close()
+
+	chunk0 := bytes.Repeat([]byte("X"), parallelChunkBytes)
+	chunkRest := bytes.Repeat([]byte("Y"), parallelChunkBytes)
+	sum := sha256.New()
+	sum.Write(chunk0)
+	for i := 1; i < 4; i++ {
+		sum.Write(chunkRest)
+	}
+	fullHex := hex.EncodeToString(sum.Sum(nil))
+	entry := Entry{Kind: "file", Size: 4 * parallelChunkBytes, MTime: 100, SHA: HashPtr(fullHex)}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	job := &Job{
+		ID:          "job-nonblock",
+		State:       "approved",
+		Grant:       "secret",
+		Ctx:         ctx,
+		Cancel:      cancel,
+		Req:         Request{Direction: "push", Plan: Plan{Source: map[string]Entry{"big.bin": entry}}},
+		Copy:        map[string]*Entry{"big.bin": &entry},
+		Verified:    map[string]string{},
+		Active:      map[string]bool{},
+		RangeStates: map[string]*parallelChunkState{},
+		RangeActive: map[string]map[int64]bool{},
+	}
+	svc := &Service{
+		Data: t.TempDir(),
+		Jobs: map[string]*Job{job.ID: job},
+	}
+
+	// Pre-initialize state so this test exercises the steady-state chunk path,
+	// then hold flushMu to simulate another worker running FlushFileBuffers.
+	state := svc.rangeState(job, "big.bin")
+	state.mu.Lock()
+	if err := initializeParallelState(stageRoot, state, job.ID, "big.bin", entry); err != nil {
+		state.mu.Unlock()
+		t.Fatal(err)
+	}
+	state.checkpointAt = time.Now().Add(-time.Minute) // would trigger shouldFlush -> TryLock
+	state.mu.Unlock()
+	defer func() {
+		state.flushMu.Lock()
+		state.mu.Lock()
+		state.closeFiles()
+		state.mu.Unlock()
+		state.flushMu.Unlock()
+	}()
+
+	state.flushMu.Lock()
+	route := fmt.Sprintf("/jobs/%s/file?path=big.bin&offset=0&total=%d&range=1", job.ID, entry.Size)
+	req := httptest.NewRequest(http.MethodPut, route, bytes.NewReader(chunk0))
+	req.ContentLength = int64(len(chunk0))
+	rec := httptest.NewRecorder()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- svc.receiveParallelChunk(rec, req, job, stageRoot, Digest(chunk0))
+	}()
+
+	select {
+	case recErr := <-errCh:
+		state.flushMu.Unlock()
+		if recErr != nil {
+			t.Fatalf("receiveParallelChunk failed while flushMu held: %v", recErr)
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d, want 200", rec.Code)
+		}
+	case <-time.After(2 * time.Second):
+		state.flushMu.Unlock()
+		t.Fatal("receiveParallelChunk blocked behind held flushMu")
+	}
+
+	// Write chunks 1..3 directly before marking the last offset complete so finalization verifies the full 32 MiB SHA-256.
+	state.mu.Lock()
+	dataFile := state.data
+	state.mu.Unlock()
+	for i := int64(1); i < 4; i++ {
+		off := i * parallelChunkBytes
+		if _, writeErr := dataFile.WriteAt(chunkRest, off); writeErr != nil {
+			t.Fatalf("write chunk %d failed: %v", i, writeErr)
+		}
+		if i < 3 {
+			if _, _, recErr := recordParallelOffset(context.Background(), stageRoot, state, "big.bin", entry, off, false); recErr != nil {
+				t.Fatalf("recordParallelOffset chunk %d failed: %v", i, recErr)
+			}
+		}
+	}
+	complete, actual, finErr := recordParallelOffset(context.Background(), stageRoot, state, "big.bin", entry, 3*parallelChunkBytes, false)
+	if finErr != nil {
+		t.Fatalf("recordParallelOffset final failed: %v", finErr)
+	}
+	if !complete || actual != fullHex {
+		t.Fatalf("got complete=%v sha=%s, want true %s", complete, actual, fullHex)
+	}
+}
+
+func TestRecordParallelOffsetSkipsContendedPeriodicFlushAndFinalizes(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	chunk0 := bytes.Repeat([]byte("A"), parallelChunkBytes)
+	chunk1 := bytes.Repeat([]byte("B"), parallelChunkBytes)
+	sum := sha256.New()
+	sum.Write(chunk0)
+	sum.Write(chunk1)
+	wantSHA := hex.EncodeToString(sum.Sum(nil))
+
+	entry := Entry{Kind: "file", Size: 2 * parallelChunkBytes, MTime: 42, SHA: HashPtr(wantSHA)}
+	state := &parallelChunkState{}
+	state.mu.Lock()
+	if err := initializeParallelState(root, state, "job-skip-flush", "big.bin", entry); err != nil {
+		state.mu.Unlock()
+		t.Fatal(err)
+	}
+	state.checkpointAt = time.Now().Add(-time.Minute)
+	dataFile := state.data
+	state.mu.Unlock()
+	defer func() {
+		state.flushMu.Lock()
+		state.mu.Lock()
+		state.closeFiles()
+		state.mu.Unlock()
+		state.flushMu.Unlock()
+	}()
+
+	if _, err := dataFile.WriteAt(chunk0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dataFile.WriteAt(chunk1, parallelChunkBytes); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate contended periodic flush during chunk 0.
+	state.flushMu.Lock()
+	doneCh := make(chan error, 1)
+	go func() {
+		complete, _, recErr := recordParallelOffset(context.Background(), root, state, "big.bin", entry, 0, false)
+		if recErr == nil && complete {
+			recErr = fmt.Errorf("unexpected complete after chunk 0")
+		}
+		doneCh <- recErr
+	}()
+	select {
+	case recErr := <-doneCh:
+		state.flushMu.Unlock()
+		if recErr != nil {
+			t.Fatal(recErr)
+		}
+	case <-time.After(2 * time.Second):
+		state.flushMu.Unlock()
+		t.Fatal("recordParallelOffset blocked on contended periodic flush")
+	}
+
+	// Final chunk must wait for flushMu and complete finalization cleanly.
+	complete, actual, recErr := recordParallelOffset(context.Background(), root, state, "big.bin", entry, parallelChunkBytes, false)
+	if recErr != nil {
+		t.Fatalf("final recordParallelOffset error: %v", recErr)
+	}
+	if !complete || actual != wantSHA {
+		t.Fatalf("got complete=%v sha=%s, want true %s", complete, actual, wantSHA)
+	}
+	if _, err := root.Stat("big.bin"); err != nil {
+		t.Fatalf("finalized file missing: %v", err)
+	}
+}
+
+func TestActivityWatchdogExtendsOnProgressAndFiresRetryableTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	w := newActivityWatchdog(ctx, 120*time.Millisecond)
+	for i := 0; i < 6; i++ {
+		time.Sleep(40 * time.Millisecond)
+		w.touch()
+		if w.ctx.Err() != nil {
+			w.stop()
+			t.Fatalf("watchdog expired unexpectedly while progress continued at step %d", i)
+		}
+	}
+	w.extend(60 * time.Millisecond)
+	select {
+	case <-w.ctx.Done():
+	case <-time.After(time.Second):
+		w.stop()
+		t.Fatal("watchdog did not fire after extended idle window elapsed")
+	}
+	mapped := w.err(ContextError(w.ctx))
+	w.stop()
+	var netErr net.Error
+	if !errors.As(mapped, &netErr) || !netErr.Timeout() {
+		t.Fatalf("expected timeout net.Error, got %T (%v)", mapped, mapped)
+	}
+	if !retryableTransferError(mapped) {
+		t.Fatalf("stall timeout error should be retryable: %v", mapped)
+	}
+	if got := classifyPathError(mapped); got != pathErrorLink {
+		t.Fatalf("classifyPathError(stallTimeout) = %v, want pathErrorLink", got)
+	}
+}
+
+func TestNetworkNameRankExcludesVirtualTunnelAdapters(t *testing.T) {
+	for _, excluded := range []string{
+		"NetBird",
+		"wtun0",
+		"WinTun Userspace Tunnel",
+		"WireGuard Tunnel",
+		"Clash Meta Virtual NIC",
+		"mihomo-utun",
+		"Tailscale",
+		"OpenVPN TAP-Windows6",
+		"VMware Network Adapter VMnet8",
+	} {
+		if rank := networkNameRank(excluded); rank != 0 {
+			t.Fatalf("networkNameRank(%q) = %d, want 0 (excluded)", excluded, rank)
+		}
+	}
+	if rank := networkNameRank("Ethernet"); rank <= 0 {
+		t.Fatalf("networkNameRank(Ethernet) = %d, want > 0", rank)
+	}
+	if rank := networkNameRank("Wi-Fi"); rank <= 0 {
+		t.Fatalf("networkNameRank(Wi-Fi) = %d, want > 0", rank)
 	}
 }

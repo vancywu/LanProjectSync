@@ -3,7 +3,9 @@
 package updater
 
 import (
+	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -83,4 +85,51 @@ func TestRetryFileOperationRetriesTransientFailure(t *testing.T) {
 	if err != nil || attempts != 3 {
 		t.Fatalf("retry result=%v attempts=%d", err, attempts)
 	}
+}
+
+func TestBackupAndRestoreManagedInstallIncludesTermHostAndKeepsDataTermHost(t *testing.T) {
+	root := t.TempDir()
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite("GeneralStore.exe", "old-main-exe")
+	mustWrite("GeneralStore-TermHost.exe", "old-termhost-exe")
+	mustWrite(filepath.Join("frontend", "dist", "index.html"), "<html>old</html>")
+	mustWrite(filepath.Join("data", "termhost", "abc123456789", "GeneralStore-TermHost.exe"), "running-staged-copy")
+
+	backup := filepath.Join(root, "data", "update-rollback-test")
+	if err := backupManagedInstall(root, backup); err != nil {
+		t.Fatalf("backupManagedInstall failed: %v", err)
+	}
+
+	mustWrite("GeneralStore.exe", "broken-new-exe")
+	mustWrite("GeneralStore-TermHost.exe", "broken-new-termhost")
+	mustWrite(filepath.Join("frontend", "dist", "index.html"), "<html>broken</html>")
+
+	if err := restoreManagedInstall(root, backup); err != nil {
+		t.Fatalf("restoreManagedInstall failed: %v", err)
+	}
+
+	check := func(rel, want string) {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s failed: %v", rel, err)
+		}
+		if !bytes.Equal(got, []byte(want)) {
+			t.Fatalf("%s = %q, want %q", rel, string(got), want)
+		}
+	}
+	check("GeneralStore.exe", "old-main-exe")
+	check("GeneralStore-TermHost.exe", "old-termhost-exe")
+	check(filepath.Join("frontend", "dist", "index.html"), "<html>old</html>")
+	check(filepath.Join("data", "termhost", "abc123456789", "GeneralStore-TermHost.exe"), "running-staged-copy")
 }

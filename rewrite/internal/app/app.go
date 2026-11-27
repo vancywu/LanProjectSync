@@ -81,92 +81,93 @@ type TransferResume struct {
 }
 
 type App struct {
-	approvals          sync.Map
-	approvalPicker     sync.Mutex
-	pairing            *Pairing
-	diskMu             sync.Mutex
-	outgoing           map[string]engine.JobView
-	mu                 sync.Mutex
-	ctx                context.Context
-	task               context.Context
-	cancel             context.CancelFunc
-	busy               bool
-	quitting           bool
-	message            string
-	errorText          string
-	data               string
-	legacy             string
-	cfg                engine.Config
-	cache              *engine.Cache
-	service            *engine.Service
-	client             *engine.Client
-	links              map[string]*peerLink
-	transferID         string
-	transferCtl        *engine.TransferControl
-	transferGrant      string
-	peer               *engine.Info
-	address            string
-	session            string
-	lastSeen           time.Time
-	generation         int
-	progress           engine.Progress
-	progPhase          string
-	progLastDone       int64
-	progLastTime       time.Time
-	progRate           float64
-	preview            *Preview
-	previewCacheMu     sync.Mutex
-	previewCacheID     string
-	previewCacheRows   []FileRow
-	previewCacheCounts FileStatusCounts
-	lastResult         *TransferResult
-	reportedResults    map[string]bool
-	aclRepair          aclRepairState
-	aclCandidates      []engine.ACLCandidate
-	fileTransferMu     sync.Mutex
-	fileTransfer       FileTransfer
-	fileTransferCancel context.CancelFunc
-	fileProgressAt     time.Time
-	fileSpeedAt        time.Time
-	fileSpeedDone      int64
-	scanKey            string
-	local              engine.Manifest
-	remote             engine.Manifest
-	localSkipped       []string
-	remoteSkipped      []string
-	logs               []string
-	history            []engine.BackupRecord
-	historyAt          time.Time
-	notify             chan struct{}
-	stop               context.CancelFunc
-	build              Build
-	silent             bool
-	pending            bool
-	args               Args
-	progressSeen       time.Time
-	updates            *updater.Manager
-	updateNotice       *UpdateNoticeView
-	frontendAssets     *frontendAssetFS
-	terminals          *terminal.Manager
-	terminalVault      *terminal.Vault
-	terminalMu         sync.Mutex
-	terminalConnMu     sync.Mutex
-	terminalConnection *engine.Client
-	terminalPeers      map[string]*terminalPeer
-	autoMu             sync.Mutex
-	autoRunning        bool
-	autoWatchers       map[string]context.CancelFunc
-	autoPending        map[string]*time.Timer
-	autoSuppress       map[string]time.Time
-	conflicts          []ConflictRecord
-	retries            []engine.RetryView
-	retriesAt          time.Time
-	retryRefreshMu     sync.Mutex
-	retryRevision      uint64
-	resumes            []TransferResume
-	resumeFile         string
-	ayakaleaf          *ayakaleaf.Manager
-	netbird            *netbirdclient.Manager
+	approvals             sync.Map
+	approvalPicker        sync.Mutex
+	pairing               *Pairing
+	diskMu                sync.Mutex
+	outgoing              map[string]engine.JobView
+	mu                    sync.Mutex
+	ctx                   context.Context
+	task                  context.Context
+	cancel                context.CancelFunc
+	busy                  bool
+	quitting              bool
+	detachTerminalsOnExit bool
+	message               string
+	errorText             string
+	data                  string
+	legacy                string
+	cfg                   engine.Config
+	cache                 *engine.Cache
+	service               *engine.Service
+	client                *engine.Client
+	links                 map[string]*peerLink
+	transferID            string
+	transferCtl           *engine.TransferControl
+	transferGrant         string
+	peer                  *engine.Info
+	address               string
+	session               string
+	lastSeen              time.Time
+	generation            int
+	progress              engine.Progress
+	progPhase             string
+	progLastDone          int64
+	progLastTime          time.Time
+	progRate              float64
+	preview               *Preview
+	previewCacheMu        sync.Mutex
+	previewCacheID        string
+	previewCacheRows      []FileRow
+	previewCacheCounts    FileStatusCounts
+	lastResult            *TransferResult
+	reportedResults       map[string]bool
+	aclRepair             aclRepairState
+	aclCandidates         []engine.ACLCandidate
+	fileTransferMu        sync.Mutex
+	fileTransfer          FileTransfer
+	fileTransferCancel    context.CancelFunc
+	fileProgressAt        time.Time
+	fileSpeedAt           time.Time
+	fileSpeedDone         int64
+	scanKey               string
+	local                 engine.Manifest
+	remote                engine.Manifest
+	localSkipped          []string
+	remoteSkipped         []string
+	logs                  []string
+	history               []engine.BackupRecord
+	historyAt             time.Time
+	notify                chan struct{}
+	stop                  context.CancelFunc
+	build                 Build
+	silent                bool
+	pending               bool
+	args                  Args
+	progressSeen          time.Time
+	updates               *updater.Manager
+	updateNotice          *UpdateNoticeView
+	frontendAssets        *frontendAssetFS
+	terminals             *terminal.Manager
+	terminalVault         *terminal.Vault
+	terminalMu            sync.Mutex
+	terminalConnMu        sync.Mutex
+	terminalConnection    *engine.Client
+	terminalPeers         map[string]*terminalPeer
+	autoMu                sync.Mutex
+	autoRunning           bool
+	autoWatchers          map[string]context.CancelFunc
+	autoPending           map[string]*time.Timer
+	autoSuppress          map[string]time.Time
+	conflicts             []ConflictRecord
+	retries               []engine.RetryView
+	retriesAt             time.Time
+	retryRefreshMu        sync.Mutex
+	retryRevision         uint64
+	resumes               []TransferResume
+	resumeFile            string
+	ayakaleaf             *ayakaleaf.Manager
+	netbird               *netbirdclient.Manager
 }
 
 // Build 是构建期注入的版本信息。留在 main 包里是因为 -ldflags -X 只能改
@@ -264,8 +265,16 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	a.task = ctx
 	a.stop = stop
 	a.ayakaleaf = ayakaleaf.New(data, a.changed)
+	if e = a.initTerminals(); e != nil {
+		a.stop()
+		cache.Close()
+		return nil, e
+	}
 	s, e := engine.NewService(data, &a.cfg, cache, cfg.Port, !args.NoDiscovery, a.onEngine)
 	if e != nil {
+		if tm := a.terminalManager(); tm != nil {
+			tm.Detach()
+		}
 		a.stop()
 		cache.Close()
 		return nil, e
@@ -279,14 +288,9 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	}
 	s.Legacy = legacy
 	a.service = s
+	s.SetTerminal(a.terminalManager())
+	s.SetMetrics(hostMetrics{})
 	a.netbird = netbirdclient.New(data, a.changed)
-	if e = a.initTerminals(); e != nil {
-		a.netbird.Close()
-		a.stop()
-		s.Close()
-		cache.Close()
-		return nil, e
-	}
 	peers := func() []updater.PeerSource {
 		a.mu.Lock()
 		svc := a.service
@@ -407,34 +411,62 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	if transfers > 0 {
 		parts = append(parts, fmt.Sprintf("%d 个传输任务", transfers))
 	}
-	message := fmt.Sprintf("本机有 %s 正在运行\n\n选择“是”：停止任务并退出（已启用续传的任务保留进度）\n选择“否”：返回程序", strings.Join(parts, "、"))
-	choice, err := wr.MessageDialog(ctx, wr.MessageDialogOptions{Type: wr.QuestionDialog, Title: "退出 GeneralStore", Message: message, Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No"})
-	if err != nil || choice != "Yes" {
-		return true
+	tm := a.terminalManager()
+	canPreserve := hosted > 0 && tm != nil && !tm.HasInProcessRunning()
+	preserveTerminals := false
+	if canPreserve {
+		var message string
+		if transfers > 0 {
+			message = fmt.Sprintf("本机有 %s 正在运行\n\n选择“是”：停止传输并退出（后台保持终端运行，下次打开自动接管）\n选择“否”：停止传输并结束全部托管终端后退出\n选择“取消”：返回程序", strings.Join(parts, "、"))
+		} else {
+			message = fmt.Sprintf("本机有 %s 正在运行\n\n选择“是”：退出界面并在后台保持终端运行（下次打开自动接管）\n选择“否”：结束全部托管终端并退出\n选择“取消”：返回程序", strings.Join(parts, "、"))
+		}
+		choice, err := wr.MessageDialog(ctx, wr.MessageDialogOptions{
+			Type:          wr.QuestionDialog,
+			Title:         "退出 GeneralStore",
+			Message:       message,
+			Buttons:       []string{"Yes", "No", "Cancel"},
+			DefaultButton: "Yes",
+			CancelButton:  "Cancel",
+		})
+		if err != nil || (choice != "Yes" && choice != "No") {
+			return true
+		}
+		preserveTerminals = choice == "Yes"
+	} else {
+		message := fmt.Sprintf("本机有 %s 正在运行\n\n选择“是”：停止任务并退出（已启用续传的任务保留进度）\n选择“否”：返回程序", strings.Join(parts, "、"))
+		choice, err := wr.MessageDialog(ctx, wr.MessageDialogOptions{Type: wr.QuestionDialog, Title: "退出 GeneralStore", Message: message, Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No"})
+		if err != nil || choice != "Yes" {
+			return true
+		}
 	}
 
 	a.mu.Lock()
 	a.quitting = true
+	a.detachTerminalsOnExit = preserveTerminals
 	if a.cancel != nil {
 		a.cancel()
 	}
 	a.mu.Unlock()
 
-	// End every locally hosted terminal before quitting. Remote clients must not
-	// be able to keep this process alive, and the previous implementation left
-	// these sessions running forever, so Qt/Wails re-entered this handler and the
-	// window never closed.
-	go func() {
-		if tm := a.terminalManager(); tm != nil {
-			tm.EndAllLocal()
-		}
-	}()
+	if !preserveTerminals {
+		// End locally hosted terminals when the user chose not to keep them running.
+		go func() {
+			if tm != nil {
+				tm.EndAllLocal()
+			}
+		}()
+	}
 	for _, id := range pending {
 		if !a.service.Suspend(id, "程序已关闭，可从历史继续") {
 			a.service.Cancel(id, false)
 		}
 	}
-	a.Log("正在终止任务并退出")
+	if preserveTerminals {
+		a.Log("正在退出界面，本机独立托管的终端将继续在后台运行")
+	} else {
+		a.Log("正在终止任务并退出")
+	}
 	go func() {
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
@@ -450,8 +482,15 @@ func (a *App) beforeClose(ctx context.Context) bool {
 
 func (a *App) shutdown(ctx context.Context) {
 	a.closeTerminalConnection()
+	a.mu.Lock()
+	detachTerminals := a.detachTerminalsOnExit
+	a.mu.Unlock()
 	if tm := a.terminalManager(); tm != nil {
-		tm.Close()
+		if detachTerminals {
+			tm.Detach()
+		} else {
+			tm.Close()
+		}
 	}
 	a.disconnectAll(true)
 	a.netbird.Close()

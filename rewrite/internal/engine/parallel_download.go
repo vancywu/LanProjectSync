@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -132,7 +133,7 @@ func (c *Client) downloadParallelEntry(ctx context.Context, paths *TransferPaths
 					return
 				}
 				length := parallelChunkLength(expected.Size, offset)
-				complete, actual, markerErr := c.downloadParallelOffset(chunkCtx, paths, dataFile, root, state, id, name, expected, offset, length, grant, quick)
+				complete, actual, markerErr := c.downloadParallelOffset(chunkCtx, paths, dataFile, root, state, id, name, expected, offset, length, grant, quick, tick)
 				if markerErr != nil {
 					failureMu.Lock()
 					if failure == nil {
@@ -146,9 +147,6 @@ func (c *Client) downloadParallelEntry(ctx context.Context, paths *TransferPaths
 					failureMu.Lock()
 					finalHash = actual
 					failureMu.Unlock()
-				}
-				if tick != nil {
-					tick(length)
 				}
 			}
 		}()
@@ -180,7 +178,7 @@ func (c *Client) downloadParallelEntry(ctx context.Context, paths *TransferPaths
 	return chunkErr
 }
 
-func (c *Client) downloadParallelOffset(ctx context.Context, paths *TransferPaths, dataFile *os.File, root *os.Root, state *parallelChunkState, id, name string, expected Entry, offset, length int64, grant string, quick bool) (bool, string, error) {
+func (c *Client) downloadParallelOffset(ctx context.Context, paths *TransferPaths, dataFile *os.File, root *os.Root, state *parallelChunkState, id, name string, expected Entry, offset, length int64, grant string, quick bool, tick func(int64)) (bool, string, error) {
 	route := "/jobs/" + id + "/file?path=" + url.QueryEscape(name) + "&offset=" + strconv.FormatInt(offset, 10) + "&total=" + strconv.FormatInt(expected.Size, 10) + "&range=1"
 	body := []byte(`{}`)
 	bodyDigest := Digest(body)
@@ -189,35 +187,61 @@ func (c *Client) downloadParallelOffset(ctx context.Context, paths *TransferPath
 		if ctx.Err() != nil {
 			return false, "", ContextError(ctx)
 		}
-		buffer, releaseBuffer, bufferErr := paths.acquireBuffer(ctx)
-		if bufferErr != nil {
-			return false, "", bufferErr
-		}
 		client, release, acquireErr := paths.AcquireBytes(ctx, length)
 		if acquireErr != nil {
-			releaseBuffer()
 			return false, "", acquireErr
+		}
+		if client == nil {
+			client = c
+		}
+		buffer, releaseBuffer, bufferErr := paths.acquireBuffer(ctx)
+		if bufferErr != nil {
+			release(nil)
+			return false, "", bufferErr
 		}
 		var chunk []byte
 		attemptCtx, cancelAttempt := context.WithTimeout(ctx, 90*time.Second)
-		response, nonce, requestErr := client.request(attemptCtx, http.MethodGet, route, bytes.NewReader(body), int64(len(body)), bodyDigest, grant, "")
+		watchdog := newActivityWatchdog(attemptCtx, 25*time.Second)
+		var received atomic.Int64
+		response, nonce, requestErr := client.request(watchdog.ctx, http.MethodGet, route, bytes.NewReader(body), int64(len(body)), bodyDigest, grant, "")
 		if requestErr == nil {
-			chunk, requestErr = client.responseBytesInto(response, nonce, length, (*buffer)[:int(length)])
+			chunk, requestErr = client.responseBytesIntoProgress(response, nonce, length, (*buffer)[:int(length)], func(n int64) {
+				received.Add(n)
+				watchdog.touch()
+				if tick != nil {
+					tick(n)
+				}
+			})
 		}
+		requestErr = watchdog.err(requestErr)
+		watchdog.stop()
 		cancelAttempt()
 		release(requestErr)
 		if requestErr == nil {
+			if rem := length - received.Load(); rem > 0 && tick != nil {
+				tick(rem)
+			}
 			written, writeErr := dataFile.WriteAt(chunk, offset)
 			releaseBuffer()
 			if writeErr == nil && int64(written) != length {
 				writeErr = io.ErrShortWrite
 			}
 			if writeErr != nil {
+				if tick != nil {
+					tick(-length)
+				}
 				return false, "", writeErr
 			}
-			return recordParallelOffset(ctx, root, state, name, expected, offset, quick)
+			complete, actual, markerErr := recordParallelOffset(ctx, root, state, name, expected, offset, quick)
+			if markerErr != nil && tick != nil {
+				tick(-length)
+			}
+			return complete, actual, markerErr
 		}
 		releaseBuffer()
+		if r := received.Load(); r > 0 && tick != nil {
+			tick(-r)
+		}
 		lastErr = requestErr
 		if !retryableTransferError(requestErr) {
 			return false, "", requestErr

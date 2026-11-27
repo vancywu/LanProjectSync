@@ -173,7 +173,8 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
 
   const parallelOptions = useMemo(() => Array.from({ length: 32 }, (_, index) => index + 1), []);
   const busy = state.busy || state.receiving;
-  const runningTerminals = state.terminal.sessions.some((session) => session.state === "running");
+  const runningTerminalCount = state.terminal.sessions.filter((session) => session.state === "running").length;
+  const runningTerminals = runningTerminalCount > 0;
   const sectionInfo = SETTINGS_SECTIONS.find((item) => item.id === section) || SETTINGS_SECTIONS[0];
 
   function selectSection(next: SettingsSection) {
@@ -372,6 +373,11 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
                 onInstall={() => void runCommand({ action: "install-update" })}
                 onCancel={() => void runCommand({ action: "cancel-update" })}
                 onUseGitee={() => void runCommand({ action: "use-gitee-update" })}
+                extra={runningTerminalCount > 0 && state.terminal?.persistent ? (
+                  <MessageBar intent="info">
+                    当前有 {runningTerminalCount} 个本机托管终端正在运行，更新重启期间将在后台保持运行，远程界面重连后自动恢复。
+                  </MessageBar>
+                ) : undefined}
               />
             ) : null}
             {state.update ? (

@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -63,6 +64,7 @@ func (c *Client) uploadParallelChunks(ctx context.Context, paths *TransferPaths,
 	var workerGroup sync.WaitGroup
 	var failureMu sync.Mutex
 	var failure error
+	var fileCompleted atomic.Bool
 	workers := min(parallelWorkerCount(paths), maxChunkBuffers, int((expected.Size+parallelChunkBytes-1)/parallelChunkBytes))
 	for i := 0; i < workers; i++ {
 		workerGroup.Add(1)
@@ -73,7 +75,7 @@ func (c *Client) uploadParallelChunks(ctx context.Context, paths *TransferPaths,
 					return
 				}
 				length := parallelChunkLength(expected.Size, offset)
-				chunkErr := c.uploadParallelOffset(chunkCtx, paths, file, id, name, expected.Size, offset, length, grant)
+				complete, chunkErr := c.uploadParallelOffset(chunkCtx, paths, file, id, name, expected.Size, offset, length, grant, tick)
 				if chunkErr != nil {
 					if chunkCtx.Err() == nil {
 						failureMu.Lock()
@@ -85,8 +87,8 @@ func (c *Client) uploadParallelChunks(ctx context.Context, paths *TransferPaths,
 					}
 					return
 				}
-				if tick != nil {
-					tick(length)
+				if complete {
+					fileCompleted.Store(true)
 				}
 			}
 		}()
@@ -115,6 +117,9 @@ func (c *Client) uploadParallelChunks(ctx context.Context, paths *TransferPaths,
 	if err := checkTransferSource(root, file, local, initial, initialIdentity, name); err != nil {
 		return err
 	}
+	if fileCompleted.Load() {
+		return nil
+	}
 	remote = parallelChunksReply{}
 	if err := useControlPath(ctx, c, paths, func(client *Client) error {
 		return client.callRaw(ctx, http.MethodGet, route, nil, &remote, grant)
@@ -133,53 +138,94 @@ func parallelUploadTimeout(totalSize int64) time.Duration {
 	return max(120*time.Second, 90*time.Second+time.Duration(totalSize/(16<<20))*time.Second)
 }
 
-func (c *Client) uploadParallelOffset(ctx context.Context, paths *TransferPaths, file *os.File, id, name string, totalSize, offset, length int64, grant string) error {
+func (c *Client) uploadParallelOffset(ctx context.Context, paths *TransferPaths, file *os.File, id, name string, totalSize, offset, length int64, grant string, tick func(int64)) (bool, error) {
 	chunkRoute := "/jobs/" + id + "/file?path=" + url.QueryEscape(name) + "&offset=" + strconv.FormatInt(offset, 10) + "&total=" + strconv.FormatInt(totalSize, 10) + "&range=1"
 	var lastErr error
 	for attempt := 0; attempt < 8; attempt++ {
 		if ctx.Err() != nil {
-			return ContextError(ctx)
+			return false, ContextError(ctx)
+		}
+		client, release, acquireErr := paths.AcquireBytes(ctx, length)
+		if acquireErr != nil {
+			return false, acquireErr
+		}
+		if client == nil {
+			client = c
 		}
 		buffer, releaseBuffer, bufferErr := paths.acquireBuffer(ctx)
 		if bufferErr != nil {
-			return bufferErr
+			release(nil)
+			return false, bufferErr
 		}
 		chunk := (*buffer)[:int(length)]
 		n, readErr := file.ReadAt(chunk, offset)
 		if readErr != nil && !(readErr == io.EOF && int64(n) == length) || int64(n) != length {
 			releaseBuffer()
+			release(nil)
 			if readErr != nil {
-				return readErr
+				return false, readErr
 			}
-			return io.ErrUnexpectedEOF
+			return false, io.ErrUnexpectedEOF
 		}
 		chunkDigest := Digest(chunk)
-		client, release, acquireErr := paths.AcquireBytes(ctx, length)
-		if acquireErr != nil {
-			releaseBuffer()
-			return acquireErr
+		attemptTimeout := parallelUploadTimeout(totalSize)
+		attemptCtx, cancelAttempt := context.WithTimeout(ctx, attemptTimeout)
+		watchdog := newActivityWatchdog(attemptCtx, 25*time.Second)
+		var sent atomic.Int64
+		var extended atomic.Bool
+		bodyReader := &countedReader{
+			r:   bytes.NewReader(chunk),
+			ctx: watchdog.ctx,
+			tick: func(n int64) {
+				total := sent.Add(n)
+				if tick != nil {
+					tick(n)
+				}
+				if total >= length {
+					if extended.CompareAndSwap(false, true) {
+						watchdog.extend(attemptTimeout)
+					}
+					return
+				}
+				watchdog.touch()
+			},
 		}
-		attemptCtx, cancelAttempt := context.WithTimeout(ctx, parallelUploadTimeout(totalSize))
-		response, nonce, requestErr := client.request(attemptCtx, http.MethodPut, chunkRoute, bytes.NewReader(chunk), length, chunkDigest, grant, "")
+		response, nonce, requestErr := client.request(watchdog.ctx, http.MethodPut, chunkRoute, bodyReader, length, chunkDigest, grant, "")
+		releaseBuffer()
+		fileComplete := false
 		if requestErr == nil {
 			var ack parallelChunkAck
 			requestErr = client.response(response, nonce, &ack)
-			if requestErr == nil && (ack.Offset != offset || !ack.ChunkComplete) {
-				requestErr = fmt.Errorf("对端并行分块确认无效")
+			if requestErr == nil {
+				if ack.Offset != offset || !ack.ChunkComplete {
+					requestErr = fmt.Errorf("对端并行分块确认无效")
+				} else {
+					fileComplete = ack.FileComplete
+				}
 			}
 		}
+		requestErr = watchdog.err(requestErr)
+		watchdog.stop()
 		cancelAttempt()
-		releaseBuffer()
 		release(requestErr)
 		lastErr = requestErr
-		if requestErr == nil || !retryableTransferError(requestErr) {
-			return requestErr
+		if requestErr == nil {
+			if rem := length - sent.Load(); rem > 0 && tick != nil {
+				tick(rem)
+			}
+			return fileComplete, nil
+		}
+		if s := sent.Load(); s > 0 && tick != nil {
+			tick(-s)
+		}
+		if !retryableTransferError(requestErr) {
+			return false, requestErr
 		}
 		if err := waitParallelRetry(ctx, attempt); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return lastErr
+	return false, lastErr
 }
 
 func waitParallelRetry(ctx context.Context, attempt int) error {

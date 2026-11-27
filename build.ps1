@@ -74,6 +74,9 @@ try {
     if ($SkipFrontendBuild) { $wailsArgs += '-s' }
     & wails @wailsArgs
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+    $termHostOut = Join-Path $rewriteRoot 'build\bin\GeneralStore-TermHost.exe'
+    & go build -trimpath -ldflags '-s -w -H=windowsgui' -o $termHostOut ./cmd/termhost
+    if ($LASTEXITCODE -ne 0) { throw 'termhost build failed' }
     if (-not $SkipChecks) {
         if (-not $SkipTests) {
             & go test @goPackages
@@ -90,6 +93,7 @@ try {
         $checkExe = Join-Path $checkDir 'GeneralStore.exe'
         New-Item -ItemType Directory -Path $checkDir -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $rewriteRoot 'build\bin\GeneralStore.exe') -Destination $checkExe -Force
+        Copy-Item -LiteralPath $termHostOut -Destination (Join-Path $checkDir 'GeneralStore-TermHost.exe') -Force
         $checkFrontend = Join-Path $checkDir 'frontend\dist'
         New-Item -ItemType Directory -Path $checkFrontend -Force | Out-Null
         Copy-Item -Path (Join-Path $rewriteRoot 'frontend\dist\*') -Destination $checkFrontend -Recurse -Force
@@ -117,15 +121,17 @@ try {
                 Select-Object -First 1 -ExpandProperty FullName
         }
         if (-not $signtool) { throw 'signtool.exe not found; install Windows SDK or omit CodeSignThumbprint' }
-        $builtExe = Join-Path $rewriteRoot 'build\bin\GeneralStore.exe'
-        & $signtool sign /sha1 $CodeSignThumbprint /fd SHA256 /tr $TimestampUrl /td SHA256 $builtExe
-        if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing failed' }
-        & $signtool verify /pa /v $builtExe
-        if ($LASTEXITCODE -ne 0) { throw 'Authenticode verification failed' }
+        foreach ($signTarget in @((Join-Path $rewriteRoot 'build\bin\GeneralStore.exe'), $termHostOut)) {
+            & $signtool sign /sha1 $CodeSignThumbprint /fd SHA256 /tr $TimestampUrl /td SHA256 $signTarget
+            if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing failed' }
+            & $signtool verify /pa /v $signTarget
+            if ($LASTEXITCODE -ne 0) { throw 'Authenticode verification failed' }
+        }
     }
     New-Item -ItemType Directory -Path $Destination -Force | Out-Null
     $target = Join-Path $Destination 'GeneralStore.exe'
     Copy-Item -LiteralPath (Join-Path $rewriteRoot 'build\bin\GeneralStore.exe') -Destination $target -Force
+    Copy-Item -LiteralPath $termHostOut -Destination (Join-Path $Destination 'GeneralStore-TermHost.exe') -Force
     Remove-Item -LiteralPath (Join-Path $Destination 'engine') -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath (Join-Path $Destination 'SubnetDesk-LICENCE.txt') -Force -ErrorAction SilentlyContinue
     $frontendSource = Join-Path $rewriteRoot 'frontend\dist'

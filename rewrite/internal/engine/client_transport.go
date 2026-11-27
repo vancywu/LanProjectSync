@@ -29,7 +29,7 @@ func (c *Client) request(ctx context.Context, method, route string, body io.Read
 		// A non-nil streaming reader with length zero is treated as unknown
 		// length by net/http, breaking the approval check for empty files.
 		req.Body = http.NoBody
-	} else if _, pooledBytes := body.(*bytes.Reader); pooledBytes {
+	} else if needsSafeRequestBody(body) {
 		req.Body = &safeRequestBody{reader: req.Body}
 	}
 	defer req.Body.Close()
@@ -63,6 +63,17 @@ func (c *Client) request(ctx context.Context, method, route string, body io.Read
 		return nil, "", fmt.Errorf("设备证书已变化，请重新连接")
 	}
 	return res, nonce, nil
+}
+
+func needsSafeRequestBody(body io.Reader) bool {
+	if _, pooledBytes := body.(*bytes.Reader); pooledBytes {
+		return true
+	}
+	if counted, ok := body.(*countedReader); ok {
+		_, pooledBytes := counted.r.(*bytes.Reader)
+		return pooledBytes
+	}
+	return false
 }
 
 func (c *Client) response(res *http.Response, nonce string, out any) error {

@@ -247,7 +247,7 @@ func TestOutputCursorReplayAndBoundedSnapshot(t *testing.T) {
 	}
 	p := restored.CursorPosition()
 	m.mu.Lock()
-	s := m.sessions[id]
+	s := m.sessions[id].(*session)
 	m.mu.Unlock()
 	s.mu.Lock()
 	actual := s.screen.CursorPosition()

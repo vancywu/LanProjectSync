@@ -233,14 +233,14 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
         } catch (cause) {
           if (cancelled) return;
           const message = String(cause).replace(/^Error: /, "");
-          if (["终端会话不存在", "终端会话不存在或无权访问", "终端权限未批准", "终端服务已关闭", "终端已结束"].some((text) => message.includes(text))) {
+          if (["终端会话不存在", "终端会话不存在或无权访问", "终端权限未批准", "终端已结束"].some((text) => message.includes(text))) {
             onExitRef.current(0, "ended");
             return;
           }
           failures += 1;
-          setError("连接中断，正在重试");
+          setError("对端连接中断（可能正在更新重启），正在自动重连…");
           if (failures >= 3) setRetryAvailable(true);
-          snapshot = true; offset = 0;
+          if (offset === 0) snapshot = true;
           const backoff = Math.min(TERMINAL_RETRY_BASE_MS * 2 ** Math.min(failures - 1, 6), TERMINAL_RETRY_MAX_MS);
           await sleep(backoff * (0.9 + Math.random() * 0.2));
         }

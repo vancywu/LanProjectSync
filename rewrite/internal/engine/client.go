@@ -58,8 +58,18 @@ func newClient(address string, key []byte, localIP net.IP) *Client {
 		address = net.JoinHostPort(address, strconv.Itoa(Port))
 	}
 	c := &Client{Address: address, Key: append([]byte(nil), key...), localIP: append(net.IP(nil), localIP...)}
-	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}, DisableCompression: true, MaxIdleConns: 64, MaxIdleConnsPerHost: 64, IdleConnTimeout: 90 * time.Second}
-	dialer := &net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}
+	tr := &http.Transport{
+		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12},
+		DisableCompression:    true,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   64,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		WriteBufferSize:       128 * 1024,
+		ReadBufferSize:        128 * 1024,
+	}
+	dialer := &net.Dialer{Timeout: 2 * time.Second, KeepAlive: 10 * time.Second}
 	if len(localIP) > 0 {
 		dialer.LocalAddr = &net.TCPAddr{IP: append(net.IP(nil), localIP...)}
 	}

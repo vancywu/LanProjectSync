@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 func (c *Client) Download(ctx context.Context, id, name, stage string, expected Entry, grant string, tick func(int64), paths ...*TransferPaths) error {
@@ -46,13 +47,15 @@ func (c *Client) download(ctx context.Context, id, name, stage string, expected 
 }
 
 func (c *Client) downloadWhole(ctx context.Context, id, name, stage string, expected *Entry, grant string, tick func(int64)) error {
+	watchdog := newActivityWatchdog(ctx, 30*time.Second)
+	defer watchdog.stop()
 	body := []byte(`{}`)
-	res, nonce, e := c.request(ctx, "GET", "/jobs/"+id+"/file?path="+url.QueryEscape(name), bytes.NewReader(body), 2, Digest(body), grant, "")
+	res, nonce, e := c.request(watchdog.ctx, "GET", "/jobs/"+id+"/file?path="+url.QueryEscape(name), bytes.NewReader(body), 2, Digest(body), grant, "")
 	if e != nil {
-		return e
+		return watchdog.err(e)
 	}
 	if res.StatusCode != 200 {
-		return c.response(res, nonce, nil)
+		return watchdog.err(c.response(res, nonce, nil))
 	}
 	defer res.Body.Close()
 	quick := expected.SHA == nil
@@ -88,9 +91,16 @@ func (c *Client) downloadWhole(ctx context.Context, id, name, stage string, expe
 		return e
 	}
 	h := sha256.New()
+	wrappedTick := func(n int64) {
+		watchdog.touch()
+		if tick != nil {
+			tick(n)
+		}
+	}
 	// Read through EOF to obtain authenticated trailers and reject extra bytes.
-	n, readErr := copyWithBuffer(f, &countedReader{io.LimitReader(res.Body, expected.Size+1), ctx, h, tick})
-	e = readErr
+	n, readErr := copyWithBuffer(f, &countedReader{io.LimitReader(res.Body, expected.Size+1), watchdog.ctx, h, wrappedTick})
+	e = watchdog.err(readErr)
+	watchdog.stop()
 	if e == nil && n != expected.Size {
 		e = io.ErrUnexpectedEOF
 	}
@@ -225,6 +235,10 @@ func (c *Client) responseBytes(res *http.Response, nonce string, expected int64)
 }
 
 func (c *Client) responseBytesInto(res *http.Response, nonce string, expected int64, buffer []byte) ([]byte, error) {
+	return c.responseBytesIntoProgress(res, nonce, expected, buffer, nil)
+}
+
+func (c *Client) responseBytesIntoProgress(res *http.Response, nonce string, expected int64, buffer []byte, onBytes func(int64)) ([]byte, error) {
 	if res.StatusCode != http.StatusOK {
 		return nil, c.response(res, nonce, nil)
 	}
@@ -242,7 +256,11 @@ func (c *Client) responseBytesInto(res *http.Response, nonce string, expected in
 		return nil, fmt.Errorf("分块缓冲区长度无效")
 	}
 	body := buffer
-	n, err := io.ReadFull(res.Body, body)
+	var reader io.Reader = res.Body
+	if onBytes != nil {
+		reader = &countedReader{r: res.Body, ctx: context.Background(), tick: onBytes}
+	}
+	n, err := io.ReadFull(reader, body)
 	if err != nil {
 		return nil, err
 	}

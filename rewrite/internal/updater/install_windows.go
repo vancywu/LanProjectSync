@@ -368,6 +368,7 @@ func verifyInstallerManifest(cfg installConfig, publicKeyText string) error {
 
 var managedInstallFiles = []string{
 	"GeneralStore.exe",
+	"GeneralStore-TermHost.exe",
 	"app-version.txt",
 	"install.ps1",
 	"uninstall.ps1",

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 )
 
 type batchDownloadRequest struct {
@@ -65,12 +66,14 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 	if c.Info.Capabilities["batch_gzip"] && batchAllText(names) {
 		route += "&compress=gzip"
 	}
-	res, nonce, err := c.request(ctx, http.MethodPost, route, bytes.NewReader(body), int64(len(body)), Digest(body), grant, "")
+	watchdog := newActivityWatchdog(ctx, 45*time.Second)
+	defer watchdog.stop()
+	res, nonce, err := c.request(watchdog.ctx, http.MethodPost, route, bytes.NewReader(body), int64(len(body)), Digest(body), grant, "")
 	if err != nil {
-		return err
+		return watchdog.err(err)
 	}
 	if res.StatusCode != http.StatusOK {
-		return c.response(res, nonce, nil)
+		return watchdog.err(c.response(res, nonce, nil))
 	}
 	defer res.Body.Close()
 	if res.TLS == nil || len(res.TLS.PeerCertificates) == 0 {
@@ -95,6 +98,9 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 	}
 	var length [4]byte
 	if _, err = io.ReadFull(wire, length[:]); err != nil {
+		if watchdogErr := watchdog.err(err); watchdogErr != err {
+			return watchdogErr
+		}
 		return fmt.Errorf("批次包头不完整")
 	}
 	header := int(binary.BigEndian.Uint32(length[:]))
@@ -103,6 +109,9 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 	}
 	headerBytes := make([]byte, header)
 	if _, err = io.ReadFull(wire, headerBytes); err != nil {
+		if watchdogErr := watchdog.err(err); watchdogErr != err {
+			return watchdogErr
+		}
 		return fmt.Errorf("批次包头不完整")
 	}
 	var remoteNames []string
@@ -136,25 +145,32 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 			}
 		}
 	}()
+	streamingStarted := false
 	for _, action := range actions {
-		if err = ContextError(ctx); err != nil {
-			return err
+		if err = ContextError(watchdog.ctx); err != nil {
+			return watchdog.err(err)
 		}
 		hash := sha256.New()
 		var got int64
 		reader := &countedReader{
 			r:    io.LimitReader(wire, action.After.Size),
-			ctx:  ctx,
+			ctx:  watchdog.ctx,
 			hash: hash,
 			tick: func(n int64) {
+				if !streamingStarted {
+					streamingStarted = true
+					watchdog.extend(30 * time.Second)
+				} else {
+					watchdog.touch()
+				}
 				got += n
 				if tick != nil {
 					tick(n)
 				}
 			},
 		}
-		if err = rootWriteStage(ctx, stageRoot, action.Path, reader, 0600, verifiedDirs); err != nil {
-			return err
+		if err = rootWriteStage(watchdog.ctx, stageRoot, action.Path, reader, 0600, verifiedDirs); err != nil {
+			return watchdog.err(err)
 		}
 		written = append(written, action.Path)
 		if got != action.After.Size {
@@ -173,11 +189,18 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 	var extra [1]byte
 	n, readErr := io.ReadFull(wire, extra[:])
 	if n != 0 || readErr != io.EOF {
+		if watchdogErr := watchdog.err(readErr); watchdogErr != readErr {
+			return watchdogErr
+		}
 		return fmt.Errorf("批次包含多余数据")
 	}
 	if _, err := io.Copy(io.Discard, res.Body); err != nil {
+		if watchdogErr := watchdog.err(err); watchdogErr != err {
+			return watchdogErr
+		}
 		return fmt.Errorf("批次读取失败")
 	}
+	watchdog.stop()
 	// v3 对端把证明放头部，v2 对端与缓冲池耗尽后的流式回退只能放尾部字段。
 	proof := responseProof(c.Key, nonce, http.StatusOK, hex.EncodeToString(packHash.Sum(nil)), fp)
 	if !sameProof(proof, proofFromResponse(res)) {

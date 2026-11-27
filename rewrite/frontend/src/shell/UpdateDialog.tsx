@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Badge, Button, MessageBar, ProgressBar, Text, makeStyles, tokens } from "@/ui/fluent";
 import type { UpdateNotice, UpdateState } from "@/api";
-import { runCommand } from "@/app/state";
+import { runCommand, shallowEqual, useAppSelector } from "@/app/state";
 import { formatBytes } from "@/lib/format";
 import AppDialog from "@/ui/AppDialog";
 
@@ -51,6 +51,10 @@ interface Props {
 export default function UpdateDialog({ open, update, notice, onClose }: Props) {
   const styles = useStyles();
   const [installing, setInstalling] = useState(false);
+  const { persistentTerminals, runningTerminals } = useAppSelector((s) => ({
+    persistentTerminals: !!s.terminal?.persistent,
+    runningTerminals: s.terminal?.sessions?.filter((item) => item.state === "running").length || 0,
+  }), shallowEqual);
   const downloading = update.status.includes("正在下载");
   const checking = update.status.includes("正在检查");
 
@@ -101,6 +105,11 @@ export default function UpdateDialog({ open, update, notice, onClose }: Props) {
             </div>
           ) : <Text className={styles.detail}>{update.status}</Text>}
           {update.notes ? <div className={styles.notes}>{update.notes}</div> : null}
+          {persistentTerminals && runningTerminals > 0 ? (
+            <MessageBar intent="info">
+              当前有 {runningTerminals} 个本机托管终端正在运行，更新重启期间将在后台保持运行，远程界面重连后自动恢复。
+            </MessageBar>
+          ) : null}
         </>
       ) : !notice ? <Text className={styles.detail}>正在获取更新信息…</Text> : null}
       {update.error ? <MessageBar intent="error">{update.error}</MessageBar> : null}

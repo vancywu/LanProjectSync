@@ -98,6 +98,7 @@ func (a *App) Terminal(host string, cmd terminal.Command) (terminal.Reply, error
 		return terminal.Reply{}, err
 	}
 	if !peer.info.Capabilities["remote_terminal"] {
+		a.dropTerminalPeer(peer.key)
 		return terminal.Reply{}, errors.New("对端需要支持远程终端的 Windows 新版")
 	}
 	a.service.Mu.Lock()
@@ -114,6 +115,12 @@ func (a *App) Terminal(host string, cmd terminal.Command) (terminal.Reply, error
 		// Never replay terminal input or create after an ambiguous failure.
 		a.dropTerminalPeer(peer.key)
 		if again, retryErr := a.terminalPeerFor(ctx, host); retryErr == nil {
+			if !again.info.Capabilities["remote_terminal"] {
+				a.dropTerminalPeer(again.key)
+				return terminal.Reply{}, errors.New("对端需要支持远程终端的 Windows 新版")
+			}
+			peer = again
+			cmd.Secret = again.secret
 			err = again.client.Call(ctx, "POST", "/terminal", cmd, &reply, "")
 		}
 	}

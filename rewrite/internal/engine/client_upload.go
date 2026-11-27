@@ -15,6 +15,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 type countedReader struct {
@@ -120,16 +122,39 @@ func (c *Client) uploadWhole(ctx context.Context, id, name, rootPath string, exp
 		sha = strings.Repeat("0", 64)
 	}
 	h := sha256.New()
-	res, nonce, e := c.request(ctx, "PUT", "/jobs/"+id+"/file?path="+url.QueryEscape(name), &countedReader{f, ctx, h, tick}, fi.Size(), sha, grant, "")
+	watchdog := newActivityWatchdog(ctx, 30*time.Second)
+	defer watchdog.stop()
+	var sent atomic.Int64
+	var extended atomic.Bool
+	reader := &countedReader{
+		r:    f,
+		ctx:  watchdog.ctx,
+		hash: h,
+		tick: func(n int64) {
+			totalSent := sent.Add(n)
+			if tick != nil {
+				tick(n)
+			}
+			if totalSent >= fi.Size() {
+				if extended.CompareAndSwap(false, true) {
+					watchdog.extend(90 * time.Second)
+				}
+				return
+			}
+			watchdog.touch()
+		},
+	}
+	res, nonce, e := c.request(watchdog.ctx, "PUT", "/jobs/"+id+"/file?path="+url.QueryEscape(name), reader, fi.Size(), sha, grant, "")
 	if e != nil {
-		return e
+		return watchdog.err(e)
 	}
 	var v struct {
 		SHA string `json:"sha256"`
 	}
 	if e = c.response(res, nonce, &v); e != nil {
-		return e
+		return watchdog.err(e)
 	}
+	watchdog.stop()
 	actual := hex.EncodeToString(h.Sum(nil))
 	if fast && v.SHA != actual || !fast && actual != expected.Hash() {
 		return fmt.Errorf("上传内容校验失败：%s", name)
@@ -188,13 +213,25 @@ func (c *Client) uploadCompressedText(ctx context.Context, id, name string, root
 		return false, err
 	}
 	defer file.Close()
+	watchdog := newActivityWatchdog(ctx, 30*time.Second)
+	defer watchdog.stop()
 	var sent, reported int64
-	reader := &countedReader{r: file, ctx: ctx, tick: func(n int64) {
-		if tick == nil || compressedInfo.Size() <= 0 {
+	extended := false
+	compressedSize := compressedInfo.Size()
+	reader := &countedReader{r: file, ctx: watchdog.ctx, tick: func(n int64) {
+		sent += n
+		if sent >= compressedSize {
+			if !extended {
+				extended = true
+				watchdog.extend(90 * time.Second)
+			}
+		} else {
+			watchdog.touch()
+		}
+		if tick == nil || compressedSize <= 0 {
 			return
 		}
-		sent += n
-		want := sent * expected.Size / compressedInfo.Size()
+		want := sent * expected.Size / compressedSize
 		if want > expected.Size {
 			want = expected.Size
 		}
@@ -207,16 +244,17 @@ func (c *Client) uploadCompressedText(ctx context.Context, id, name string, root
 	if fast {
 		sha = strings.Repeat("0", 64)
 	}
-	res, nonce, err := c.request(ctx, "PUT", "/jobs/"+id+"/file?path="+url.QueryEscape(name), reader, compressedInfo.Size(), sha, grant, "gzip")
+	res, nonce, err := c.request(watchdog.ctx, "PUT", "/jobs/"+id+"/file?path="+url.QueryEscape(name), reader, compressedSize, sha, grant, "gzip")
 	if err != nil {
-		return true, err
+		return true, watchdog.err(err)
 	}
 	var v struct {
 		SHA string `json:"sha256"`
 	}
 	if err = c.response(res, nonce, &v); err != nil {
-		return true, err
+		return true, watchdog.err(err)
 	}
+	watchdog.stop()
 	if v.SHA != sourceSHA {
 		return true, fmt.Errorf("上传内容校验失败：%s", name)
 	}
@@ -420,11 +458,23 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 			encoding = "gzip"
 		}
 	}
+	watchdog := newActivityWatchdog(ctx, 30*time.Second)
+	defer watchdog.stop()
 	wire := int64(0)
 	counted := int64(0)
-	reader := &countedReader{bytes.NewReader(wireBody), ctx, nil, func(n int64) {
+	extended := false
+	bodyLen := int64(len(wireBody))
+	reader := &countedReader{bytes.NewReader(wireBody), watchdog.ctx, nil, func(n int64) {
 		wire += n
-		progress := size * wire / int64(len(wireBody))
+		if wire >= bodyLen {
+			if !extended {
+				extended = true
+				watchdog.extend(90 * time.Second)
+			}
+		} else {
+			watchdog.touch()
+		}
+		progress := size * wire / bodyLen
 		delta := progress - counted
 		counted = progress
 		if tick != nil {
@@ -432,9 +482,9 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 		}
 	}}
 	route := "/jobs/" + id + "/batch" + batchRoute(version)
-	res, nonce, e := c.request(ctx, "PUT", route, reader, int64(len(wireBody)), Digest(wireBody), grant, encoding)
+	res, nonce, e := c.request(watchdog.ctx, "PUT", route, reader, bodyLen, Digest(wireBody), grant, encoding)
 	if e != nil {
-		return e
+		return watchdog.err(e)
 	}
-	return c.response(res, nonce, nil)
+	return watchdog.err(c.response(res, nonce, nil))
 }

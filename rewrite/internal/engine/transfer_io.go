@@ -3,8 +3,10 @@ package engine
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -164,4 +166,129 @@ func (s *Service) closeJobRanges(job *Job) {
 		state.mu.Unlock()
 		state.flushMu.Unlock()
 	}
+}
+
+type stallTimeoutError struct {
+	idle time.Duration
+}
+
+func (e stallTimeoutError) Error() string {
+	return fmt.Sprintf("传输连接在 %v 内无进展，已超时重试", e.idle.Round(time.Second))
+}
+
+func (e stallTimeoutError) Timeout() bool   { return true }
+func (e stallTimeoutError) Temporary() bool { return true }
+func (e stallTimeoutError) Unwrap() error   { return context.DeadlineExceeded }
+
+// activityWatchdog cancels an in-flight transfer attempt when no byte progress
+// occurs within the active idle window, preventing multi-minute socket stalls
+// while still allowing post-EOF server finalization via extend.
+type activityWatchdog struct {
+	parent   context.Context
+	ctx      context.Context
+	cancel   context.CancelFunc
+	idle     time.Duration
+	lastNano atomic.Int64
+	lastPoke atomic.Int64
+	timedOut atomic.Bool
+
+	mu      sync.Mutex
+	stopped bool
+	timer   *time.Timer
+	window  time.Duration
+}
+
+func newActivityWatchdog(parent context.Context, idle time.Duration) *activityWatchdog {
+	ctx, cancel := context.WithCancel(parent)
+	now := time.Now().UnixNano()
+	w := &activityWatchdog{
+		parent: parent,
+		ctx:    ctx,
+		cancel: cancel,
+		idle:   idle,
+		window: idle,
+	}
+	w.lastNano.Store(now)
+	w.lastPoke.Store(now)
+	w.timer = time.AfterFunc(idle, w.fire)
+	return w
+}
+
+func (w *activityWatchdog) fire() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.stopped {
+		w.mu.Unlock()
+		return
+	}
+	elapsed := time.Duration(time.Now().UnixNano() - w.lastNano.Load())
+	remaining := w.window - elapsed
+	if remaining > 50*time.Millisecond {
+		w.timer.Reset(remaining)
+		w.mu.Unlock()
+		return
+	}
+	w.stopped = true
+	w.timedOut.Store(true)
+	w.mu.Unlock()
+	w.cancel()
+}
+
+func (w *activityWatchdog) touch() {
+	if w == nil {
+		return
+	}
+	now := time.Now().UnixNano()
+	w.lastNano.Store(now)
+	prev := w.lastPoke.Load()
+	if now-prev < int64(250*time.Millisecond) {
+		return
+	}
+	if !w.lastPoke.CompareAndSwap(prev, now) {
+		return
+	}
+	w.mu.Lock()
+	if !w.stopped && w.timer != nil {
+		w.timer.Reset(w.window)
+	}
+	w.mu.Unlock()
+}
+
+func (w *activityWatchdog) extend(d time.Duration) {
+	if w == nil || d <= 0 {
+		return
+	}
+	now := time.Now().UnixNano()
+	w.lastNano.Store(now)
+	w.lastPoke.Store(now)
+	w.mu.Lock()
+	if !w.stopped {
+		w.window = d
+		if w.timer != nil {
+			w.timer.Reset(d)
+		}
+	}
+	w.mu.Unlock()
+}
+
+func (w *activityWatchdog) stop() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.stopped = true
+	if w.timer != nil {
+		w.timer.Stop()
+	}
+	w.mu.Unlock()
+	w.cancel()
+}
+
+func (w *activityWatchdog) err(base error) error {
+	if base != nil && w != nil && w.timedOut.Load() && w.parent.Err() == nil {
+		return stallTimeoutError{idle: w.window}
+	}
+	return base
 }

@@ -101,6 +101,7 @@ export default function HostedTerminalsDialog({ open, onClose, onView }: Props) 
         <div className={styles.header}>
           <span className={styles.title}>运行中的会话</span>
           {running.length ? <Badge appearance="tint" color="success" size="small">{running.length}</Badge> : null}
+          {terminal.persistent ? <Badge appearance="tint" color="informative" size="small">独立后台托管 · 更新不中断</Badge> : null}
         </div>
         {running.length === 0 ? <EmptyState compact title="当前没有托管会话" /> : (
           <List>

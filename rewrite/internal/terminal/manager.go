@@ -41,16 +41,17 @@ type Command struct {
 	Peer string `json:"-"`
 }
 type View struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Project string `json:"project"`
-	Dir     string `json:"dir"`
-	Shell   string `json:"shell"`
-	State   string `json:"state"`
-	Created int64  `json:"created"`
-	Cols    int    `json:"cols"`
-	Rows    int    `json:"rows"`
-	Exit    uint32 `json:"exit"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Project    string `json:"project"`
+	Dir        string `json:"dir"`
+	Shell      string `json:"shell"`
+	State      string `json:"state"`
+	Created    int64  `json:"created"`
+	Cols       int    `json:"cols"`
+	Rows       int    `json:"rows"`
+	Exit       uint32 `json:"exit"`
+	Persistent bool   `json:"persistent,omitempty"`
 }
 type Permission struct {
 	ID      string `json:"id"`
@@ -72,10 +73,11 @@ type Grant struct {
 	Expires int64  `json:"expires,omitempty"`
 }
 type LocalView struct {
-	Supported bool         `json:"supported"`
-	Requests  []Permission `json:"requests"`
-	Grants    []Permission `json:"grants"`
-	Sessions  []View       `json:"sessions"`
+	Supported  bool         `json:"supported"`
+	Persistent bool         `json:"persistent,omitempty"`
+	Requests   []Permission `json:"requests"`
+	Grants     []Permission `json:"grants"`
+	Sessions   []View       `json:"sessions"`
 }
 type Reply struct {
 	State    string `json:"state,omitempty"`
@@ -96,15 +98,19 @@ type console interface {
 }
 
 type Manager struct {
-	mu       sync.Mutex
-	path     string
-	grants   map[string]Grant
-	requests map[string]*Permission
-	sessions map[string]*session
-	detached []View
-	closed   bool
-	notify   func()
-	start    func(string, string, int, int) (console, error)
+	mu             sync.Mutex
+	path           string
+	dataDir        string
+	termHostSource string
+	detaching      bool
+	grants         map[string]Grant
+	requests       map[string]*Permission
+	sessions       map[string]managedSession
+	creating       map[string]map[string]string
+	detached       []View
+	closed         bool
+	notify         func()
+	start          func(string, string, int, int) (console, error)
 }
 
 // randRead 默认是 crypto/rand.Read；测试里替换成会失败的实现。
@@ -124,7 +130,16 @@ func Secret() string {
 func hash(secret string) string { h := sha256.Sum256([]byte(secret)); return hex.EncodeToString(h[:]) }
 func validSecret(s string) bool { b, e := hex.DecodeString(s); return e == nil && len(b) == 32 }
 func New(data string, notify func()) (*Manager, error) {
-	m := &Manager{path: filepath.Join(data, "terminal-permissions.json"), grants: map[string]Grant{}, requests: map[string]*Permission{}, sessions: map[string]*session{}, notify: notify, start: startConsole}
+	m := &Manager{
+		path:           filepath.Join(data, "terminal-permissions.json"),
+		dataDir:        data,
+		termHostSource: discoverTermHostBinary(),
+		grants:         map[string]Grant{},
+		requests:       map[string]*Permission{},
+		sessions:       map[string]managedSession{},
+		creating:       map[string]map[string]string{},
+		notify:         notify,
+	}
 	raw, err := os.ReadFile(m.path)
 	if err == nil {
 		plain, protectErr := unprotect(raw)
@@ -155,17 +170,122 @@ func New(data string, notify func()) (*Manager, error) {
 		m.grants = map[string]Grant{}
 	}
 	if raw, err := os.ReadFile(filepath.Join(data, "terminal-sessions.json")); err == nil {
-		var views []View
-		if json.Unmarshal(raw, &views) == nil {
-			for _, v := range views {
-				if v.State == "running" {
-					m.detached = append(m.detached, v)
+		plain := raw
+		if unwrapped, decErr := unprotect(raw); decErr == nil {
+			plain = unwrapped
+		}
+		var entries []persistedSession
+		if json.Unmarshal(plain, &entries) == nil && (len(entries) == 0 || entries[0].Version >= 1) {
+			m.restorePersistedSessions(entries)
+		} else {
+			var views []View
+			if json.Unmarshal(plain, &views) == nil {
+				for _, v := range views {
+					if v.State == "running" {
+						m.detached = append(m.detached, v)
+					}
 				}
 			}
 		}
 	}
 	m.persistSessionsLocked()
+	keepDirs := m.activeHostDirsLocked()
+	go cleanupStaleTermHostDirs(m.dataDir, keepDirs)
 	return m, nil
+}
+
+func (m *Manager) restorePersistedSessions(entries []persistedSession) {
+	if len(entries) == 0 {
+		return
+	}
+	attached := make([]managedSession, len(entries))
+	var wg sync.WaitGroup
+	for i, entry := range entries {
+		if entry.PipeName == "" || entry.Token == "" {
+			continue
+		}
+		i, entry := i, entry
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if ms, err := attachHostedSession(entry, m.onHostedSessionChanged); err == nil {
+				attached[i] = ms
+			}
+		}()
+	}
+	wg.Wait()
+
+	cutoff := time.Now().Add(-sessionRetention)
+	for i, entry := range entries {
+		if ms := attached[i]; ms != nil {
+			if ms.expired(cutoff) {
+				if hs, ok := ms.(*hostedSession); ok {
+					go hs.dispose()
+				}
+				continue
+			}
+			m.sessions[entry.ID] = ms
+			continue
+		}
+		if entry.View.State == "running" {
+			m.detached = append(m.detached, entry.View)
+		}
+	}
+}
+
+func (m *Manager) onHostedSessionChanged() {
+	m.mu.Lock()
+	closed := m.closed
+	if !closed {
+		m.persistSessionsLocked()
+	}
+	m.mu.Unlock()
+	if !closed {
+		m.changed()
+	}
+}
+
+func (m *Manager) activeHostDirsLocked() map[string]bool {
+	keep := map[string]bool{}
+	if m.termHostSource != "" {
+		if _, dir, err := stageDirForBinary(m.dataDir, m.termHostSource); err == nil && dir != "" {
+			keep[dir] = true
+		}
+	}
+	for _, s := range m.sessions {
+		if meta, ok := s.persistedMeta(); ok && meta.HostDir != "" {
+			keep[meta.HostDir] = true
+		}
+	}
+	return keep
+}
+
+// SetTermHostBinary overrides the external TermHost executable path (mainly for tests).
+func (m *Manager) SetTermHostBinary(path string) {
+	m.mu.Lock()
+	m.termHostSource = strings.TrimSpace(path)
+	m.mu.Unlock()
+}
+
+// PersistentHosting reports whether newly created sessions will be hosted by
+// external TermHost processes that survive GeneralStore restarts.
+func (m *Manager) PersistentHosting() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return Supported() && m.start == nil && m.termHostSource != ""
+}
+
+// HasInProcessRunning reports whether any live session is hosted directly
+// inside the current GeneralStore process and therefore cannot survive restart.
+func (m *Manager) HasInProcessRunning() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range m.sessions {
+		if s.isInProcess() && s.snapshotView().State == "running" {
+			return true
+		}
+	}
+	return false
 }
 func (m *Manager) changed() {
 	if m.notify != nil {
@@ -202,18 +322,31 @@ func (m *Manager) saveLocked() error {
 	return err
 }
 
-// persistSessionsLocked writes the current live session views to disk so that
-// a restart can surface them as detached entries. Callers must hold m.mu.
+// persistSessionsLocked writes active session metadata to disk so restarts
+// can re-attach out-of-process TermHosts or surface legacy detached entries.
+// Callers must hold m.mu.
 func (m *Manager) persistSessionsLocked() {
-	views := make([]View, 0, len(m.sessions))
+	entries := make([]persistedSession, 0, len(m.sessions))
 	for _, s := range m.sessions {
-		s.mu.Lock()
-		views = append(views, s.view)
-		s.mu.Unlock()
+		if meta, ok := s.persistedMeta(); ok {
+			entries = append(entries, meta)
+		}
 	}
-	raw, err := json.Marshal(views)
+	raw, err := json.Marshal(entries)
 	if err != nil {
 		return
+	}
+	if protected, encErr := protect(raw); encErr == nil {
+		raw = protected
+	} else {
+		// Never store unencrypted IPC credentials if DPAPI protection fails.
+		for i := range entries {
+			entries[i].PipeName = ""
+			entries[i].Token = ""
+		}
+		if raw, err = json.Marshal(entries); err != nil {
+			return
+		}
 	}
 	path := filepath.Join(filepath.Dir(m.path), "terminal-sessions.json")
 	f, err := os.CreateTemp(filepath.Dir(path), ".terminal-sessions-*")
@@ -261,11 +394,11 @@ func (m *Manager) pruneLocked() {
 func (m *Manager) pruneSessionsLocked() {
 	cutoff := time.Now().Add(-sessionRetention)
 	for id, s := range m.sessions {
-		s.mu.Lock()
-		finished := s.finishedAt
-		s.mu.Unlock()
-		if !finished.IsZero() && finished.Before(cutoff) {
+		if s.expired(cutoff) {
 			delete(m.sessions, id)
+			if hs, ok := s.(*hostedSession); ok {
+				go hs.dispose()
+			}
 		}
 	}
 }
@@ -341,7 +474,13 @@ func (m *Manager) Local() LocalView {
 	defer m.mu.Unlock()
 	m.pruneLocked()
 	m.pruneSessionsLocked()
-	v := LocalView{Supported: Supported(), Requests: []Permission{}, Grants: []Permission{}, Sessions: []View{}}
+	v := LocalView{
+		Supported:  Supported(),
+		Persistent: Supported() && m.start == nil && m.termHostSource != "",
+		Requests:   []Permission{},
+		Grants:     []Permission{},
+		Sessions:   []View{},
+	}
 	for _, p := range m.requests {
 		if p.State == "waiting" {
 			v.Requests = append(v.Requests, *p)
@@ -351,9 +490,7 @@ func (m *Manager) Local() LocalView {
 		v.Grants = append(v.Grants, Permission{ID: g.ID, Name: g.Name, Device: g.Device, State: "approved", Created: g.Created, Expires: g.Expires, Peer: g.Peer})
 	}
 	for _, s := range m.sessions {
-		s.mu.Lock()
-		v.Sessions = append(v.Sessions, s.view)
-		s.mu.Unlock()
+		v.Sessions = append(v.Sessions, s.snapshotView())
 	}
 	for _, d := range m.detached {
 		d.State = "detached"
@@ -406,9 +543,9 @@ func (m *Manager) Revoke(id string) error {
 		m.mu.Unlock()
 		return err
 	}
-	var sessions []*session
+	var sessions []managedSession
 	for sid, s := range m.sessions {
-		if s.owner == owner {
+		if s.ownerHash() == owner {
 			sessions = append(sessions, s)
 			delete(m.sessions, sid)
 		}
@@ -421,7 +558,7 @@ func (m *Manager) Revoke(id string) error {
 	m.persistSessionsLocked()
 	m.mu.Unlock()
 	for _, s := range sessions {
-		s.close()
+		s.terminate(true)
 	}
 	m.changed()
 	return nil
@@ -466,7 +603,7 @@ func (m *Manager) EndLocal(id string) error {
 	if s == nil {
 		return errors.New("会话不存在")
 	}
-	s.close()
+	s.terminate(true)
 	m.mu.Lock()
 	m.persistSessionsLocked()
 	m.mu.Unlock()
@@ -479,7 +616,7 @@ func (m *Manager) EndLocal(id string) error {
 // first, otherwise closing the window can block forever.
 func (m *Manager) EndAllLocal() int {
 	m.mu.Lock()
-	sessions := make([]*session, 0, len(m.sessions))
+	sessions := make([]managedSession, 0, len(m.sessions))
 	for id, s := range m.sessions {
 		sessions = append(sessions, s)
 		delete(m.sessions, id)
@@ -487,21 +624,39 @@ func (m *Manager) EndAllLocal() int {
 	m.persistSessionsLocked()
 	m.mu.Unlock()
 	for _, s := range sessions {
-		s.close()
+		s.terminate(true)
 	}
 	if len(sessions) > 0 {
 		m.changed()
 	}
 	return len(sessions)
 }
+
+// Detach stops local session watchers while leaving out-of-process TermHosts
+// alive and persisted on disk so the restarted application can re-attach them.
+func (m *Manager) Detach() {
+	m.mu.Lock()
+	m.detaching = true
+	m.closed = true
+	m.persistSessionsLocked()
+	sessions := make([]managedSession, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		sessions = append(sessions, s)
+	}
+	m.mu.Unlock()
+	for _, s := range sessions {
+		s.detach()
+	}
+}
+
 func (m *Manager) Close() {
 	m.mu.Lock()
 	m.closed = true
 	sessions := m.sessions
-	m.sessions = map[string]*session{}
+	m.sessions = map[string]managedSession{}
 	m.persistSessionsLocked()
 	m.mu.Unlock()
 	for _, s := range sessions {
-		s.requestClose()
+		s.terminate(!s.isInProcess())
 	}
 }

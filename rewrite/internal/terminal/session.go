@@ -17,6 +17,19 @@ import (
 	"github.com/charmbracelet/x/vt"
 )
 
+type managedSession interface {
+	ownerHash() string
+	snapshotView() View
+	poll(ctx context.Context, c Command) (Reply, error)
+	sendInput(data []byte) error
+	resize(cols, rows int) error
+	terminate(wait bool)
+	detach()
+	expired(cutoff time.Time) bool
+	isInProcess() bool
+	persistedMeta() (persistedSession, bool)
+}
+
 type session struct {
 	mu           sync.Mutex
 	inputMu      sync.Mutex
@@ -61,7 +74,11 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 	owner := hash(c.Secret)
 	m.mu.Lock()
 	if m.closed {
+		detaching := m.detaching
 		m.mu.Unlock()
+		if detaching {
+			return Reply{}, errors.New("对端程序正在重启，请稍候自动重连")
+		}
 		return Reply{}, errors.New("终端服务已关闭")
 	}
 	m.pruneLocked()
@@ -103,10 +120,8 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 	if c.Op == "list" {
 		views := []View{}
 		for _, s := range m.sessions {
-			if s.owner == owner {
-				s.mu.Lock()
-				views = append(views, s.view)
-				s.mu.Unlock()
+			if s.ownerHash() == owner {
+				views = append(views, s.snapshotView())
 			}
 		}
 		m.mu.Unlock()
@@ -128,12 +143,11 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 			m.mu.Unlock()
 			return Reply{}, errors.New("项目目录不存在")
 		}
-		pty, err := m.start(c.Shell, cwd, c.Cols, c.Rows)
-		if err != nil {
-			m.mu.Unlock()
-			return Reply{}, err
-		}
 		id := Secret()
+		if id == "" {
+			m.mu.Unlock()
+			return Reply{}, errors.New("无法生成终端会话标识")
+		}
 		name := c.Name
 		if strings.TrimSpace(name) == "" {
 			name = filepath.Base(cwd)
@@ -143,15 +157,60 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 		}
 		used := map[string]bool{}
 		for _, existing := range m.sessions {
-			if existing.owner != owner {
+			if existing.ownerHash() != owner {
 				continue
 			}
-			existing.mu.Lock()
-			used[existing.view.Name] = true
-			existing.mu.Unlock()
+			used[existing.snapshotView().Name] = true
+		}
+		for _, reserved := range m.creating[owner] {
+			used[reserved] = true
 		}
 		name = uniqueSessionName(name, used)
-		s := &session{view: View{ID: id, Name: name, Project: c.Project, Dir: c.Dir, Shell: c.Shell, State: "running", Created: time.Now().Unix(), Cols: c.Cols, Rows: c.Rows}, owner: owner, pty: pty, screen: vt.NewEmulator(c.Cols, c.Rows), modes: map[ansi.Mode]bool{}, wake: make(chan struct{}), inputs: make(chan []byte, 32), done: make(chan struct{}), inputDone: make(chan struct{}), readDone: make(chan struct{}), waitDone: make(chan struct{}), closeDone: make(chan struct{})}
+		view := View{ID: id, Name: name, Project: c.Project, Dir: c.Dir, Shell: c.Shell, State: "running", Created: time.Now().Unix(), Cols: c.Cols, Rows: c.Rows}
+
+		if m.start == nil && m.termHostSource != "" {
+			if m.creating[owner] == nil {
+				m.creating[owner] = map[string]string{}
+			}
+			m.creating[owner][id] = name
+			sourceExe := m.termHostSource
+			dataDir := m.dataDir
+			m.mu.Unlock()
+
+			ms, err := spawnHostedSession(dataDir, sourceExe, owner, view, cwd, m.onHostedSessionChanged)
+			m.mu.Lock()
+			if owners := m.creating[owner]; owners != nil {
+				delete(owners, id)
+				if len(owners) == 0 {
+					delete(m.creating, owner)
+				}
+			}
+			if err != nil {
+				m.mu.Unlock()
+				return Reply{}, err
+			}
+			if m.closed {
+				m.mu.Unlock()
+				ms.terminate(true)
+				return Reply{}, errors.New("终端服务已关闭")
+			}
+			m.sessions[id] = ms
+			m.persistSessionsLocked()
+			m.mu.Unlock()
+			m.changed()
+			return Reply{ID: id, Name: name, State: "running"}, nil
+		}
+
+		startFn := m.start
+		if startFn == nil {
+			startFn = startConsole
+		}
+		pty, err := startFn(c.Shell, cwd, c.Cols, c.Rows)
+		if err != nil {
+			m.mu.Unlock()
+			return Reply{}, err
+		}
+		s := &session{view: view, owner: owner, pty: pty, screen: vt.NewEmulator(c.Cols, c.Rows), modes: map[ansi.Mode]bool{}, wake: make(chan struct{}), inputs: make(chan []byte, 32), done: make(chan struct{}), inputDone: make(chan struct{}), readDone: make(chan struct{}), waitDone: make(chan struct{}), closeDone: make(chan struct{})}
 		s.screen.SetScrollbackSize(0)
 		s.trackScreen()
 		m.sessions[id] = s
@@ -172,7 +231,7 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 		return Reply{ID: id, Name: name, State: "running"}, nil
 	}
 	s := m.sessions[c.ID]
-	if s == nil || s.owner != owner {
+	if s == nil || s.ownerHash() != owner {
 		m.mu.Unlock()
 		if c.Op == "poll" || c.Op == "end" {
 			return Reply{State: "ended", ID: c.ID, Offset: c.Offset}, nil
@@ -181,7 +240,7 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 	}
 	if c.Op == "end" {
 		m.mu.Unlock()
-		s.close()
+		s.terminate(true)
 		m.mu.Lock()
 		m.persistSessionsLocked()
 		m.mu.Unlock()
@@ -193,46 +252,14 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 	case "poll":
 		return s.poll(ctx, c)
 	case "input":
-		if len(c.Data) == 0 || len(c.Data) > 16<<10 {
-			return Reply{}, errors.New("终端输入过大")
-		}
-		s.mu.Lock()
-		running := s.view.State == "running" && !s.endRequested
-		s.mu.Unlock()
-		if !running {
-			return Reply{}, errors.New("终端已结束")
-		}
-		select {
-		case s.inputs <- append([]byte(nil), c.Data...):
-			return Reply{State: "running"}, nil
-		case <-s.done:
-			return Reply{}, errors.New("终端已结束")
-		default:
-			return Reply{}, errors.New("终端输入繁忙，请稍后重试")
-		}
-	case "resize":
-		if !dimensions(c.Cols, c.Rows) {
-			return Reply{}, errors.New("终端尺寸无效")
-		}
-		s.mu.Lock()
-		running := s.view.State == "running" && !s.endRequested
-		s.mu.Unlock()
-		if !running {
-			return Reply{}, errors.New("终端已结束")
-		}
-		s.inputMu.Lock()
-		err := s.pty.Resize(c.Cols, c.Rows)
-		s.inputMu.Unlock()
-		if err != nil {
+		if err := s.sendInput(c.Data); err != nil {
 			return Reply{}, err
 		}
-		s.mu.Lock()
-		s.screen.Resize(c.Cols, c.Rows)
-		s.top = 0
-		s.bottom = 0
-		s.view.Cols = c.Cols
-		s.view.Rows = c.Rows
-		s.mu.Unlock()
+		return Reply{State: "running"}, nil
+	case "resize":
+		if err := s.resize(c.Cols, c.Rows); err != nil {
+			return Reply{}, err
+		}
 		return Reply{State: "running"}, nil
 	default:
 		return Reply{}, errors.New("终端操作无效")
@@ -295,6 +322,82 @@ func (s *session) wait(notify func()) {
 	// Keep the reader alive until the process output has drained.
 	s.finish()
 	notify()
+}
+
+func (s *session) ownerHash() string { return s.owner }
+
+func (s *session) snapshotView() View {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.view
+}
+
+func (s *session) isInProcess() bool { return true }
+
+func (s *session) expired(cutoff time.Time) bool {
+	s.mu.Lock()
+	finished := s.finishedAt
+	s.mu.Unlock()
+	return !finished.IsZero() && finished.Before(cutoff)
+}
+
+func (s *session) persistedMeta() (persistedSession, bool) {
+	v := s.snapshotView()
+	return persistedSession{Version: hostProtocolVersion, ID: v.ID, Owner: s.owner, View: v}, v.State == "running"
+}
+
+func (s *session) sendInput(data []byte) error {
+	if len(data) == 0 || len(data) > 16<<10 {
+		return errors.New("终端输入过大")
+	}
+	s.mu.Lock()
+	running := s.view.State == "running" && !s.endRequested
+	s.mu.Unlock()
+	if !running {
+		return errors.New("终端已结束")
+	}
+	select {
+	case s.inputs <- append([]byte(nil), data...):
+		return nil
+	case <-s.done:
+		return errors.New("终端已结束")
+	default:
+		return errors.New("终端输入繁忙，请稍后重试")
+	}
+}
+
+func (s *session) resize(cols, rows int) error {
+	if !dimensions(cols, rows) {
+		return errors.New("终端尺寸无效")
+	}
+	s.mu.Lock()
+	running := s.view.State == "running" && !s.endRequested
+	s.mu.Unlock()
+	if !running {
+		return errors.New("终端已结束")
+	}
+	s.inputMu.Lock()
+	err := s.pty.Resize(cols, rows)
+	s.inputMu.Unlock()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.screen.Resize(cols, rows)
+	s.top = 0
+	s.bottom = 0
+	s.view.Cols = cols
+	s.view.Rows = rows
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *session) terminate(wait bool) {
+	s.closeWithReason(true, wait)
+}
+
+func (s *session) detach() {
+	s.requestClose()
 }
 
 func (s *session) close() {
@@ -477,10 +580,17 @@ func (s *session) paintLocked() []byte {
 }
 
 func (s *session) poll(ctx context.Context, c Command) (Reply, error) {
+	return s.pollWithTimeout(ctx, c, 12*time.Second)
+}
+
+func (s *session) pollWithTimeout(ctx context.Context, c Command, waitTimeout time.Duration) (Reply, error) {
 	if c.Offset < 0 {
 		return Reply{}, errors.New("终端输出位置无效")
 	}
-	timer := time.NewTimer(12 * time.Second)
+	if waitTimeout <= 0 {
+		waitTimeout = 12 * time.Second
+	}
+	timer := time.NewTimer(waitTimeout)
 	defer timer.Stop()
 	for {
 		s.mu.Lock()

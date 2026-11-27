@@ -545,11 +545,25 @@ func (a *App) report(p engine.Progress) {
 	a.changed()
 }
 
+func monotonicProgressPhase(phase string) bool {
+	return phase == "transfer" || phase == "verify" || phase == "apply"
+}
+
 // trackProgress derives an ETA from per-phase timing so it works uniformly for check,
 // transfer and apply, which each use different progress scales. The rate only advances
 // once at least 100 ms has elapsed since the last sample, then is exponentially smoothed
 // to avoid jitter on bursty updates. Call with a.mu held.
 func (a *App) trackProgress(p engine.Progress) engine.Progress {
+	if monotonicProgressPhase(p.Phase) &&
+		p.Phase == a.progress.Phase &&
+		p.TaskID == a.progress.TaskID &&
+		p.Total > 0 && p.Total == a.progress.Total &&
+		p.Done < a.progress.Done {
+		p.Done = a.progress.Done
+		if p.Speed <= 0 && a.progress.Speed > 0 {
+			p.Speed = a.progress.Speed
+		}
+	}
 	if p.Phase != "" && p.Total > 0 {
 		now := time.Now()
 		if p.Phase == a.progPhase {
@@ -572,8 +586,12 @@ func (a *App) trackProgress(p engine.Progress) engine.Progress {
 			a.progLastTime = now
 			a.progRate = 0
 		}
-		if a.progRate > 0 && p.Total > p.Done {
-			p.ETA = float64(p.Total-p.Done) / a.progRate
+		rate := a.progRate
+		if p.Phase == "transfer" && p.Speed > 0 {
+			rate = p.Speed
+		}
+		if rate > 0 && p.Total > p.Done {
+			p.ETA = float64(p.Total-p.Done) / rate
 		} else {
 			p.ETA = 0
 		}

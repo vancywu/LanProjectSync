@@ -221,17 +221,19 @@ func (a *App) actionUpdatePreferences(cmd Command) error {
 	return nil
 }
 
-// install-update
-func (a *App) actionInstallUpdate(cmd Command) error {
-	if a.ayakaleaf.Busy() {
+func (a *App) canInstallUpdate() error {
+	if a.ayakaleaf != nil && a.ayakaleaf.Busy() {
 		return fmt.Errorf("Ayakaleaf Pro 正在处理，请等待完成后安装更新")
 	}
-	for _, session := range a.localTerminalView().Sessions {
-		if session.State == "running" {
-			return fmt.Errorf("请先结束本机托管的终端再安装更新")
-		}
+	if tm := a.terminalManager(); tm != nil && tm.HasInProcessRunning() {
+		return fmt.Errorf("请先结束本机托管的终端再安装更新")
 	}
-	if err := a.idle(); err != nil {
+	return a.idle()
+}
+
+// install-update
+func (a *App) actionInstallUpdate(cmd Command) error {
+	if err := a.canInstallUpdate(); err != nil {
 		return err
 	}
 	path, artifact, err := a.updates.ReadyArtifact()
@@ -255,6 +257,19 @@ func (a *App) actionInstallUpdate(cmd Command) error {
 	a.changed()
 	if err := updater.LaunchInstall(path, artifact.Manifest.SHA256, a.data, os.Getpid(), manifestPath); err != nil {
 		return err
+	}
+	a.mu.Lock()
+	a.quitting = true
+	a.detachTerminalsOnExit = true
+	a.mu.Unlock()
+	hostedCount := 0
+	for _, s := range a.localTerminalView().Sessions {
+		if s.State == "running" {
+			hostedCount++
+		}
+	}
+	if hostedCount > 0 {
+		a.Log(fmt.Sprintf("正在安装更新；%d 个独立托管终端将在后台保持运行", hostedCount))
 	}
 	wr.Quit(a.ctx)
 	return nil

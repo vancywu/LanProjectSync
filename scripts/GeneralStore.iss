@@ -34,6 +34,7 @@ Name: "{app}\data"; Flags: uninsneveruninstall
 
 [Files]
 Source: "{#SourceDir}\GeneralStore.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\GeneralStore-TermHost.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\app-version.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\install.ps1"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\uninstall.ps1"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist

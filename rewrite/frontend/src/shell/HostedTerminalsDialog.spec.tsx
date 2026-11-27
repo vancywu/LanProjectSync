@@ -29,6 +29,7 @@ describe("HostedTerminalsDialog", () => {
     mockUseAppState.mockReturnValue({
       terminal: {
         supported: true,
+        persistent: true,
         requests: [],
         grants: [],
         sessions: [
@@ -41,6 +42,7 @@ describe("HostedTerminalsDialog", () => {
             cols: 80,
             rows: 24,
             state: "running",
+            persistent: true,
           },
         ],
       },
@@ -54,6 +56,7 @@ describe("HostedTerminalsDialog", () => {
       </FluentProvider>,
     );
 
+    expect(screen.getByText("独立后台托管 · 更新不中断")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "查看" }));
     expect(openHostedViewMock).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);

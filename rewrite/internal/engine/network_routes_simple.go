@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 )
 
 func (s *Service) routeTerminal(w http.ResponseWriter, r *http.Request, body []byte) {
@@ -15,6 +16,10 @@ func (s *Service) routeTerminal(w http.ResponseWriter, r *http.Request, body []b
 	manager := s.RemoteTerminal
 	s.Mu.Unlock()
 	if manager == nil {
+		if terminal.Supported() {
+			s.reply(w, r, http.StatusServiceUnavailable, map[string]string{"error": "终端服务正在初始化，请稍后重试"})
+			return
+		}
 		s.failReply(w, r, fmt.Errorf("此版本不支持远程终端"))
 		return
 	}
@@ -83,6 +88,10 @@ func (s *Service) routeTerminal(w http.ResponseWriter, r *http.Request, body []b
 	}
 	result, err := manager.Remote(r.Context(), cmd, cwd)
 	if err != nil {
+		if strings.Contains(err.Error(), "正在重启") {
+			s.reply(w, r, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+			return
+		}
 		s.failReply(w, r, err)
 		return
 	}
