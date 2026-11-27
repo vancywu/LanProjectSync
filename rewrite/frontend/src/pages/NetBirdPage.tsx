@@ -139,7 +139,7 @@ export default function NetBirdPage({ onConnectedDevice }: Props) {
   }
 
   function clearIdentity() {
-    ask("清除本机 NetBird 身份", "清除本机密钥并重新加入网络？服务器上的设备记录不会删除", () => {
+    ask("清除本机 NetBird 身份", "清除本机密钥后需重新加入网络", () => {
       void run("netbird-clear-identity");
     });
   }
@@ -150,7 +150,7 @@ export default function NetBirdPage({ onConnectedDevice }: Props) {
   return (
     <PageShell
       title="异地组网"
-      subtitle="使用应用内点对点加密隧道连接跨网段设备，不安装系统 VPN 或修改系统路由"
+      subtitle="应用内点对点加密隧道，不修改系统路由"
       badge={<Badge appearance="tint" color={tone}>{connected ? "已连接" : current.error && !current.active ? current.status || "连接失败" : current.active ? current.status || "连接中" : "已停止"}</Badge>}
       actions={current.active
         ? <Button disabled={working} onClick={() => void run("netbird-stop")}>停止连接</Button>
@@ -160,7 +160,6 @@ export default function NetBirdPage({ onConnectedDevice }: Props) {
         <PageStack>
           <Panel
             title="连接状态"
-            description="仅 GeneralStore 同步流量经由内置 NetBird 隧道传输"
             icon={<Globe24Regular />}
           >
             <div className={styles.statusGrid}>
@@ -188,7 +187,7 @@ export default function NetBirdPage({ onConnectedDevice }: Props) {
 
           <Panel
             title="连接设置"
-            description="输入 Setup Key 加入网络；注册密钥不保存，设备密钥由 Windows 加密保存"
+            description="设备密钥加密保存，Setup Key 不落盘"
             footer={(
               <>
                 {current.has_identity && !current.active ? <Button size="small" appearance="subtle" disabled={working} onClick={clearIdentity}>清除本机身份</Button> : null}
@@ -202,18 +201,18 @@ export default function NetBirdPage({ onConnectedDevice }: Props) {
                 <Input value={managementURL} type="url" placeholder="https://net.xier.fun" disabled={working || current.active} onChange={(_, data) => { setManagementURL(data.value); setDirty(true); }} />
               </Field>
               <Field label="设备名称">
-                <Input value={deviceName} maxLength={128} placeholder="留空则使用 GeneralStore 和电脑名" disabled={working || current.active} onChange={(_, data) => { setDeviceName(data.value); setDirty(true); }} />
+                <Input value={deviceName} maxLength={128} placeholder="留空使用默认名称" disabled={working || current.active} onChange={(_, data) => { setDeviceName(data.value); setDirty(true); }} />
               </Field>
               {!current.has_identity ? (
                 <Field label="Setup Key（建议单次使用）" required>
-                  <Input value={setupKey} type="password" autoComplete="new-password" placeholder="从 NetBird 管理后台生成" disabled={working || current.active} onChange={(_, data) => setSetupKey(data.value)} />
+                  <Input value={setupKey} type="password" autoComplete="new-password" placeholder="来自 NetBird 后台" disabled={working || current.active} onChange={(_, data) => setSetupKey(data.value)} />
                 </Field>
               ) : null}
               <Field label="对端同步端口">
                 <Input value={peerPort} type="number" min={1024} max={65535} disabled={working} onChange={(_, data) => setPeerPort(data.value)} />
               </Field>
             </div>
-            {current.has_identity && !current.active ? <Text className={styles.hint}>已保存本机设备身份，可直接点击右上角“连接 NetBird”</Text> : null}
+            {current.has_identity && !current.active ? <Text className={styles.hint}>已保存设备身份，可直接连接</Text> : null}
           </Panel>
         </PageStack>
 
@@ -222,7 +221,6 @@ export default function NetBirdPage({ onConnectedDevice }: Props) {
             title="NetBird 网络设备"
             icon={<Desktop24Regular />}
             badge={<Badge appearance="tint" color="subtle">{current.peers.length}</Badge>}
-            description={current.active ? `${current.peers.length} 台设备可见` : "连接 NetBird 后会显示网络中的设备"}
             actions={current.active ? <Button size="small" icon={<ArrowSync24Regular />} disabled={working} onClick={() => void run("netbird-refresh")}>刷新设备列表</Button> : null}
           >
             {current.active ? (
@@ -240,7 +238,7 @@ export default function NetBirdPage({ onConnectedDevice }: Props) {
                   </div>
                 ))}
               </div>
-            ) : <EmptyState compact icon={<Globe24Regular />} title="未连接异地网络" text={`连接后可选择对端设备发起同步；默认同步端口 ${DEFAULT_PORT}`} />}
+            ) : <EmptyState compact icon={<Globe24Regular />} title="未连接异地网络" text={`默认端口 ${DEFAULT_PORT}`} />}
             {current.active && current.ip ? (
               <div className={styles.localBar}>
                 <Text className={styles.hint}>本机同步地址：<span className={styles.mono}>{current.ip.includes(":") ? `[${current.ip}]:${state.port}` : `${current.ip}:${state.port}`}</span></Text>

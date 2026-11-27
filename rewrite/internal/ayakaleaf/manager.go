@@ -101,10 +101,12 @@ type Manager struct {
 
 type distroKeepAlive struct {
 	done <-chan struct{}
+	kill func()
 }
 
 func New(dataDir string, changed func()) *Manager {
 	dir := filepath.Join(dataDir, "integrations", "ayakaleaf-pro")
+	supported := platformSupported(context.Background()) == nil
 	m := &Manager{
 		dataDir:   dir,
 		statePath: filepath.Join(dir, "manager.json"),
@@ -113,7 +115,7 @@ func New(dataDir string, changed func()) *Manager {
 			Timeout:       20 * time.Second,
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		view: View{Port: defaultPort, Status: "尚未检查运行环境", Backups: []Backup{}, Logs: []string{}, LANURLs: []string{}},
+		view: View{Supported: supported, Port: defaultPort, Status: "尚未检查运行环境", Backups: []Backup{}, Logs: []string{}, LANURLs: []string{}},
 	}
 	if raw, err := os.ReadFile(m.statePath); err == nil {
 		_ = json.Unmarshal(raw, &m.saved)
@@ -257,21 +259,19 @@ func (m *Manager) Refresh(ctx context.Context) error {
 		m.view.Running = false
 		m.view.Distro = distro
 		m.view.Status = "独立运行环境尚未安装"
-		m.view.Error = "点击安装后，Ayakaleaf 数据、镜像和缓存会保存在 GeneralStore 安装目录"
+		m.view.Error = ""
 		m.mu.Unlock()
 		m.signal()
 		return nil
 	}
 	m.mu.Lock()
-	m.view.DistroInstalled = true
-	m.view.Distro = appDistroName
-	m.mu.Unlock()
-	m.mu.Lock()
 	m.saved.Distro = distro
+	m.view.DistroInstalled = true
 	m.view.Distro = distro
 	m.mu.Unlock()
 	_ = m.save()
 
+	wasRunning, _ := distroRunning(ctx, distro)
 	probe, err := m.runWSLProbe(ctx, distro, probeScript(), 15*time.Second)
 	if err != nil {
 		m.mu.Lock()
@@ -343,15 +343,34 @@ func (m *Manager) Refresh(ctx context.Context) error {
 	}
 	m.mu.Unlock()
 	_ = m.save()
+	if !wasRunning && !running && !dockerReady && !m.hasActiveKeepAlive() {
+		// Terminate distro started transiently by probeScript so idle checks don't keep WSL resident.
+		_ = terminateDistroRuntime(context.Background(), distro)
+	}
 	m.signal()
 	return nil
 }
 
+func (m *Manager) RefreshNow(ctx context.Context) error {
+	return m.launchNoRefresh(ctx, "正在检查运行环境", func(ctx context.Context) error {
+		_ = m.Refresh(ctx)
+		return nil
+	})
+}
+
 func (m *Manager) launch(ctx context.Context, operation string, work func(context.Context) error) error {
-	return m.launchWithDetail(ctx, operation, "", work)
+	return m.launchInternal(ctx, operation, "", true, work)
+}
+
+func (m *Manager) launchNoRefresh(ctx context.Context, operation string, work func(context.Context) error) error {
+	return m.launchInternal(ctx, operation, "", false, work)
 }
 
 func (m *Manager) launchWithDetail(ctx context.Context, operation, detail string, work func(context.Context) error) error {
+	return m.launchInternal(ctx, operation, detail, true, work)
+}
+
+func (m *Manager) launchInternal(ctx context.Context, operation, detail string, refreshAfter bool, work func(context.Context) error) error {
 	if !m.actionMu.TryLock() {
 		return errors.New("Ayakaleaf Pro 正在执行另一个操作")
 	}
@@ -373,7 +392,9 @@ func (m *Manager) launchWithDetail(ctx context.Context, operation, detail string
 			m.view.Logs = appendLimited(m.view.Logs, err.Error(), 200)
 			m.mu.Unlock()
 		}
-		_ = m.Refresh(context.Background())
+		if refreshAfter {
+			_ = m.Refresh(context.Background())
+		}
 		m.mu.Lock()
 		m.view.Busy = false
 		m.view.Operation = ""

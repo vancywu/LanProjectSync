@@ -126,9 +126,9 @@ function isOutgoingArrow(job: Job) {
 }
 
 function hint(job: Job, resumeEnabled: boolean) {
-  if (job.state === "failed") return "检查网络、权限或文件占用；可到设置页导出诊断";
-  if (job.state === "cancelled") return resumeEnabled ? "可续传时，在上方继续" : "传输已取消，可重新检查并同步";
-  if (job.state === "rejected") return "接收端拒绝了本次传输";
+  if (job.state === "failed") return "请检查网络、权限或文件占用";
+  if (job.state === "cancelled") return resumeEnabled ? "可在上方继续续传" : "已取消，可重新同步";
+  if (job.state === "rejected") return "对端已拒绝";
   return "";
 }
 
@@ -149,7 +149,7 @@ export default function HistoryPage() {
   const filtered = filter === "all" ? history : history.filter((job) => job.state === filter);
 
   return (
-    <PageShell title="传输历史" subtitle="已完成同步记录、异常重传、断点续传、冲突副本与覆盖前备份">
+    <PageShell title="传输历史">
       <MetricStrip items={[
         { label: "历史记录", value: counts.all, icon: <History24Regular /> },
         { label: "已完成", value: counts.complete, icon: <CheckmarkCircle24Regular /> },
@@ -162,7 +162,7 @@ export default function HistoryPage() {
           title="未应用文件"
           icon={<Warning24Regular />}
           badge={<Badge appearance="tint" color="warning">{state.retries.length} 组</Badge>}
-          description="已写入的文件不会回滚，可仅重试失败部分"
+          description="仅重试失败项"
         >
           {state.retries.map((retry) => (
             <div key={retry.id} className={styles.item}>
@@ -171,7 +171,7 @@ export default function HistoryPage() {
                 <Text className={styles.meta}>{retry.count} 个文件 · {formatDateTime(retry.updated)}</Text>
                 <span className={styles.grow} />
                 <Button size="small" appearance="primary" disabled={state.busy} onClick={() => runCommand({ action: "retry-failed", id: retry.id })}>重试</Button>
-                <Button size="small" appearance="outline" disabled={state.busy} onClick={() => ask("放弃未应用文件", "删除暂存副本并停止重试，已应用文件保持不变", () => runCommand({ action: "discard-failed", id: retry.id }))}>放弃</Button>
+                <Button size="small" appearance="outline" disabled={state.busy} onClick={() => ask("放弃未应用文件", "删除暂存副本并停止重试", () => runCommand({ action: "discard-failed", id: retry.id }))}>放弃</Button>
               </div>
               {retry.failures?.slice(0, 5).map((failure) => (
                 <div key={failure.path} className={styles.failure}>
@@ -190,7 +190,6 @@ export default function HistoryPage() {
           title="可续传会话"
           icon={<ArrowDownload24Regular />}
           badge={<Badge appearance="tint" color="informative">{state.resumes.length}</Badge>}
-          description="仅补传中断前尚未完成的文件"
         >
           {state.resumes.map((resume) => (
             <div key={resume.id} className={styles.item}>
@@ -210,7 +209,7 @@ export default function HistoryPage() {
         title="传输记录"
         icon={<History24Regular />}
         badge={<Badge appearance="tint" color="subtle">{history.length}</Badge>}
-        actions={<Button size="small" appearance="outline" disabled={state.busy || !history.length} onClick={() => ask("清空传输记录", "清除已结束的传输记录，不影响项目文件、备份和日志", () => runCommand({ action: "clear-history" }))}>清空记录</Button>}
+        actions={<Button size="small" appearance="outline" disabled={state.busy || !history.length} onClick={() => ask("清空传输记录", "仅清空记录，不影响文件与备份", () => runCommand({ action: "clear-history" }))}>清空记录</Button>}
       >
         {history.length === 0 ? (
           <EmptyState compact icon={<History24Regular />} title="暂无传输记录" />
@@ -270,11 +269,10 @@ export default function HistoryPage() {
         <Panel
           title="可恢复备份"
           icon={<ArrowClockwise24Regular />}
-          description="恢复覆盖前保留的版本"
           badge={<Badge appearance="tint" color="subtle">{state.backups.length}</Badge>}
         >
           {state.backups.length === 0 ? (
-            <EmptyState compact title="暂无备份" text="在设置中开启历史备份后，覆盖前的文件版本将保留在此处" />
+            <EmptyState compact title="暂无备份" text="在设置中开启“历史备份”后自动保留" />
           ) : state.backups.map((backup) => (
             <div key={backup.id} className={styles.item}>
               <div className={styles.itemHead}>
@@ -299,11 +297,11 @@ export default function HistoryPage() {
           icon={<DocumentCopy24Regular />}
           badge={<Badge appearance="tint" color={state.conflicts.length ? "warning" : "subtle"}>{state.conflicts.length}</Badge>}
           actions={state.conflicts.length ? (
-            <Button size="small" appearance="outline" disabled={state.busy} onClick={() => ask("清空冲突记录", "只清空记录，不删除 .lps-conflicts 中的副本文件", () => runCommand({ action: "conflict-clear" }))}>清空记录</Button>
+            <Button size="small" appearance="outline" disabled={state.busy} onClick={() => ask("清空冲突记录", "仅清空列表，不删除副本文件", () => runCommand({ action: "conflict-clear" }))}>清空记录</Button>
           ) : undefined}
         >
           {state.conflicts.length === 0 ? (
-            <EmptyState compact title="暂无冲突副本" text="双向自动同步产生冲突时，覆盖前的本机副本会保留在此处" />
+            <EmptyState compact title="暂无冲突副本" text="双向同步冲突时保留本机副本" />
           ) : state.conflicts.map((conflict) => (
             <div key={conflict.id} className={styles.item}>
               <div className={styles.itemHead}>
@@ -313,7 +311,7 @@ export default function HistoryPage() {
                   size="small"
                   appearance="outline"
                   disabled={state.busy || conflict.restored}
-                  onClick={() => ask("恢复冲突版本", "将覆盖当前项目文件；若自动同步已开启，对端可能再次覆盖", () => runCommand({ action: "conflict-restore", id: conflict.id }))}
+                  onClick={() => ask("恢复冲突版本", "将覆盖当前文件", () => runCommand({ action: "conflict-restore", id: conflict.id }))}
                 >
                   恢复
                 </Button>

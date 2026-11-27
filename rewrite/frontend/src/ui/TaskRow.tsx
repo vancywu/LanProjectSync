@@ -21,11 +21,12 @@ interface Props {
   meta?: ReactNode;
   value?: number;
   actions?: ReactNode;
+  details?: ReactNode;
   tone?: BadgeProps["color"];
   className?: string;
 }
 
-export default function TaskRow({ title, badge, meta, value, actions, tone = "informative", className }: Props) {
+export default function TaskRow({ title, badge, meta, value, actions, details, tone = "informative", className }: Props) {
   const styles = useStyles();
   return (
     <div className={mergeClasses(styles.row, className)}>
@@ -36,6 +37,7 @@ export default function TaskRow({ title, badge, meta, value, actions, tone = "in
       </div>
       {value === undefined ? null : <ProgressBar value={Math.max(0, Math.min(1, value))} thickness="medium" />}
       {meta ? <span className={styles.meta}>{meta}</span> : null}
+      {details}
     </div>
   );
 }

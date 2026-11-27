@@ -107,7 +107,7 @@ export default function UpdateDialog({ open, update, notice, onClose }: Props) {
           {update.notes ? <div className={styles.notes}>{update.notes}</div> : null}
           {persistentTerminals && runningTerminals > 0 ? (
             <MessageBar intent="info">
-              当前有 {runningTerminals} 个本机托管终端正在运行，更新重启期间将在后台保持运行，远程界面重连后自动恢复。
+              当前有 {runningTerminals} 个托管终端，更新重启期间不中断
             </MessageBar>
           ) : null}
         </>

@@ -32,7 +32,7 @@ export default function PairingDialog() {
           目标地址：{pairing.address}
         </Text>
       ) : null}
-      <Field label="配对码" hint="至少 16 位，区分大小写，见对方设置或设备总览">
+      <Field label="配对码" hint="至少 16 位，区分大小写">
         <Input
           autoFocus
           value={code}

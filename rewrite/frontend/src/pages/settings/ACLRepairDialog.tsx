@@ -60,9 +60,7 @@ export default function ACLRepairDialog({ open, onClose }: Props) {
     >
       <div className={styles.body}>
         <Text className={styles.hint}>
-          管理员创建的文件可能被普通用户拒绝访问
-          扫描已添加项目，检查所有者和读写权限
-          修复前自动备份权限，需要管理员身份
+          扫描项目目录中异常权限的文件；修复前自动备份，需管理员身份
         </Text>
         {view?.scanning ? <Spinner size="small" label="正在扫描项目" /> : null}
         {view?.errors?.length ? <MessageBar intent="warning">{view.errors.slice(0, 3).join("；")}</MessageBar> : null}

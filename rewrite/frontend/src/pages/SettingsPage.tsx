@@ -267,7 +267,7 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
       <div className={styles.content}>
         {section === "device" ? (
           <>
-            <Panel title="设备身份" icon={<Desktop24Regular />} description="这些信息用于识别设备和建立首次连接">
+            <Panel title="设备身份" icon={<Desktop24Regular />}>
               <div className={styles.row}>
                 <Field label="设备名称">
                   <Input value={form.name} onChange={(_, data) => { setForm({ ...form, name: data.value }); setDirty(true); }} />
@@ -290,14 +290,14 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
                 </Field>
               </div>
             </Panel>
-            <Panel title="外观偏好" description="在浅色与深色 Mica 桌面主题之间切换">
+            <Panel title="外观偏好">
               <Switch checked={mode === "dark"} label={mode === "dark" ? "当前为深色模式" : "当前为浅色模式"} onChange={toggleMode} />
             </Panel>
           </>
         ) : null}
 
         {section === "sync" ? (
-          <Panel title="同步与传输" icon={<ArrowSync24Regular />} description="修改后点击右上角“保存更改”统一应用">
+          <Panel title="同步与传输" icon={<ArrowSync24Regular />}>
             <div className={styles.row}>
               <Field label="历史备份">
                 <Select value={String(form.backup_enabled)} onChange={(event) => { setForm({ ...form, backup_enabled: event.target.value === "true" }); setDirty(true); }}>
@@ -309,7 +309,7 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
                   <option value="false">快速检查</option><option value="true">完整校验</option>
                 </Select>
               </Field>
-              <Field label="断点续传" hint="关闭后，取消或失败的传输不会保留续传记录">
+              <Field label="断点续传" hint="关闭后不保留中断记录">
                 <Select value={String(form.resume_enabled)} onChange={(event) => { setForm({ ...form, resume_enabled: event.target.value === "true" }); setDirty(true); }}>
                   <option value="false">关闭</option><option value="true">开启</option>
                 </Select>
@@ -330,7 +330,6 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
           <Panel
             title="本机共享项目"
             icon={<FolderOpen24Regular />}
-            description="管理可共享给协作设备的本机目录、写入权限和排除规则"
             actions={<Button size="small" appearance="primary" icon={<Add24Regular />} disabled={busy} onClick={() => void runCommand({ action: "add-project" })}>添加项目</Button>}
           >
             <List>
@@ -375,7 +374,7 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
                 onUseGitee={() => void runCommand({ action: "use-gitee-update" })}
                 extra={runningTerminalCount > 0 && state.terminal?.persistent ? (
                   <MessageBar intent="info">
-                    当前有 {runningTerminalCount} 个本机托管终端正在运行，更新重启期间将在后台保持运行，远程界面重连后自动恢复。
+                    当前有 {runningTerminalCount} 个托管终端，更新重启期间不中断
                   </MessageBar>
                 ) : undefined}
               />
@@ -390,7 +389,7 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
         ) : null}
 
         {section === "terminal" ? (
-          <Panel title="终端外观" icon={<WindowConsole20Regular />} description="调整远程与托管终端的字体、主题和默认 Shell">
+          <Panel title="终端外观" icon={<WindowConsole20Regular />}>
             <div className={styles.row}>
               <Field label="字体">
                 <Select value={terminalSettings.fontFamily} onChange={(event) => saveTerminalSettings({ fontFamily: event.target.value })}>
@@ -430,7 +429,7 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
 
         {section === "access" ? (
           <>
-            <Panel title="项目自动批准" icon={<ShieldLock24Regular />} badge={<Badge appearance="tint" color="informative">{syncAuthorizations.length} 项</Badge>} description="已授权的设备可跳过对应项目的手动审批">
+            <Panel title="项目自动批准" icon={<ShieldLock24Regular />} badge={<Badge appearance="tint" color="informative">{syncAuthorizations.length} 项</Badge>} description="已授权设备可免审批同步">
               <List>
                 {syncAuthorizations.length === 0 ? <Text className={styles.hint}>尚未设置自动批准授权</Text> : syncAuthorizations.map((grant) => (
                   <ListRow
@@ -442,7 +441,7 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
                 ))}
               </List>
             </Panel>
-            <Panel title="本机文件权限" icon={<FolderOpen24Regular />} badge={<Badge appearance="tint" color="warning">管理员创建的文件</Badge>} description="扫描并修复项目目录中当前账户无法访问的文件">
+            <Panel title="本机文件权限" icon={<FolderOpen24Regular />} badge={<Badge appearance="tint" color="warning">管理员创建的文件</Badge>} description="修复当前账户无法访问的项目文件">
               <div><Button icon={<FolderOpen24Regular />} disabled={busy} onClick={() => setACLOpen(true)}>检查并修复文件权限</Button></div>
             </Panel>
           </>
@@ -450,7 +449,7 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
 
         {section === "maintenance" ? (
           <>
-            <Panel title="清理历史备份" icon={<Delete24Regular />} description="只删除 GeneralStore 保存的历史副本，不会删除项目文件">
+            <Panel title="清理历史备份" icon={<Delete24Regular />} description="仅删除历史副本，不删项目文件">
               <Field label="清理范围">
                 <Select value={backupProject} onChange={(event) => setBackupProject(event.target.value)}>
                   <option value="">所有项目</option>
@@ -461,7 +460,7 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
                 <Button icon={<Delete24Regular />} disabled={busy} onClick={() => ask("清理备份", "清理后无法恢复旧版本", () => { void runCommand({ action: "clear-backups", project: backupProject }); })}>清理备份</Button>
               </div>
             </Panel>
-            <Panel title="恢复初始状态" icon={<Delete24Regular />} description="清除软件设置、授权和历史记录，保留已同步的项目文件">
+            <Panel title="恢复初始状态" icon={<Delete24Regular />} description="清除设置与记录，保留项目文件">
               <div>
                 <Button
                   appearance="outline"
@@ -480,7 +479,6 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
           <Panel
             title="活动日志"
             icon={<DocumentText24Regular />}
-            description="记录应用运行和传输过程中的状态"
             badge={<Badge appearance="tint" color="subtle">{logs === null ? "—" : logs.length}</Badge>}
             actions={<>
               <Button size="small" icon={<ArrowSync24Regular />} disabled={logsLoading} onClick={() => void loadLogs()}>刷新</Button>

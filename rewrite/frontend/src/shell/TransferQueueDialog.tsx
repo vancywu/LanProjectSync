@@ -1,13 +1,16 @@
+import { useState } from "react";
 import { Button, MessageBar, Tab, TabList, makeStyles, tokens } from "@/ui/fluent";
 import { Pause24Regular, Play24Regular } from "@fluentui/react-icons";
 import { runCommand, useAppState } from "@/app/state";
 import { fileQueue, useFileQueue } from "@/files/queue";
-import { formatBytes } from "@/lib/format";
+import { formatBytes, formatSpeed } from "@/lib/format";
 import { jobFinished, jobPausable, jobResumable } from "@/lib/jobs";
 import { jobStateLabel, percentOf, phaseLabel, progressSummary, remainingText } from "@/lib/progress";
+import { FILE_TRANSFER_TELEMETRY_KEY } from "@/lib/transferTelemetry";
 import AppDialog from "@/ui/AppDialog";
 import EmptyState from "@/ui/EmptyState";
 import TaskRow from "@/ui/TaskRow";
+import TransferDetailsPanel, { TransferDetailsToggle, jobDetailsProps } from "@/ui/TransferDetailsPanel";
 
 const useStyles = makeStyles({
   body: {
@@ -55,8 +58,11 @@ export default function TransferQueueDialog({ open, onClose, tab, onTab }: Props
   const styles = useStyles();
   const state = useAppState();
   const queue = useFileQueue();
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const toggleExpanded = (id: string) => setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   const jobs = state.jobs.filter((job) => !jobFinished(job));
   const activeFiles = queue.tasks.filter((task) => task.status === "pending" || task.status === "running").length;
+  const ft = state.file_transfer;
 
   return (
     <AppDialog open={open} onClose={onClose} title="传输" size="large" contentClassName={styles.body}>
@@ -73,6 +79,8 @@ export default function TransferQueueDialog({ open, onClose, tab, onTab }: Props
           const summary = job.progress.phase === "transfer" && job.progress.total
             ? formatBytes(job.progress.done) + " / " + formatBytes(job.progress.total)
             : progressSummary(job.progress);
+          const expanded = !!expandedIds[job.id];
+          const detailsId = `queue-network-details-${job.id}`;
           return (
             <TaskRow
               key={job.id}
@@ -82,10 +90,12 @@ export default function TransferQueueDialog({ open, onClose, tab, onTab }: Props
               value={percent === undefined ? undefined : percent / 100}
               meta={phaseLabel(job.progress, job.message || job.state) + (summary ? " · " + summary : "") + (remainingText(job.progress) ? " · 剩余 " + remainingText(job.progress) : "")}
               actions={<>
+                <TransferDetailsToggle expanded={expanded} onToggle={() => toggleExpanded(job.id)} controlsId={detailsId} />
                 {jobPausable(job) ? <Button size="small" appearance="subtle" icon={<Pause24Regular />} onClick={() => void runCommand(job.outgoing ? { action: "pause-transfer" } : { action: "pause-job", id: job.id })}>暂停</Button> : null}
                 {jobResumable(job) ? <Button size="small" appearance="subtle" icon={<Play24Regular />} onClick={() => void runCommand(job.outgoing ? { action: "resume-transfer" } : { action: "resume-job", id: job.id })}>继续</Button> : null}
                 <Button size="small" appearance="subtle" onClick={() => void runCommand(job.outgoing ? { action: "cancel-transfer" } : { action: "cancel-job", id: job.id })}>取消</Button>
               </>}
+              details={expanded ? <TransferDetailsPanel {...jobDetailsProps(job, detailsId)} /> : undefined}
             />
           );
         })
@@ -98,16 +108,61 @@ export default function TransferQueueDialog({ open, onClose, tab, onTab }: Props
           </div>
           {queue.tasks.length === 0 ? (
             <EmptyState compact title="没有文件任务" />
-          ) : queue.tasks.map((task) => (
-            <TaskRow
-              key={task.id}
-              title={task.label}
-              badge={task.status === "running" ? "进行中" : task.status === "pending" ? "等待中" : task.status === "done" ? "已完成" : task.status === "failed" ? "失败" : "已取消"}
-              tone={task.status === "failed" ? "danger" : task.status === "done" ? "success" : "informative"}
-              meta={task.error || undefined}
-              actions={task.status === "failed" ? <Button size="small" appearance="subtle" onClick={() => fileQueue.retry(task)}>重试</Button> : null}
-            />
-          ))}
+          ) : queue.tasks.map((task) => {
+            const isRunning = task.status === "running";
+            const ftActive = isRunning && !!ft?.active;
+            const expandKey = `file-${task.id}`;
+            const expanded = isRunning && !!expandedIds[expandKey];
+            const detailsId = `queue-file-details-${task.id}`;
+            const fileValue = ftActive
+              ? ft.total > 0
+                ? ft.done / ft.total
+                : ft.file_total > 0
+                  ? ft.file_done / ft.file_total
+                  : undefined
+              : undefined;
+            const fileMeta = task.error || (ftActive
+              ? [
+                  ft.op || "进行中",
+                  ft.total > 0 ? `${ft.done} / ${ft.total} 个文件` : "",
+                  ft.speed > 0 ? formatSpeed(ft.speed) : "",
+                ].filter(Boolean).join(" · ")
+              : undefined);
+            return (
+              <TaskRow
+                key={task.id}
+                title={task.label}
+                badge={task.status === "running" ? "进行中" : task.status === "pending" ? "等待中" : task.status === "done" ? "已完成" : task.status === "failed" ? "失败" : "已取消"}
+                tone={task.status === "failed" ? "danger" : task.status === "done" ? "success" : "informative"}
+                value={fileValue}
+                meta={fileMeta}
+                actions={
+                  isRunning ? (
+                    <TransferDetailsToggle expanded={expanded} onToggle={() => toggleExpanded(expandKey)} controlsId={detailsId} />
+                  ) : task.status === "failed" ? (
+                    <Button size="small" appearance="subtle" onClick={() => fileQueue.retry(task)}>重试</Button>
+                  ) : null
+                }
+                details={expanded ? (
+                  <TransferDetailsPanel
+                    id={detailsId}
+                    seriesKey={FILE_TRANSFER_TELEMETRY_KEY}
+                    speed={ftActive ? ft.speed : 0}
+                    currentPath={ftActive ? ft.current : ""}
+                    phaseText={queue.paused ? "已暂停" : ftActive ? (ft.op || "传输中") : "准备中"}
+                    bytesDone={ftActive ? ft.bytes : undefined}
+                    itemsDone={ftActive ? ft.done : undefined}
+                    itemsTotal={ftActive ? ft.total : undefined}
+                    fileDone={ftActive ? ft.file_done : undefined}
+                    fileTotal={ftActive ? ft.file_total : undefined}
+                    etaSeconds={ftActive ? ft.remaining : undefined}
+                    tone={queue.paused ? "paused" : "active"}
+                    note={ftActive ? undefined : "正在准备文件传输..."}
+                  />
+                ) : undefined}
+              />
+            );
+          })}
           {queue.paused ? <MessageBar intent="warning">文件任务已暂停</MessageBar> : null}
         </>
       )}

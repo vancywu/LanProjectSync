@@ -8,8 +8,7 @@ import (
 )
 
 func (a *App) actionAyakaleafRefresh(Command) error {
-	go func() { _ = a.ayakaleaf.Refresh(a.task) }()
-	return nil
+	return a.ayakaleaf.RefreshNow(a.task)
 }
 
 func (a *App) actionAyakaleafBackgroundCheck(cmd Command) error {

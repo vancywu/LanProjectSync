@@ -92,7 +92,7 @@ interface Props {
   badge?: ReactNode;
   actions?: ReactNode;
   footer?: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
   className?: string;
   bodyClassName?: string;
   tight?: boolean;
@@ -102,6 +102,7 @@ interface Props {
 export default function Panel({ title, icon, description, badge, actions, footer, children, className, bodyClassName, tight, onClick }: Props) {
   const styles = useStyles();
   const hasHead = !!(title || actions || icon || badge);
+  const hasBody = children !== undefined && children !== null && children !== false && (!Array.isArray(children) || children.length > 0);
   return (
     <section className={mergeClasses(styles.root, className)} onClick={onClick}>
       {hasHead ? (
@@ -115,7 +116,7 @@ export default function Panel({ title, icon, description, badge, actions, footer
           {actions ? <div className={styles.actions}>{actions}</div> : null}
         </header>
       ) : null}
-      <div className={mergeClasses(styles.body, !hasHead && styles.bodyAlone, tight && styles.bodyTight, bodyClassName)}>{children}</div>
+      {hasBody ? <div className={mergeClasses(styles.body, !hasHead && styles.bodyAlone, tight && styles.bodyTight, bodyClassName)}>{children}</div> : null}
       {footer ? <footer className={styles.footer}>{footer}</footer> : null}
     </section>
   );

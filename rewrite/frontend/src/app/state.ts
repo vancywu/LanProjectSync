@@ -2,6 +2,7 @@ import { useRef, useSyncExternalStore } from "react";
 import * as api from "@/api";
 import type { AyakaleafState, NetBirdState, State } from "@/api";
 import { stabilizeSnapshot } from "@/lib/state";
+import { recordTransferTelemetry } from "@/lib/transferTelemetry";
 import { DEFAULT_PORT } from "@/lib/constants";
 
 export type NoticeIntent = "info" | "success" | "warning" | "error";
@@ -167,6 +168,7 @@ function applySnapshot(next: State): void {
   normalizeSnapshot(next);
   if (next.id) next.devices = next.devices.filter((device) => device.id !== next.id);
   stabilizeSnapshot(current, next);
+  recordTransferTelemetry(next);
 
   const jobs = next.jobs;
   let terminalFailureNotified = false;

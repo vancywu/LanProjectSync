@@ -18,6 +18,7 @@ import EmptyState from "@/ui/EmptyState";
 import Panel from "@/ui/Panel";
 import MetricStrip from "@/ui/MetricStrip";
 import { List, ListRow } from "@/ui/List";
+import TransferDetailsPanel, { TransferDetailsToggle, jobDetailsProps } from "@/ui/TransferDetailsPanel";
 
 const useStyles = makeStyles({
   meta: {
@@ -32,6 +33,12 @@ const useStyles = makeStyles({
     borderRadius: "8px",
     backgroundColor: tokens.colorNeutralBackground2,
     border: "1px solid " + tokens.colorNeutralStroke3,
+  },
+  progressHead: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "8px",
   },
   spacer: { flex: 1 },
 });
@@ -54,6 +61,8 @@ export default function ReceivePage({ onReview }: { onReview: (job: Job) => void
   const styles = useStyles();
   const state = useAppState();
   const [termError, setTermError] = useState("");
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const toggleExpanded = (id: string) => setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   const jobs = state.jobs.filter((job) => !job.outgoing && !jobFinished(job));
   const waitingJobs = jobs.filter((job) => jobWaiting(job)).length;
   const runningJobs = jobs.filter((job) => jobRunning(job)).length;
@@ -73,7 +82,6 @@ export default function ReceivePage({ onReview }: { onReview: (job: Job) => void
   return (
     <PageShell
       title="接收审批"
-      subtitle="统一处理来自对端设备的文件同步请求与远程终端接入申请"
       badge={<Badge appearance="tint" color={totalPending ? "warning" : "subtle"}>{totalPending} 项待审批</Badge>}
     >
       <MetricStrip items={[
@@ -87,7 +95,6 @@ export default function ReceivePage({ onReview }: { onReview: (job: Job) => void
           title="远程终端接入申请"
           icon={<WindowConsole20Regular />}
           badge={<Badge appearance="tint" color="warning">{termRequests.length}</Badge>}
-          description="允许后对端可在授权范围内开启本机终端会话"
         >
           {termError ? <MessageBar intent="error">{termError}</MessageBar> : null}
           <List>
@@ -111,7 +118,7 @@ export default function ReceivePage({ onReview }: { onReview: (job: Job) => void
         <EmptyState
           icon={<MailInbox24Regular />}
           title="暂无待处理请求"
-          text="当局域网或异地设备向本机发送文件、发起项目同步或申请远程终端权限时，卡片会集中出现在这里"
+          text="收到文件同步或终端申请时会显示在这里"
         />
       ) : jobs.map((job) => {
         const progress = job.progress;
@@ -145,17 +152,29 @@ export default function ReceivePage({ onReview }: { onReview: (job: Job) => void
               ...(job.summary?.mkdir ? [{ label: "文件夹", value: job.summary.mkdir }] : []),
               ...(job.created ? [{ label: "申请时间", value: formatDateTime(job.created).slice(11) }] : []),
             ]} />
-            {progress && !waiting && job.state !== "paused" ? (
-              <div className={styles.progress}>
-                <ProgressBar value={percent === undefined ? undefined : percent / 100} />
-                <Text className={styles.meta}>
-                  {phaseLabel(progress, jobStateLabel(job.state))}
-                  {summary ? " · " + summary : ""}
-                  {progress.phase === "transfer" && progress.speed ? " · " + formatBytes(progress.speed) + "/s" : ""}
-                  {remainingText(progress) ? " · 剩余 " + remainingText(progress) : ""}
-                </Text>
-              </div>
-            ) : null}
+            {progress && !waiting ? (() => {
+              const expanded = !!expandedIds[job.id];
+              const detailsId = `receive-transfer-details-${job.id}`;
+              return (
+                <div className={styles.progress}>
+                  <ProgressBar value={percent === undefined ? undefined : percent / 100} />
+                  <div className={styles.progressHead}>
+                    <Text className={styles.meta}>
+                      {phaseLabel(progress, jobStateLabel(job.state))}
+                      {summary ? " · " + summary : ""}
+                      {progress.phase === "transfer" && progress.speed ? " · " + formatBytes(progress.speed) + "/s" : ""}
+                      {remainingText(progress) ? " · 剩余 " + remainingText(progress) : ""}
+                    </Text>
+                    <TransferDetailsToggle
+                      expanded={expanded}
+                      onToggle={() => toggleExpanded(job.id)}
+                      controlsId={detailsId}
+                    />
+                  </div>
+                  {expanded ? <TransferDetailsPanel {...jobDetailsProps(job, detailsId)} /> : null}
+                </div>
+              );
+            })() : null}
           </Panel>
         );
       })}

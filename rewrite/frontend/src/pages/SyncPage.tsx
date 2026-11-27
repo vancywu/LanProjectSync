@@ -238,7 +238,6 @@ export default function SyncPage({ embedded = false, device, preferredRemoteProj
       <Panel
         title="差异对比与同步"
         icon={<FolderOpen24Regular />}
-        description={peerReady ? `正在与 ${peerName} 配对项目目录` : `连接 ${peerName || "对端设备"} 后即可选择对端项目并计算变更清单`}
         bodyClassName={styles.syncPanelBody}
         actions={<>
           <Menu>
@@ -257,13 +256,13 @@ export default function SyncPage({ embedded = false, device, preferredRemoteProj
       >
         {!state.projects.length ? (
           <div className={styles.noticeRow}>
-            <MessageBar className={styles.notice} intent="info">还没有本机同步项目，请先添加需要同步的本机目录</MessageBar>
+            <MessageBar className={styles.notice} intent="info">请先添加本机同步项目</MessageBar>
             <Button size="small" appearance="outline" onClick={() => void runCommand({ action: "add-project" })} disabled={active}>添加项目</Button>
           </div>
         ) : !peerReady ? (
           <div className={styles.noticeRow}>
             <MessageBar className={styles.notice} intent={device && !device.verified ? "warning" : "info"}>
-              {connecting ? `正在连接到 ${peerName}…` : device ? `需要先连接到 ${device.name} 才能读取对方共享项目` : "连接一台设备后即可选择对端项目"}
+              {connecting ? `正在连接 ${peerName}…` : device ? `请先连接 ${device.name}` : "请先连接设备"}
             </MessageBar>
             {connecting ? <Spinner size="tiny" /> : onConnect && device?.address ? (
               <Button size="small" appearance="primary" icon={<PlugConnected24Regular />} onClick={onConnect}>
@@ -336,13 +335,13 @@ export default function SyncPage({ embedded = false, device, preferredRemoteProj
             <Tab value="pull" icon={<ArrowDownload24Regular />} disabled={active}>从对端取回</Tab>
           </TabList>
           <div className={styles.inlineOptions}>
-            <Switch checked={mirror} disabled={active} onChange={(_, data) => setMirror(data.checked)} label="镜像模式：清理目标端多余项" />
+            <Switch checked={mirror} disabled={active} onChange={(_, data) => setMirror(data.checked)} label="镜像模式（删除多余项）" />
           </div>
         </div>
 
         {mirror ? (
           <MessageBar intent="warning">
-            镜像同步会在预览确认后删除目标目录中多出的文件；请仔细核对变更清单中的删除项。
+            镜像模式会删除目标端多余文件，请在预览中确认。
           </MessageBar>
         ) : null}
 
@@ -421,7 +420,7 @@ export default function SyncPage({ embedded = false, device, preferredRemoteProj
   return (
     <PageShell
       title="项目同步"
-      subtitle={state.peer ? "当前对端 · " + state.peer.name : "对比本机与对端项目目录并发起差异同步"}
+      subtitle={state.peer ? "对端 · " + state.peer.name : undefined}
     >
       {content}
     </PageShell>

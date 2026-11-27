@@ -300,7 +300,7 @@ export default function DeviceWorkspace({
     manualDisconnectRef.current = "";
     setConnecting(true);
     try {
-      if (!device.verified) notify("首次连接需要配对，请在弹窗中输入对方配对码");
+      if (!device.verified) notify("请先输入对方配对码");
       await runCommand({ action: "connect", address: device.address });
     } finally {
       setConnecting(false);
@@ -395,7 +395,7 @@ export default function DeviceWorkspace({
 
   function forgetDevice() {
     if (!device) return;
-    ask("移除设备", `移除 ${device.name} 并清除证书信任，下次连接需要重新配对`, () => {
+    ask("移除设备", `移除 ${device.name} 后需重新配对`, () => {
       void runCommand({ action: "forget-peer", address: device.address }).then((ok) => {
         if (ok) onBackOverview();
       });
@@ -509,11 +509,11 @@ export default function DeviceWorkspace({
             <div className={styles.overviewInner}>
               {!device.verified && device.online ? (
                 <MessageBar intent="warning">
-                  此设备尚未与本机配对；点击右上角“配对并连接”输入对方配对码后，即可使用项目同步、双栏文件与远程终端。
+                  尚未配对，点击右上角“配对并连接”
                 </MessageBar>
               ) : !device.online && !device.activePeer ? (
                 <MessageBar intent="info">
-                  当前未检测到 {device.name} 的在线广播{device.seen ? `（上次在线 ${formatRelativeTime(device.seen)}）` : ""}；如果设备位于异地或跨网段，可点击“重连”直接尝试连接。
+                  {device.name} 当前离线{device.seen ? `（上次在线 ${formatRelativeTime(device.seen)}）` : ""}，跨网段可点击“重连”
                 </MessageBar>
               ) : null}
 
@@ -583,17 +583,13 @@ export default function DeviceWorkspace({
                   tight
                   title="实时硬件状态"
                   icon={<Desktop24Regular />}
-                  description={device.online && device.verified ? "正在获取对端主机指标" : "连接并配对后显示 CPU、内存、磁盘与网络指标"}
+                  description={device.online && device.verified ? "正在读取指标…" : "配对并在线后显示"}
                   actions={device.online && device.verified ? (
                     <Button size="small" icon={<ArrowClockwise24Regular />} disabled={metricsLoading} onClick={() => void api.hostMetrics(device.key).then(setMetrics).catch(() => undefined)}>
                       刷新指标
                     </Button>
                   ) : null}
-                >
-                  <Text style={{ color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 }}>
-                    {device.online && device.verified ? "等待对端主机返回采样数据…" : "设备离线或尚未配对时无法读取硬件遥测。"}
-                  </Text>
-                </Panel>
+                />
               )}
 
               <div className={styles.twoCol}>
@@ -601,13 +597,12 @@ export default function DeviceWorkspace({
                   title="对端共享项目"
                   icon={<FolderOpen24Regular />}
                   badge={<Badge appearance="tint" color="subtle">{device.projects.length}</Badge>}
-                  description={device.activePeer ? "可直接在此发起同步、浏览文件或打开终端" : "连接此设备后即可读取完整共享项目列表"}
                 >
                   {device.projects.length === 0 ? (
                     <EmptyState
                       compact
                       title={device.activePeer ? "对方暂未共享任何项目" : "尚未加载项目列表"}
-                      text={device.activePeer ? "可先在对端“软件设置 → 共享项目”中添加项目目录" : "点击下方连接设备，立即获取共享目录并启用全部协作工具"}
+                      text={device.activePeer ? "对方未添加共享目录" : "连接后加载共享项目"}
                       action={!device.activePeer && device.address ? (
                         <Button size="small" appearance="primary" disabled={connecting} onClick={() => void connectNow()}>
                           {!device.verified ? "配对并连接" : "连接设备"}
@@ -643,7 +638,6 @@ export default function DeviceWorkspace({
                 <Panel
                   title="节点信息与快捷操作"
                   icon={<Info24Regular />}
-                  description="网络地址、系统环境与针对此设备的自动同步规则"
                 >
                   <div className={styles.kvGrid}>
                     <span className={styles.kvLabel}>网络地址</span>

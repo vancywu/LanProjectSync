@@ -245,7 +245,7 @@ export default function HostOverview({
 
   async function connectOrPair(row: DeviceView) {
     if (!row.address) return;
-    if (!row.verified) notify("首次连接需要配对，请在弹窗中输入对方配对码");
+    if (!row.verified) notify("请先输入对方配对码");
     await runCommand({ action: "connect", address: row.address });
   }
 
@@ -257,7 +257,7 @@ export default function HostOverview({
 
   async function forget(row: DeviceView) {
     setMenuKey("");
-    ask("移除设备", "移除设备并清除证书信任，下次连接需要重新配对", () => {
+    ask("移除设备", "移除后需重新配对", () => {
       void runCommand({ action: "forget-peer", address: row.address });
     });
   }
@@ -280,7 +280,6 @@ export default function HostOverview({
   return (
     <PageShell
       title="主机总览"
-      subtitle="选择任意设备进入专属工作区，进行项目同步、文件传输与远程终端"
       actions={<>
         <Button icon={<ArrowClockwise24Regular />} onClick={() => void refreshMetrics(true)} disabled={refreshing}>
           {refreshing ? "刷新中" : "刷新"}
@@ -289,26 +288,26 @@ export default function HostOverview({
       </>}
     >
       <MetricStrip items={[
-        { label: "在线设备", value: onlineCount, icon: <Desktop24Regular />, hint: `共发现 ${devices.length} 台设备` },
+        { label: "在线设备", value: onlineCount, icon: <Desktop24Regular />, hint: `共 ${devices.length} 台` },
         {
           label: "当前连接",
           value: activePeer?.name || state.peer?.name || "未连接",
           icon: <PlugConnected24Regular />,
-          hint: activePeer ? "点击进入设备工作区" : "选择下方设备建立连接",
+          hint: activePeer ? "进入工作区" : undefined,
           onClick: activePeer ? () => onOpenDevice(hostRef(activePeer), "overview") : undefined,
         },
         {
           label: "待审批申请",
           value: pendingCount,
           icon: <ArrowDownload24Regular />,
-          hint: pendingCount > 0 ? "点击前往审批" : "暂无待处理申请",
+          hint: pendingCount > 0 ? "前往审批" : undefined,
           onClick: () => onNavigateGlobal("receive"),
         },
         {
           label: "本机共享项目",
           value: state.projects.length,
           icon: <FolderOpen24Regular />,
-          hint: "点击管理共享目录与排除规则",
+          hint: "管理共享目录",
           onClick: () => onNavigateGlobal("settings", "projects"),
         },
       ]} />
@@ -500,7 +499,7 @@ export default function HostOverview({
         <EmptyState
           icon={<DesktopRegular />}
           title={filter === "all" ? "还没有发现设备" : filter === "online" ? "没有在线设备" : filter === "connected" ? "暂无已连接设备" : "还没有收藏设备"}
-          text="局域网设备会自动发现，也可以手动输入 IP 和端口添加"
+          text="自动发现局域网设备，或手动添加"
           action={<Button appearance="primary" icon={<Add24Regular />} onClick={onAddDevice}>添加设备</Button>}
         />
       )}

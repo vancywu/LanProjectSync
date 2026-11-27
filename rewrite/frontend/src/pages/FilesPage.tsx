@@ -429,7 +429,7 @@ export default function FilesPage({
 
   async function openEntry(entry: FileEntry, side: Side) {
     if (entry.dir) { navigate(side, entry.path); return; }
-    if (!isTextFile(entry)) { notify("该文件不是支持的文本类型，可下载后用外部编辑器打开"); return; }
+    if (!isTextFile(entry)) { notify("不支持预览该文件类型，请下载后打开"); return; }
     if (entry.size > 2 * 1024 * 1024) { notify("文本文件超过 2 MiB，请下载后编辑"); return; }
     const project = side === "remote" ? remoteProject : "";
     setEditor({ open: true, side, project, entry, content: "", hash: "", size: entry.size, loading: true, saving: false, error: "" });
@@ -616,7 +616,7 @@ export default function FilesPage({
     const current = clip;
     setMenu(null);
     if (!current || !current.entries.length) return;
-    if (current.side === "remote" && current.hostId !== state.peer?.id) { notify("剪贴板来源设备已切换，请先重新连接来源设备"); return; }
+    if (current.side === "remote" && current.hostId !== state.peer?.id) { notify("来源设备已切换，请重新复制"); return; }
     const targetDir = side === "local" ? localPath : remotePath;
     const submit = () => {
       void transferItems(current.side, current.mode, current.entries, side, targetDir, current.project);
@@ -801,7 +801,7 @@ export default function FilesPage({
             onOpen={(entry) => void openEntry(entry, "local")}
             onContextMenu={(entry, event) => setMenu({ x: event.clientX, y: event.clientY, side: "local", entry })}
             onDragStart={(entry, event) => startDrag("local", entry, event)} onDrop={(entry) => dropOn("local", entry)}
-            onFolderHover={setDropTarget} dropTarget={dropTarget} emptyHint="选择本机目录，或把文件拖到对端上传" />
+            onFolderHover={setDropTarget} dropTarget={dropTarget} emptyHint="选择目录，或拖拽文件到对端上传" />
         </div>
         <div className={styles.paneWrap}>
           {remoteReady ? (
@@ -818,13 +818,13 @@ export default function FilesPage({
               onContextMenu={(entry, event) => setMenu({ x: event.clientX, y: event.clientY, side: "remote", entry })}
               onDragStart={(entry, event) => startDrag("remote", entry, event)} onDrop={(entry) => dropOn("remote", entry)}
               onFolderHover={setDropTarget} dropTarget={dropTarget}
-              emptyHint={remoteWritable ? "把本机文件拖到这里即可上传" : "该共享项目为只读，可浏览和下载"} />
+              emptyHint={remoteWritable ? "拖拽本机文件到此上传" : "只读目录，可浏览与下载"} />
           ) : (
             <div className={styles.remoteEmpty}>
               <EmptyState
                 icon={peerReady ? <FolderOpen24Regular /> : <PlugConnected24Regular />}
                 title={peerReady ? "此设备没有共享项目" : device ? `尚未连接到 ${device.name}` : "选择或连接一台设备"}
-                text={peerReady ? "当前设备未共享可浏览的项目目录" : device ? "连接该设备后即可在此浏览其共享目录并拖拽双向传输" : "可在上方选择设备并连接，无需离开文件管理"}
+                text={peerReady ? "对端未共享项目" : device ? "连接后可浏览并拖拽传输" : "在上方选择并连接设备"}
                 action={effectiveConnecting ? <Spinner size="small" label="正在连接" /> : onConnect && device?.address ? (
                   <Button appearance="primary" icon={<PlugConnected24Regular />} onClick={onConnect}>
                     {device.verified ? "连接设备" : "配对并连接"}
@@ -846,7 +846,7 @@ export default function FilesPage({
             aria-label={showQueueBody ? "收起传输队列" : "展开传输队列"}
           />
           <Text className={styles.queueTitle}>文件传输</Text>
-          {activeQueueCount ? <Badge density="compact" size="small" appearance="tint" color="brand">{activeQueueCount} 项进行中</Badge> : <Text className={styles.queueMeta}>{queue.tasks.filter((task) => task.status === "done").length ? "最近任务已完成" : "空闲 · 支持拖拽跨栏或 Shift 多选"}</Text>}
+          {activeQueueCount ? <Badge density="compact" size="small" appearance="tint" color="brand">{activeQueueCount} 项进行中</Badge> : <Text className={styles.queueMeta}>{queue.tasks.filter((task) => task.status === "done").length ? "最近任务已完成" : "空闲 · 支持拖拽与多选"}</Text>}
           {queue.paused ? <Badge density="compact" size="small" appearance="tint" color="warning">队列已暂停</Badge> : null}
           <span className={styles.grow} />
           <div className={styles.queueActions}>

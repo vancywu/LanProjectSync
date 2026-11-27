@@ -271,7 +271,7 @@ export default function TerminalPage({ embedded = false, device, onConnect }: Pr
                 <EmptyState
                   icon={<WindowConsole20Regular />}
                   title={device && device.key !== "__hosted__" ? `${device.name} · 远程终端` : "终端工作区"}
-                  text={canLaunchOnDevice ? "新建远程终端，首次连接需要对方批准" : `请先配对并连接 ${device?.name} 后再打开远程终端`}
+                  text={canLaunchOnDevice ? "首次连接需对方批准" : "请先配对并连接设备"}
                   action={canLaunchOnDevice ? (
                     <Button appearance="primary" icon={<Add24Regular />} onClick={openPicker}>新建终端</Button>
                   ) : onConnect ? (

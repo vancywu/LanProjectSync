@@ -31,6 +31,8 @@ func startDistroKeepAlive(context.Context, string) (*distroKeepAlive, error) {
 
 func terminateDistroRuntime(context.Context, string) error { return ErrUnsupported }
 
+func distroRunning(context.Context, string) (bool, error) { return false, ErrUnsupported }
+
 func runWSL(context.Context, string, string) (string, error) {
 	return "", errors.New("Ayakaleaf Toolkit WSL 集成目前仅支持 Windows")
 }

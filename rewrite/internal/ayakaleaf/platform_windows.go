@@ -144,7 +144,14 @@ func startDistroKeepAlive(ctx context.Context, distro string) (*distroKeepAlive,
 			_ = cmd.Wait()
 			close(done)
 		}()
-		return &distroKeepAlive{done: done}, nil
+		return &distroKeepAlive{
+			done: done,
+			kill: func() {
+				if cmd.Process != nil {
+					_ = cmd.Process.Kill()
+				}
+			},
+		}, nil
 	case <-ctx.Done():
 		stopBeforeWait()
 		return nil, ctx.Err()
@@ -152,6 +159,30 @@ func startDistroKeepAlive(ctx context.Context, distro string) (*distroKeepAlive,
 		stopBeforeWait()
 		return nil, errors.New("等待 Ayakaleaf WSL 保持进程超时")
 	}
+}
+
+func distroRunning(ctx context.Context, wanted string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "wsl.exe", "--list", "--running", "--quiet")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	output, err := cmd.CombinedOutput()
+	text := decodeWindowsOutput(output)
+	if err != nil {
+		lower := strings.ToLower(text)
+		if strings.Contains(lower, "no running distributions") || strings.Contains(text, "没有正在运行") {
+			return false, nil
+		}
+		return false, fmt.Errorf("读取运行中 WSL 发行版失败：%s", strings.TrimSpace(text))
+	}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		line = strings.TrimSpace(strings.TrimPrefix(line, "*"))
+		if strings.EqualFold(line, wanted) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func terminateDistroRuntime(ctx context.Context, distro string) error {

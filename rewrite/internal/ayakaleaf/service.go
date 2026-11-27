@@ -9,7 +9,7 @@ import (
 )
 
 func (m *Manager) CheckUpdates(ctx context.Context) error {
-	return m.launch(ctx, "正在查询 Ayakaleaf Pro 发布", func(ctx context.Context) error {
+	return m.launchNoRefresh(ctx, "正在查询 Ayakaleaf Pro 发布", func(ctx context.Context) error {
 		r, err := m.latestRelease(ctx)
 		if err != nil {
 			return err
@@ -21,7 +21,6 @@ func (m *Manager) CheckUpdates(ctx context.Context) error {
 		m.view.PublishedAt = r.Release.PublishedAt.UTC().Format(time.RFC3339)
 		m.view.LastChecked = time.Now().Unix()
 		m.view.UpdateAvailable = isNewer(r.Version, m.view.CurrentVersion)
-		m.view.Status = "已完成 Ayakaleaf Pro 独立更新检查"
 		m.mu.Unlock()
 		m.addLog("已检查上游 Ayakaleaf Pro 发布：v" + r.Version)
 		return nil
@@ -130,10 +129,29 @@ func (m *Manager) stopOwnedDistroRuntime(ctx context.Context, distro string) err
 	return nil
 }
 
+func (m *Manager) hasActiveKeepAlive() bool {
+	m.keepAliveMu.Lock()
+	defer m.keepAliveMu.Unlock()
+	if m.keepAlive == nil {
+		return false
+	}
+	select {
+	case <-m.keepAlive.done:
+		m.keepAlive = nil
+		return false
+	default:
+		return true
+	}
+}
+
 func (m *Manager) clearDistroKeepAlive() {
 	m.keepAliveMu.Lock()
+	keepAlive := m.keepAlive
 	m.keepAlive = nil
 	m.keepAliveMu.Unlock()
+	if keepAlive != nil && keepAlive.kill != nil {
+		keepAlive.kill()
+	}
 }
 
 func (m *Manager) InstallDocker(ctx context.Context) error {

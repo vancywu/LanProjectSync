@@ -87,6 +87,11 @@ set_kv() {
   printf -v escaped '%q' "$value"
   printf '%s=%s\n' "$key" "$escaped" >> "$file"
 }
+set_env_kv() {
+  file="$1"; key="$2"; value="${3//[$'\r\n']/}"
+  if grep -q "^${key}=" "$file"; then awk -v key="$key" '$0 !~ "^" key "=" { print }' "$file" > "$file.tmp" && mv "$file.tmp" "$file"; fi
+  printf '%s=%s\n' "$key" "$value" >> "$file"
+}
 set_kv config/overleaf.rc SERVER_PRO true
 set_kv config/overleaf.rc OVERLEAF_LISTEN_IP ` + shellQuote(listen) + `
 set_kv config/overleaf.rc OVERLEAF_PORT ` + strconv.Itoa(port) + `
@@ -99,13 +104,13 @@ set_kv config/overleaf.rc REDIS_DATA_PATH "$BASE/persistent/redis"
 set_kv config/overleaf.rc GIT_BRIDGE_DATA_PATH "$BASE/persistent/git-bridge"
 mkdir -p "$BASE/persistent/logs"
 set_kv config/overleaf.rc OVERLEAF_LOG_PATH "$BASE/persistent/logs"
-images=$(sed -n 's/^# ALL_TEX_LIVE_DOCKER_IMAGES=//p' lib/config-seed/variables.env | head -n1 | tr -d '"' | tr -d '\r')
+images=$(sed -En 's/^#?[[:space:]]*ALL_TEX_LIVE_DOCKER_IMAGES=//p' lib/config-seed/variables.env | head -n1 | tr -d '"' | tr -d '\r')
 if [ -z "$images" ]; then echo 'Toolkit seed does not define sandbox TeX Live images.' >&2; exit 1; fi
 image_names=$(printf '%s\n' "$images" | sed -E 's|ghcr\.io/ayaka-notes/texlive-full:([0-9]+)\.[0-9]+|TeX Live \1|g')
-set_kv config/variables.env ALL_TEX_LIVE_DOCKER_IMAGES "$images"
-set_kv config/variables.env ALL_TEX_LIVE_DOCKER_IMAGE_NAMES "$image_names"
+set_env_kv config/variables.env ALL_TEX_LIVE_DOCKER_IMAGES "$images"
+set_env_kv config/variables.env ALL_TEX_LIVE_DOCKER_IMAGE_NAMES "$image_names"
 first_image=${images%%,*}
-set_kv config/variables.env TEX_LIVE_DOCKER_IMAGE "$first_image"
+set_env_kv config/variables.env TEX_LIVE_DOCKER_IMAGE "$first_image"
 printf '%s\n' ` + shellQuote(version) + ` > config/version
 mkdir -p "$BASE/backups"
 if [ "$TOOLKIT" != "$ROOT" ]; then mv "$TOOLKIT" "$ROOT"; STAGE=""; fi
@@ -234,10 +239,12 @@ SIBLING_CONTAINERS_PULL=true bash ./bin/up -d`
 func stopScript() string {
 	return `set -euo pipefail
 ROOT="$GENERALSTORE_AYAKALEAF_TOOLKIT"
-systemctl enable --now docker.service docker.socket
-cd "$ROOT"
-bash ./bin/stop
-systemctl disable --now docker.service docker.socket`
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  if [ -x "$ROOT/bin/stop" ] && [ -f "$ROOT/config/overleaf.rc" ]; then
+    (cd "$ROOT" && bash ./bin/stop)
+  fi
+fi
+systemctl disable --now docker.service docker.socket >/dev/null 2>&1 || true`
 }
 
 func setLANScript(listen string) string {
@@ -269,8 +276,22 @@ func backupStoppedScript(id string) string {
 	return `set -euo pipefail
 BASE="$GENERALSTORE_AYAKALEAF_BASE"
 ROOT="$BASE/toolkit"
+[ ! -L "$BASE" ] && [ ! -L "$ROOT" ] && [ ! -L "$ROOT/data" ] && [ ! -L "$ROOT/config" ] && [ ! -L "$BASE/persistent" ] || { echo 'A backup source path is a symlink; refusing to continue.' >&2; exit 1; }
+set --
+for rel in persistent/overleaf persistent/mongo persistent/redis persistent/git-bridge; do
+  [ ! -L "$BASE/$rel" ] || { echo "Ayakaleaf persistent path is a symlink: $rel" >&2; exit 1; }
+  if [ -d "$BASE/$rel" ]; then set -- "$@" "$rel"; fi
+done
 mkdir -p "$BASE/backups"
-tar -czf "$BASE/backups/` + id + `" -C "$ROOT" data config
+TMP_ARCHIVE="$BASE/backups/.` + id + `.tmp"
+trap 'rm -f -- "$TMP_ARCHIVE"' EXIT
+if [ "$#" -gt 0 ]; then
+  tar -czf "$TMP_ARCHIVE" -C "$ROOT" data config -C "$BASE" "$@"
+else
+  tar -czf "$TMP_ARCHIVE" -C "$ROOT" data config
+fi
+mv "$TMP_ARCHIVE" "$BASE/backups/` + id + `"
+trap - EXIT
 printf '%s\n' ` + shellQuote(id)
 }
 
@@ -282,21 +303,36 @@ func restoreScript(id string) string {
 BASE="$GENERALSTORE_AYAKALEAF_BASE"
 ROOT="$BASE/toolkit"
 ARCHIVE="$BASE/backups/` + id + `"
+[ ! -L "$BASE" ] && [ ! -L "$ROOT" ] && [ ! -L "$BASE/persistent" ] || { echo 'A restore target path is a symlink; refusing to continue.' >&2; exit 1; }
+for sub in overleaf mongo redis git-bridge; do
+  [ ! -L "$BASE/persistent/$sub" ] || { echo "Ayakaleaf persistent path is a symlink: $sub" >&2; exit 1; }
+done
 [ -f "$ARCHIVE" ]
-tar -tzf "$ARCHIVE" | awk '($0 !~ /^(data|config)(\/|$)/ || $0 ~ /(^|\/)\.\.(\/|$)/) { bad=1 } END { exit bad }'
+tar -tzf "$ARCHIVE" | awk '($0 !~ /^(data|config|persistent)(\/|$)/ || $0 ~ /^\// || $0 ~ /(^|\/)\.\.(\/|$)/) { bad=1 } END { exit bad }'
 tar -tzf "$ARCHIVE" | grep -Eq '^data/?$'
 tar -tzf "$ARCHIVE" | grep -Eq '^config/?$'
 rm -rf "$ROOT/data" "$ROOT/config"
-tar -xzf "$ARCHIVE" -C "$ROOT"
+tar -xzf "$ARCHIVE" -C "$ROOT" data config
+if tar -tzf "$ARCHIVE" | grep -Eq '^persistent/'; then
+  mkdir -p "$BASE/persistent"
+  rm -rf "$BASE/persistent/overleaf" "$BASE/persistent/mongo" "$BASE/persistent/redis" "$BASE/persistent/git-bridge"
+  tar -xzf "$ARCHIVE" -C "$BASE" persistent
+fi
 `
 }
 
 func logsScript() string {
 	return `set -euo pipefail
+BASE="$GENERALSTORE_AYAKALEAF_BASE"
 ROOT="$GENERALSTORE_AYAKALEAF_TOOLKIT"
-systemctl enable --now docker.service docker.socket
-cd "$ROOT"
-bash ./bin/docker-compose logs --tail=200`
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && [ -f "$ROOT/bin/docker-compose" ]; then
+  cd "$ROOT"
+  bash ./bin/docker-compose logs --tail=200
+elif [ -d "$BASE/persistent/logs" ] && [ -n "$(find "$BASE/persistent/logs" -maxdepth 2 -type f -print -quit 2>/dev/null)" ]; then
+  find "$BASE/persistent/logs" -maxdepth 2 -type f -print0 | xargs -0 tail -n 200
+else
+  echo '服务未运行，暂无日志'
+fi`
 }
 
 func runWSLTimeout(ctx context.Context, distro, script string, timeout time.Duration) (string, error) {

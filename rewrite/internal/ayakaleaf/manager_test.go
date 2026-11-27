@@ -178,3 +178,110 @@ func TestWslToolkitBootstrapSkipsRuntimeCopyOnProbe(t *testing.T) {
 		t.Fatalf("action bootstrap missing runtime staging:\n%s", actionBootstrap)
 	}
 }
+
+func TestBackupAndRestoreScriptsCoverPersistentData(t *testing.T) {
+	id := "ayakaleaf-20261127-120000-manual.tar.gz"
+	backup := backupStoppedScript(id)
+	for _, want := range []string{
+		"persistent/overleaf",
+		"persistent/mongo",
+		"persistent/redis",
+		"persistent/git-bridge",
+		`TMP_ARCHIVE="$BASE/backups/.` + id + `.tmp"`,
+		`tar -czf "$TMP_ARCHIVE" -C "$ROOT" data config -C "$BASE" "$@"`,
+		`mv "$TMP_ARCHIVE" "$BASE/backups/` + id + `"`,
+	} {
+		if !strings.Contains(backup, want) {
+			t.Fatalf("backupStoppedScript missing %q:\n%s", want, backup)
+		}
+	}
+	if strings.Contains(backup, "persistent/logs") {
+		t.Fatalf("backupStoppedScript should exclude persistent/logs:\n%s", backup)
+	}
+	if backupStoppedScript("../evil.tar.gz") != "false" {
+		t.Fatal("invalid backup id should return false")
+	}
+
+	restore := restoreScript(id)
+	for _, want := range []string{
+		`^(data|config|persistent)(\/|$)`,
+		`tar -xzf "$ARCHIVE" -C "$ROOT" data config`,
+		`grep -Eq '^persistent/'`,
+		`tar -xzf "$ARCHIVE" -C "$BASE" persistent`,
+	} {
+		if !strings.Contains(restore, want) {
+			t.Fatalf("restoreScript missing %q:\n%s", want, restore)
+		}
+	}
+	if restoreScript("../evil.tar.gz") != "false" {
+		t.Fatal("invalid restore id should return false")
+	}
+}
+
+func TestInstallStopAndLogsScripts(t *testing.T) {
+	install := installScript("1.2.3", 18080, false)
+	if !strings.Contains(install, "set_env_kv()") {
+		t.Fatalf("installScript should define set_env_kv for variables.env")
+	}
+	if !strings.Contains(install, "set_env_kv config/variables.env ALL_TEX_LIVE_DOCKER_IMAGE_NAMES") {
+		t.Fatalf("installScript should write ALL_TEX_LIVE_DOCKER_IMAGE_NAMES with set_env_kv")
+	}
+	if !strings.Contains(install, "sed -En 's/^#?[[:space:]]*ALL_TEX_LIVE_DOCKER_IMAGES=//p'") {
+		t.Fatalf("installScript missing flexible seed regex")
+	}
+
+	stop := stopScript()
+	if strings.Contains(stop, "systemctl enable --now docker") {
+		t.Fatalf("stopScript should not start docker daemon unconditionally:\n%s", stop)
+	}
+	if !strings.Contains(stop, "docker info >/dev/null 2>&1") {
+		t.Fatalf("stopScript should guard bin/stop with docker info:\n%s", stop)
+	}
+
+	logs := logsScript()
+	if strings.Contains(logs, "systemctl enable --now docker") {
+		t.Fatalf("logsScript should not wake docker daemon:\n%s", logs)
+	}
+	if !strings.Contains(logs, "$BASE/persistent/logs") {
+		t.Fatalf("logsScript missing persistent/logs fallback:\n%s", logs)
+	}
+}
+
+func TestLaunchNoRefreshAndClearKeepAlive(t *testing.T) {
+	m := New(t.TempDir(), nil)
+	done := make(chan struct{})
+	killed := false
+	m.keepAliveMu.Lock()
+	m.keepAlive = &distroKeepAlive{
+		done: done,
+		kill: func() { killed = true },
+	}
+	m.keepAliveMu.Unlock()
+
+	if !m.hasActiveKeepAlive() {
+		t.Fatal("expected active keepAlive handle")
+	}
+	m.clearDistroKeepAlive()
+	if !killed || m.hasActiveKeepAlive() {
+		t.Fatalf("clearDistroKeepAlive should kill handle and clear state (killed=%v)", killed)
+	}
+
+	m.mu.Lock()
+	m.view.Status = "原始状态"
+	m.mu.Unlock()
+	if err := m.launchNoRefresh(context.Background(), "检查更新", func(context.Context) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("launchNoRefresh start failed: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for m.Busy() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for launchNoRefresh")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := m.View(); got.Error != "" {
+		t.Fatalf("unexpected error after clean launchNoRefresh: %q", got.Error)
+	}
+}
