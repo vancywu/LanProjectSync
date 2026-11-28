@@ -29,6 +29,67 @@ func TestAutoNextRunPresets(t *testing.T) {
 	}
 }
 
+func TestAutoRetrySurvivesSuppressionExtendedWhilePending(t *testing.T) {
+	root, err := os.MkdirTemp(".", ".test-auto-retry-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(root, "data")
+	projectPath := filepath.Join(root, "project")
+	if err := os.MkdirAll(projectPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewApp(Args{Data: dataDir, Port: freePort(t), NoDiscovery: true}, Build{}, nil)
+	if err != nil {
+		_ = os.RemoveAll(root)
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		a.shutdown(context.Background())
+		if err := os.RemoveAll(root); err != nil {
+			t.Errorf("remove test app root: %v", err)
+		}
+	})
+	projectID := "retry-project"
+	a.service.Mu.Lock()
+	if a.cfg.AutoSync == nil {
+		a.cfg.AutoSync = map[string]engine.AutoSync{}
+	}
+	if a.cfg.Projects == nil {
+		a.cfg.Projects = map[string]engine.Project{}
+	}
+	a.cfg.AutoSync[projectID] = engine.AutoSync{Enabled: true, Direction: "push", RemoteID: "remote"}
+	a.cfg.Projects[projectID] = engine.Project{Name: "Retry project", Path: projectPath}
+	a.service.Mu.Unlock()
+
+	a.autoMu.Lock()
+	a.autoSuppress[projectID] = time.Now().Add(500 * time.Millisecond)
+	a.autoMu.Unlock()
+	a.scheduleAutoRetry(projectID)
+	time.Sleep(50 * time.Millisecond)
+	a.autoMu.Lock()
+	a.autoSuppress[projectID] = time.Now().Add(500 * time.Millisecond)
+	a.autoMu.Unlock()
+
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		a.service.Mu.Lock()
+		lastRun := a.cfg.AutoSync[projectID].LastRun
+		a.service.Mu.Unlock()
+		if lastRun > 0 {
+			return
+		}
+		select {
+		case <-deadline.C:
+			t.Fatal("自动同步重试在抑制窗口结束后没有启动")
+		case <-tick.C:
+		}
+	}
+}
+
 func TestConflictCopyAndRestore(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "note.txt"), []byte("local version"), 0600); err != nil {

@@ -253,7 +253,6 @@ export type FileRoot = { id: string; name: string; path: string; kind: string; w
 export type FileEntry = { name: string; path: string; dir: boolean; link: boolean; size: number; modified: number; mode: string };
 export type FileListing = { path: string; parent: string; entries: FileEntry[]; truncated: boolean; read_only: boolean };
 export type TextFile = { content: string; hash: string; size: number; modified: number };
-export type QuickSyncPlan = { copy_files: number; copy_bytes: number; deletes: string[] };
 
 export type AyakaleafBackup = { id: string };
 export type AyakaleafState = {
@@ -336,8 +335,6 @@ declare global {
           RemoteCopy(project: string, src: string, dst: string): Promise<void>;
           RemoteMove(project: string, src: string, dst: string): Promise<void>;
           RemoteTransfer(sourceProject: string, sourcePath: string, targetProject: string, targetPath: string, move: boolean): Promise<void>;
-          QuickSyncPreview(project: string, localPath: string, remotePath: string, direction: string, mirror: boolean): Promise<QuickSyncPlan>;
-          QuickSync(project: string, localPath: string, remotePath: string, direction: string, mirror: boolean): Promise<void>;
           CancelFileTransfer(): Promise<void>;
           Pick(kind: string): Promise<string>;
         };
@@ -424,12 +421,6 @@ export async function remoteTransfer(sourceProject: string, sourcePath: string, 
 }
 export async function cancelFileTransfer(): Promise<void> {
   return window.go.main.App.CancelFileTransfer();
-}
-export async function quickSyncPreview(project: string, localPath: string, remotePath: string, direction: string, mirror: boolean): Promise<QuickSyncPlan> {
-  return window.go.main.App.QuickSyncPreview(project, localPath, remotePath, direction, mirror);
-}
-export async function quickSync(project: string, localPath: string, remotePath: string, direction: string, mirror: boolean): Promise<void> {
-  return window.go.main.App.QuickSync(project, localPath, remotePath, direction, mirror);
 }
 export async function action(c: Command): Promise<void> {
   return window.go.main.App.Action(c);

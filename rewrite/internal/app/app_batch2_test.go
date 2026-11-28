@@ -159,29 +159,6 @@ func TestLocalFilesHomeWritableAndSafetyGuards(t *testing.T) {
 	}
 }
 
-func TestQuickSyncValidationGuards(t *testing.T) {
-	a, b := newTestApp(t), newTestApp(t)
-	client := engine.NewClient(testAddress(b), b.cfg.Code)
-	if _, err := client.Connect(context.Background(), nil); err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-
-	a.mu.Lock()
-	a.client = client
-	a.mu.Unlock()
-
-	if _, err := a.QuickSyncPreview("remote", t.TempDir(), "", "invalid-dir", false); err == nil {
-		t.Fatal("QuickSyncPreview accepted invalid direction")
-	}
-	if _, err := a.QuickSyncPreview("remote", a.data, "", "push", false); err == nil {
-		t.Fatal("QuickSyncPreview allowed syncing app data directory")
-	}
-	if err := a.QuickSync("remote", a.data, "", "pull", false); err == nil {
-		t.Fatal("QuickSync allowed syncing into app data directory")
-	}
-}
-
 func TestMergeLegacyDirectoryPreservesRecoverableDestination(t *testing.T) {
 	root := t.TempDir()
 	source := filepath.Join(root, "legacy")

@@ -4,18 +4,15 @@ import {
   Add20Regular,
   ArrowDownload24Regular,
   BookOpen24Regular,
-  Desktop20Regular,
   Globe24Regular,
   History24Regular,
   Home24Regular,
   Laptop20Regular,
-  PanelLeftContract20Regular,
-  PanelLeftExpand20Regular,
   Settings24Regular,
 } from "@fluentui/react-icons";
 import type { ReactElement } from "react";
 import { shallowEqual, useAppSelector } from "@/app/state";
-import { buildDeviceViews, devicePresenceTone, deviceStatusLabel } from "@/lib/devices";
+import { buildDeviceViews, devicePresenceTone } from "@/lib/devices";
 import PresenceDot from "@/ui/PresenceDot";
 import type { NavTarget } from "@/types";
 
@@ -34,30 +31,8 @@ const useStyles = makeStyles({
     overflowY: "auto",
     overflowX: "hidden",
     boxSizing: "border-box",
-    transitionProperty: "width, flex-basis",
-    transitionDuration: "160ms",
-    transitionTimingFunction: "cubic-bezier(0.2, 0.8, 0.2, 1)",
-  },
-  rootCollapsed: {
-    width: "58px",
-    flex: "0 0 58px",
-    padding: "10px 6px",
   },
   navigation: { display: "flex", flexDirection: "column", gap: "2px", minWidth: 0, flex: 1 },
-  topRow: {
-    display: "flex",
-    alignItems: "center",
-    gap: "4px",
-    minWidth: 0,
-  },
-  collapseBtn: {
-    minWidth: "28px",
-    width: "28px",
-    height: "28px",
-    padding: 0,
-    flexShrink: 0,
-    color: tokens.colorNeutralForeground3,
-  },
   sectionHead: {
     display: "flex",
     alignItems: "center",
@@ -137,10 +112,6 @@ const useStyles = makeStyles({
     },
     "& svg": { width: "18px", height: "18px" },
   },
-  itemCollapsed: {
-    justifyContent: "center",
-    paddingInline: 0,
-  },
   itemText: { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 },
   trailing: { marginInlineStart: "auto", flexShrink: 0 },
   deviceTag: {
@@ -196,10 +167,6 @@ const useStyles = makeStyles({
       border: "1px solid " + tokens.colorNeutralStroke2,
     },
   },
-  hostCardCollapsed: {
-    justifyContent: "center",
-    padding: "6px",
-  },
   hostIcon: {
     width: "26px",
     height: "26px",
@@ -237,8 +204,6 @@ interface Props {
   activeDeviceKey: string;
   pending: number;
   historyBadge: number;
-  collapsed: boolean;
-  onToggleCollapse: () => void;
   onSelect: (target: NavTarget) => void;
   onSelectDevice: (deviceKey: string) => void;
   onAddDevice: () => void;
@@ -246,7 +211,7 @@ interface Props {
 }
 
 export default function SideRail({
-  active, activeDeviceKey, pending, historyBadge, collapsed, onToggleCollapse,
+  active, activeDeviceKey, pending, historyBadge,
   onSelect, onSelectDevice, onAddDevice, onOpenHostIdentity,
 }: Props) {
   const styles = useStyles();
@@ -270,117 +235,69 @@ export default function SideRail({
         appearance="transparent"
         icon={icon}
         onClick={() => onSelect(value)}
-        className={mergeClasses(styles.item, collapsed && styles.itemCollapsed)}
+        className={styles.item}
         aria-label={label}
         aria-current={isCurrent ? "page" : undefined}
-        title={collapsed ? label : undefined}
       >
-        {!collapsed ? (
-          <>
-            <span className={styles.itemText}>{label}</span>
-            {badge ? (
-              <Badge density="compact" className={styles.trailing} size="small" appearance="filled" color={value === "receive" ? "danger" : "warning"}>
-                {badge}
-              </Badge>
-            ) : dot ? (
-              <span className={styles.trailing}><PresenceDot tone="online" size="sm" /></span>
-            ) : null}
-          </>
+        <span className={styles.itemText}>{label}</span>
+        {badge ? (
+          <Badge density="compact" className={styles.trailing} size="small" appearance="filled" color={value === "receive" ? "danger" : "warning"}>
+            {badge}
+          </Badge>
+        ) : dot ? (
+          <span className={styles.trailing}><PresenceDot tone="online" size="sm" /></span>
         ) : null}
       </Button>
     );
-    return collapsed ? <Tooltip key={value} content={label} relationship="label" positioning="after">{button}</Tooltip> : button;
+    return button;
   }
 
   return (
-    <aside className={mergeClasses(styles.root, collapsed && styles.rootCollapsed, "stable-scroll")}>
+    <aside className={mergeClasses(styles.root, "stable-scroll")}>
       <nav className={styles.navigation} aria-label="主导航">
-        <div className={styles.topRow}>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            {navItem("overview", "设备总览", <Home24Regular />)}
-          </div>
-          {!collapsed ? (
-            <Tooltip content="收起导航栏" relationship="label">
-              <Button
-                type="button"
-                appearance="subtle"
-                size="small"
-                className={styles.collapseBtn}
-                icon={<PanelLeftContract20Regular />}
-                onClick={onToggleCollapse}
-                aria-label="收起导航栏"
-              />
-            </Tooltip>
-          ) : null}
-        </div>
-        {collapsed ? (
-          <Tooltip content="展开导航栏" relationship="label" positioning="after">
+        {navItem("overview", "设备总览", <Home24Regular />)}
+
+        <div className={styles.sectionHead}>
+          <span className={styles.sectionLabel}>协作设备</span>
+          <Tooltip content="添加设备" relationship="label">
             <Button
               type="button"
-              appearance="subtle"
               size="small"
-              className={styles.item}
-              style={{ justifyContent: "center", paddingInline: 0 }}
-              icon={<PanelLeftExpand20Regular />}
-              onClick={onToggleCollapse}
-              aria-label="展开导航栏"
+              appearance="subtle"
+              className={styles.addDeviceBtn}
+              icon={<Add20Regular />}
+              onClick={onAddDevice}
+              aria-label="侧栏添加设备"
             />
           </Tooltip>
-        ) : null}
-
-        {!collapsed ? (
-          <div className={styles.sectionHead}>
-            <span className={styles.sectionLabel}>协作设备</span>
-            <Tooltip content="添加设备" relationship="label">
-              <Button
-                type="button"
-                size="small"
-                appearance="subtle"
-                className={styles.addDeviceBtn}
-                icon={<Add20Regular />}
-                onClick={onAddDevice}
-                aria-label="侧栏添加设备"
-              />
-            </Tooltip>
-          </div>
-        ) : <div className={styles.divider} role="separator" />}
+        </div>
 
         <div className={styles.deviceList}>
           {devices.length === 0 ? (
-            !collapsed ? <div className={styles.deviceEmpty}>暂无设备 · 自动发现中</div> : null
+            <div className={styles.deviceEmpty}>暂无设备 · 自动发现中</div>
           ) : devices.map((device) => {
             const isCurrent = active === "device" && activeDeviceKey === device.key;
-            const statusHint = deviceStatusLabel(device);
             const btn = (
               <Button
                 type="button"
                 key={device.key}
                 appearance="transparent"
-                icon={collapsed ? <Desktop20Regular /> : <PresenceDot tone={devicePresenceTone(device)} size="sm" />}
+                icon={<PresenceDot tone={devicePresenceTone(device)} size="sm" />}
                 onClick={() => onSelectDevice(device.key)}
-                className={mergeClasses(styles.item, collapsed && styles.itemCollapsed)}
+                className={styles.item}
                 aria-label={device.name}
                 aria-current={isCurrent ? "page" : undefined}
-                title={collapsed ? `${device.name} · ${statusHint}` : undefined}
               >
-                {!collapsed ? (
-                  <>
-                    <span className={styles.itemText}>{device.name}</span>
-                    {device.activePeer ? <span className={styles.deviceTag}>当前</span> : null}
-                  </>
-                ) : null}
+                <span className={styles.itemText}>{device.name}</span>
+                {device.activePeer ? <span className={styles.deviceTag}>当前</span> : null}
               </Button>
             );
-            return collapsed
-              ? <Tooltip key={device.key} content={`${device.name} · ${statusHint}`} relationship="label" positioning="after">{btn}</Tooltip>
-              : btn;
+            return btn;
           })}
         </div>
 
         <div className={styles.divider} role="separator" />
-        {!collapsed ? (
-          <div className={styles.sectionHead}><span className={styles.sectionLabel}>协作工具</span></div>
-        ) : null}
+        <div className={styles.sectionHead}><span className={styles.sectionLabel}>协作工具</span></div>
         {navItem("receive", "接收审批", <ArrowDownload24Regular />, pending > 0 ? pending : undefined)}
         {navItem("history", "传输历史", <History24Regular />, historyBadge > 0 ? historyBadge : undefined)}
         {navItem("netbird", "异地组网", <Globe24Regular />, undefined, state.netbirdActive)}
@@ -388,20 +305,18 @@ export default function SideRail({
       </nav>
 
       <div className={styles.footerSection}>
-        <Tooltip content={`${state.name || "本机"} · 端口 :${state.port}（点击查看本机身份）`} relationship="label" positioning={collapsed ? "after" : "above"}>
+        <Tooltip content={`${state.name || "本机"} · 端口 :${state.port}（点击查看本机身份）`} relationship="label" positioning="above">
           <button
             type="button"
-            className={mergeClasses(styles.hostCard, collapsed && styles.hostCardCollapsed)}
+            className={styles.hostCard}
             onClick={onOpenHostIdentity}
             aria-label="本机身份设置"
           >
             <span className={styles.hostIcon}><Laptop20Regular /></span>
-            {!collapsed ? (
-              <span className={styles.hostText}>
-                <Text className={styles.hostName}>{state.name || "本机工作站"}</Text>
-                <Text className={styles.hostSub}>{`本机服务 :${state.port}`}</Text>
-              </span>
-            ) : null}
+            <span className={styles.hostText}>
+              <Text className={styles.hostName}>{state.name || "本机工作站"}</Text>
+              <Text className={styles.hostSub}>{`本机服务 :${state.port}`}</Text>
+            </span>
           </button>
         </Tooltip>
         <nav aria-label="偏好设置">

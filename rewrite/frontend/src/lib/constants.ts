@@ -40,6 +40,4 @@ export const STORAGE_KEYS = {
   theme: "lps.theme",
   // Terminal quick-command list (JSON).
   quickCommands: "lps.quick.commands.v1",
-  // Whether the primary left rail is collapsed to icon-only mode ("1" | "0").
-  sidebarCollapsed: "lps.sidebar.collapsed",
 } as const;

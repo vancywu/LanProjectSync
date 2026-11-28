@@ -304,11 +304,8 @@ func (a *App) autoChanged(projectID string) {
 	busy := a.busy
 	a.mu.Unlock()
 	a.autoMu.Lock()
-	if until := a.autoSuppress[projectID]; time.Now().Before(until) {
-		a.autoMu.Unlock()
-		return
-	}
-	if a.autoRunning || busy {
+	suppressed := time.Now().Before(a.autoSuppress[projectID])
+	if suppressed || a.autoRunning || busy {
 		a.autoMu.Unlock()
 		a.scheduleAutoRetry(projectID)
 		return
@@ -331,16 +328,26 @@ func (a *App) scheduleAutoRetry(projectID string) {
 		a.autoMu.Unlock()
 		return
 	}
-	a.autoPending[projectID] = time.AfterFunc(12*time.Second, func() {
+	delay := autoRetryDelay(time.Now(), a.autoSuppress[projectID])
+	a.autoPending[projectID] = time.AfterFunc(delay, func() {
 		a.autoMu.Lock()
 		delete(a.autoPending, projectID)
 		suppressed := time.Now().Before(a.autoSuppress[projectID])
 		a.autoMu.Unlock()
-		if !suppressed {
-			a.startAutoSync(projectID, "目录变化")
+		if suppressed {
+			a.scheduleAutoRetry(projectID)
+			return
 		}
+		a.startAutoSync(projectID, "目录变化")
 	})
 	a.autoMu.Unlock()
+}
+
+func autoRetryDelay(now, suppressUntil time.Time) time.Duration {
+	if remaining := suppressUntil.Sub(now); remaining > 0 {
+		return remaining
+	}
+	return 12 * time.Second
 }
 
 func (a *App) startAutoSync(projectID, reason string) {
@@ -359,6 +366,7 @@ func (a *App) startAutoSync(projectID, reason string) {
 		suppressed := time.Now().Before(a.autoSuppress[projectID])
 		a.autoMu.Unlock()
 		if suppressed {
+			a.scheduleAutoRetry(projectID)
 			return
 		}
 	}

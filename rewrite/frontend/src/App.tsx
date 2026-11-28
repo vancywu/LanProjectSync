@@ -4,7 +4,7 @@ import type { Job, Preview, TransferResult } from "@/api";
 import { shallowEqual, useAppSelector, runCommand } from "@/app/state";
 import { jobRunning, jobWaiting } from "@/lib/jobs";
 import { buildDeviceViews } from "@/lib/devices";
-import { DEVICE_ONLINE_SECONDS, STORAGE_KEYS } from "@/lib/constants";
+import { DEVICE_ONLINE_SECONDS } from "@/lib/constants";
 import { useFileQueue } from "@/files/queue";
 import type { DeviceTab, HostRef, NavTarget, SettingsSection } from "@/types";
 import AppHeader from "@/shell/AppHeader";
@@ -80,9 +80,6 @@ export default function App() {
   const [preferredProject, setPreferredProject] = useState<string>("");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("device");
 
-  const [railCollapsed, setRailCollapsed] = useState<boolean>(() => {
-    try { return localStorage.getItem(STORAGE_KEYS.sidebarCollapsed) === "1"; } catch { return false; }
-  });
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [addDeviceOpen, setAddDeviceOpen] = useState(false);
   const [queue, setQueue] = useState<{ open: boolean; tab: QueueTab }>({ open: false, tab: "network" });
@@ -167,14 +164,6 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  function toggleRail() {
-    setRailCollapsed((prev) => {
-      const next = !prev;
-      try { localStorage.setItem(STORAGE_KEYS.sidebarCollapsed, next ? "1" : "0"); } catch { /* ignore */ }
-      return next;
-    });
-  }
-
   function openQueue(tab: QueueTab) {
     setQueue({ open: true, tab });
   }
@@ -258,8 +247,6 @@ export default function App() {
           activeDeviceKey={resolvedDeviceKey}
           pending={pending}
           historyBadge={historyBadge}
-          collapsed={railCollapsed}
-          onToggleCollapse={toggleRail}
           onSelect={(next) => setTarget(next)}
           onSelectDevice={(key) => openDevice(key, target === "device" ? deviceTab : "overview")}
           onAddDevice={() => setAddDeviceOpen(true)}
