@@ -258,31 +258,23 @@ func (s *Service) receiveBatch(w http.ResponseWriter, r *http.Request, j *Job, s
 	s.Mu.Lock()
 	j.Batches++
 	s.Mu.Unlock()
-
 	hashes := make([]string, 0, len(names))
-	written := make([]string, 0, len(names))
-	success := false
+	stageWriter := newStageBatchWriter(r.Context(), stageRoot)
+	stageFinished := false
 	defer func() {
-		if success {
-			return
-		}
-		for _, name := range written {
-			if local, err := RootSafe(stageRoot, name); err == nil {
-				_ = stageRoot.Remove(local)
-			}
+		if !stageFinished {
+			_ = stageWriter.finish(ErrCancelled)
 		}
 	}()
-	verifiedDirs := make(map[string]struct{})
 	for i, name := range names {
 		if err := ContextError(r.Context()); err != nil {
 			return err
 		}
 		hash := sha256.New()
 		limited := &io.LimitedReader{R: wire, N: expectedEntries[i].Size}
-		if err := rootWriteStage(r.Context(), stageRoot, name, io.TeeReader(limited, hash), 0600, verifiedDirs); err != nil {
+		if err := stageWriter.write(name, io.TeeReader(limited, hash), 0600); err != nil {
 			return err
 		}
-		written = append(written, name)
 		if limited.N != 0 {
 			return fmt.Errorf("批次文件不完整")
 		}
@@ -304,8 +296,12 @@ func (s *Service) receiveBatch(w http.ResponseWriter, r *http.Request, j *Job, s
 	if hex.EncodeToString(bodyHash.Sum(nil)) != sha {
 		return fmt.Errorf("批次校验失败")
 	}
+	if err := stageWriter.finish(nil); err != nil {
+		stageFinished = true
+		return err
+	}
+	stageFinished = true
 	s.receivedBatch(j, names, hashes, stageRoot)
-	success = true
 	s.reply(w, r, 200, map[string]bool{"ok": true})
 	return nil
 }

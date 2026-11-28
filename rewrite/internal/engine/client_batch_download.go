@@ -132,17 +132,11 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 		return err
 	}
 	defer stageRoot.Close()
-	written := make([]string, 0, len(actions))
-	verifiedDirs := make(map[string]struct{})
-	success := false
+	stageWriter := newStageBatchWriter(watchdog.ctx, stageRoot)
+	stageFinished := false
 	defer func() {
-		if success {
-			return
-		}
-		for _, name := range written {
-			if local, err := RootSafe(stageRoot, name); err == nil {
-				_ = stageRoot.Remove(local)
-			}
+		if !stageFinished {
+			_ = stageWriter.finish(ErrCancelled)
 		}
 	}()
 	streamingStarted := false
@@ -169,10 +163,9 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 				}
 			},
 		}
-		if err = rootWriteStage(watchdog.ctx, stageRoot, action.Path, reader, 0600, verifiedDirs); err != nil {
+		if err = stageWriter.write(action.Path, reader, 0600); err != nil {
 			return watchdog.err(err)
 		}
-		written = append(written, action.Path)
 		if got != action.After.Size {
 			return fmt.Errorf("批次文件不完整：%s", action.Path)
 		}
@@ -200,15 +193,20 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 		}
 		return fmt.Errorf("批次读取失败")
 	}
-	watchdog.stop()
 	// v3 对端把证明放头部，v2 对端与缓冲池耗尽后的流式回退只能放尾部字段。
 	proof := responseProof(c.Key, nonce, http.StatusOK, hex.EncodeToString(packHash.Sum(nil)), fp)
 	if !sameProof(proof, proofFromResponse(res)) {
 		return fmt.Errorf("批次响应校验失败，请重新连接")
 	}
+	watchdog.extend(90 * time.Second)
+	if err = stageWriter.finish(nil); err != nil {
+		stageFinished = true
+		return watchdog.err(err)
+	}
+	stageFinished = true
+	watchdog.stop()
 	c.mu.Lock()
 	c.Fingerprint = fp
 	c.mu.Unlock()
-	success = true
 	return nil
 }

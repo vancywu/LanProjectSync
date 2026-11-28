@@ -457,6 +457,127 @@ func rootWriteStage(ctx context.Context, root *os.Root, name string, source io.R
 	return nil
 }
 
+const stageBatchSyncWorkers = 4
+
+type stageBatchWriter struct {
+	ctx         context.Context
+	cancel      context.CancelFunc
+	root        *os.Root
+	verifiedDir map[string]struct{}
+	slots       chan struct{}
+	wg          sync.WaitGroup
+	mu          sync.Mutex
+	err         error
+	written     []string
+}
+
+func newStageBatchWriter(ctx context.Context, root *os.Root) *stageBatchWriter {
+	writeCtx, cancel := context.WithCancel(ctx)
+	return &stageBatchWriter{
+		ctx:         writeCtx,
+		cancel:      cancel,
+		root:        root,
+		verifiedDir: make(map[string]struct{}),
+		slots:       make(chan struct{}, stageBatchSyncWorkers),
+	}
+}
+
+func (w *stageBatchWriter) fail(err error) {
+	if err == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.err == nil {
+		w.err = err
+		w.cancel()
+	}
+	w.mu.Unlock()
+}
+
+func (w *stageBatchWriter) currentError() error {
+	w.mu.Lock()
+	err := w.err
+	w.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return ContextError(w.ctx)
+}
+
+func (w *stageBatchWriter) write(name string, source io.Reader, mode os.FileMode) error {
+	if err := w.currentError(); err != nil {
+		return err
+	}
+	local, err := RootSafe(w.root, name)
+	if err != nil {
+		w.fail(err)
+		return err
+	}
+	var out *os.File
+	if err = asUser(func() error {
+		opened, openErr := openStageFileExclusive(w.root, local, mode, w.verifiedDir)
+		if openErr == nil {
+			out = opened
+			w.mu.Lock()
+			w.written = append(w.written, name)
+			w.mu.Unlock()
+		}
+		return openErr
+	}); err != nil {
+		w.fail(err)
+		return err
+	}
+	buffer := copyBuffers.Get().(*[]byte)
+	_, err = io.CopyBuffer(out, &contextReader{ctx: w.ctx, r: source}, *buffer)
+	copyBuffers.Put(buffer)
+	if err != nil {
+		_ = out.Close()
+		_ = w.root.Remove(local)
+		w.fail(err)
+		return err
+	}
+	select {
+	case w.slots <- struct{}{}:
+	case <-w.ctx.Done():
+		_ = out.Close()
+		_ = w.root.Remove(local)
+		return w.currentError()
+	}
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		defer func() { <-w.slots }()
+		syncErr := out.Sync()
+		closeErr := out.Close()
+		if syncErr == nil {
+			syncErr = closeErr
+		}
+		if syncErr != nil {
+			_ = w.root.Remove(local)
+			w.fail(syncErr)
+		}
+	}()
+	return nil
+}
+
+func (w *stageBatchWriter) finish(err error) error {
+	w.fail(err)
+	w.wg.Wait()
+	writeErr := w.currentError()
+	w.mu.Lock()
+	written := append([]string(nil), w.written...)
+	w.mu.Unlock()
+	if writeErr != nil {
+		for _, name := range written {
+			if local, err := RootSafe(w.root, name); err == nil {
+				_ = w.root.Remove(local)
+			}
+		}
+	}
+	w.cancel()
+	return writeErr
+}
+
 func RootCopy(ctx context.Context, sourceRoot *os.Root, sourceName string, targetRoot *os.Root, targetName string) error {
 	local, err := RootSafe(sourceRoot, sourceName)
 	if err != nil {
