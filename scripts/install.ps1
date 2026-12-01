@@ -13,6 +13,28 @@ $termHostSource = Join-Path $source 'GeneralStore-TermHost.exe'
 $manifestSource = Join-Path $source 'update-manifest.json'
 if (-not (Test-Path -LiteralPath $exeSource)) { throw "missing $exeSource" }
 
+$writingRoots = @(
+    (Join-Path $target 'data')
+    (Join-Path $env:LOCALAPPDATA 'GeneralStore')
+    (Join-Path $env:LOCALAPPDATA 'LanProjectSync-Go')
+    (Join-Path $env:LOCALAPPDATA 'LanProjectSync')
+)
+foreach ($writingRoot in $writingRoots) {
+    if (Test-Path -LiteralPath (Join-Path $writingRoot 'integrations\ayakaleaf-pro')) {
+        throw "Ayakaleaf data is still present in $writingRoot. Export your papers and run Complete Uninstall in the old GeneralStore before upgrading."
+    }
+}
+$wslRegistry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
+if (Test-Path -LiteralPath $wslRegistry) {
+    foreach ($entry in Get-ChildItem -LiteralPath $wslRegistry) {
+        $distribution = Get-ItemProperty -LiteralPath $entry.PSPath
+        if ($distribution.DistributionName -eq 'GeneralStore-Ayakaleaf' -and
+            $distribution.BasePath -like '*\integrations\ayakaleaf-pro\wsl') {
+            throw 'The GeneralStore Ayakaleaf WSL distribution is still registered. Export your papers and run Complete Uninstall in the old GeneralStore before upgrading.'
+        }
+    }
+}
+
 New-Item -ItemType Directory -Path $target -Force | Out-Null
 $running = Get-Process -Name GeneralStore,LanProjectSync -ErrorAction SilentlyContinue
 if ($running) { throw 'GeneralStore is running. Close it before installing.' }

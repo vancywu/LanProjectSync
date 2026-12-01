@@ -13,9 +13,9 @@ import (
 
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 
-	"lanprojectsync/internal/ayakaleaf"
 	"lanprojectsync/internal/engine"
 	netbirdclient "lanprojectsync/internal/netbird"
+	"lanprojectsync/internal/papilot"
 	"lanprojectsync/internal/terminal"
 	"lanprojectsync/internal/updater"
 )
@@ -166,8 +166,8 @@ type App struct {
 	retryRevision         uint64
 	resumes               []TransferResume
 	resumeFile            string
-	ayakaleaf             *ayakaleaf.Manager
 	netbird               *netbirdclient.Manager
+	papilot               *papilot.Manager
 }
 
 // Build 是构建期注入的版本信息。留在 main 包里是因为 -ldflags -X 只能改
@@ -212,6 +212,9 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	if e := validDataRoot(data); e != nil {
 		return nil, e
 	}
+	if e := checkAyakaleafRetired(data, legacyDirs); e != nil {
+		return nil, e
+	}
 	migrationPending := false
 	if useDefaultData {
 		migrationPending, e = prepareLegacyData(data, legacyDirs)
@@ -252,6 +255,7 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	}
 	a := &App{outgoing: map[string]engine.JobView{}, data: data, legacy: legacy, cfg: cfg, cache: cache, notify: make(chan struct{}, 1), args: args, build: build, retries: []engine.RetryView{}, frontendAssets: assetFS, links: map[string]*peerLink{},
 		autoWatchers: map[string]context.CancelFunc{}, autoPending: map[string]*time.Timer{}, autoSuppress: map[string]time.Time{}}
+	a.papilot = papilot.NewManager(filepath.Join(data, "integrations", "papilot"))
 	if removed := cleanupLegacySnapshots(data); len(removed) > 0 {
 		a.Log("已清理旧版暂存副本记录：" + strings.Join(removed, "、"))
 	}
@@ -264,7 +268,6 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	ctx, stop := context.WithCancel(context.Background())
 	a.task = ctx
 	a.stop = stop
-	a.ayakaleaf = ayakaleaf.New(data, a.changed)
 	if e = a.initTerminals(); e != nil {
 		a.stop()
 		cache.Close()
@@ -337,7 +340,6 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	go a.probeSavedPeers(ctx)
 	go a.terminalPeerJanitor(ctx)
 	go a.autoSyncLoop(ctx)
-	a.ayakaleaf.Start(ctx)
 	return a, nil
 }
 func (a *App) startup(ctx context.Context) {
@@ -362,16 +364,19 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	}
 	busy := a.busy
 	a.mu.Unlock()
-	if a.ayakaleaf.Busy() {
-		state := a.ayakaleaf.View()
-		_, _ = wr.MessageDialog(ctx, wr.MessageDialogOptions{
-			Type: wr.InfoDialog, Title: "Ayakaleaf Pro 正在处理",
-			Message: state.Operation + "，请等待当前操作完成后再退出",
-			Buttons: []string{"OK"}, DefaultButton: "OK",
-		})
-		return true
+	papilotActive, papilotUnknown := false, false
+	papilotOperation := ""
+	if a.papilot != nil {
+		papilotStatus := a.papilot.Status()
+		papilotOperation = papilotStatus.Operation
+		papilotActive = papilotOperation != ""
+		if papilotStatus.Running {
+			papilotBusy, err := a.papilot.Busy(ctx)
+			papilotActive = papilotActive || papilotBusy
+			papilotUnknown = err != nil
+			papilotActive = papilotActive || papilotUnknown
+		}
 	}
-
 	a.service.Mu.Lock()
 	pending := []string{}
 	for id, j := range a.service.Jobs {
@@ -396,7 +401,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	if busy {
 		transfers++
 	}
-	if transfers == 0 && hosted == 0 {
+	if transfers == 0 && hosted == 0 && !papilotActive {
 		return false
 	}
 
@@ -411,15 +416,34 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	if transfers > 0 {
 		parts = append(parts, fmt.Sprintf("%d 个传输任务", transfers))
 	}
+	if papilotActive {
+		if papilotUnknown {
+			parts = append(parts, "无法确认 Papilot 是否有活动任务")
+		} else if papilotOperation != "" {
+			parts = append(parts, "Papilot 正在执行管理操作")
+		} else {
+			parts = append(parts, "Papilot 正在处理写作任务")
+		}
+	}
+	papilotNotice := ""
+	if papilotActive {
+		if papilotUnknown {
+			papilotNotice = "\n\n无法确认 Papilot 任务状态。退出会停止 Papilot 服务。"
+		} else if papilotOperation != "" {
+			papilotNotice = "\n\n退出会取消 Papilot 管理操作并停止服务。"
+		} else {
+			papilotNotice = "\n\n退出会停止 Papilot 服务，当前写作任务可能中断。"
+		}
+	}
 	tm := a.terminalManager()
 	canPreserve := hosted > 0 && tm != nil && !tm.HasInProcessRunning()
 	preserveTerminals := false
 	if canPreserve {
 		var message string
 		if transfers > 0 {
-			message = fmt.Sprintf("本机有 %s 正在运行\n\n选择“是”：停止传输并退出（后台保持终端运行，下次打开自动接管）\n选择“否”：停止传输并结束全部托管终端后退出\n选择“取消”：返回程序", strings.Join(parts, "、"))
+			message = fmt.Sprintf("本机有 %s 正在运行\n\n选择“是”：停止传输并退出（后台保持终端运行，下次打开自动接管）\n选择“否”：停止传输并结束全部托管终端后退出\n选择“取消”：返回程序%s", strings.Join(parts, "、"), papilotNotice)
 		} else {
-			message = fmt.Sprintf("本机有 %s 正在运行\n\n选择“是”：退出界面并在后台保持终端运行（下次打开自动接管）\n选择“否”：结束全部托管终端并退出\n选择“取消”：返回程序", strings.Join(parts, "、"))
+			message = fmt.Sprintf("本机有 %s 正在运行\n\n选择“是”：退出界面并在后台保持终端运行（下次打开自动接管）\n选择“否”：结束全部托管终端并退出\n选择“取消”：返回程序%s", strings.Join(parts, "、"), papilotNotice)
 		}
 		choice, err := wr.MessageDialog(ctx, wr.MessageDialogOptions{
 			Type:          wr.QuestionDialog,
@@ -434,7 +458,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		}
 		preserveTerminals = choice == "Yes"
 	} else {
-		message := fmt.Sprintf("本机有 %s 正在运行\n\n选择“是”：停止任务并退出（已启用续传的任务保留进度）\n选择“否”：返回程序", strings.Join(parts, "、"))
+		message := fmt.Sprintf("本机有 %s 正在运行\n\n选择“是”：停止任务并退出（已启用续传的任务保留进度）\n选择“否”：返回程序%s", strings.Join(parts, "、"), papilotNotice)
 		choice, err := wr.MessageDialog(ctx, wr.MessageDialogOptions{Type: wr.QuestionDialog, Title: "退出 GeneralStore", Message: message, Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No"})
 		if err != nil || choice != "Yes" {
 			return true
@@ -481,6 +505,11 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	if a.papilot != nil {
+		if err := a.papilot.Close(ctx); err != nil {
+			a.Log("停止 Papilot 服务失败：" + err.Error())
+		}
+	}
 	a.closeTerminalConnection()
 	a.mu.Lock()
 	detachTerminals := a.detachTerminalsOnExit

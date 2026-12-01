@@ -84,7 +84,7 @@ func main() {
 	assets, e := runtimeAssets()
 	if e != nil {
 		fmt.Fprintln(os.Stderr, e)
-		app.StartupMessage()
+		app.StartupMessage(e)
 		os.Exit(1)
 	}
 	if args.SelfTest != "" {
@@ -101,7 +101,7 @@ func main() {
 	}, assets)
 	if e != nil {
 		fmt.Fprintln(os.Stderr, e)
-		app.StartupMessage()
+		app.StartupMessage(e)
 		os.Exit(1)
 		return
 	}
@@ -116,7 +116,7 @@ func main() {
 	// 绑定的是 main.App 这层薄壳：Wails 按结构体所在包生成绑定路径，
 	// 前端 wailsjs/go/main/App.js 里的 window.go.main.App.* 因此保持不变。
 	bound := &App{App: core}
-	e = wails.Run(&options.App{Title: "GeneralStore", Frameless: true, Width: 1440, Height: 900, MinWidth: 1040, MinHeight: 700, AssetServer: &assetserver.Options{Assets: core.FrontendAssets()}, Windows: &windows.Options{Theme: windows.Light, DisableWindowIcon: true, WebviewUserDataPath: filepath.Join(core.DataDir(), "webview")}, BackgroundColour: &options.RGBA{R: 243, G: 246, B: 250, A: 255}, OnStartup: core.Startup, OnShutdown: core.Shutdown, OnBeforeClose: core.BeforeClose, Bind: []interface{}{bound}})
+	e = wails.Run(&options.App{Title: "GeneralStore", Frameless: true, Width: 1440, Height: 900, MinWidth: 1040, MinHeight: 700, AssetServer: &assetserver.Options{Assets: core.FrontendAssets(), Handler: core.PapilotAssets()}, Windows: &windows.Options{Theme: windows.Light, DisableWindowIcon: true, WebviewUserDataPath: filepath.Join(core.DataDir(), "webview")}, BackgroundColour: &options.RGBA{R: 243, G: 246, B: 250, A: 255}, OnStartup: core.Startup, OnShutdown: core.Shutdown, OnBeforeClose: core.BeforeClose, Bind: []interface{}{bound}})
 	if e != nil {
 		core.Shutdown(context.Background())
 	}

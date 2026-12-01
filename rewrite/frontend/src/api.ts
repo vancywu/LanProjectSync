@@ -186,7 +186,6 @@ export type State = {
   version: string;
   update: UpdateState;
   update_notice: UpdateNotice;
-  ayakaleaf: AyakaleafState;
   netbird: NetBirdState;
 };
 export type NetBirdPeer = { name: string; ip: string; connected: boolean; relayed: boolean };
@@ -254,39 +253,21 @@ export type FileEntry = { name: string; path: string; dir: boolean; link: boolea
 export type FileListing = { path: string; parent: string; entries: FileEntry[]; truncated: boolean; read_only: boolean };
 export type TextFile = { content: string; hash: string; size: number; modified: number };
 
-export type AyakaleafBackup = { id: string };
-export type AyakaleafState = {
-  supported: boolean;
-  checked: boolean;
-  background_check_enabled: boolean;
-  environment_ready: boolean;
-  distro: string;
-  distro_installed: boolean;
-  docker_installed: boolean;
-  docker_ready: boolean;
-  toolkit_ready: boolean;
+export type Command = { action: string; [key: string]: unknown };
+export type PapilotStatus = {
   installed: boolean;
   running: boolean;
-  busy: boolean;
-  operation: string;
-  status: string;
-  error: string;
-  url: string;
-  lan_urls: string[];
-  lan_enabled: boolean;
-  port: number;
-  current_version: string;
+  version: string;
+  previous_version: string;
   latest_version: string;
   update_available: boolean;
-  release_url: string;
-  release_notes: string;
-  published_at: string;
-  last_checked: number;
-  backups: AyakaleafBackup[];
-  logs: string[];
+  url: string;
+  operation: string;
+  progress: string;
+  error: string;
+  data_dir: string;
+  log_file: string;
 };
-
-export type Command = { action: string; [key: string]: unknown };
 declare global {
   interface Window {
     go: {
@@ -314,6 +295,14 @@ declare global {
 		  Terminal(host: string, c: TerminalCommand): Promise<TerminalReply>;
 		  HostMetrics(host: string): Promise<HostMetrics>;
 		  PingHost(host: string): Promise<number>;
+          PapilotStatus(): Promise<PapilotStatus>;
+          PapilotInstall(): Promise<void>;
+          PapilotStart(): Promise<void>;
+          PapilotStop(): Promise<void>;
+          PapilotCheckUpdate(): Promise<void>;
+          PapilotUpdate(): Promise<void>;
+          PapilotReinstall(): Promise<void>;
+          PapilotUninstall(purgeData: boolean): Promise<void>;
           FileRoots(): Promise<FileRoot[]>;
           ShellFileIcon(name: string, isDir: boolean, size: number): Promise<string>;
           LocalFiles(path: string): Promise<FileListing>;
@@ -491,4 +480,36 @@ export async function hostMetrics(host: string): Promise<HostMetrics> {
 }
 export async function pingHost(host: string): Promise<number> {
   return window.go.main.App.PingHost(host);
+}
+
+export async function papilotStatus(): Promise<PapilotStatus> {
+  return window.go.main.App.PapilotStatus();
+}
+
+export async function papilotInstall(): Promise<void> {
+  return window.go.main.App.PapilotInstall();
+}
+
+export async function papilotStart(): Promise<void> {
+  return window.go.main.App.PapilotStart();
+}
+
+export async function papilotStop(): Promise<void> {
+  return window.go.main.App.PapilotStop();
+}
+
+export async function papilotCheckUpdate(): Promise<void> {
+  return window.go.main.App.PapilotCheckUpdate();
+}
+
+export async function papilotUpdate(): Promise<void> {
+  return window.go.main.App.PapilotUpdate();
+}
+
+export async function papilotReinstall(): Promise<void> {
+  return window.go.main.App.PapilotReinstall();
+}
+
+export async function papilotUninstall(purgeData: boolean): Promise<void> {
+  return window.go.main.App.PapilotUninstall(purgeData);
 }

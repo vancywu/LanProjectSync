@@ -1,6 +1,6 @@
 import { useRef, useSyncExternalStore } from "react";
 import * as api from "@/api";
-import type { AyakaleafState, NetBirdState, State } from "@/api";
+import type { NetBirdState, State } from "@/api";
 import { stabilizeSnapshot } from "@/lib/state";
 import { recordTransferTelemetry } from "@/lib/transferTelemetry";
 import { DEFAULT_PORT } from "@/lib/constants";
@@ -9,14 +9,6 @@ export type NoticeIntent = "info" | "success" | "warning" | "error";
 type Notifier = (text: string, intent?: NoticeIntent) => void;
 
 /** Defaults mirror the Go snapshot so every render has a complete shape. */
-const EMPTY_AYAKALEAF: AyakaleafState = {
-  supported: false, checked: false, background_check_enabled: false, environment_ready: false, distro: "", distro_installed: false, docker_installed: false, docker_ready: false,
-  toolkit_ready: false, installed: false, running: false, busy: false, operation: "",
-  status: "尚未检查运行环境", error: "", url: "", lan_urls: [], lan_enabled: false,
-  port: 18080, current_version: "", latest_version: "", update_available: false,
-  release_url: "", release_notes: "", published_at: "", last_checked: 0, backups: [], logs: [],
-};
-
 const EMPTY_NETBIRD: NetBirdState = {
   management_url: "", device_name: "", has_identity: false, active: false, busy: false,
   management_connected: false, signal_connected: false, ip: "", status: "未启动", error: "", peers: [], updated: 0,
@@ -65,7 +57,6 @@ const INITIAL: State = {
     preferences: { auto_check: true, auto_download: false },
   },
   update_notice: null,
-  ayakaleaf: EMPTY_AYAKALEAF,
   netbird: EMPTY_NETBIRD,
 };
 
@@ -138,15 +129,6 @@ export function normalizeSnapshot(next: State): State {
     ...EMPTY_NETBIRD,
     ...nb,
     peers: nb.peers || [],
-  };
-
-  const ak = next.ayakaleaf || EMPTY_AYAKALEAF;
-  next.ayakaleaf = {
-    ...EMPTY_AYAKALEAF,
-    ...ak,
-    lan_urls: ak.lan_urls || [],
-    backups: ak.backups || [],
-    logs: ak.logs || [],
   };
 
   if (next.progress?.scheduling && !next.progress.scheduling.paths) {

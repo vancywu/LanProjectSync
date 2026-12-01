@@ -3,7 +3,7 @@ import { Badge, Button, Text, Tooltip, makeStyles, mergeClasses, tokens } from "
 import {
   Add20Regular,
   ArrowDownload24Regular,
-  BookOpen24Regular,
+  DocumentEdit24Regular,
   Globe24Regular,
   History24Regular,
   Home24Regular,
@@ -222,7 +222,6 @@ export default function SideRail({
     name: s.name,
     port: s.port,
     netbirdActive: s.netbird.active,
-    ayakaleafRunning: s.ayakaleaf.running,
   }), shallowEqual);
   const devices = useMemo(() => buildDeviceViews(state), [state.devices, state.connections, state.peer]);
 
@@ -297,11 +296,14 @@ export default function SideRail({
         </div>
 
         <div className={styles.divider} role="separator" />
+        <div className={styles.sectionHead}><span className={styles.sectionLabel}>写作工具</span></div>
+        {navItem("papilot", "论文写作", <DocumentEdit24Regular />)}
+
+        <div className={styles.divider} role="separator" />
         <div className={styles.sectionHead}><span className={styles.sectionLabel}>协作工具</span></div>
         {navItem("receive", "接收审批", <ArrowDownload24Regular />, pending > 0 ? pending : undefined)}
         {navItem("history", "传输历史", <History24Regular />, historyBadge > 0 ? historyBadge : undefined)}
         {navItem("netbird", "异地组网", <Globe24Regular />, undefined, state.netbirdActive)}
-        {navItem("ayakaleaf", "论文写作", <BookOpen24Regular />, undefined, state.ayakaleafRunning)}
       </nav>
 
       <div className={styles.footerSection}>

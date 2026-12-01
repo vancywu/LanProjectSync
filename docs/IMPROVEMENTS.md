@@ -269,17 +269,13 @@ E2E 原来 5 条用例是**过期**的：断言 `三步开始同步`、`清理7�
 | 大目录 | 列出目录时一次性物化全部条目 | 分块读取并在 4000 条处停止，前端提示“仅显示前 2000 项”。 |
 
 验证：`go test ./... -count=1` 全绿；`npm run build`（含 `vue-tsc`）通过。新增回归覆盖：终端授权过期/设备绑定、下载路径越界。
-## 第五轮：过期测试修复与 ayakaleaf 拆分（本轮）
+## 第五轮：过期测试修复（本轮）
 
 ### clear-history 的过期断言（已修复）
 
 `TestClearHistoryActionRemovesOnlyFinishedTransfers` 写于 0.10.7，断言清空历史后 `outgoing.json` 为空。但 `manageClearHistory` 在之后的版本改为**保留进行中的传输**：清掉终态记录、把仍在飞的作业写回磁盘，注释写明这是为了让活动传输在重启后不丢。测试断言没有跟着更新——任何机器上跑 `go test ./internal/app` 都会失败。
 
 修复的是测试而不是实现：断言改为"恰好剩 `active-out`（state=transferring）一条"，与实现的意图一致；反过来改实现会让重启丢掉进行中的传输记录。CI 的 `-Full` 档包含完整 `go test ./...`，这条用例此前一直红着。
-
-### ayakaleaf/manager.go 拆分（1521 → 451 行）
-
-同包零语义改动，按职责拆成四个文件：`service.go`（检查更新…安装）、`backup.go`（备份与日志）、`helpers.go`（版本比较、WSL 错误文案）、`scripts.go`（脚本探测与超时执行）。gofmt 干净，`go test ./internal/ayakaleaf/` 通过。
 
 ### Vue→React 迁移的文档残留清理
 
@@ -291,7 +287,7 @@ E2E 原来 5 条用例是**过期**的：断言 `三步开始同步`、`清理7�
 
 gofmt + `go mod verify` + `go vet` + 完整 `go test ./...`（不带 `-short`），约 2~4 分钟，不等前端构建与 E2E；档位互斥校验已覆盖。
 
-验证（真实命令）：`go build ./...`、`go vet ./...` 通过；完整 `go test ./... -count=1` 全绿——app 30.9s、ayakaleaf 0.1s、engine 97.9s、hostinfo 0.8s、netbird 0.1s、terminal 9.4s、updater 0.6s。
+验证（真实命令）：`go build ./...`、`go vet ./...` 通过；完整 `go test ./... -count=1` 全绿——app 30.9s、engine 97.9s、hostinfo 0.8s、netbird 0.1s、terminal 9.4s、updater 0.6s。
 
 ## 仍然欠着的
 

@@ -466,7 +466,7 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
                   appearance="outline"
                   className={styles.danger}
                   disabled={busy}
-                  onClick={() => ask("恢复初始状态", runningTerminals ? "结束本机终端并清除设置和历史，保留项目文件" : "清除设置、终端授权和历史，保留项目文件", () => { void runCommand({ action: "reset-data" }); })}
+                  onClick={() => ask("恢复初始状态", runningTerminals ? "结束本机终端并清除设置和历史，保留项目文件与 Papilot 数据" : "清除设置、终端授权和历史，保留项目文件与 Papilot 数据", () => { void runCommand({ action: "reset-data" }); })}
                 >
                   恢复初始状态
                 </Button>

@@ -25,7 +25,6 @@ const state = {
     downloaded: false, can_install: false, has_key: false, last_checked: 0, preferences: { auto_check: true, auto_download: false },
   },
   update_notice: null,
-  ayakaleaf: { supported: false, checked: false, background_check_enabled: false, environment_ready: false, distro: "", distro_installed: false, docker_installed: false, docker_ready: false, toolkit_ready: false, installed: false, running: false, busy: false, operation: "", status: "尚未检查运行环境", error: "", url: "", lan_urls: [], lan_enabled: false, port: 18080, current_version: "", latest_version: "", update_available: false, release_url: "", release_notes: "", published_at: "", last_checked: 0, backups: [], logs: [] },
   netbird: { management_url: "", device_name: "", has_identity: false, active: false, busy: false, management_connected: false, signal_connected: false, ip: "", status: "未启动", error: "", peers: [], updated: 0 },
   active_job: null,
 };

@@ -12,11 +12,11 @@ export type SettingsSection =
 
 export type NavTarget =
   | "overview"
+  | "papilot"
   | "device"
   | "receive"
   | "history"
   | "netbird"
-  | "ayakaleaf"
   | "settings";
 
 export interface HostRef {

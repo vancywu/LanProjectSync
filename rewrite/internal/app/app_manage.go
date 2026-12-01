@@ -314,6 +314,11 @@ func (a *App) manageResetData(ctx context.Context, cmd Command) error {
 	if e := validDataRoot(a.data); e != nil {
 		return e
 	}
+	if a.papilot != nil {
+		if err := a.papilot.StopForMaintenance(ctx); err != nil {
+			return err
+		}
+	}
 	stopCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	err := a.netbird.Stop(stopCtx)
 	cancel()
@@ -331,11 +336,25 @@ func (a *App) manageResetData(ctx context.Context, cmd Command) error {
 		return e
 	}
 	for _, entry := range entries {
-		if strings.EqualFold(entry.Name(), "webview") {
-			continue
-		}
-		if e = os.RemoveAll(filepath.Join(a.data, entry.Name())); e != nil {
-			return e
+		path := filepath.Join(a.data, entry.Name())
+		switch strings.ToLower(entry.Name()) {
+		case "webview", "ayakaleaf-projects-preserved":
+		case "integrations":
+			integrations, err := os.ReadDir(path)
+			if err != nil {
+				return err
+			}
+			for _, integration := range integrations {
+				if !strings.EqualFold(integration.Name(), "papilot") {
+					if err := os.RemoveAll(filepath.Join(path, integration.Name())); err != nil {
+						return err
+					}
+				}
+			}
+		default:
+			if err := os.RemoveAll(path); err != nil {
+				return err
+			}
 		}
 	}
 	cfg, e := engine.LoadConfig(a.data, "")

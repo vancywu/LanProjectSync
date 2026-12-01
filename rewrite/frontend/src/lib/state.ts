@@ -15,7 +15,6 @@ export const STABLE_STATE_KEYS = [
   "file_transfer",
   "progress",
   "update",
-  "ayakaleaf",
   "pairing",
   "peer",
   "active_job",

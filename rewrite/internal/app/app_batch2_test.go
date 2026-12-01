@@ -33,7 +33,7 @@ func TestDiagnosticsPreservesMappingsAndRedactsPins(t *testing.T) {
 	}
 }
 
-func TestManageSettingsAndResetDataWireUpdatesAndPreserveWebview(t *testing.T) {
+func TestManageSettingsAndResetDataPreserveWritingAndWebview(t *testing.T) {
 	a := newTestApp(t)
 	newPort := freePort(t)
 	if err := a.manage(context.Background(), Command{
@@ -49,13 +49,18 @@ func TestManageSettingsAndResetDataWireUpdatesAndPreserveWebview(t *testing.T) {
 		t.Fatal("rebuilt service did not wire Updates handler")
 	}
 
-	webviewDir := filepath.Join(a.data, "webview")
-	if err := os.MkdirAll(webviewDir, 0700); err != nil {
-		t.Fatal(err)
+	retained := []string{
+		filepath.Join(a.data, "webview", "EBWebView.lock"),
+		filepath.Join(a.data, "integrations", "papilot", "data", "papers", "imported", "main.tex"),
+		filepath.Join(a.data, "Ayakaleaf-Projects-Preserved", "projects.tar.gz"),
 	}
-	webviewLock := filepath.Join(webviewDir, "EBWebView.lock")
-	if err := os.WriteFile(webviewLock, []byte("locked"), 0600); err != nil {
-		t.Fatal(err)
+	for _, path := range retained {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("retained"), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	a.mu.Lock()
@@ -73,8 +78,10 @@ func TestManageSettingsAndResetDataWireUpdatesAndPreserveWebview(t *testing.T) {
 	if err := a.manage(context.Background(), Command{Action: "reset-data"}); err != nil {
 		t.Fatalf("reset-data failed: %v", err)
 	}
-	if _, err := os.Stat(webviewLock); err != nil {
-		t.Fatalf("reset-data deleted webview directory contents: %v", err)
+	for _, path := range retained {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("reset-data removed %s: %v", path, err)
+		}
 	}
 	if a.service.Updates != a {
 		t.Fatal("reset service did not wire Updates handler")

@@ -29,18 +29,6 @@ GeneralStore 是一款面向 Windows 的局域网主机协同工具：用 xTermi
 - 实时主机监控：CPU（总体/每核）、内存、网络、磁盘、进程；前台 4 秒刷新，后台自动降频
 - Fluent 系统图标与 6 套终端主题；界面与终端主题独立可调；设置集中在左侧导航与顶部齿轮
 
-### 论文写作（Ayakaleaf Pro）
-
-- 左侧“论文写作”面板管理独立运行的 Ayakaleaf Pro 服务：初始化、启动/停止、打开网页、状态与容器日志、局域网访问、备份和恢复
-- 使用 Ayaka-notes 官方 Toolkit 与官方容器镜像；不会修改或复制 Ayakaleaf Pro 上游源码到本项目
-- Windows 需要 WSL2 Ubuntu、Ubuntu 内 Git，以及已启动并启用该发行版集成的 Docker Desktop；首次安装会下载 Ayakaleaf Pro、MongoDB、Redis、Git Bridge 和沙箱 TeX Live 镜像
-- WSL 后台状态检查默认关闭；用户可手动刷新，或自行开启每分钟一次的后台检查。WSL 命令以隐藏窗口方式运行
-- 面板可按 Docker 的 24 小时规则清理当前构建器的旧缓存、清空 Toolkit 程序依赖（保留数据、配置和备份），或清除 Ayakaleaf Pro、Git Bridge、TeX Live 镜像（保留 MongoDB、Redis 镜像和数据卷）
-- 服务默认只监听本机 `http://127.0.0.1:18080`；可在面板中启用局域网访问。若其他设备无法连接，需要在 Windows 防火墙允许该 TCP 端口
-- Ayakaleaf Pro 版本在面板中独立查询 GitHub Releases；升级前自动停止服务并备份项目、数据库和配置，升级后检查 Web 服务状态，失败时尝试切回旧镜像版本
-- Ayakaleaf Pro 数据和备份保存在 WSL2 发行版的 `~/.local/share/lanprojectsync/ayakaleaf-pro/`；邻同步 EXE 更新不会更新或删除这些数据。建议定期把备份复制到 WSL2 之外
-- AI、SSO、OAuth 同步等服务端功能仍需按上游文档配置密钥或外部服务。Ayakaleaf Pro 采用 AGPL-3.0，参见[上游许可证](https://github.com/ayaka-notes/ayakaleaf-pro/blob/server-pro/LICENSE)
-
 ### 项目同步
 - 自动发现附近设备，也可以手动连接
 - 发送本机项目，或从另一台设备取回项目
@@ -77,6 +65,13 @@ GeneralStore 是一款面向 Windows 的局域网主机协同工具：用 xTermi
 - 目标文件被其他程序占用时不再中止整次同步：已就绪文件继续应用，失败文件保留暂存副本，可在历史页关闭占用程序后重试
 - 持久化扫描缓存、传输记录、设备收藏，以及一键恢复初始状态
 - 历史页可清空已结束的传输记录，不影响备份、日志和活动任务
+
+### 论文写作
+
+- 在 GeneralStore 内嵌 Papilot，用于本机 LaTeX 写作和 PDF 审阅
+- 由 GeneralStore 管理 Papilot 的安装、启动、停止、更新、重装和卸载；卸载时可选择保留 Papilot 数据
+- 论文项目仍保存在你选择的本机目录；编译使用 Windows Git 与 TeX 发行版，AI 编辑使用 Papilot 中配置的 Agent 或服务商
+- 详见[Papilot 集成说明](docs/PAPILOT-INTEGRATION.md)
 
 技术细节：[架构](docs/ARCHITECTURE.md) · [协议](docs/PROTOCOL.md) · [传输与增量策略](docs/TRANSFER.md) · [多链路调度](docs/SCHEDULING.md) · [改进计划](docs/PLAN-SCHEDULING-FLUENT.md) · [自动同步](docs/AUTOMATION.md) · [更新机制](docs/UPDATER.md) · [性能说明](docs/PERFORMANCE.md) · [界面与 Fluent](docs/UI-FLUENT.md)
 

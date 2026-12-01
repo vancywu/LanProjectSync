@@ -57,6 +57,36 @@ Type: files; Name: "{app}\SubnetDesk-LICENCE.txt"
 Type: filesandordirs; Name: "{app}\frontend"
 
 [Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Lxss, DistroName, BasePath, ManagedSuffix: String;
+  Entries: TArrayOfString;
+  I: Integer;
+begin
+  Result := '';
+  if DirExists(ExpandConstant('{app}\data\integrations\ayakaleaf-pro')) or
+     DirExists(ExpandConstant('{localappdata}\GeneralStore\integrations\ayakaleaf-pro')) or
+     DirExists(ExpandConstant('{localappdata}\LanProjectSync-Go\integrations\ayakaleaf-pro')) or
+     DirExists(ExpandConstant('{localappdata}\LanProjectSync\integrations\ayakaleaf-pro')) then
+  begin
+    Result := 'Ayakaleaf data is still present. Open Paper Writing in the old GeneralStore, export your papers and run Complete Uninstall before upgrading.';
+    Exit;
+  end;
+
+  Lxss := 'Software\Microsoft\Windows\CurrentVersion\Lxss';
+  ManagedSuffix := '\integrations\ayakaleaf-pro\wsl';
+  if RegGetSubkeyNames(HKCU, Lxss, Entries) then
+    for I := 0 to GetArrayLength(Entries) - 1 do
+      if RegQueryStringValue(HKCU, Lxss + '\' + Entries[I], 'DistributionName', DistroName) and
+         (CompareText(DistroName, 'GeneralStore-Ayakaleaf') = 0) and
+         RegQueryStringValue(HKCU, Lxss + '\' + Entries[I], 'BasePath', BasePath) and
+         (CompareText(Copy(BasePath, Length(BasePath) - Length(ManagedSuffix) + 1, Length(ManagedSuffix)), ManagedSuffix) = 0) then
+      begin
+        Result := 'The GeneralStore Ayakaleaf WSL distribution is still registered. Export your papers and run Complete Uninstall in the old GeneralStore before upgrading.';
+        Exit;
+      end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   SourceManifest, TargetManifest: string;

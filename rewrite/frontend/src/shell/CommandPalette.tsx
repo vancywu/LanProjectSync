@@ -5,9 +5,9 @@ import {
   Add24Regular,
   ArrowDownload24Regular,
   ArrowSync24Regular,
-  BookOpen24Regular,
   Copy24Regular,
   Desktop24Regular,
+  DocumentEdit24Regular,
   DocumentQueue24Regular,
   FolderOpen24Regular,
   Globe24Regular,
@@ -212,10 +212,10 @@ export default function CommandPalette({
 
     items.push(
       { id: "nav-overview", group: "页面导航", title: "设备总览", subtitle: "查看所有局域网与异地设备", keywords: "设备总览 首页 home overview", icon: <Home24Regular />, run: () => onSelectGlobal("overview") },
+      { id: "nav-papilot", group: "页面导航", title: "论文写作", subtitle: "打开本机 LaTeX 写作工作区", keywords: "论文 写作 latex tex papilot", icon: <DocumentEdit24Regular />, run: () => onSelectGlobal("papilot") },
       { id: "nav-receive", group: "页面导航", title: "接收审批", subtitle: "处理同步请求与终端访问申请", keywords: "接收 审批 inbox receive", icon: <ArrowDownload24Regular />, run: () => onSelectGlobal("receive") },
       { id: "nav-history", group: "页面导航", title: "传输历史", subtitle: "历史记录、断点续传、冲突与备份", keywords: "历史 记录 备份 history", icon: <History24Regular />, run: () => onSelectGlobal("history") },
       { id: "nav-netbird", group: "页面导航", title: "异地组网", subtitle: "管理 NetBird 加密隧道", keywords: "异地组网 netbird vpn", icon: <Globe24Regular />, run: () => onSelectGlobal("netbird") },
-      { id: "nav-ayakaleaf", group: "页面导航", title: "论文写作", subtitle: "Ayakaleaf Pro 服务与镜像管理", keywords: "论文写作 ayakaleaf latex", icon: <BookOpen24Regular />, run: () => onSelectGlobal("ayakaleaf") },
       { id: "nav-settings", group: "页面导航", title: "软件设置", subtitle: "设备身份、项目、权限与终端外观", keywords: "设置 偏好 settings", icon: <Settings24Regular />, run: () => onSelectGlobal("settings") },
       { id: "act-add", group: "快捷操作", title: "添加协作设备", subtitle: "输入 IP 与端口手动连接", keywords: "添加 设备 连接 ip", icon: <Add24Regular />, run: onAddDevice },
       { id: "act-queue", group: "快捷操作", title: "打开传输队列", subtitle: "查看网络传输与文件队列进度", keywords: "队列 传输 queue", icon: <DocumentQueue24Regular />, run: onQueue },

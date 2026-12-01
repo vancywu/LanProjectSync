@@ -15,41 +15,40 @@ import (
 )
 
 type Command struct {
-	AuthorizeSync                   bool     `json:"authorize_sync"`
-	Action                          string   `json:"action"`
-	Address                         string   `json:"address"`
-	ID                              string   `json:"id"`
-	Kind                            string   `json:"kind"`
-	Project                         string   `json:"project"`
-	Remote                          string   `json:"remote"`
-	Direction                       string   `json:"direction"`
-	Mirror                          bool     `json:"mirror"`
-	Selections                      []string `json:"selections"`
-	Exclusions                      []string `json:"exclusions,omitempty"`
-	Reuse                           bool     `json:"reuse"`
-	Path                            string   `json:"path"`
-	Name                            string   `json:"name"`
-	Code                            string   `json:"code"`
-	Parallel                        int      `json:"parallel"`
-	BackupEnabled                   bool     `json:"backup_enabled"`
-	FullCheck                       bool     `json:"full_check"`
-	ResumeEnabled                   bool     `json:"resume_enabled"`
-	Port                            int      `json:"port"`
-	LANEnabled                      bool     `json:"lan_enabled"`
-	AyakaleafBackgroundCheckEnabled bool     `json:"background_check_enabled"`
-	NetBirdManagementURL            string   `json:"netbird_management_url"`
-	NetBirdDeviceName               string   `json:"netbird_device_name"`
-	NetBirdSetupKey                 string   `json:"netbird_setup_key"`
-	Rules                           []string `json:"rules"`
-	FileWrite                       *bool    `json:"file_write,omitempty"`
-	AutoCheck                       bool     `json:"auto_check"`
-	AutoDownload                    bool     `json:"auto_download"`
-	AutoEnabled                     bool     `json:"auto_enabled"`
-	AutoWatch                       bool     `json:"auto_watch"`
-	AutoSchedule                    string   `json:"auto_schedule"`
-	AutoTime                        string   `json:"auto_time"`
-	AutoDirection                   string   `json:"auto_direction"`
-	AutoConflictKeep                bool     `json:"auto_conflict_keep"`
+	AuthorizeSync        bool     `json:"authorize_sync"`
+	Action               string   `json:"action"`
+	Address              string   `json:"address"`
+	ID                   string   `json:"id"`
+	Kind                 string   `json:"kind"`
+	Project              string   `json:"project"`
+	Remote               string   `json:"remote"`
+	Direction            string   `json:"direction"`
+	Mirror               bool     `json:"mirror"`
+	Selections           []string `json:"selections"`
+	Exclusions           []string `json:"exclusions,omitempty"`
+	Reuse                bool     `json:"reuse"`
+	Path                 string   `json:"path"`
+	Name                 string   `json:"name"`
+	Code                 string   `json:"code"`
+	Parallel             int      `json:"parallel"`
+	BackupEnabled        bool     `json:"backup_enabled"`
+	FullCheck            bool     `json:"full_check"`
+	ResumeEnabled        bool     `json:"resume_enabled"`
+	Port                 int      `json:"port"`
+	LANEnabled           bool     `json:"lan_enabled"`
+	NetBirdManagementURL string   `json:"netbird_management_url"`
+	NetBirdDeviceName    string   `json:"netbird_device_name"`
+	NetBirdSetupKey      string   `json:"netbird_setup_key"`
+	Rules                []string `json:"rules"`
+	FileWrite            *bool    `json:"file_write,omitempty"`
+	AutoCheck            bool     `json:"auto_check"`
+	AutoDownload         bool     `json:"auto_download"`
+	AutoEnabled          bool     `json:"auto_enabled"`
+	AutoWatch            bool     `json:"auto_watch"`
+	AutoSchedule         string   `json:"auto_schedule"`
+	AutoTime             string   `json:"auto_time"`
+	AutoDirection        string   `json:"auto_direction"`
+	AutoConflictKeep     bool     `json:"auto_conflict_keep"`
 }
 
 func (a *App) Action(cmd Command) error {
@@ -64,80 +63,60 @@ func (a *App) Action(cmd Command) error {
 // 的行为悄悄分叉。表外的命令一律按无效处理。
 func (a *App) actions() map[string]func(Command) error {
 	return map[string]func(Command) error{
-		"netbird-start":                a.actionNetBirdStart,
-		"netbird-stop":                 a.actionNetBirdStop,
-		"netbird-refresh":              a.actionNetBirdRefresh,
-		"netbird-clear-identity":       a.actionNetBirdClearIdentity,
-		"ayakaleaf-refresh":            a.actionAyakaleafRefresh,
-		"ayakaleaf-background-check":   a.actionAyakaleafBackgroundCheck,
-		"ayakaleaf-clean-cache":        a.actionAyakaleafCleanCache,
-		"ayakaleaf-install-docker":     a.actionAyakaleafInstallDocker,
-		"ayakaleaf-uninstall-docker":   a.actionAyakaleafUninstallDocker,
-		"ayakaleaf-uninstall-wsl":      a.actionAyakaleafUninstallWSL,
-		"ayakaleaf-uninstall-complete": a.actionAyakaleafUninstallComplete,
-		"ayakaleaf-pull-tex-images":    a.actionAyakaleafPullTexImages,
-		"ayakaleaf-install":            a.actionAyakaleafInstall,
-		"ayakaleaf-start":              a.actionAyakaleafStart,
-		"ayakaleaf-stop":               a.actionAyakaleafStop,
-		"ayakaleaf-open":               a.actionAyakaleafOpen,
-		"ayakaleaf-check-updates":      a.actionAyakaleafCheckUpdates,
-		"ayakaleaf-update":             a.actionAyakaleafUpdate,
-		"ayakaleaf-lan-access":         a.actionAyakaleafLANAccess,
-		"ayakaleaf-backup":             a.actionAyakaleafBackup,
-		"ayakaleaf-restore":            a.actionAyakaleafRestore,
-		"ayakaleaf-logs":               a.actionAyakaleafLogs,
-		"ayakaleaf-clear-dependencies": a.actionAyakaleafClearDependencies,
-		"ayakaleaf-clear-images":       a.actionAyakaleafClearImages,
-		"revoke-sync-authorization":    a.actionRevokeSyncAuthorization,
-		"check-updates":                a.actionCheckUpdates,
-		"download-update":              a.actionDownloadUpdate,
-		"use-gitee-update":             a.actionUseGiteeUpdate,
-		"cancel-update":                a.actionCancelUpdate,
-		"update-preferences":           a.actionUpdatePreferences,
-		"install-update":               a.actionInstallUpdate,
-		"dismiss-update-notice":        a.actionDismissUpdateNotice,
-		"confirm-update-startup":       a.actionConfirmUpdateStartup,
-		"cancel":                       a.actionCancel,
-		"reject":                       a.actionRejectJob,
-		"cancel-job":                   a.actionRejectJob,
-		"pause-job":                    a.actionPauseResumeJob,
-		"resume-job":                   a.actionPauseResumeJob,
-		"pause-transfer":               a.actionPauseResumeTransfer,
-		"resume-transfer":              a.actionPauseResumeTransfer,
-		"cancel-transfer":              a.actionCancelTransfer,
-		"cancel-pairing":               a.actionCancelPairing,
-		"pair-connect":                 a.actionPairConnect,
-		"connect":                      a.actionConnect,
-		"disconnect":                   a.actionDisconnect,
-		"forget-peer":                  a.actionForgetPeer,
-		"prepare":                      a.actionPrepare,
-		"auto-sync-settings":           a.actionAutoSyncSettings,
-		"auto-sync-remove":             a.actionAutoSyncRemove,
-		"auto-sync-run":                a.actionAutoSyncRun,
-		"conflict-restore":             a.actionConflictRestore,
-		"conflict-clear":               a.actionConflictClear,
-		"resume-transfer-session":      a.actionResumeTransferSession,
-		"discard-transfer-session":     a.actionDiscardTransferSession,
-		"retry-failed":                 a.actionRetryFailed,
-		"discard-failed":               a.actionDiscardFailed,
-		"send":                         a.actionSend,
-		"dismiss-transfer-result":      a.actionDismissTransferResult,
-		"acl-repair-scan":              a.actionACLRepairScan,
-		"acl-repair-apply":             a.actionACLRepairApply,
-		"approve":                      a.actionApprove,
-		"add-project":                  a.actionAddProject,
-		"favorite":                     a.actionFavorite,
-		"clear-logs":                   a.actionClearLogs,
-		"clear-history":                a.actionClearHistory,
-		"export-diagnostics":           a.actionExportDiagnostics,
-		"settings":                     a.actionManageProject,
-		"remove-project":               a.actionManageProject,
-		"project-settings":             a.actionManageProject,
-		"clear-backups":                a.actionManageProject,
-		"restore":                      a.actionManageProject,
-		"reset-data":                   a.actionManageProject,
-		"quit":                         a.actionQuit,
-		"copy-code":                    a.actionCopyCode,
+		"netbird-start":             a.actionNetBirdStart,
+		"netbird-stop":              a.actionNetBirdStop,
+		"netbird-refresh":           a.actionNetBirdRefresh,
+		"netbird-clear-identity":    a.actionNetBirdClearIdentity,
+		"revoke-sync-authorization": a.actionRevokeSyncAuthorization,
+		"check-updates":             a.actionCheckUpdates,
+		"download-update":           a.actionDownloadUpdate,
+		"use-gitee-update":          a.actionUseGiteeUpdate,
+		"cancel-update":             a.actionCancelUpdate,
+		"update-preferences":        a.actionUpdatePreferences,
+		"install-update":            a.actionInstallUpdate,
+		"dismiss-update-notice":     a.actionDismissUpdateNotice,
+		"confirm-update-startup":    a.actionConfirmUpdateStartup,
+		"cancel":                    a.actionCancel,
+		"reject":                    a.actionRejectJob,
+		"cancel-job":                a.actionRejectJob,
+		"pause-job":                 a.actionPauseResumeJob,
+		"resume-job":                a.actionPauseResumeJob,
+		"pause-transfer":            a.actionPauseResumeTransfer,
+		"resume-transfer":           a.actionPauseResumeTransfer,
+		"cancel-transfer":           a.actionCancelTransfer,
+		"cancel-pairing":            a.actionCancelPairing,
+		"pair-connect":              a.actionPairConnect,
+		"connect":                   a.actionConnect,
+		"disconnect":                a.actionDisconnect,
+		"forget-peer":               a.actionForgetPeer,
+		"prepare":                   a.actionPrepare,
+		"auto-sync-settings":        a.actionAutoSyncSettings,
+		"auto-sync-remove":          a.actionAutoSyncRemove,
+		"auto-sync-run":             a.actionAutoSyncRun,
+		"conflict-restore":          a.actionConflictRestore,
+		"conflict-clear":            a.actionConflictClear,
+		"resume-transfer-session":   a.actionResumeTransferSession,
+		"discard-transfer-session":  a.actionDiscardTransferSession,
+		"retry-failed":              a.actionRetryFailed,
+		"discard-failed":            a.actionDiscardFailed,
+		"send":                      a.actionSend,
+		"dismiss-transfer-result":   a.actionDismissTransferResult,
+		"acl-repair-scan":           a.actionACLRepairScan,
+		"acl-repair-apply":          a.actionACLRepairApply,
+		"approve":                   a.actionApprove,
+		"add-project":               a.actionAddProject,
+		"favorite":                  a.actionFavorite,
+		"clear-logs":                a.actionClearLogs,
+		"clear-history":             a.actionClearHistory,
+		"export-diagnostics":        a.actionExportDiagnostics,
+		"settings":                  a.actionManageProject,
+		"remove-project":            a.actionManageProject,
+		"project-settings":          a.actionManageProject,
+		"clear-backups":             a.actionManageProject,
+		"restore":                   a.actionManageProject,
+		"reset-data":                a.actionManageProject,
+		"quit":                      a.actionQuit,
+		"copy-code":                 a.actionCopyCode,
 	}
 }
 
@@ -222,9 +201,6 @@ func (a *App) actionUpdatePreferences(cmd Command) error {
 }
 
 func (a *App) canInstallUpdate() error {
-	if a.ayakaleaf != nil && a.ayakaleaf.Busy() {
-		return fmt.Errorf("Ayakaleaf Pro 正在处理，请等待完成后安装更新")
-	}
 	if tm := a.terminalManager(); tm != nil && tm.HasInProcessRunning() {
 		return fmt.Errorf("请先结束本机托管的终端再安装更新")
 	}
@@ -250,6 +226,11 @@ func (a *App) actionInstallUpdate(cmd Command) error {
 	}
 	if err := os.Remove(filepath.Join(a.data, "update-result.json")); err != nil && !os.IsNotExist(err) {
 		return err
+	}
+	if a.papilot != nil {
+		if err := a.papilot.StopForMaintenance(a.task); err != nil {
+			return err
+		}
 	}
 	a.mu.Lock()
 	a.updateNotice = nil

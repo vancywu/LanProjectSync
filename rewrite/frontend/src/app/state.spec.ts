@@ -35,7 +35,6 @@ describe("normalizeSnapshot", () => {
       sync_authorizations: null,
       terminal: { supported: true, requests: null, grants: null, sessions: null },
       netbird: { management_url: "", peers: null },
-      ayakaleaf: { supported: true, lan_urls: null, backups: null, logs: null },
       progress: { phase: "idle", done: 0, total: 0, path: "", speed: 0, scheduling: { state: "active", paths: null } },
       acl_repair: { projects: 1, scanned: 2, total: 0, done: true, truncated: false, scanning: false, backup: "", candidates: null, errors: null },
     } as unknown as State;
@@ -48,9 +47,6 @@ describe("normalizeSnapshot", () => {
     expect(normalized.terminal.grants).toEqual([]);
     expect(normalized.terminal.sessions).toEqual([]);
     expect(normalized.netbird.peers).toEqual([]);
-    expect(normalized.ayakaleaf.lan_urls).toEqual([]);
-    expect(normalized.ayakaleaf.backups).toEqual([]);
-    expect(normalized.ayakaleaf.logs).toEqual([]);
     expect(normalized.progress.scheduling?.paths).toEqual([]);
     expect(normalized.jobs[0].progress.scheduling?.paths).toEqual([]);
     expect(normalized.acl_repair?.candidates).toEqual([]);
