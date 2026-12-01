@@ -139,7 +139,7 @@ export default function TransferQueueDialog({ open, onClose, tab, onTab }: Props
                 actions={
                   isRunning ? (
                     <TransferDetailsToggle expanded={expanded} onToggle={() => toggleExpanded(expandKey)} controlsId={detailsId} />
-                  ) : task.status === "failed" ? (
+                  ) : task.status === "failed" || (task.status === "cancelled" && task.confirmRetry) ? (
                     <Button size="small" appearance="subtle" onClick={() => fileQueue.retry(task)}>重试</Button>
                   ) : null
                 }

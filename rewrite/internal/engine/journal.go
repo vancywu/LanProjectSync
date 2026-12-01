@@ -4,6 +4,7 @@ type Journal struct {
 	TemporaryOld    bool    `json:"temporary_old,omitempty"`
 	Format          int     `json:"format"`
 	ID              string  `json:"id"`
+	StageID         string  `json:"stage_id,omitempty"`
 	Root            string  `json:"root"`
 	State           string  `json:"state"`
 	Time            float64 `json:"time"`

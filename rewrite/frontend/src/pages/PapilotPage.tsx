@@ -38,9 +38,16 @@ import {
 
 const useStyles = makeStyles({
   root: { display: "flex", flexDirection: "column", height: "100%", minHeight: 0, backgroundColor: tokens.colorNeutralBackground2 },
-  toolbar: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", padding: "10px 14px", borderBottom: "1px solid " + tokens.colorNeutralStroke2, backgroundColor: tokens.colorNeutralBackground1 },
-  state: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, marginInlineEnd: "auto" },
-  details: { display: "grid", gap: "4px", padding: "9px 14px", color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase100, lineHeight: tokens.lineHeightBase200, borderBottom: "1px solid " + tokens.colorNeutralStroke2, backgroundColor: tokens.colorNeutralBackground1 },
+  state: { display: "flex", alignItems: "center", gap: "8px", whiteSpace: "nowrap" },
+  dataPath: {
+    display: "block",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    color: tokens.colorNeutralForeground3,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+  },
   progress: { padding: "10px 14px", display: "grid", gap: "6px", borderBottom: "1px solid " + tokens.colorNeutralStroke2, backgroundColor: tokens.colorNeutralBackground1 },
   error: { padding: "10px 14px", backgroundColor: tokens.colorNeutralBackground1 },
   frameWrap: { flex: 1, minHeight: 0, position: "relative", backgroundColor: "#fff" },
@@ -117,46 +124,45 @@ export default function PapilotPage() {
       <PageBar
         title="论文写作"
         icon={<DocumentEdit24Regular />}
-        meta="Papilot · 本机 LaTeX 写作与 PDF 审阅"
-      />
-
-      {status ? (
-        <div className={styles.toolbar}>
-          <div className={styles.state}>
+        badge={status ? (
+          <span className={styles.state}>
             <Badge appearance="filled" color={status.running ? "success" : status.installed ? "informative" : status.version ? "warning" : "subtle"}>
               {status.running ? "运行中" : status.installed ? "已安装" : status.version ? "需要重装" : "未安装"}
             </Badge>
-            <Text>{status.version ? `Papilot ${status.version}` : "Papilot 尚未安装"}</Text>
-            {status.update_available ? <Badge appearance="filled" color="warning">有更新 · {status.latest_version}</Badge>
-              : status.installed && status.latest_version === status.version ? <Badge appearance="filled">已是最新</Badge> : null}
-          </div>
-          {status.version ? (
-            <>
-              {status.installed ? (
-                <>
-                  {status.running ? (
-                    <Button appearance="secondary" icon={<Stop24Regular />} disabled={working} onClick={() => void run(papilotStop)}>停止</Button>
-                  ) : (
-                    <Button appearance="primary" icon={<Play24Regular />} disabled={working} onClick={() => void run(papilotStart)}>启动</Button>
-                  )}
-                  <Button appearance="secondary" icon={<ArrowSync24Regular />} disabled={working} onClick={() => void run(papilotCheckUpdate)}>检查更新</Button>
-                  {status.update_available ? (
-                    <Button appearance="primary" icon={<ArrowSync24Regular />} disabled={working} onClick={() => void run(papilotUpdate)}>
-                      更新到 {status.latest_version}
-                    </Button>
-                  ) : null}
-                </>
-              ) : null}
-              <Button appearance="subtle" disabled={working} onClick={() => setDialog("reinstall")}>
-                重装
-              </Button>
-              <Button appearance="subtle" disabled={working} onClick={() => { setPurgeData(false); setDialog("uninstall"); }}>
-                卸载
-              </Button>
-            </>
-          ) : null}
-        </div>
-      ) : null}
+            {status.version ? <Text>Papilot {status.version}</Text> : null}
+            {status.installed && status.latest_version === status.version ? <Badge appearance="filled">已是最新</Badge> : null}
+          </span>
+        ) : null}
+        actions={status?.version ? (
+          <>
+            {status.installed ? (
+              <>
+                {status.running ? (
+                  <Button size="small" appearance="secondary" icon={<Stop24Regular />} disabled={working} onClick={() => void run(papilotStop)}>停止</Button>
+                ) : (
+                  <Button size="small" appearance="primary" icon={<Play24Regular />} disabled={working} onClick={() => void run(papilotStart)}>启动</Button>
+                )}
+                <Button size="small" appearance="secondary" icon={<ArrowSync24Regular />} disabled={working} onClick={() => void run(papilotCheckUpdate)}>检查更新</Button>
+                {status.update_available ? (
+                  <Button size="small" appearance="primary" icon={<ArrowSync24Regular />} disabled={working} onClick={() => void run(papilotUpdate)}>
+                    更新到 {status.latest_version}
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+            <Button size="small" appearance="subtle" disabled={working} onClick={() => setDialog("reinstall")}>
+              重装
+            </Button>
+            <Button size="small" appearance="subtle" disabled={working} onClick={() => { setPurgeData(false); setDialog("uninstall"); }}>
+              卸载
+            </Button>
+          </>
+        ) : null}
+      >
+        {status?.data_dir ? (
+          <span className={styles.dataPath} title={status.data_dir}>Papilot 数据：{status.data_dir}</span>
+        ) : null}
+      </PageBar>
 
       {working ? (
         <div className={styles.progress}>
@@ -202,8 +208,6 @@ export default function PapilotPage() {
           </div>
         </div>
       )}
-
-      {status?.data_dir ? <div className={styles.details}><span>Papilot 数据：{status.data_dir}</span></div> : null}
 
       <Dialog open={dialog !== null} onOpenChange={(_, data) => { if (!data.open) setDialog(null); }}>
         <DialogSurface className={styles.dialogSurface}>

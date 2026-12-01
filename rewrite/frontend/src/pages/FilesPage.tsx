@@ -29,8 +29,8 @@ import {
   Search24Regular,
 } from "@fluentui/react-icons";
 import * as api from "@/api";
-import type { FileEntry, FileListing, FileRoot, Peer } from "@/api";
-import { runCommand, useAppState } from "@/app/state";
+import type { FileEntry, FileListing, FileRoot, FolderCheckpoint, Peer } from "@/api";
+import { getAppState, runCommand, useAppState } from "@/app/state";
 import { useShell } from "@/app/AppProvider";
 import { fileQueue, useFileQueue } from "@/files/queue";
 import type { DeviceView } from "@/lib/devices";
@@ -159,6 +159,12 @@ type PathHistory = { items: string[]; index: number };
 type DeviceOption = Pick<Peer, "id" | "name" | "address" | "connected" | "verified">;
 
 const SAFE = (name: string) => !!name && name !== "." && name !== ".." && !/[\\/:*?"<>|]/.test(name) && !/[ .]$/.test(name);
+
+function appendFilePage(current: FileListing | null, page: FileListing) {
+  const entries = new Map((current?.entries ?? []).map((entry) => [entry.path, entry]));
+  for (const entry of page.entries) entries.set(entry.path, entry);
+  return { ...page, entries: [...entries.values()] };
+}
 
 function joinPath(side: Side, dir: string, name: string): string {
   if (!SAFE(name)) throw new Error("文件名无法安全保存：" + name);
@@ -334,7 +340,7 @@ export default function FilesPage({
     if (lastPath && !paths.has(lastPath)) last.current[side] = null;
   }
 
-  async function loadLocal(path: string, record = true) {
+  async function loadLocal(path: string, record = true, offset = 0) {
     const seq = ++seqLocal.current;
     const changedPath = path !== localPath;
     setLoadingLocal(true);
@@ -342,12 +348,12 @@ export default function FilesPage({
     setLocalPath(path);
     if (changedPath) { setLocalListing(null); resetSelection("local"); }
     try {
-      const listing = await api.localFiles(path);
+      const listing = await api.localFiles(path, offset);
       if (seq !== seqLocal.current) return;
-      setLocalListing(listing);
+      setLocalListing((current) => offset ? appendFilePage(current, listing) : listing);
       setLocalPath(listing.path);
       setLocalError("");
-      keepListedSelection("local", listing.entries);
+      if (!offset) keepListedSelection("local", listing.entries);
       if (record) pushHistory("local", listing.path);
     } catch (error) {
       if (seq === seqLocal.current) {
@@ -359,7 +365,7 @@ export default function FilesPage({
     }
   }
 
-  async function loadRemote(project: string, path: string, record = true) {
+  async function loadRemote(project: string, path: string, record = true, offset = 0) {
     if (!project) { setRemoteListing(null); return; }
     const seq = ++seqRemote.current;
     const changedPath = path !== remotePath || project !== remoteProject;
@@ -368,12 +374,12 @@ export default function FilesPage({
     setRemotePath(path);
     if (changedPath) { setRemoteListing(null); resetSelection("remote"); }
     try {
-      const listing = await api.remoteFiles(project, path);
+      const listing = await api.remoteFiles(project, path, offset);
       if (seq !== seqRemote.current) return;
-      setRemoteListing(listing);
+      setRemoteListing((current) => offset ? appendFilePage(current, listing) : listing);
       setRemotePath(listing.path);
       setRemoteError("");
-      keepListedSelection("remote", listing.entries);
+      if (!offset) keepListedSelection("remote", listing.entries);
       if (record) pushHistory("remote", listing.path);
     } catch (error) {
       if (seq === seqRemote.current) {
@@ -542,13 +548,11 @@ export default function FilesPage({
       } else if (mode === "cut") await api.remoteMove(targetProject, entry.path, destination);
       else await api.remoteCopy(targetProject, entry.path, destination);
     } else if (sourceSide === "local") {
-      if (entry.dir) await api.uploadPath(targetProject, targetDir, entry.path, overwrite);
-      else await api.uploadFile(targetProject, destination, entry.path, overwrite);
+      await api.uploadFile(targetProject, destination, entry.path, overwrite);
       if (mode === "cut") await api.localDelete(entry.path);
     } else {
       const remoteSource = sourceProject || targetProject;
-      if (entry.dir) await api.downloadPath(remoteSource, entry.path, targetDir, true, overwrite);
-      else await api.downloadFile(remoteSource, entry.path, destination, overwrite);
+      await api.downloadFile(remoteSource, entry.path, destination, overwrite);
       if (mode === "cut") await api.remoteFileOp(remoteSource, "delete", entry.path);
     }
   }
@@ -573,11 +577,37 @@ export default function FilesPage({
     const usesRemote = sourceSide === "remote" || targetSide === "remote";
     for (const entry of entries) {
       const verb = sourceSide !== targetSide ? (sourceSide === "local" ? "上传" : "下载") : mode === "cut" ? "移动" : "复制";
+      const folder = entry.dir && sourceSide !== targetSide;
+      let completed: FolderCheckpoint = {};
+      let folderError = "";
+      let allowOverwrite = overwrite;
       fileQueue.enqueue(verb + " · " + entry.name, async () => {
-        if (usesRemote && routeRef.current.peerId !== peerId) throw new Error("当前连接的设备已更换，请切回原设备后重试");
-        await runTransferEntry(sourceSide, mode, entry, targetSide, targetDir, targetProject, sourceProject, overwrite);
+        if (usesRemote && getAppState().peer?.id !== peerId) throw new Error("当前连接的设备已更换，请切回原设备后重试");
+        if (folder) {
+          const upload = sourceSide === "local";
+          const result = await api.transferFolder({
+            project: upload ? targetProject : sourceProject || targetProject,
+            remote: upload ? targetDir : entry.path,
+            local: upload ? entry.path : targetDir,
+            upload, overwrite: allowOverwrite, move: mode === "cut", completed,
+          });
+          completed = result.completed ?? {};
+          folderError = result.error || "";
+          if (folderError) throw new Error(folderError);
+        } else {
+          await runTransferEntry(sourceSide, mode, entry, targetSide, targetDir, targetProject, sourceProject, overwrite);
+        }
         refreshAfterTransfer(sourceSide, mode, sourceProject, sourcePath, targetSide, targetProject, targetDir);
-      });
+      }, folder ? (resume) => {
+        if (allowOverwrite || (!folderError.includes("文件已存在") && !(mode === "cut" && Object.keys(completed).length > 0))) {
+          resume();
+          return;
+        }
+        ask("重试并替换同名文件", "目标已有同名文件。确认后继续重试此目录，允许替换同名目标。", () => {
+          allowOverwrite = true;
+          resume();
+        });
+      } : undefined);
     }
     notify("已加入 " + entries.length + " 项文件任务", "success");
   }
@@ -590,12 +620,18 @@ export default function FilesPage({
 
     if (sourceSide !== targetSide) {
       try {
-        const targetListing = targetSide === "local"
+        let targetListing = targetSide === "local"
           ? targetDir === localPath && localListing ? localListing : await api.localFiles(targetDir)
           : targetProject === remoteProject && targetDir === remotePath && remoteListing ? remoteListing : await api.remoteFiles(targetProject, targetDir);
         if (targetSide === "remote" && targetListing.read_only) { notify("目标目录为只读"); return; }
-        const key = (name: string) => targetSide === "local" ? name.toLocaleLowerCase() : name;
+        const key = (name: string) => name.toLocaleLowerCase();
         const names = new Set(targetListing.entries.map((entry) => key(entry.name)));
+        while (targetListing.next_offset && !entries.some((entry) => names.has(key(entry.name)))) {
+          targetListing = targetSide === "local"
+            ? await api.localFiles(targetDir, targetListing.next_offset)
+            : await api.remoteFiles(targetProject, targetDir, targetListing.next_offset);
+          targetListing.entries.forEach((entry) => names.add(key(entry.name)));
+        }
         const conflicts = entries.filter((entry) => names.has(key(entry.name)));
         if (conflicts.length || targetListing.truncated) {
           const detail = conflicts.length
@@ -796,6 +832,7 @@ export default function FilesPage({
             onCrumb={(path) => navigate("local", path)} onBack={() => moveHistory("local", -1)} onForward={() => moveHistory("local", 1)}
             onUp={() => { if (localListing?.parent) navigate("local", localListing.parent); }}
             onRefresh={() => void loadLocal(localPath, false)} onNewFolder={() => createFolder("local")}
+            onMore={() => void loadLocal(localPath, false, localListing?.next_offset)}
             onSelect={(entry, event, paths) => selectEntry("local", entry, event, paths)}
             onSelectPaths={(paths, additive) => selectPaths("local", paths, additive)}
             onOpen={(entry) => void openEntry(entry, "local")}
@@ -812,6 +849,7 @@ export default function FilesPage({
               onCrumb={(path) => navigate("remote", path)} onBack={() => moveHistory("remote", -1)} onForward={() => moveHistory("remote", 1)}
               onUp={() => { if (remoteListing && remoteListing.path !== "") navigate("remote", remoteListing.parent || ""); }}
               onRefresh={() => void loadRemote(remoteProject, remotePath, false)} onNewFolder={() => createFolder("remote")}
+              onMore={() => void loadRemote(remoteProject, remotePath, false, remoteListing?.next_offset)}
               onSelect={(entry, event, paths) => selectEntry("remote", entry, event, paths)}
               onSelectPaths={(paths, additive) => selectPaths("remote", paths, additive)}
               onOpen={(entry) => void openEntry(entry, "remote")}
@@ -884,7 +922,7 @@ export default function FilesPage({
                   {task.status === "running" ? "正在传输" : task.status === "pending" ? "等待中" : task.status === "failed" ? "失败" : task.status === "cancelled" ? "已取消" : "已完成"}
                 </Badge>
                 {task.error ? <Text className={styles.taskError} title={task.error}>{task.error}</Text> : null}
-                {task.status === "failed" ? <Button size="small" appearance="subtle" onClick={() => fileQueue.retry(task)}>重试</Button> : null}
+                {task.status === "failed" || (task.status === "cancelled" && task.confirmRetry) ? <Button size="small" appearance="subtle" onClick={() => fileQueue.retry(task)}>重试</Button> : null}
               </div>
             )) : !currentProgress.active ? <Text className={styles.queueMeta}>选择文件后，上传和下载进度会显示在这里。</Text> : null}
           </div>

@@ -45,6 +45,11 @@ type AutoSyncView struct {
 	NextRun      float64 `json:"next_run"`
 }
 
+type autoWatcher struct {
+	root   string
+	cancel context.CancelFunc
+}
+
 func (a *App) conflictsPath() string {
 	return filepath.Join(a.data, "conflicts.json")
 }
@@ -149,6 +154,7 @@ func (a *App) autoSyncLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			a.refreshAutoWatchers()
 			a.maybeScheduledSync()
 		}
 	}
@@ -222,7 +228,7 @@ func (a *App) saveAutoSync(cmd Command) error {
 		PeerAddress: address, RemoteID: cmd.Remote, RemoteName: remoteName,
 		ConflictKeep: cmd.AutoConflictKeep,
 	}
-	if old.Enabled {
+	if old.Enabled && old.PeerID == profile.PeerID && old.RemoteID == profile.RemoteID {
 		profile.LastRun, profile.LastSuccess, profile.LastResult, profile.LastError = old.LastRun, old.LastSuccess, old.LastResult, old.LastError
 	}
 	a.cfg.AutoSync[cmd.Project] = profile
@@ -249,43 +255,53 @@ func (a *App) removeAutoSync(projectID string) error {
 }
 
 func (a *App) refreshAutoWatchers() {
-	if a.task == nil {
+	if a.task == nil || a.task.Err() != nil {
 		return
 	}
-	type watchTarget struct {
-		project string
-		root    string
-	}
-	desired := map[string]watchTarget{}
+	desired := map[string]string{}
 	a.service.Mu.Lock()
 	for id, p := range a.cfg.AutoSync {
 		if !p.Enabled || !p.Watch {
 			continue
 		}
 		if project, ok := a.cfg.Projects[id]; ok {
-			desired[id] = watchTarget{project: id, root: project.Path}
+			desired[id] = project.Path
 		}
 	}
 	a.service.Mu.Unlock()
 	a.autoMu.Lock()
-	for id, cancel := range a.autoWatchers {
-		if _, ok := desired[id]; !ok {
-			cancel()
+	for id, watcher := range a.autoWatchers {
+		if desired[id] != watcher.root {
+			watcher.cancel()
 			delete(a.autoWatchers, id)
 		}
 	}
-	for id, target := range desired {
+	for id, timer := range a.autoPending {
+		if _, watching := desired[id]; !watching {
+			timer.Stop()
+			delete(a.autoPending, id)
+		}
+	}
+	for id, root := range desired {
 		if _, exists := a.autoWatchers[id]; exists {
 			continue
 		}
 		ctx, cancel := context.WithCancel(a.task)
-		a.autoWatchers[id] = cancel
-		go func(id, root string) {
+		watcher := &autoWatcher{root: root, cancel: cancel}
+		a.autoWatchers[id] = watcher
+		go func() {
 			err := engine.WatchDirectoryWait(ctx, root, func() { a.autoChanged(id) })
-			if err != nil && ctx.Err() == nil {
+			cancelled := ctx.Err() != nil
+			cancel()
+			a.autoMu.Lock()
+			if a.autoWatchers[id] == watcher {
+				delete(a.autoWatchers, id)
+			}
+			a.autoMu.Unlock()
+			if err != nil && !cancelled {
 				a.Log("目录监听停止：" + err.Error())
 			}
-		}(id, target.root)
+		}()
 	}
 	a.autoMu.Unlock()
 }
@@ -313,34 +329,31 @@ func (a *App) autoChanged(projectID string) {
 	if timer := a.autoPending[projectID]; timer != nil {
 		timer.Stop()
 	}
-	a.autoPending[projectID] = time.AfterFunc(2*time.Second, func() {
-		a.autoMu.Lock()
-		delete(a.autoPending, projectID)
-		a.autoMu.Unlock()
-		a.startAutoSync(projectID, "目录变化")
-	})
+	a.queueAutoChangeLocked(projectID, 2*time.Second)
 	a.autoMu.Unlock()
 }
 
 func (a *App) scheduleAutoRetry(projectID string) {
 	a.autoMu.Lock()
-	if a.autoPending[projectID] != nil {
-		a.autoMu.Unlock()
-		return
+	defer a.autoMu.Unlock()
+	if a.autoPending[projectID] == nil {
+		a.queueAutoChangeLocked(projectID, autoRetryDelay(time.Now(), a.autoSuppress[projectID]))
 	}
-	delay := autoRetryDelay(time.Now(), a.autoSuppress[projectID])
-	a.autoPending[projectID] = time.AfterFunc(delay, func() {
+}
+
+func (a *App) queueAutoChangeLocked(projectID string, delay time.Duration) {
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
 		a.autoMu.Lock()
-		delete(a.autoPending, projectID)
-		suppressed := time.Now().Before(a.autoSuppress[projectID])
-		a.autoMu.Unlock()
-		if suppressed {
-			a.scheduleAutoRetry(projectID)
+		if a.autoPending[projectID] != timer {
+			a.autoMu.Unlock()
 			return
 		}
+		delete(a.autoPending, projectID)
+		a.autoMu.Unlock()
 		a.startAutoSync(projectID, "目录变化")
 	})
-	a.autoMu.Unlock()
+	a.autoPending[projectID] = timer
 }
 
 func autoRetryDelay(now, suppressUntil time.Time) time.Duration {
@@ -362,6 +375,9 @@ func (a *App) startAutoSync(projectID, reason string) {
 		return
 	}
 	if reason == "目录变化" {
+		if !profile.Watch {
+			return
+		}
 		a.autoMu.Lock()
 		suppressed := time.Now().Before(a.autoSuppress[projectID])
 		a.autoMu.Unlock()
@@ -370,7 +386,7 @@ func (a *App) startAutoSync(projectID, reason string) {
 			return
 		}
 	}
-	if reason != "手动" && hasRetryForRoot(a.data, project.Path) {
+	if reason != "手动" && engine.HasPendingRetry(a.data, project.Path) {
 		a.autoMu.Lock()
 		a.autoSuppress[projectID] = time.Now().Add(25 * time.Second)
 		a.autoMu.Unlock()
@@ -390,18 +406,17 @@ func (a *App) startAutoSync(projectID, reason string) {
 	busy := a.busy
 	a.mu.Unlock()
 	if busy || a.hasActiveJobs() {
-		// A running transfer will include current file changes in its scan only
-		// if it starts now; retry after it finishes instead of dropping the
-		// watcher notification.
-		a.scheduleAutoRetry(projectID)
+		if reason == "目录变化" {
+			a.scheduleAutoRetry(projectID)
+		}
 		return
 	}
 	a.autoMu.Lock()
 	if a.autoRunning {
 		a.autoMu.Unlock()
-		// Another project's auto-sync is in flight. Defer this one instead of
-		// dropping the notification, so its change is not lost.
-		a.scheduleAutoRetry(projectID)
+		if reason == "目录变化" {
+			a.scheduleAutoRetry(projectID)
+		}
 		return
 	}
 	a.autoRunning = true
@@ -498,41 +513,59 @@ func (a *App) runAutoProfile(ctx context.Context, projectID string, force bool) 
 	if !found {
 		return fmt.Errorf("对端项目不存在")
 	}
-	if profile.Direction == "both" {
-		// Pull first so no local-only file is lost; then push local-only work.
-		if err := a.autoPass(ctx, projectID, project.Path, profile, "pull", true); err != nil {
-			return err
-		}
-		if err := a.autoPass(ctx, projectID, project.Path, profile, "push", false); err != nil {
-			return err
-		}
-		a.saveAutoBaseline(ctx, projectID, project.Path, project.Excludes)
-		return nil
+	keepBaseline := profile.ConflictKeep && (profile.Direction == "both" || profile.Direction == "pull")
+	var baseline map[string]autoBaselineEntry
+	if keepBaseline && profile.LastSuccess > 0 {
+		baseline = a.loadAutoBaseline(projectID, profile)
 	}
-	if err := a.autoPass(ctx, projectID, project.Path, profile, profile.Direction, profile.Direction == "pull"); err != nil {
+	direction := profile.Direction
+	if direction == "both" {
+		if _, err := a.autoPass(ctx, projectID, project.Path, profile, "pull", baseline); err != nil {
+			return err
+		}
+		direction = "push"
+	}
+	preview, err := a.autoPass(ctx, projectID, project.Path, profile, direction, baseline)
+	if err != nil {
 		return err
 	}
-	a.saveAutoBaseline(ctx, projectID, project.Path, project.Excludes)
+	if keepBaseline {
+		return a.saveAutoBaseline(projectID, profile, preview.Plan, direction, baseline)
+	}
 	return nil
 }
 
-func (a *App) autoPass(ctx context.Context, projectID, projectPath string, profile engine.AutoSync, direction string, conflicts bool) error {
+func (a *App) autoPass(ctx context.Context, projectID, projectPath string, profile engine.AutoSync, direction string, baseline map[string]autoBaselineEntry) (*Preview, error) {
 	cmd := Command{Kind: "project", Project: projectID, Remote: profile.RemoteID, Direction: direction, Mirror: profile.Mirror, Selections: []string{""}}
 	if err := a.prepare(ctx, cmd); err != nil {
-		return err
+		return nil, err
 	}
 	a.mu.Lock()
 	preview := a.preview
 	a.mu.Unlock()
-	if preview == nil || len(preview.Plan.Actions) == 0 {
-		return nil
+	if preview == nil {
+		return nil, fmt.Errorf("预览已失效，请重新检查")
 	}
-	if conflicts && profile.ConflictKeep {
-		if _, err := a.recordPullConflicts(ctx, projectPath, profile.PeerName, preview.Plan, profile.LastSuccess); err != nil {
-			return err
+	if len(preview.Plan.Actions) == 0 {
+		return preview, nil
+	}
+	if direction == "pull" && profile.ConflictKeep {
+		if _, err := a.recordPullConflicts(ctx, projectPath, profile.PeerName, preview.Plan, baseline); err != nil {
+			return nil, err
 		}
 	}
-	return a.submit(ctx, preview.ID)
+	result, err := a.submit(ctx, preview.ID)
+	if err != nil {
+		return nil, err
+	}
+	counts := engine.CountResults(result.Results, len(preview.Plan.Actions), true)
+	if incomplete := counts.Failed + counts.Skipped + counts.NotRun; incomplete > 0 {
+		if direction == "pull" && profile.Direction == "both" {
+			return nil, fmt.Errorf("拉取有 %d 项未完成，已停止本轮双向同步", incomplete)
+		}
+		return nil, fmt.Errorf("自动同步有 %d 项未完成，请查看传输结果", incomplete)
+	}
+	return preview, nil
 }
 
 func profileEnabled(a *App, projectID string) bool {
@@ -550,6 +583,9 @@ func profileConfigured(a *App, projectID string) bool {
 }
 
 func (a *App) hasActiveJobs() bool {
+	if a.fileTransferView().Active {
+		return true
+	}
 	a.service.Mu.Lock()
 	defer a.service.Mu.Unlock()
 	for _, job := range a.service.Jobs {
@@ -571,7 +607,7 @@ func autoProjectID(a *App, root string) string {
 	return ""
 }
 
-func (a *App) recordPullConflicts(ctx context.Context, projectRoot, peerName string, plan engine.Plan, lastRun float64) (int, error) {
+func (a *App) recordPullConflicts(ctx context.Context, projectRoot, peerName string, plan engine.Plan, baseline map[string]autoBaselineEntry) (int, error) {
 	run := time.Now().Format("20060102-150405") + "-" + engine.ID()[:8]
 	copyRoot := filepath.Join(projectRoot, ".lps-conflicts", run)
 	projectID := autoProjectID(a, projectRoot)
@@ -581,15 +617,6 @@ func (a *App) recordPullConflicts(ctx context.Context, projectRoot, peerName str
 		projectName = project.Name
 	}
 	a.service.Mu.Unlock()
-	// A completed previous run is a lightweight baseline. Files whose mtime is
-	// older than that run were already synchronized then, so a remote-only
-	// change is not a conflict. Files changed since the last run are the ones
-	// that deserve a keep-both copy. First run (lastRun == 0) is conservative.
-	baselineMap := a.loadAutoBaseline(projectID)
-	baseline := time.Time{}
-	if lastRun > 0 {
-		baseline = time.Unix(0, int64(lastRun*1e9)).Add(2 * time.Second)
-	}
 	copied := 0
 	seen := map[string]bool{}
 	var records []ConflictRecord
@@ -599,11 +626,7 @@ func (a *App) recordPullConflicts(ctx context.Context, projectRoot, peerName str
 			continue
 		}
 		seen[action.Path] = true
-		if base, hasBase := baselineMap[action.Path]; hasBase {
-			if matchesBaseline(*action.Before, base) {
-				continue
-			}
-		} else if !baseline.IsZero() && action.Before.MTime > 0 && time.Unix(0, action.Before.MTime).Before(baseline) {
+		if base, ok := baseline[action.Path]; ok && matchesBaseline(*action.Before, base) {
 			continue
 		}
 		if err := engine.CopyConflictFile(ctx, projectRoot, copyRoot, action.Path); err != nil {
@@ -685,14 +708,4 @@ func (a *App) clearConflictHistory() error {
 	}
 	a.changed()
 	return nil
-}
-
-func hasRetryForRoot(data, root string) bool {
-	root = filepath.Clean(root)
-	for _, retry := range engine.ListRetryViews(data) {
-		if strings.EqualFold(filepath.Clean(retry.Root), root) {
-			return true
-		}
-	}
-	return false
 }

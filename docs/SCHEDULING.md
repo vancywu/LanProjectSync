@@ -208,7 +208,7 @@ score(path) = (inFlightBytes + requestBytes) / rate_eff + rtt
 | S5 遥测 | `scheduling` 状态块 + 任务面板展示 | engine/app/frontend | 数字与内部一致；单路径不显示 | 完成 |
 | V1 验证 | 模拟器 + 文档 + 手工矩阵 | 实验报告 | 第 5 节门槛 | 模拟器与文档完成；真机矩阵按用户要求跳过 |
 
-依赖：S1 → S2 → S3；S4、S5 可与 S2 并行（文件不重叠）；V1 依赖 S2/S5。跨工作流的排期、人员假设与验收清单见 [工作计划](PLAN-SCHEDULING-FLUENT.md)。
+依赖：S1 → S2 → S3；S4、S5 可与 S2 并行（文件不重叠）；V1 依赖 S2/S5。原始排期、人员假设与验收门槛见 [调度与 Fluent 迁移计划](archive/SCHEDULING-AND-FLUENT-PLAN.md)。
 
 ## 7. 风险与回滚
 

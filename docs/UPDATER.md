@@ -3,8 +3,7 @@
 ## 调研结论
 
 - **Syncthing** 的自定义升级服务器允许把升级元数据和安装包放到自建/局域网端点，客户端仍验证升级包；这与本项目的“局域网优先、Gitee 兜底”一致。参考：[Custom Upgrade Server](https://docs.syncthing.net/users/custom-upgrades.html)。
-- 自更新应使用**独立 helper 进程**替换正在运行的 EXE，父进程退出后再 rename，失败时保留 `.previous` 回滚；这与当前实现方向一致。
-- Windows 上 EXE 替换失败/卡住的常见原因是旧进程不退出、杀毒软件短暂占用、跨卷复制和 rename 共享冲突。处理策略是：有界等待旧进程、必要时终止、复制/rename 重试、同卷 move 代替复制、健康检查超时回滚。
+- 自更新由独立助手进程接管。旧程序退出后，助手备份当前安装文件并运行 Inno Setup。
 - 局域网版本不能绕开签名：无论来源是 Gitee 还是 LAN，都用 embedded Ed25519 公钥验证 manifest，再按分块 SHA-256 校验 EXE。
 
 ## 来源选择
@@ -31,32 +30,25 @@
 - manifest 必须通过签名校验和有效期检查；
 - 下载/分块校验/安装流程与普通更新相同；
 - 安装后版本会回退到 Gitee 权威版本，界面会显示 downgrade 提示；
-- 安装 helper 仍保留 `.previous`，新版本启动失败会回滚到回退前版本。
+- 安装助手临时保留现有程序和前端资源。新版本启动失败时恢复原安装。
 
 `UseGitee` 不依赖“sequence 必须更大”的正常更新条件，这是唯一允许降低 sequence 的显式路径。
 
 ## 局域网如何真正成为更新源
 
-仅有“检查更新”时，peer 只分享自己发现的候选；一个手动安装的新版本主机可能没有候选，无法作为 LAN 源。现在：
-
-- 发布目录中的 `update-manifest.json` 会在启动时读取，并校验版本/sequence 与当前 EXE 一致；
-- 更新安装成功后，候选 manifest 会持久化到数据目录 `updates/share-manifest.json`；
-- 如果当前版本恰好等于 Gitee 最新版本，也会把该 manifest 保存为自身共享清单；
+- 启动时读取程序同级的 `update-manifest.json` 或数据目录中的共享清单，校验当前版本、序号及对应安装器；
+- 自动更新成功后，把清单保存到程序同级，并保留下载缓存中已验签的安装器。重启时从两者恢复局域网共享；
 - peer 的 `UpdateManifest` 优先返回已完整下载的候选；否则返回自身当前版本的签名 manifest；
-- `ReadUpdateChunk` 可从**当前 EXE** 按块提供数据，接收端仍逐块校验。
+- `ReadUpdateChunk` 从与签名清单匹配的安装器按块提供数据，接收端逐块校验。
 
-因此：一台主机只要带有 release 侧车 manifest，或曾经通过本更新器升级过，就能在无 Gitee 的情况下向其他主机分发自己的完整版本。
+手工部署后要作为局域网更新源，可将同一批发布生成的 `GeneralStore-Setup.exe` 和 `update-manifest.json` 一起放在程序目录。通过更新器安装时，下载缓存中的对应安装器也可用于共享。
 
-**注意**：只分发单个 EXE、且没有 `update-manifest.json` 的手动构建无法被验证和分享；需要把发布目录中的 manifest 一起放置，或先通过一次正常更新/构建流程生成。
+## 安装与回滚
 
-## 替换加速与防卡死
-
-- 同卷时先把已下载 EXE **move** 到目标目录临时文件，避免再次复制 16+ MB；跨卷才复制。
-- 所有关键文件操作（复制、删除旧备份、rename、回滚）带 12 次退避重试，覆盖杀毒软件/索引器的短暂 sharing violation。
-- helper 等待旧进程最多 10 秒；超时后终止已经 idle 的旧进程，不再无限等待。
-- 健康检查从 60 秒提升到 120 秒，轮询从 250ms 提升到 100ms；慢主机不会因 WebView/杀毒扫描稍慢就误回滚。
-- helper 在替换前失败时会重新启动旧程序，避免用户只看到程序消失。
-- `.previous`、rollback 和启动健康文件仍保留，安装失败可恢复。
+- 安装前等待当前文件任务和项目传输结束。更新助手等待旧进程退出，10 秒后可终止仍未退出的进程。
+- 助手先把程序、终端宿主和前端资源备份到安装目录下的 `data/update-rollback-*`，再静默运行安装包。
+- 新版前端需在 45 秒内写入启动确认。安装或启动确认失败时，助手恢复旧安装文件并重新启动。
+- 启动确认后移除临时回滚目录，保留当前版本的安装包供局域网共享。
 
 ## 验证
 
@@ -66,7 +58,7 @@
 - `TestLocalManifestServesCurrentExecutableChunks`
 - `TestPartialCandidateIsNotAdvertised`
 - `TestRetryFileOperationRetriesTransientFailure`
-- `TestMoveOrCopyRetryUsesFastMove`
+- `TestInstalledUpdateKeepsItsLANInstaller`
 - 全量 `go test ./...`、`go vet ./...`、前端 `npm run build`
 
 ## 参考

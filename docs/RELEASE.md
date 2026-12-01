@@ -1,14 +1,14 @@
 # 发布流程
 
-本文描述从源码到 `release-<version>` 目录的完整流程。发布物由两个文件组成：`LanProjectSync.exe` 和 `update-manifest.json`。两者应一起分发；局域网更新源会读取 EXE 旁的签名清单，若只复制 EXE，该设备仍可通过一次 Gitee/局域网更新获得并持久化清单。
+正式发布目录位于源码仓库外的 `releases/<version>/`。Gitee 更新源需要同一批构建生成的 `GeneralStore-Setup.exe` 和 `update-manifest.json`。便携分发使用 `GeneralStore-<version>-win64.zip`，其中包含程序、终端宿主和前端资源。
 
 ## 版本与序号
 
 版本号只有一个来源：[rewrite/VERSION](../rewrite/VERSION)。
 
 ```ini
-version = 0.10.7
-sequence = 34
+version = 0.14.5
+sequence = 61
 ```
 
 | 位置 | 作用 |
@@ -48,10 +48,10 @@ sequence = 34
 
 ```powershell
 .\build.ps1 `
-  -Version 0.2.7 `
-  -ReleaseSequence 15 `
+  -Version 0.14.5 `
+  -ReleaseSequence 61 `
   -UpdatePublicKeyPath C:\keys\update-signing.public.pem `
-  -Destination ..\release-0.2.7
+  -Destination ..\releases\0.14.5
 ```
 
 发布目录通常放在仓库的上一级目录，与源码仓库分开；下面的签名/校验命令都按这个布局给出路径。
@@ -61,7 +61,7 @@ sequence = 34
 1. 构建 React 前端和 Go 内核；
 2. 把版本、序号和 base64 公钥写入 `-ldflags`；
 3. 运行 `go test ./...`、`go vet ./...` 和 EXE 自检（可用 `-SkipChecks` 跳过）；
-4. 把 `LanProjectSync.exe` 复制到 `-Destination`（默认上一级目录）。
+4. 把 `GeneralStore.exe`、`GeneralStore-TermHost.exe` 和 `frontend/dist` 复制到 `-Destination`（默认上一级目录）。
 
 ### 不带更新能力的本地构建
 
@@ -75,9 +75,9 @@ sequence = 34
 
 ```powershell
 .\scripts\release.ps1 `
-  -Version 0.3.5 `
-  -Sequence 6 `
-  -Destination ..\release-0.3.5 `
+  -Version 0.14.5 `
+  -Sequence 61 `
+  -Destination ..\releases\0.14.5 `
   -PublicKeyPath C:\keys\update-signing.public.pem `
   -PrivateKeyPath C:\keys\update-signing.private.pem `
   -Notes "本次更新说明"
@@ -93,12 +93,12 @@ sequence = 34
 cd rewrite
 
 go run ./cmd/release `
-  -asset ..\..\release-0.2.7\LanProjectSync.exe `
-  -version 0.2.7 `
-  -sequence 15 `
+  -asset ..\..\releases\0.14.5\GeneralStore-Setup.exe `
+  -version 0.14.5 `
+  -sequence 61 `
   -notes "本次更新说明" `
   -private C:\keys\update-signing.private.pem `
-  -out ..\..\release-0.2.7\update-manifest.json
+  -out ..\..\releases\0.14.5\update-manifest.json
 ```
 
 输出包含：
@@ -108,11 +108,11 @@ go run ./cmd/release `
   "payload": {
     "product": "lan-project-sync",
     "channel": "stable",
-    "version": "0.2.7",
-    "sequence": 15,
+    "version": "0.14.5",
+    "sequence": 61,
     "platform": "windows",
     "arch": "amd64",
-    "asset": "LanProjectSync.exe",
+    "asset": "GeneralStore-Setup.exe",
     "size": 16351744,
     "sha256": "...",
     "chunk_size": 1048576,
@@ -135,24 +135,25 @@ go run ./cmd/release `
 cd rewrite
 
 go run ./cmd/release-verifier `
-  -exe ..\..\release-0.2.7\LanProjectSync.exe `
-  -manifest ..\..\release-0.2.7\update-manifest.json `
+  -exe ..\..\releases\0.14.5\GeneralStore-Setup.exe `
+  -app-exe ..\..\releases\0.14.5\GeneralStore.exe `
+  -manifest ..\..\releases\0.14.5\update-manifest.json `
   -public-key C:\keys\update-signing.public.pem `
-  -version 0.2.7 `
-  -sequence 15
+  -version 0.14.5 `
+  -sequence 61
 ```
 
 成功输出：
 
 ```text
-Verified version=0.2.7 sequence=15 size=16351744 chunks=16 sha256=...
+Verified version=0.14.5 sequence=61 size=... chunks=... sha256=...
 ```
 
 校验内容：
 
 1. 清单 Ed25519 签名与有效期；
-2. EXE 的 SHA-256、分块哈希、大小与清单一致；
-3. EXE 的 `-ldflags` 中包含清单版本、序号和同一把公钥；
+2. 安装器的 SHA-256、分块哈希、大小与清单一致；
+3. 应用 EXE 的 `-ldflags` 中包含清单版本、序号和同一把公钥；
 4. 可选地匹配 `-version` / `-sequence` 期望值。
 
 任一项不一致都会以非零退出码结束。
@@ -166,7 +167,7 @@ Verified version=0.2.7 sequence=15 size=16351744 chunks=16 sha256=...
 3. 如需完整内核自检：
 
 ```powershell
-.\LanProjectSync.exe --self-test .\self-test.json
+.\GeneralStore.exe --self-test .\self-test.json
 Get-Content .\self-test.json
 ```
 
@@ -178,14 +179,18 @@ Get-Content .\self-test.json
 LF 行尾，`sha256sum -c` 与 `certutil` 都能直接校验）：
 
 ```text
-release-<version>/
-├── LanProjectSync.exe
+releases/<version>/
+├── GeneralStore-Setup.exe
+├── GeneralStore.exe
+├── GeneralStore-TermHost.exe
+├── frontend/dist/
+├── app-version.txt
 ├── update-manifest.json
 ├── RELEASE-NOTES.md
 ├── install.ps1
 ├── uninstall.ps1
 ├── SHA256SUMS.txt
-└── LanProjectSync-<version>-win64.zip
+└── GeneralStore-<version>-win64.zip
 ```
 
 脚本最后一步会把 `CHANGELOG.md` 的"未发布"小节归档成本次的版本号，并重新留一个空的
@@ -195,10 +200,10 @@ release-<version>/
 可分发的渠道：
 
 - 局域网更新：客户端从附近设备或配置的发布源获取清单和分块。
-- 手动分发：同时提供 EXE 和签名清单；仅提供 EXE 会失去更新校验能力。
-- 更新服务器：上传两个文件，保持文件名不变。
+- 手动分发：提供安装器或便携 ZIP。
+- Gitee 更新源：上传 `GeneralStore-Setup.exe` 和 `update-manifest.json`。便携 ZIP 与校验和清单可一并附上。
 
-不要重命名 `LanProjectSync.exe`，清单中的 `asset` 字段固定为该名称。
+安装器在 Gitee 上使用清单 `asset` 字段对应的名称 `GeneralStore-Setup.exe`。
 
 ## 7. 发布检查清单
 
@@ -210,7 +215,7 @@ release-<version>/
 - [ ] `cmd/release` 生成清单
 - [ ] `cmd/release-verifier` 校验通过
 - [ ] 在干净设备完成冒烟测试
-- [ ] `release-<version>/` 只包含 EXE、两套清单、前端包、说明、安装脚本、校验和与发布 zip
+- [ ] `releases/<version>/` 包含安装器、便携程序与资源、更新清单、版本文件、说明、安装脚本、校验和与发布 ZIP
 - [ ] 私钥未进入仓库或发布物
 - [ ] `CHANGELOG.md` 的未发布小节已归档（`release.ps1` 自动完成）
 - [ ] 提交版本变更并记录发布
@@ -245,11 +250,11 @@ go run ./cmd/release `
 如果已有代码签名证书，可在构建/发布时传入证书指纹：
 
 ```powershell
-.\\build.ps1 -Version 0.9.0 -ReleaseSequence 13 `r
-  -UpdatePublicKeyPath C:\keys\update-signing.public.pem `r
-  -Destination ..\release-0.9.0 `r
+.\build.ps1 -Version 0.14.5 -ReleaseSequence 61 `
+  -UpdatePublicKeyPath C:\keys\update-signing.public.pem `
+  -Destination ..\releases\0.14.5 `
   -CodeSignThumbprint <CERT_SHA1_THUMBPRINT>
-```r
+```
 
 构建脚本会：
 
@@ -258,4 +263,4 @@ go run ./cmd/release `
 3. 运行 signtool verify /pa；
 4. 通过后才复制到发布目录。
 
-不传证书指纹时保持未签名构建，仅用于内部测试。
+Authenticode 用于 Windows 程序签名。更新校验使用发布脚本对安装器生成的 Ed25519 清单签名。

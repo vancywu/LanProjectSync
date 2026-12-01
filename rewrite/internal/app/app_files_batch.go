@@ -4,15 +4,38 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
+
+	"golang.org/x/sys/windows"
 
 	"lanprojectsync/internal/engine"
 )
+
+type FolderFile struct {
+	Size     int64   `json:"size"`
+	Modified float64 `json:"modified"`
+}
+
+type FolderTransfer struct {
+	Project   string                `json:"project"`
+	Remote    string                `json:"remote"`
+	Local     string                `json:"local"`
+	Upload    bool                  `json:"upload"`
+	Overwrite bool                  `json:"overwrite"`
+	Move      bool                  `json:"move"`
+	Completed map[string]FolderFile `json:"completed"`
+}
+
+type FolderTransferResult struct {
+	Completed map[string]FolderFile `json:"completed,omitempty"`
+	Error     string                `json:"error,omitempty"`
+}
 
 type uploadCandidate struct {
 	remote  string
@@ -22,94 +45,206 @@ type uploadCandidate struct {
 	dir     bool
 }
 
+func (c uploadCandidate) stamp() FolderFile {
+	return FolderFile{Size: c.size, Modified: float64(c.modTime) / 1e9}
+}
+
 type downloadCandidate struct {
 	remote string
 	local  string
-	size   int64
+	stamp  FolderFile
 }
 
-// uploadDirectory uses the file-workspace packet endpoint when available. The
-// packet carries a self-describing manifest, so the receiver can create the
-// directory tree and atomically commit each file without one HTTP request per
-// file. Files larger than the batch per-file limit continue through UploadFS.
-func (a *App) uploadDirectory(client *engine.Client, project, targetRoot, clean string, overwrite bool, ctx context.Context) (int, error) {
-	candidates := []uploadCandidate{{remote: targetRoot, dir: true}}
-	total := 0
-	err := filepath.WalkDir(clean, func(itemPath string, entry fs.DirEntry, walkErr error) error {
+func (a *App) TransferFolder(req FolderTransfer) FolderTransferResult {
+	if req.Completed == nil {
+		req.Completed = map[string]FolderFile{}
+	}
+	if _, err := a.transferFolder(req); err != nil {
+		return FolderTransferResult{Completed: req.Completed, Error: err.Error()}
+	}
+	return FolderTransferResult{}
+}
+
+func (a *App) transferFolder(req FolderTransfer) (int, error) {
+	a.mu.Lock()
+	client := a.client
+	a.mu.Unlock()
+	if client == nil {
+		return 0, fmt.Errorf("请先连接设备")
+	}
+	if req.Completed == nil {
+		req.Completed = map[string]FolderFile{}
+	}
+	if req.Move {
+		clear(req.Completed)
+	}
+	local, err := filepath.Abs(req.Local)
+	if err != nil {
+		return 0, err
+	}
+	remote := strings.Trim(strings.ReplaceAll(req.Remote, "\\", "/"), "/")
+	if req.Upload {
+		if internalLocalPath(local) || a.overlapsData(local) {
+			return 0, fmt.Errorf("内部目录不可传输")
+		}
+		ctx, finish, err := a.beginFileTransfer("上传", filepath.Base(local))
+		if err != nil {
+			return 0, err
+		}
+		defer finish()
+		if err := engine.ValidateRoot(local); err != nil {
+			return 0, err
+		}
+		return a.uploadDirectory(ctx, client, req, local, joinRemote(remote, filepath.Base(local)))
+	}
+	if req.Move && (remote == "" || !client.Info.Capabilities["files_safe_move"]) {
+		return 0, fmt.Errorf("请选择非共享根目录，并升级对端软件后再移动")
+	}
+	target := filepath.Join(local, path.Base(remote))
+	if internalLocalPath(target) || a.overlapsData(target) {
+		return 0, fmt.Errorf("不能写入内部目录")
+	}
+	ctx, finish, err := a.beginFileTransfer("下载", path.Base(remote))
+	if err != nil {
+		return 0, err
+	}
+	defer finish()
+	return a.downloadDirectory(ctx, client, req, remote, target)
+}
+
+func isLocalFileLink(info fs.FileInfo) bool {
+	attributes, ok := info.Sys().(*syscall.Win32FileAttributeData)
+	return info.Mode()&os.ModeSymlink != 0 || ok && attributes.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+func uploadTree(ctx context.Context, root, target string, move bool) ([]uploadCandidate, error) {
+	var candidates []uploadCandidate
+	files := 0
+	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if itemPath == clean {
-			return nil
+		info, err := entry.Info()
+		if err != nil {
+			return err
 		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		if engine.InternalPath(entry.Name()) {
+		if isLocalFileLink(info) || (name != root && engine.InternalPath(entry.Name())) {
+			if move {
+				return fmt.Errorf("目录含有无法移动的条目：%s", name)
+			}
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		rel, err := filepath.Rel(clean, itemPath)
+		if name == root && !entry.IsDir() {
+			return fmt.Errorf("请选择目录")
+		}
+		if !entry.IsDir() {
+			files++
+			if files > 50000 {
+				return fmt.Errorf("单次目录上传超过 50000 个文件")
+			}
+		}
+		rel, err := filepath.Rel(root, name)
 		if err != nil {
 			return err
 		}
-		rel = filepath.ToSlash(rel)
-		remoteRel := joinRemote(targetRoot, rel)
-		info, err := entry.Info()
-		if err != nil {
-			return err
+		candidate := uploadCandidate{remote: joinRemote(target, filepath.ToSlash(rel)), local: name, dir: entry.IsDir()}
+		if !candidate.dir {
+			candidate.size = info.Size()
+			candidate.modTime = info.ModTime().UnixNano()
 		}
-		if entry.IsDir() {
-			candidates = append(candidates, uploadCandidate{remote: remoteRel, dir: true})
-			return nil
-		}
-		if total >= 50000 {
-			return fmt.Errorf("单次目录上传超过 50000 个文件")
-		}
-		total++
-		candidates = append(candidates, uploadCandidate{
-			remote: remoteRel, local: itemPath, size: info.Size(), modTime: info.ModTime().UnixNano(),
-		})
+		candidates = append(candidates, candidate)
 		return nil
 	})
+	return candidates, err
+}
+
+func remoteFolderFileSizes(ctx context.Context, client *engine.Client, project, folder string) map[string]int64 {
+	files := map[string]int64{}
+	for offset := 0; ; {
+		listCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		page, err := client.ListFS(listCtx, project, folder, offset)
+		cancel()
+		if err != nil {
+			return files
+		}
+		for _, entry := range page.Entries {
+			if !entry.Dir && !entry.Link {
+				files[entry.Path] = entry.Size
+			}
+		}
+		if page.NextOffset <= offset {
+			return files
+		}
+		offset = page.NextOffset
+	}
+}
+
+func (a *App) uploadDirectory(ctx context.Context, client *engine.Client, req FolderTransfer, source, target string) (int, error) {
+	candidates, err := uploadTree(ctx, source, target, req.Move)
 	if err != nil {
 		return 0, err
 	}
-	a.setFileTransfer("上传", filepath.Base(clean), 0, total, 0)
-	defer a.clearFileTransfer()
+	pending := make([]uploadCandidate, 0, len(candidates))
+	targetFiles := map[string]map[string]int64{}
+	count, total := 0, 0
+	for _, candidate := range candidates {
+		if !candidate.dir {
+			total++
+			if stamp, ok := req.Completed[candidate.remote]; ok && stamp == candidate.stamp() {
+				parent := path.Dir(candidate.remote)
+				sizes, found := targetFiles[parent]
+				if !found {
+					sizes = remoteFolderFileSizes(ctx, client, req.Project, parent)
+					targetFiles[parent] = sizes
+				}
+				if size, exists := sizes[candidate.remote]; exists && size == stamp.Size {
+					count++
+					continue
+				}
+			}
+		}
+		pending = append(pending, candidate)
+	}
+	a.setFileTransfer("上传", filepath.Base(source), count, total, 0)
 	maxFiles, maxPayload, maxFile := engine.FileBatchLimits()
 	batch := client.Info.Capabilities["files_batch"]
-	count := 0
 	var bytes int64
 	var group []engine.FileBatchSource
-	groupBytes := int64(0)
+	var groupBytes int64
 	flush := func() error {
 		if len(group) == 0 {
 			return nil
 		}
 		current := group[0].Path
 		var wire int64
-		result, err := client.BatchUploadFS(ctx, project, group, overwrite, func(n int64) {
+		result, err := client.BatchUploadFS(ctx, req.Project, group, req.Overwrite, func(n int64) {
 			wire += n
 			a.setFileTransfer("上传", current, count, total, bytes+wire)
 		})
-		if err != nil {
-			return err
+		completed := result.Files
+		for _, item := range group {
+			if completed == 0 {
+				break
+			}
+			if !item.Dir {
+				req.Completed[item.Path] = FolderFile{Size: item.Size, Modified: float64(item.ModTime) / 1e9}
+				completed--
+			}
 		}
 		count += result.Files
 		bytes += result.Bytes
-		group = nil
-		groupBytes = 0
+		group, groupBytes = nil, 0
 		a.setFileTransfer("上传", current, count, total, bytes)
-		return nil
+		return err
 	}
 	if batch {
-		for _, candidate := range candidates {
+		for _, candidate := range pending {
 			if !candidate.dir && candidate.size > maxFile {
 				continue
 			}
@@ -122,172 +257,214 @@ func (a *App) uploadDirectory(client *engine.Client, project, targetRoot, clean 
 				Path: candidate.remote, LocalPath: candidate.local, Size: candidate.size,
 				ModTime: candidate.modTime, Dir: candidate.dir,
 			})
-			if !candidate.dir {
-				groupBytes += candidate.size
-			}
-		}
-		if err := flush(); err != nil {
-			return count, err
-		}
-	}
-	for _, candidate := range candidates {
-		if candidate.dir {
-			if !batch {
-				if err := a.ensureRemoteDir(client, project, candidate.remote); err != nil {
-					return count, err
-				}
-			}
-			continue
-		}
-		if batch && candidate.size <= maxFile {
-			continue
-		}
-		if err := a.ensureRemoteDir(client, project, path.Dir(candidate.remote)); err != nil {
-			return count, err
-		}
-		ctxFile, cancelFile := context.WithTimeout(ctx, time.Hour)
-		_, err := client.UploadFS(ctxFile, project, candidate.remote, candidate.local, overwrite, a.setFileTransferBytes)
-		cancelFile()
-		if err != nil {
-			return count, err
-		}
-		count++
-		bytes += candidate.size
-		a.setFileTransfer("上传", strings.TrimPrefix(candidate.remote, targetRoot+"/"), count, total, bytes)
-	}
-	return count, nil
-}
-
-// containedJoin resolves a slash-separated relative path below root and refuses
-// any result that escapes it. The remote listing is untrusted input.
-func containedJoin(root, rel string) (string, error) {
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return "", err
-	}
-	target := filepath.Join(absRoot, filepath.FromSlash(rel))
-	check, err := filepath.Rel(absRoot, target)
-	if err != nil || check == ".." || strings.HasPrefix(check, ".."+string(os.PathSeparator)) {
-		return "", fmt.Errorf("目标路径越界：%s", rel)
-	}
-	return target, nil
-}
-
-// downloadDirectory first builds the remote tree locally, then downloads small
-// files in packets and falls back to one-file downloads for the large tail.
-func (a *App) downloadDirectory(client *engine.Client, project, remotePath, targetRoot string, overwrite bool, ctx context.Context) (int, error) {
-	var candidates []downloadCandidate
-	total := 0
-	var walk func(rel, localRel string) error
-	walk = func(rel, localRel string) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		listCtx, cancelList := context.WithTimeout(ctx, 20*time.Second)
-		route := "/fs/list?project=" + url.QueryEscape(project) + "&path=" + url.QueryEscape(rel)
-		var listing FileListing
-		err := client.Call(listCtx, "GET", route, nil, &listing, "")
-		cancelList()
-		if err != nil {
-			return err
-		}
-		if listing.Truncated {
-			return fmt.Errorf("目录 %q 条目过多（已截断），请改用项目同步", rel)
-		}
-		for _, entry := range listing.Entries {
-			if entry.Link || engine.InternalPath(entry.Name) {
-				continue
-			}
-			if err := validBaseName(entry.Name); err != nil {
-				return fmt.Errorf("对端返回了无法安全保存的名称 %q：%w", entry.Name, err)
-			}
-			nextLocal := path.Join(localRel, entry.Name)
-			localTarget, err := containedJoin(targetRoot, nextLocal)
-			if err != nil {
-				return err
-			}
-			if entry.Dir {
-				if err := os.MkdirAll(localTarget, 0700); err != nil {
-					return err
-				}
-				if err := walk(entry.Path, nextLocal); err != nil {
-					return err
-				}
-				continue
-			}
-			if total >= 50000 {
-				return fmt.Errorf("单次目录下载超过 50000 个文件")
-			}
-			total++
-			candidates = append(candidates, downloadCandidate{remote: entry.Path, local: nextLocal, size: entry.Size})
-		}
-		return nil
-	}
-	if err := walk(remotePath, ""); err != nil {
-		return 0, err
-	}
-	a.setFileTransfer("下载", path.Base(remotePath), 0, total, 0)
-	defer a.clearFileTransfer()
-	maxFiles, maxPayload, maxFile := engine.FileBatchLimits()
-	batch := client.Info.Capabilities["files_batch"]
-	count := 0
-	var bytes int64
-	var group []engine.FileBatchTarget
-	groupBytes := int64(0)
-	flush := func() error {
-		if len(group) == 0 {
-			return nil
-		}
-		current := group[0].RemotePath
-		var wire int64
-		result, err := client.BatchDownloadFS(ctx, project, targetRoot, group, overwrite, func(n int64) {
-			wire += n
-			a.setFileTransfer("下载", current, count, total, bytes+wire)
-		})
-		if err != nil {
-			return err
-		}
-		count += result.Files
-		bytes += result.Bytes
-		group = nil
-		groupBytes = 0
-		a.setFileTransfer("下载", current, count, total, bytes)
-		return nil
-	}
-	if batch {
-		for _, candidate := range candidates {
-			if candidate.size > maxFile {
-				continue
-			}
-			if len(group) >= maxFiles || groupBytes+candidate.size > maxPayload {
-				if err := flush(); err != nil {
-					return count, err
-				}
-			}
-			group = append(group, engine.FileBatchTarget{RemotePath: candidate.remote, LocalName: candidate.local})
 			groupBytes += candidate.size
 		}
 		if err := flush(); err != nil {
 			return count, err
 		}
 	}
-	for _, candidate := range candidates {
+	for _, candidate := range pending {
+		if candidate.dir {
+			if !batch {
+				if err := ensureRemoteDir(ctx, client, req.Project, candidate.remote); err != nil {
+					return count, err
+				}
+			}
+			continue
+		}
 		if batch && candidate.size <= maxFile {
 			continue
 		}
-		target, err := containedJoin(targetRoot, candidate.local)
+		ctxFile, cancel := context.WithTimeout(ctx, time.Hour)
+		n, err := client.UploadFS(ctxFile, req.Project, candidate.remote, candidate.local, req.Overwrite, a.setFileTransferBytes)
+		cancel()
 		if err != nil {
 			return count, err
 		}
-		ctxFile, cancelFile := context.WithTimeout(ctx, time.Hour)
-		n, err := client.DownloadFS(ctxFile, project, candidate.remote, target, overwrite, a.setFileTransferBytes)
-		cancelFile()
-		if err != nil {
-			return count, err
-		}
+		req.Completed[candidate.remote] = candidate.stamp()
 		count++
 		bytes += n
-		a.setFileTransfer("下载", candidate.remote, count, total, bytes)
+		a.setFileTransfer("上传", candidate.remote, count, total, bytes)
+	}
+	if req.Move {
+		current, err := uploadTree(ctx, source, target, true)
+		if err != nil {
+			return count, err
+		}
+		if !slices.Equal(candidates, current) {
+			return count, fmt.Errorf("上传期间源目录已变化，源目录已保留")
+		}
+		if err := ctx.Err(); err != nil {
+			return count, err
+		}
+		return count, a.LocalDelete(source)
+	}
+	return count, nil
+}
+
+func downloadTree(ctx context.Context, client *engine.Client, project, source string, move bool) ([]downloadCandidate, []string, error) {
+	var files []downloadCandidate
+	dirs := []string{""}
+	var walk func(rel, localRel string) error
+	walk = func(rel, localRel string) error {
+		for offset := 0; ; {
+			listCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			listing, err := client.ListFS(listCtx, project, rel, offset)
+			cancel()
+			if err != nil {
+				return err
+			}
+			if move && listing.Skipped > 0 {
+				return fmt.Errorf("目录含有无法移动的条目：%s", rel)
+			}
+			if move && listing.ReadOnly {
+				return fmt.Errorf("对端项目为只读，无法剪切目录")
+			}
+			for _, entry := range listing.Entries {
+				if entry.Link || engine.InternalPath(entry.Name) {
+					if move {
+						return fmt.Errorf("目录含有无法移动的条目：%s", entry.Path)
+					}
+					continue
+				}
+				if err := validBaseName(entry.Name); err != nil {
+					return fmt.Errorf("对端返回了无法保存的名称 %q：%w", entry.Name, err)
+				}
+				child := path.Join(localRel, entry.Name)
+				if entry.Dir {
+					dirs = append(dirs, child)
+					if err := walk(entry.Path, child); err != nil {
+						return err
+					}
+					continue
+				}
+				if len(files) >= 50000 {
+					return fmt.Errorf("单次目录下载超过 50000 个文件")
+				}
+				files = append(files, downloadCandidate{remote: entry.Path, local: child, stamp: FolderFile{Size: entry.Size, Modified: entry.Modified}})
+			}
+			if !listing.Truncated {
+				return nil
+			}
+			if listing.NextOffset <= offset {
+				return fmt.Errorf("对端只提供目录 %q 的前 2000 项，请升级对端或使用项目同步", rel)
+			}
+			offset = listing.NextOffset
+		}
+	}
+	err := walk(source, "")
+	return files, dirs, err
+}
+
+func containedJoin(root, rel string) (string, error) {
+	target := filepath.Join(root, filepath.FromSlash(rel))
+	check, err := filepath.Rel(root, target)
+	if err != nil || check == ".." || strings.HasPrefix(check, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("目标路径越界：%s", rel)
+	}
+	return target, nil
+}
+
+func (a *App) downloadDirectory(ctx context.Context, client *engine.Client, req FolderTransfer, source, target string) (int, error) {
+	files, dirs, err := downloadTree(ctx, client, req.Project, source, req.Move)
+	if err != nil {
+		return 0, err
+	}
+	for _, dir := range dirs {
+		localDir, err := containedJoin(target, dir)
+		if err != nil {
+			return 0, err
+		}
+		if err := os.MkdirAll(localDir, 0700); err != nil {
+			return 0, err
+		}
+	}
+	pending := make([]downloadCandidate, 0, len(files))
+	count := 0
+	for _, file := range files {
+		if stamp, ok := req.Completed[file.remote]; ok && stamp == file.stamp {
+			localFile := filepath.Join(target, filepath.FromSlash(file.local))
+			if info, err := os.Lstat(localFile); err == nil && info.Mode().IsRegular() && !isLocalFileLink(info) && info.Size() == stamp.Size {
+				count++
+				continue
+			}
+		}
+		pending = append(pending, file)
+	}
+	a.setFileTransfer("下载", path.Base(source), count, len(files), 0)
+	maxFiles, maxPayload, maxFile := engine.FileBatchLimits()
+	batch := client.Info.Capabilities["files_batch"]
+	var bytes int64
+	var group []engine.FileBatchTarget
+	var groupFiles []downloadCandidate
+	var groupBytes int64
+	flush := func() error {
+		if len(group) == 0 {
+			return nil
+		}
+		current := group[0].RemotePath
+		var wire int64
+		result, err := client.BatchDownloadFS(ctx, req.Project, target, group, req.Overwrite, func(n int64) {
+			wire += n
+			a.setFileTransfer("下载", current, count, len(files), bytes+wire)
+		})
+		for _, item := range groupFiles[:result.Files] {
+			req.Completed[item.remote] = item.stamp
+		}
+		count += result.Files
+		bytes += result.Bytes
+		group, groupFiles, groupBytes = nil, nil, 0
+		a.setFileTransfer("下载", current, count, len(files), bytes)
+		return err
+	}
+	if batch {
+		for _, file := range pending {
+			if file.stamp.Size > maxFile {
+				continue
+			}
+			if len(group) >= maxFiles || groupBytes+file.stamp.Size > maxPayload {
+				if err := flush(); err != nil {
+					return count, err
+				}
+			}
+			group = append(group, engine.FileBatchTarget{RemotePath: file.remote, LocalName: file.local})
+			groupFiles = append(groupFiles, file)
+			groupBytes += file.stamp.Size
+		}
+		if err := flush(); err != nil {
+			return count, err
+		}
+	}
+	for _, file := range pending {
+		if batch && file.stamp.Size <= maxFile {
+			continue
+		}
+		localFile, err := containedJoin(target, file.local)
+		if err != nil {
+			return count, err
+		}
+		ctxFile, cancel := context.WithTimeout(ctx, time.Hour)
+		n, err := client.DownloadFS(ctxFile, req.Project, file.remote, localFile, req.Overwrite, a.setFileTransferBytes)
+		cancel()
+		if err != nil {
+			return count, err
+		}
+		req.Completed[file.remote] = file.stamp
+		count++
+		bytes += n
+		a.setFileTransfer("下载", file.remote, count, len(files), bytes)
+	}
+	if req.Move {
+		current, currentDirs, err := downloadTree(ctx, client, req.Project, source, true)
+		if err != nil {
+			return count, err
+		}
+		if !slices.Equal(files, current) || !slices.Equal(dirs, currentDirs) {
+			return count, fmt.Errorf("下载期间源目录已变化，源目录已保留")
+		}
+		deleteCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		return count, client.Call(deleteCtx, "POST", "/fs/op", map[string]string{"project": req.Project, "op": "delete", "path": source}, nil, "")
 	}
 	return count, nil
 }

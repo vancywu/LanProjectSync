@@ -48,8 +48,10 @@ func cleanupStage(data, root, id string) {
 	os.RemoveAll(filepath.Join(data, "staging", id))
 }
 
-// CleanupTransferStage is used by the app after a successful pull resume whose
-// stage was deliberately kept across the interrupted attempt.
+// CleanupTransferStage releases a pull's resume stage. A partial apply may
+// already have handed the same stage to the failed-file retry record.
 func CleanupTransferStage(data, root, id string) {
-	cleanupStage(data, root, id)
+	if !RetryExists(data, id) {
+		cleanupStage(data, root, id)
+	}
 }

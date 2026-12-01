@@ -70,8 +70,7 @@ export default function PageBar({ title, icon, badge, meta, actions, children, c
         </div>
         {meta ? <span className={styles.meta}>{meta}</span> : null}
       </div>
-      <span className={styles.grow} />
-      {children}
+      <div className={styles.grow}>{children}</div>
       {actions ? <div className={styles.actions}>{actions}</div> : null}
     </header>
   );

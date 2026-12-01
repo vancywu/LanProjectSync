@@ -219,6 +219,7 @@ interface Props {
   onForward: () => void;
   onUp: () => void;
   onRefresh: () => void;
+  onMore?: () => void;
   onNewFolder: () => void;
   onSelect: (entry: FileEntry, event: ReactMouseEvent, visiblePaths: string[]) => void;
   onSelectPaths: (paths: string[], additive: boolean) => void;
@@ -531,7 +532,9 @@ export default function FilePane(props: Props) {
         </span>
         {props.listing && (props.listing.read_only || !props.canWrite) ? <Text size={200}>只读</Text> : null}
         <span className={styles.grow} />
-        {props.listing?.truncated ? <Text size={200}>目录过大，仅显示前 2000 项</Text> : null}
+        {props.listing?.next_offset && props.onMore
+          ? <Button size="small" appearance="subtle" disabled={props.loading} onClick={props.onMore}>加载更多</Button>
+          : props.listing?.truncated ? <Text size={200}>对端仅提供前 2000 项</Text> : null}
       </div>
     </section>
   );

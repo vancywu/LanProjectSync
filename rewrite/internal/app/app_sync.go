@@ -214,9 +214,11 @@ func (a *App) prepareProject(ctx context.Context, cmd *Command, direction string
 	if mapping == nil {
 		mapping = map[string]string{}
 	}
-	mapping[cmd.Project] = cmd.Remote
-	a.cfg.Mappings[peer.ID] = mapping
-	a.save()
+	if mapping[cmd.Project] != cmd.Remote {
+		mapping[cmd.Project] = cmd.Remote
+		a.cfg.Mappings[peer.ID] = mapping
+		a.save()
+	}
 	a.service.Mu.Unlock()
 	rules, e := engine.MergeRules(project.Excludes, remote.Excludes)
 	if e != nil {
@@ -800,23 +802,23 @@ func (a *App) writeOutgoingSnapshot(saved map[string]engine.JobView) {
 	a.diskMu.Unlock()
 }
 
-func (a *App) submit(ctx context.Context, id string) error {
+func (a *App) submit(ctx context.Context, id string) (engine.Status, error) {
 	a.mu.Lock()
 	p := a.preview
 	if p == nil || p.ID != id || p.Client != a.client {
 		a.mu.Unlock()
-		return fmt.Errorf("预览已失效，请重新检查")
+		return engine.Status{}, fmt.Errorf("预览已失效，请重新检查")
 	}
 	a.mu.Unlock()
 	if len(p.Plan.Actions) == 0 {
-		return fmt.Errorf("无需同步")
+		return engine.Status{}, fmt.Errorf("无需同步")
 	}
 	requestID := engine.ID()
 	report, finish := a.relay(ctx, p.Client, "request", true, requestID)
 	defer finish()
 	unlockPaths, lockErr := a.lockPreviewPaths(p)
 	if lockErr != nil {
-		return lockErr
+		return engine.Status{}, lockErr
 	}
 	defer unlockPaths()
 	a.service.Mu.Lock()
@@ -837,7 +839,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 	if req.Kind == "project" && p.Client.Info.Capabilities["auto_approval"] {
 		token, tokenErr := a.autoApprovalToken(p)
 		if tokenErr != nil {
-			return fmt.Errorf("读取自动批准凭据失败：%w", tokenErr)
+			return engine.Status{}, fmt.Errorf("读取自动批准凭据失败：%w", tokenErr)
 		}
 		req.AutoToken = token
 	}
@@ -851,7 +853,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 			break
 		}
 		if ctx.Err() != nil {
-			return engine.ErrCancelled
+			return engine.Status{}, engine.ErrCancelled
 		}
 		if !engine.IsRetryableTransferError(e) {
 			break
@@ -859,7 +861,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 		time.Sleep(time.Duration(i+1) * 250 * time.Millisecond)
 	}
 	if e != nil {
-		return e
+		return engine.Status{}, e
 	}
 	out := engine.JobView{ID: response.ID, Name: p.Name, Kind: req.Kind, Direction: p.Direction, Requester: requester, Created: engine.Now(), Summary: p.Metrics, State: "waiting", Outgoing: true}
 	transferCtl := engine.NewTransferControl()
@@ -928,7 +930,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 	report(engine.Progress{Phase: "approval"})
 	state, approveErr := waitApproval(ctx, p.Client, response.ID)
 	if approveErr != nil {
-		return approveErr
+		return engine.Status{}, approveErr
 	}
 	out.State = "approved"
 	out.Message = "对方已批准"
@@ -964,7 +966,7 @@ func (a *App) submit(ctx context.Context, id string) error {
 			Grant: state.Grant, SourceRoot: p.Project.Path, Plan: plan,
 			Rules: p.Project.Excludes, Created: engine.Now(), Touched: engine.Now(),
 		}); err != nil {
-			return fmt.Errorf("保存续传记录失败：%w", err)
+			return engine.Status{}, fmt.Errorf("保存续传记录失败：%w", err)
 		}
 		resumeSaved = true
 	}
@@ -981,23 +983,22 @@ func (a *App) submit(ctx context.Context, id string) error {
 	transferStatus = result
 	if e != nil {
 		cancelled = errors.Is(e, engine.ErrCancelled)
-		return e
+		return result, e
 	}
 	failed = false
 	if req.Resume {
 		if err := a.removeResume(response.ID); err != nil {
 			a.Log("清理续传记录失败：" + err.Error())
+		} else if p.Direction == "pull" {
+			engine.CleanupTransferStage(a.data, p.Project.Path, response.ID)
 		}
-	}
-	if p.Direction == "pull" {
-		engine.CleanupTransferStage(a.data, p.Project.Path, response.ID)
 	}
 	a.mu.Lock()
 	a.message = result.Message
 	a.preview = nil
 	a.clearManifestCacheLocked()
 	a.mu.Unlock()
-	return nil
+	return result, nil
 }
 
 // pathLess orders paths segment by segment without allocating normalized keys.

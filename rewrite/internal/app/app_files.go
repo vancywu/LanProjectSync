@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -44,15 +43,31 @@ func (a *App) fileTransferView() FileTransfer {
 	return a.fileTransfer
 }
 
-func (a *App) setFileTransfer(op, current string, done, total int, bytes int64, cancel ...context.CancelFunc) {
+func (a *App) beginFileTransfer(op, current string) (context.Context, func(), error) {
+	a.fileTransferMu.Lock()
+	if a.fileTransfer.Active {
+		a.fileTransferMu.Unlock()
+		return nil, nil, fmt.Errorf("已有文件任务正在运行")
+	}
+	ctx, cancel := context.WithCancel(a.task)
+	a.fileTransferCancel = cancel
+	a.fileTransfer = FileTransfer{Active: true, Op: op, Current: current}
+	a.fileProgressAt = time.Now()
+	a.fileSpeedAt = a.fileProgressAt
+	a.fileTransferMu.Unlock()
+	a.changed()
+	return ctx, func() {
+		cancel()
+		a.clearFileTransfer()
+	}, nil
+}
+
+func (a *App) setFileTransfer(op, current string, done, total int, bytes int64) {
 	a.fileTransferMu.Lock()
 	a.fileTransfer = FileTransfer{Active: true, Op: op, Current: current, Done: done, Total: total, Bytes: bytes}
 	a.fileProgressAt = time.Now()
 	a.fileSpeedAt = time.Now()
 	a.fileSpeedDone = 0
-	if len(cancel) > 0 {
-		a.fileTransferCancel = cancel[0]
-	}
 	a.fileTransferMu.Unlock()
 	a.changed()
 }
@@ -108,24 +123,6 @@ func (a *App) CancelFileTransfer() {
 	}
 }
 
-type FileEntry struct {
-	Name     string  `json:"name"`
-	Path     string  `json:"path"`
-	Dir      bool    `json:"dir"`
-	Link     bool    `json:"link"`
-	Size     int64   `json:"size"`
-	Modified float64 `json:"modified"`
-	Mode     string  `json:"mode"`
-}
-
-type FileListing struct {
-	Path      string      `json:"path"`
-	Parent    string      `json:"parent"`
-	Entries   []FileEntry `json:"entries"`
-	Truncated bool        `json:"truncated"`
-	ReadOnly  bool        `json:"read_only"`
-}
-
 func (a *App) FileRoots() []FileRoot {
 	roots := []FileRoot{}
 	seen := map[string]bool{}
@@ -161,7 +158,29 @@ func (a *App) FileRoots() []FileRoot {
 	return roots
 }
 
-func (a *App) LocalFiles(path string) (*FileListing, error) {
+func (a *App) LocalFiles(path string) (*engine.FileListing, error) {
+	return a.FilePage("", path, 0)
+}
+
+func (a *App) RemoteFiles(project, path string) (*engine.FileListing, error) {
+	if project == "" {
+		return nil, fmt.Errorf("请选择对端项目")
+	}
+	return a.FilePage(project, path, 0)
+}
+
+func (a *App) FilePage(project, path string, offset int) (*engine.FileListing, error) {
+	if project != "" {
+		a.mu.Lock()
+		client := a.client
+		a.mu.Unlock()
+		if client == nil {
+			return nil, fmt.Errorf("请先连接设备")
+		}
+		ctx, cancel := context.WithTimeout(a.task, 20*time.Second)
+		defer cancel()
+		return client.ListFS(ctx, project, path, offset)
+	}
 	if strings.TrimSpace(path) == "" {
 		return nil, fmt.Errorf("路径不能为空")
 	}
@@ -172,48 +191,17 @@ func (a *App) LocalFiles(path string) (*FileListing, error) {
 	if internalLocalPath(abs) {
 		return nil, fmt.Errorf("内部目录不可访问")
 	}
-	entries, err := os.ReadDir(abs)
+	dir, err := os.Open(abs)
 	if err != nil {
 		return nil, err
 	}
-	listing := &FileListing{Path: abs, Parent: localParent(abs), Entries: make([]FileEntry, 0, len(entries))}
-	for _, entry := range entries {
-		if engine.InternalPath(entry.Name()) {
-			continue
-		}
-		info, infoErr := entry.Info()
-		if infoErr != nil {
-			continue
-		}
-		listing.Entries = append(listing.Entries, FileEntry{
-			Name: entry.Name(), Path: filepath.Join(abs, entry.Name()),
-			Dir: entry.IsDir(), Link: info.Mode()&os.ModeSymlink != 0,
-			Size: info.Size(), Modified: float64(info.ModTime().UnixNano()) / 1e9, Mode: info.Mode().String(),
-		})
-	}
-	sortFileEntries(listing.Entries)
-	if len(listing.Entries) > 2000 {
-		listing.Entries = listing.Entries[:2000]
-		listing.Truncated = true
-	}
-	return listing, nil
-}
-
-func (a *App) RemoteFiles(project, path string) (*FileListing, error) {
-	a.mu.Lock()
-	client := a.client
-	a.mu.Unlock()
-	if client == nil {
-		return nil, fmt.Errorf("请先连接设备")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	route := "/fs/list?project=" + url.QueryEscape(project) + "&path=" + url.QueryEscape(path)
-	var listing FileListing
-	if err := client.Call(ctx, "GET", route, nil, &listing, ""); err != nil {
+	defer dir.Close()
+	listing, err := engine.ReadFilePage(dir, abs, abs, offset, false)
+	if err != nil {
 		return nil, err
 	}
-	return &listing, nil
+	listing.Parent = localParent(abs)
+	return listing, nil
 }
 
 func canCreateInLocalDir(dir string) bool {
@@ -326,10 +314,13 @@ func (a *App) UploadFile(project, remotePath, localPath string, overwrite bool) 
 	if client == nil {
 		return 0, fmt.Errorf("请先连接设备")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	ctx, finish, err := a.beginFileTransfer("上传", filepath.Base(localPath))
+	if err != nil {
+		return 0, err
+	}
+	defer finish()
+	ctx, cancel := context.WithTimeout(ctx, time.Hour)
 	defer cancel()
-	a.setFileTransfer("上传", filepath.Base(localPath), 0, 1, 0, cancel)
-	defer a.clearFileTransfer()
 	n, err := client.UploadFS(ctx, project, remotePath, localPath, overwrite, a.setFileTransferBytes)
 	if err == nil {
 		a.setFileTransfer("上传", filepath.Base(localPath), 1, 1, n)
@@ -344,10 +335,13 @@ func (a *App) DownloadFile(project, remotePath, localPath string, overwrite bool
 	if client == nil {
 		return 0, fmt.Errorf("请先连接设备")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	ctx, finish, err := a.beginFileTransfer("下载", path.Base(remotePath))
+	if err != nil {
+		return 0, err
+	}
+	defer finish()
+	ctx, cancel := context.WithTimeout(ctx, time.Hour)
 	defer cancel()
-	a.setFileTransfer("下载", path.Base(remotePath), 0, 1, 0, cancel)
-	defer a.clearFileTransfer()
 	n, err := client.DownloadFS(ctx, project, remotePath, localPath, overwrite, a.setFileTransferBytes)
 	if err == nil {
 		a.setFileTransfer("下载", path.Base(remotePath), 1, 1, n)
@@ -367,8 +361,8 @@ func joinRemote(base, name string) string {
 	return path.Join(base, name)
 }
 
-func (a *App) ensureRemoteDir(client *engine.Client, project, remotePath string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+func ensureRemoteDir(ctx context.Context, client *engine.Client, project, remotePath string) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var reply map[string]any
 	return client.Call(ctx, "POST", "/fs/op", map[string]string{
@@ -377,12 +371,6 @@ func (a *App) ensureRemoteDir(client *engine.Client, project, remotePath string)
 }
 
 func (a *App) UploadPath(project, remoteBase, localPath string, overwrite bool) (int, error) {
-	a.mu.Lock()
-	client := a.client
-	a.mu.Unlock()
-	if client == nil {
-		return 0, fmt.Errorf("请先连接设备")
-	}
 	clean, err := filepath.Abs(localPath)
 	if err != nil {
 		return 0, err
@@ -398,53 +386,24 @@ func (a *App) UploadPath(project, remoteBase, localPath string, overwrite bool) 
 		return 0, fmt.Errorf("不传输符号链接")
 	}
 	if !info.IsDir() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
-		defer cancel()
-		a.setFileTransfer("上传", filepath.Base(clean), 0, 1, info.Size(), cancel)
-		defer a.clearFileTransfer()
-		_, err := client.UploadFS(ctx, project, joinRemote(remoteBase, filepath.Base(clean)), clean, overwrite, a.setFileTransferBytes)
-		if err != nil {
+		if _, err := a.UploadFile(project, joinRemote(remoteBase, filepath.Base(clean)), clean, overwrite); err != nil {
 			return 0, err
 		}
-		a.setFileTransfer("上传", filepath.Base(clean), 1, 1, info.Size())
 		return 1, nil
 	}
-	targetRoot := joinRemote(remoteBase, filepath.Base(clean))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	a.setFileTransfer("上传", filepath.Base(clean), 0, 0, 0, cancel)
-	defer a.clearFileTransfer()
-	return a.uploadDirectory(client, project, targetRoot, clean, overwrite, ctx)
+	return a.transferFolder(FolderTransfer{Project: project, Remote: remoteBase, Local: clean, Upload: true, Overwrite: overwrite})
 }
 
 func (a *App) DownloadPath(project, remotePath, localBase string, isDir, overwrite bool) (int, error) {
-	a.mu.Lock()
-	client := a.client
-	a.mu.Unlock()
-	if client == nil {
-		return 0, fmt.Errorf("请先连接设备")
-	}
 	remotePath = strings.Trim(strings.ReplaceAll(remotePath, "\\", "/"), "/")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	a.setFileTransfer("下载", path.Base(remotePath), 0, 0, 0, cancel)
-	defer a.clearFileTransfer()
 	if !isDir {
-		ctxFile, cancelFile := context.WithTimeout(ctx, time.Hour)
-		defer cancelFile()
 		target := filepath.Join(localBase, path.Base(remotePath))
-		n, err := client.DownloadFS(ctxFile, project, remotePath, target, overwrite, a.setFileTransferBytes)
-		if err != nil {
+		if _, err := a.DownloadFile(project, remotePath, target, overwrite); err != nil {
 			return 0, err
 		}
-		a.setFileTransfer("下载", path.Base(remotePath), 1, 1, n)
 		return 1, nil
 	}
-	targetRoot := filepath.Join(localBase, path.Base(remotePath))
-	if err := os.MkdirAll(targetRoot, 0700); err != nil {
-		return 0, err
-	}
-	return a.downloadDirectory(client, project, remotePath, targetRoot, overwrite, ctx)
+	return a.transferFolder(FolderTransfer{Project: project, Remote: remotePath, Local: localBase, Overwrite: overwrite})
 }
 
 func localParent(path string) string {
@@ -463,15 +422,6 @@ func internalLocalPath(name string) bool {
 		}
 	}
 	return false
-}
-
-func sortFileEntries(entries []FileEntry) {
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].Dir != entries[j].Dir {
-			return entries[i].Dir
-		}
-		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
-	})
 }
 
 func (a *App) ReadLocalText(path string) (engine.TextFile, error) {
@@ -520,41 +470,18 @@ func (a *App) WriteLocalText(path, content, expectedHash string) error {
 	return err
 }
 
-func copyLocalTree(src, dst string) error {
-	info, err := os.Lstat(src)
-	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("不复制符号链接")
-	}
-	if info.IsDir() {
-		if err := os.Mkdir(dst, 0700); err != nil {
-			return err
-		}
-		entries, err := os.ReadDir(src)
-		if err != nil {
-			return err
-		}
-		for _, entry := range entries {
-			if engine.InternalPath(entry.Name()) {
-				continue
-			}
-			if err := copyLocalTree(filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name())); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	source, err := os.Open(src)
+func copyLocalTree(ctx context.Context, src, dst string, move bool) error {
+	source, err := engine.OpenSafeRoot(filepath.Dir(src))
 	if err != nil {
 		return err
 	}
 	defer source.Close()
-	_, err = engine.WriteFileAtomic(context.Background(), filepath.Dir(dst), filepath.Base(dst), source, engine.AtomicOptions{
-		PreserveACL: true,
-	})
-	return err
+	destination, err := engine.OpenSafeRoot(filepath.Dir(dst))
+	if err != nil {
+		return err
+	}
+	defer destination.Close()
+	return engine.CopyWorkspaceTree(ctx, source, destination, filepath.Base(src), filepath.Base(dst), move)
 }
 
 func (a *App) LocalCopy(src, dst string) error {
@@ -572,7 +499,12 @@ func (a *App) LocalCopy(src, dst string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	return copyLocalTree(src, dst)
+	ctx, finish, err := a.beginFileTransfer("复制", filepath.Base(src))
+	if err != nil {
+		return err
+	}
+	defer finish()
+	return copyLocalTree(ctx, src, dst, false)
 }
 
 func (a *App) LocalMove(src, dst string) error {
@@ -590,16 +522,26 @@ func (a *App) LocalMove(src, dst string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	err := os.Rename(src, dst)
+	ctx, finish, err := a.beginFileTransfer("移动", filepath.Base(src))
+	if err != nil {
+		return err
+	}
+	defer finish()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err = os.Rename(src, dst)
 	if err == nil {
 		return nil
 	}
 	if !errors.Is(err, windows.ERROR_NOT_SAME_DEVICE) {
 		return err
 	}
-	if copyErr := copyLocalTree(src, dst); copyErr != nil {
-		_ = os.RemoveAll(dst)
+	if copyErr := copyLocalTree(ctx, src, dst, true); copyErr != nil {
 		return copyErr
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return os.RemoveAll(src)
 }
@@ -611,7 +553,12 @@ func (a *App) RemoteCopy(project, src, dst string) error {
 	if client == nil {
 		return fmt.Errorf("请先连接设备")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	ctx, finish, err := a.beginFileTransfer("复制", path.Base(src))
+	if err != nil {
+		return err
+	}
+	defer finish()
+	ctx, cancel := context.WithTimeout(ctx, time.Hour)
 	defer cancel()
 	var reply map[string]any
 	return client.Call(ctx, "POST", "/fs/op", map[string]string{
@@ -626,7 +573,12 @@ func (a *App) RemoteMove(project, src, dst string) error {
 	if client == nil {
 		return fmt.Errorf("请先连接设备")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, finish, err := a.beginFileTransfer("移动", path.Base(src))
+	if err != nil {
+		return err
+	}
+	defer finish()
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var reply map[string]any
 	return client.Call(ctx, "POST", "/fs/op", map[string]string{
@@ -641,7 +593,16 @@ func (a *App) RemoteTransfer(sourceProject, sourcePath, targetProject, targetPat
 	if client == nil {
 		return fmt.Errorf("请先连接设备")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	op := "复制"
+	if move {
+		op = "移动"
+	}
+	ctx, finish, err := a.beginFileTransfer(op, path.Base(sourcePath))
+	if err != nil {
+		return err
+	}
+	defer finish()
+	ctx, cancel := context.WithTimeout(ctx, time.Hour)
 	defer cancel()
 	return client.TransferFS(ctx, sourceProject, sourcePath, targetProject, targetPath, move)
 }

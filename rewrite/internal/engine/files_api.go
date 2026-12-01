@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -33,15 +34,87 @@ type FileEntry struct {
 }
 
 type FileListing struct {
-	Path      string      `json:"path"`
-	Parent    string      `json:"parent"`
-	Entries   []FileEntry `json:"entries"`
-	Truncated bool        `json:"truncated"`
-	ReadOnly  bool        `json:"read_only"`
+	Path       string      `json:"path"`
+	Parent     string      `json:"parent"`
+	Entries    []FileEntry `json:"entries"`
+	NextOffset int         `json:"next_offset,omitempty"`
+	Skipped    int         `json:"skipped,omitempty"`
+	Truncated  bool        `json:"truncated"`
+	ReadOnly   bool        `json:"read_only"`
 }
 
-// handleFileList exposes only configured project roots. It is intentionally
-// read-only in the first Files-panel slice.
+// ReadFilePage keeps only one page of visible entries. The offset counts
+// directory entries before filtering so the next page also sees hidden items.
+func ReadFilePage(dir *os.File, folder, name string, offset int, remote bool) (*FileListing, error) {
+	const pageSize = 2000
+	if offset < 0 {
+		return nil, fmt.Errorf("目录页位置无效")
+	}
+	listing := &FileListing{Path: name, Entries: []FileEntry{}}
+	for advanced := 0; advanced < offset; {
+		entries, err := dir.ReadDir(min(256, offset-advanced))
+		advanced += len(entries)
+		if errors.Is(err, io.EOF) {
+			return listing, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	for {
+		entries, err := dir.ReadDir(256)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		for i, entry := range entries {
+			itemPath := filepath.Join(folder, entry.Name())
+			child := itemPath
+			if remote {
+				child = path.Join(name, entry.Name())
+			}
+			if InternalPath(entry.Name()) {
+				listing.Skipped++
+				continue
+			}
+			info, infoErr := entry.Info()
+			if infoErr != nil {
+				listing.Skipped++
+				continue
+			}
+			listing.Entries = append(listing.Entries, FileEntry{
+				Name: entry.Name(), Path: child, Dir: entry.IsDir(), Link: enumeratedLink(itemPath, info),
+				Size: info.Size(), Modified: float64(info.ModTime().UnixNano()) / 1e9, Mode: info.Mode().String(),
+			})
+			if len(listing.Entries) == pageSize {
+				more := i+1 < len(entries)
+				if !more && err == nil {
+					next, readErr := dir.ReadDir(1)
+					if readErr != nil && !errors.Is(readErr, io.EOF) {
+						return nil, readErr
+					}
+					more = len(next) > 0
+				}
+				if more {
+					listing.NextOffset = offset + i + 1
+					listing.Truncated = true
+				}
+				break
+			}
+		}
+		if err != nil || len(listing.Entries) == pageSize {
+			break
+		}
+		offset += len(entries)
+	}
+	sort.Slice(listing.Entries, func(i, j int) bool {
+		if listing.Entries[i].Dir != listing.Entries[j].Dir {
+			return listing.Entries[i].Dir
+		}
+		return strings.ToLower(listing.Entries[i].Name) < strings.ToLower(listing.Entries[j].Name)
+	})
+	return listing, nil
+}
+
 func (s *Service) handleFileList(w http.ResponseWriter, r *http.Request) {
 	projectID := r.URL.Query().Get("project")
 	s.Mu.Lock()
@@ -50,6 +123,15 @@ func (s *Service) handleFileList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		s.reply(w, r, 404, map[string]string{"error": "项目不存在"})
 		return
+	}
+	offset := 0
+	if rawOffset := r.URL.Query().Get("offset"); rawOffset != "" {
+		var err error
+		offset, err = strconv.Atoi(rawOffset)
+		if err != nil || offset < 0 {
+			s.reply(w, r, 400, map[string]string{"error": "目录页位置无效"})
+			return
+		}
 	}
 	raw := strings.TrimSpace(r.URL.Query().Get("path"))
 	rel := ""
@@ -80,59 +162,19 @@ func (s *Service) handleFileList(w http.ResponseWriter, r *http.Request) {
 		s.reply(w, r, 400, map[string]string{"error": "目录不可读"})
 		return
 	}
-	// Bound memory before sorting. A flat folder can contain hundreds of
-	// thousands of entries; materializing all of them twice (DirEntry plus
-	// FileEntry) used to exhaust memory on the receiver.
-	const maxListingRead = 4000
-	entries := make([]os.DirEntry, 0, 256)
-	for len(entries) < maxListingRead {
-		batch, readErr := dir.ReadDir(256)
-		entries = append(entries, batch...)
-		if readErr != nil {
-			if !errors.Is(readErr, io.EOF) {
-				dir.Close()
-				s.reply(w, r, 400, map[string]string{"error": "目录不可读"})
-				return
-			}
-			break
-		}
+	defer dir.Close()
+	listing, err := ReadFilePage(dir, filepath.Join(root.Name(), filepath.FromSlash(name)), rel, offset, true)
+	if err != nil {
+		s.reply(w, r, 400, map[string]string{"error": err.Error()})
+		return
 	}
-	dir.Close()
-	listing := FileListing{Path: rel, Parent: "", ReadOnly: false, Entries: make([]FileEntry, 0, len(entries)), Truncated: len(entries) >= maxListingRead}
+	listing.ReadOnly = !project.FileWrite
 	if rel != "" {
 		parent := path.Dir(rel)
 		if parent == "." {
 			parent = ""
 		}
 		listing.Parent = parent
-	}
-	for _, entry := range entries {
-		info, infoErr := entry.Info()
-		if infoErr != nil {
-			continue
-		}
-		child := entry.Name()
-		if rel != "" {
-			child = rel + "/" + child
-		}
-		if InternalPath(child) {
-			continue
-		}
-		listing.Entries = append(listing.Entries, FileEntry{
-			Name: entry.Name(), Path: child, Dir: entry.IsDir(),
-			Link: entry.Type()&os.ModeSymlink != 0, Size: info.Size(),
-			Modified: float64(info.ModTime().UnixNano()) / 1e9, Mode: info.Mode().String(),
-		})
-	}
-	sort.Slice(listing.Entries, func(i, j int) bool {
-		if listing.Entries[i].Dir != listing.Entries[j].Dir {
-			return listing.Entries[i].Dir
-		}
-		return strings.ToLower(listing.Entries[i].Name) < strings.ToLower(listing.Entries[j].Name)
-	})
-	if len(listing.Entries) > 2000 {
-		listing.Entries = listing.Entries[:2000]
-		listing.Truncated = true
 	}
 	s.reply(w, r, 200, listing)
 }
@@ -266,6 +308,9 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 			s.reply(w, r, 400, map[string]string{"error": "不能删除共享根"})
 			return
 		}
+		if r.Context().Err() != nil {
+			return
+		}
 		if err := root.RemoveAll(rel); err != nil {
 			s.reply(w, r, 400, map[string]string{"error": err.Error()})
 			return
@@ -305,12 +350,15 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 			s.reply(w, r, 400, map[string]string{"error": statErr.Error()})
 			return
 		}
+		if r.Context().Err() != nil {
+			return
+		}
 		if req.Op == "move" {
 			if err := asUser(func() error { return renameRoot(root, rel, target) }); err != nil {
 				s.reply(w, r, 400, map[string]string{"error": err.Error()})
 				return
 			}
-		} else if err := copyFileTree(root, rel, target); err != nil {
+		} else if err := CopyWorkspaceTree(r.Context(), root, root, rel, target, false); err != nil {
 			s.reply(w, r, 400, map[string]string{"error": err.Error()})
 			return
 		}
@@ -321,27 +369,53 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 	s.reply(w, r, 200, map[string]any{"ok": true, "path": rel})
 }
 
-func copyFileTree(root *os.Root, src, dst string) error {
-	return copyTree(root, root, src, dst)
-}
-
-func copyBetween(srcRoot, dstRoot *os.Root, src, dst string) error {
-	return copyTree(srcRoot, dstRoot, src, dst)
-}
-
-// copyTree is shared by the same-project copy and the cross-project transfer.
-// File content always lands through FileStore.WriteFile, so a copied tree
-// cannot overwrite a target with a half-written file.
-func copyTree(srcRoot, dstRoot *os.Root, src, dst string) error {
-	store, err := OpenFileStore(dstRoot.Name())
+// CopyWorkspaceTree publishes a directory only after its contents are copied.
+// A move requires every entry to be copied before the caller can remove it.
+func CopyWorkspaceTree(ctx context.Context, srcRoot, dstRoot *os.Root, src, dst string, move bool) error {
+	src, err := RootSafe(srcRoot, src)
 	if err != nil {
 		return err
 	}
-	defer store.Close()
-	return copyTreeInto(srcRoot, dstRoot, store, src, dst)
+	dst, err = RootSafe(dstRoot, dst)
+	if err != nil {
+		return err
+	}
+	info, err := srcRoot.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return copyTreeInto(ctx, srcRoot, &FileStore{root: dstRoot}, filepath.ToSlash(src), filepath.ToSlash(dst), move)
+	}
+	stage := filepath.Join(filepath.Dir(dst), ".lps-stage-"+ID())
+	if err := asUser(func() error { return dstRoot.Mkdir(stage, 0700) }); err != nil {
+		return err
+	}
+	defer dstRoot.RemoveAll(stage)
+	stageRoot, err := dstRoot.OpenRoot(stage)
+	if err != nil {
+		return err
+	}
+	err = copyTreeInto(ctx, srcRoot, &FileStore{root: stageRoot}, filepath.ToSlash(src), ".", move)
+	stageRoot.Close()
+	if err != nil {
+		return err
+	}
+	if err := ContextError(ctx); err != nil {
+		return err
+	}
+	if _, err := dstRoot.Lstat(dst); err == nil {
+		return ErrFileExists
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return asUser(func() error { return renameRoot(dstRoot, stage, dst) })
 }
 
-func copyTreeInto(srcRoot, dstRoot *os.Root, store *FileStore, src, dst string) error {
+func copyTreeInto(ctx context.Context, srcRoot *os.Root, store *FileStore, src, dst string, move bool) error {
+	if err := ContextError(ctx); err != nil {
+		return err
+	}
 	source, err := srcRoot.Open(src)
 	if err != nil {
 		return err
@@ -357,25 +431,31 @@ func copyTreeInto(srcRoot, dstRoot *os.Root, store *FileStore, src, dst string) 
 		if err != nil {
 			return err
 		}
-		if err := asUser(func() error { return dstRoot.Mkdir(dst, 0700) }); err != nil {
-			return err
+		if dst != "." {
+			if err := asUser(func() error { return store.root.Mkdir(dst, 0700) }); err != nil {
+				return err
+			}
 		}
 		for _, entry := range entries {
-			if entry.Type()&os.ModeSymlink != 0 || InternalPath(entry.Name()) {
-				continue
-			}
 			childSrc := path.Join(src, entry.Name())
-			if entryInfo, err := srcRoot.Lstat(childSrc); err != nil || linked(filepath.Join(srcRoot.Name(), filepath.FromSlash(childSrc)), entryInfo) {
+			entryInfo, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if InternalPath(entry.Name()) || enumeratedLink(filepath.Join(srcRoot.Name(), filepath.FromSlash(childSrc)), entryInfo) {
+				if move {
+					return fmt.Errorf("目录含有无法移动的条目：%s", childSrc)
+				}
 				continue
 			}
-			if err := copyTreeInto(srcRoot, dstRoot, store, path.Join(src, entry.Name()), path.Join(dst, entry.Name())); err != nil {
+			if err := copyTreeInto(ctx, srcRoot, store, childSrc, path.Join(dst, entry.Name()), move); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	defer source.Close()
-	_, err = store.WriteFile(context.Background(), dst, source, AtomicOptions{
+	_, err = store.WriteFile(ctx, dst, source, AtomicOptions{
 		PreserveACL: true,
 	})
 	return err
@@ -441,8 +521,9 @@ func (s *Service) handleFileTransfer(w http.ResponseWriter, r *http.Request, bod
 		s.reply(w, r, 400, map[string]string{"error": "目标项目不能位于源项目目录内"})
 		return
 	}
-	if strings.EqualFold(filepath.Clean(sourceProject.Path), filepath.Clean(targetProject.Path)) &&
-		sameOrDescendantPath(src, dst) {
+	srcAbs = filepath.Join(srcAbs, filepath.FromSlash(src))
+	dstAbs = filepath.Join(dstAbs, filepath.FromSlash(dst))
+	if rel, err := filepath.Rel(srcAbs, dstAbs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		s.reply(w, r, 400, map[string]string{"error": "目标不能是源目录自身或子目录"})
 		return
 	}
@@ -450,11 +531,14 @@ func (s *Service) handleFileTransfer(w http.ResponseWriter, r *http.Request, bod
 		s.reply(w, r, 409, map[string]string{"error": "目标已存在"})
 		return
 	}
-	if err := copyBetween(srcRoot, dstRoot, src, dst); err != nil {
+	if err := CopyWorkspaceTree(r.Context(), srcRoot, dstRoot, src, dst, req.Move); err != nil {
 		s.reply(w, r, 400, map[string]string{"error": err.Error()})
 		return
 	}
 	if req.Move {
+		if r.Context().Err() != nil {
+			return
+		}
 		if err := srcRoot.RemoveAll(src); err != nil {
 			s.reply(w, r, 400, map[string]string{"error": "复制完成但删除源失败"})
 			return

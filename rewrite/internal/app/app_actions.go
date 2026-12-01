@@ -465,6 +465,9 @@ func (a *App) actionAutoSyncRemove(cmd Command) error {
 // auto-sync-run
 func (a *App) actionAutoSyncRun(cmd Command) error {
 	if profileConfigured(a, cmd.Project) {
+		if err := a.idle(); err != nil {
+			return err
+		}
 		a.startAutoSync(cmd.Project, "手动")
 		return nil
 	}
@@ -539,7 +542,10 @@ func (a *App) actionDismissTransferResult(cmd Command) error {
 
 // send
 func (a *App) actionSend(cmd Command) error {
-	return a.background("正在申请批准", func(ctx context.Context) error { return a.submit(ctx, cmd.ID) })
+	return a.background("正在申请批准", func(ctx context.Context) error {
+		_, err := a.submit(ctx, cmd.ID)
+		return err
+	})
 }
 
 // approve
@@ -709,7 +715,7 @@ func (a *App) idle() error {
 	a.mu.Lock()
 	busy := a.busy
 	a.mu.Unlock()
-	if busy {
+	if busy || a.fileTransferView().Active {
 		return fmt.Errorf("当前任务尚未结束")
 	}
 	a.service.Mu.Lock()
@@ -743,7 +749,16 @@ func validatePairingCode(next, current string) error {
 // manage 处理“项目管理”类动作：它们都需要串行化，并且大多要在后台执行。
 // 表外命令按无效处理，与 Action 的约定一致。
 func (a *App) retryFailed(ctx context.Context, id string) error {
-	record, failures, err := engine.RetryApply(ctx, a.data, id, a.cache, a.report)
+	root, err := engine.RetryRoot(a.data, id)
+	if err != nil {
+		return err
+	}
+	release, err := a.lockProjectRoot(root)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, failures, err := engine.RetryApply(ctx, a.data, id, a.cache, a.report)
 	a.mu.Lock()
 	a.invalidateRetryViewsLocked()
 	a.mu.Unlock()
@@ -751,29 +766,45 @@ func (a *App) retryFailed(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	pending := 0
+	pending, changed := 0, 0
 	for _, failure := range failures {
-		if failure.Op != "retry" && failure.Retryable {
+		switch {
+		case failure.Op == "retry":
+			return fmt.Errorf("%s", failure.Error)
+		case failure.Changed:
+			changed++
+		case failure.Retryable:
 			pending++
 		}
 	}
 	if pending > 0 {
-		a.Log(fmt.Sprintf("仍有 %d 个文件未应用，请关闭占用这些文件的程序后重试", pending))
+		if changed > 0 {
+			return fmt.Errorf("仍有 %d 项待重试，已跳过 %d 项已修改的目标", pending, changed)
+		}
 		return fmt.Errorf("仍有 %d 个文件未应用，请关闭占用程序后重试", pending)
 	}
-	a.markRetryResolved(id)
-	a.Log("未应用文件已全部重试成功：" + record)
+	message := "失败文件已全部重试完成"
+	if changed > 0 {
+		message = fmt.Sprintf("重试结束，已跳过 %d 项已修改的目标", changed)
+	}
+	a.markRetryResolved(id, message)
+	a.Log(message)
 	return nil
 }
 
-func (a *App) markRetryResolved(id string) {
-	message := "失败文件已全部重试完成"
+func (a *App) markRetryResolved(id, message string) {
 	a.mu.Lock()
+	var saved map[string]engine.JobView
 	if job, ok := a.outgoing[id]; ok {
 		job.Message = message
 		a.outgoing[id] = job
+		saved = a.snapshotOutgoingLocked()
 	}
+	a.message = message
 	a.mu.Unlock()
+	if saved != nil {
+		a.writeOutgoingSnapshot(saved)
+	}
 	a.service.Mu.Lock()
 	for i := range a.service.Completed {
 		if a.service.Completed[i].ID == id {

@@ -31,7 +31,7 @@ npm ci
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 ```
 
-它会检查 `gofmt`、`go mod verify`、`go vet`、`go test ./...`、`vue-tsc --noEmit` 和空白错误。
+它会检查 `gofmt`、`go mod verify`、`go vet`、`go test ./...`、`tsc --noEmit` 和空白错误。
 
 需要真实 WebView2/联网的测试：
 

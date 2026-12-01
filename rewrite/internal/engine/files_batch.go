@@ -65,9 +65,10 @@ type FileBatchTarget struct {
 }
 
 type FileBatchResult struct {
-	Files int   `json:"files"`
-	Dirs  int   `json:"dirs"`
-	Bytes int64 `json:"bytes"`
+	Files int    `json:"files"`
+	Dirs  int    `json:"dirs"`
+	Bytes int64  `json:"bytes"`
+	Error string `json:"error,omitempty"`
 }
 
 func (e FileBatchEntry) hash() string {
@@ -311,6 +312,11 @@ func (s *Service) handleFileBatchUpload(w http.ResponseWriter, r *http.Request, 
 			ExpectedHash: entry.SHA256, MaxBytes: filesBatchMaxFile,
 		})
 		if writeErr != nil {
+			if result.Files > 0 && r.URL.Query().Get("partial") == "1" {
+				result.Error = writeErr.Error()
+				s.reply(w, r, http.StatusOK, result)
+				return nil
+			}
 			return writeErr
 		}
 		result.Files++
@@ -518,7 +524,7 @@ func (c *Client) BatchUploadFS(ctx context.Context, project string, files []File
 	if c.Info.Capabilities["batch_gzip"] {
 		body, encoding = gzipFileBatch(body, names)
 	}
-	route := "/fs/batch-upload?project=" + url.QueryEscape(project)
+	route := "/fs/batch-upload?partial=1&project=" + url.QueryEscape(project)
 	if overwrite {
 		route += "&overwrite=1"
 	}
@@ -530,6 +536,9 @@ func (c *Client) BatchUploadFS(ctx context.Context, project string, files []File
 	var result FileBatchResult
 	if err := c.response(res, nonce, &result); err != nil {
 		return FileBatchResult{}, err
+	}
+	if result.Error != "" {
+		return result, errors.New(result.Error)
 	}
 	return result, nil
 }
@@ -662,19 +671,19 @@ func (c *Client) BatchDownloadFS(ctx context.Context, project, localRoot string,
 			ExpectedHash: entry.SHA256, MaxBytes: filesBatchMaxFile,
 		})
 		if errors.Is(err, ErrFileExists) {
-			return FileBatchResult{}, fmt.Errorf("本地文件已存在")
+			return result, fmt.Errorf("本地文件已存在")
 		}
 		if err != nil {
-			return FileBatchResult{}, err
+			return result, err
 		}
 		n, err := file.CopyFrom(ctx, bytes.NewReader(contents[i]))
 		if err != nil || n != entry.Size {
 			file.Abort()
-			return FileBatchResult{}, fmt.Errorf("批次写入失败：%s", entry.Path)
+			return result, fmt.Errorf("批次写入失败：%s", entry.Path)
 		}
 		written, err := file.Commit()
 		if err != nil {
-			return FileBatchResult{}, err
+			return result, err
 		}
 		result.Files++
 		result.Bytes += written.Size

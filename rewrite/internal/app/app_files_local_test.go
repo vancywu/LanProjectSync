@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +10,96 @@ import (
 
 	"lanprojectsync/internal/engine"
 )
+
+func TestFolderTransferRetriesOnlyUnfinishedFiles(t *testing.T) {
+	a := newTestApp(t)
+	remote := t.TempDir()
+	cfg := &engine.Config{
+		ID: engine.ID(), Name: "File peer", Code: a.cfg.Code,
+		Projects: map[string]engine.Project{"project": {Name: "Files", Path: remote, FileWrite: true}},
+	}
+	peer, err := engine.NewService(t.TempDir(), cfg, nil, 0, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if err := a.connect(t.Context(), fmt.Sprintf("127.0.0.1:%d", peer.Port()), false, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, _, maxFile := engine.FileBatchLimits()
+	for _, direction := range []string{"upload", "download"} {
+		t.Run(direction, func(t *testing.T) {
+			local := t.TempDir()
+			localFolder, remoteFolder := filepath.Join(local, direction), filepath.Join(remote, direction)
+			req := FolderTransfer{Project: "project", Remote: direction, Local: local}
+			source, target := remoteFolder, localFolder
+			if direction == "upload" {
+				source, target = localFolder, remoteFolder
+				req.Upload, req.Local, req.Remote = true, source, ""
+			}
+			blocked := filepath.Join(target, "large.bin")
+			if err := os.MkdirAll(source, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(blocked, 0700); err != nil {
+				t.Fatal(err)
+			}
+			small := "small file"
+			if err := os.WriteFile(filepath.Join(source, "small.txt"), []byte(small), 0600); err != nil {
+				t.Fatal(err)
+			}
+			large, err := os.Create(filepath.Join(source, "large.bin"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := large.Truncate(maxFile + 1); err != nil {
+				large.Close()
+				t.Fatal(err)
+			}
+			if err := large.Close(); err != nil {
+				t.Fatal(err)
+			}
+			first := a.TransferFolder(req)
+			if first.Error == "" || len(first.Completed) != 1 {
+				t.Fatalf("expected one committed file before the conflict, got %+v", first)
+			}
+			if err := os.Remove(blocked); err != nil {
+				t.Fatal(err)
+			}
+			req.Completed = first.Completed
+			if last := a.TransferFolder(req); last.Error != "" {
+				t.Fatal(last.Error)
+			}
+			if body, err := os.ReadFile(filepath.Join(target, "small.txt")); err != nil || string(body) != small {
+				t.Fatalf("small target = %q, %v", body, err)
+			}
+			if info, err := os.Stat(blocked); err != nil || info.Size() != maxFile+1 {
+				t.Fatalf("large target = %v, %v", info, err)
+			}
+		})
+	}
+}
+
+func TestActiveFileTaskBlocksMaintenanceAndCanBeCancelled(t *testing.T) {
+	a := newTestApp(t)
+	ctx, finish, err := a.beginFileTransfer("复制", "project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.idle() == nil {
+		finish()
+		t.Fatal("active file task was treated as idle")
+	}
+	a.CancelFileTransfer()
+	if ctx.Err() != context.Canceled {
+		finish()
+		t.Fatalf("file task cancellation = %v", ctx.Err())
+	}
+	finish()
+	if err := a.idle(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestLocalListingAndTextEditing(t *testing.T) {
 	a := newTestApp(t)

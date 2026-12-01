@@ -101,7 +101,10 @@ func SelfTest(report string, assets fs.FS) (err error) {
 		id := app.preview.ID
 		app.mu.Unlock()
 		done := make(chan error, 1)
-		go func() { done <- app.submit(ctx, id) }()
+		go func() {
+			_, err := app.submit(ctx, id)
+			done <- err
+		}()
 		var job string
 		select {
 		case job = <-incoming:

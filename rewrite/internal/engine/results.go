@@ -46,6 +46,8 @@ func CountResults(results []ActionResult, total int, complete bool) ResultCounts
 			failed++
 		case ResultSkipped:
 			skipped++
+		case ResultNotRun:
+			counts.NotRun++
 		}
 	}
 	counts.Failed = failed

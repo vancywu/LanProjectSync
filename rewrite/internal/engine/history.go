@@ -35,6 +35,9 @@ func Backups(data, legacy string) []BackupRecord {
 			if json.Unmarshal(raw, &j) != nil {
 				continue
 			}
+			if j.StageID != "" && (j.State == "complete" || j.State == "restored" || j.State == "rolled_back") {
+				continue
+			}
 			id := filepath.Base(filepath.Dir(record))
 			if base == legacy {
 				id = "legacy:" + id

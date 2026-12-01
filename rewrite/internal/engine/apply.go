@@ -43,17 +43,19 @@ func ApplyWithBackupPartial(ctx context.Context, root, data, id string, p Plan, 
 // applyOptions 描述一次落盘。原来这里是 11 个位置参数，其中
 // standalone / backup 两个 bool 紧挨着调用点极难读，改为具名字段。
 type applyOptions struct {
-	ctx        context.Context
-	root       string
-	data       string
-	id         string
-	plan       Plan
-	rules      []string
-	standalone bool
-	verified   map[string]string
-	report     Reporter
-	backup     bool
-	failures   *[]ApplyFailure
+	ctx         context.Context
+	root        string
+	data        string
+	id          string
+	stageID     string
+	retryBackup bool
+	plan        Plan
+	rules       []string
+	standalone  bool
+	verified    map[string]string
+	report      Reporter
+	backup      bool
+	failures    *[]ApplyFailure
 }
 
 // applyRun 是一次“已批准计划”的执行上下文。
@@ -651,7 +653,11 @@ func applyWithBackup(opts applyOptions) (string, error) {
 		return "", nil
 	}
 
-	stage, e := StageDir(root, id)
+	stageID := id
+	if opts.stageID != "" {
+		stageID = opts.stageID
+	}
+	stage, e := StageDir(root, stageID)
 	if e != nil {
 		return "", e
 	}
@@ -660,7 +666,7 @@ func applyWithBackup(opts applyOptions) (string, error) {
 		return "", e
 	}
 	defer projectFS.Close()
-	stageRootName := ".lps-transfer-" + id
+	stageRootName := ".lps-transfer-" + stageID
 	stageFS, e := projectFS.OpenRoot(stageRootName)
 	if e != nil {
 		return "", e
@@ -707,7 +713,7 @@ func applyWithBackup(opts applyOptions) (string, error) {
 	}
 	// Backup() already copies and verifies each old file. Rehashing the entire
 	// backup tree here doubled backup I/O for large projects.
-	j := Journal{TemporaryOld: !backup, Format: 3, ID: id, Root: root, State: "applying", Time: Now(), Summary: Summary(p)}
+	j := Journal{TemporaryOld: !backup, Format: 3, ID: id, StageID: opts.stageID, Root: root, State: "applying", Time: Now(), Summary: Summary(p)}
 	// Each action is revalidated immediately before its journal intent below.
 	// VerifyTarget's separate full/quick pass is therefore redundant here and
 	// used to make large trees pay for two target walks.
@@ -723,9 +729,7 @@ func applyWithBackup(opts applyOptions) (string, error) {
 	if e = AtomicJSON(record, j); e != nil {
 		return "", e
 	}
-	// Each apply attempt owns a complete, ordered journal. Truncating here is
-	// important: RetryApply reuses this folder for a new (filtered) plan, and
-	// appending would leave old action indexes that no longer match it.
+	// Intent indexes belong to the plan saved for this transaction.
 	stream, e := os.OpenFile(filepath.Join(folder, "operations.jsonl"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 	if e != nil {
 		return "", e
@@ -784,12 +788,12 @@ func applyWithBackup(opts applyOptions) (string, error) {
 	retrySaved := false
 	if partial && len(failures) > 0 {
 		if plan, ok := retryPlan(p, failures); ok {
-			payload := RetryRecord{ID: id, Root: root, Backup: backup, Standalone: standalone, Plan: plan, Failures: failures}
+			payload := RetryRecord{ID: stageID, Root: root, Backup: backup || opts.retryBackup, Standalone: standalone, Plan: plan, Failures: failures}
 			if saveErr := saveRetryRecord(data, payload); saveErr == nil {
-				if detachErr := detachStageRegistry(data, id); detachErr == nil {
+				if detachErr := detachStageRegistry(data, stageID); detachErr == nil {
 					retrySaved = true
 				} else {
-					_ = os.Remove(retryPath(data, id))
+					_ = os.Remove(retryPath(data, stageID))
 					failures = append(failures, ApplyFailure{Op: "retry", Error: "无法保存失败文件暂存状态：" + detachErr.Error()})
 				}
 			} else {
@@ -802,7 +806,13 @@ func applyWithBackup(opts applyOptions) (string, error) {
 		}
 	}
 	if !retrySaved {
-		cleanupStage(data, root, id)
+		if opts.stageID != "" {
+			if err := os.Remove(retryPath(data, stageID)); err != nil && !os.IsNotExist(err) {
+				return record, fmt.Errorf("清理重试记录失败：%w", err)
+			}
+		}
+		stageFS.Close()
+		cleanupStage(data, root, stageID)
 	}
 	if !backup {
 		stream.Close()
@@ -810,7 +820,7 @@ func applyWithBackup(opts applyOptions) (string, error) {
 		if e = projectFS.RemoveAll(rollbackName); e != nil && !retrySaved {
 			return record, e
 		}
-		if !retrySaved {
+		if !retrySaved || id != stageID {
 			if e = os.RemoveAll(folder); e != nil {
 				return record, e
 			}

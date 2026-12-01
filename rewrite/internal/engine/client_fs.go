@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 type progressReader struct {
@@ -168,6 +169,18 @@ type TextFile struct {
 	Modified float64 `json:"modified"`
 }
 
+func (c *Client) ListFS(ctx context.Context, project, name string, offset int) (*FileListing, error) {
+	query := url.Values{"project": {project}, "path": {name}}
+	if offset > 0 {
+		query.Set("offset", strconv.Itoa(offset))
+	}
+	var listing FileListing
+	if err := c.Call(ctx, http.MethodGet, "/fs/list?"+query.Encode(), nil, &listing, ""); err != nil {
+		return nil, err
+	}
+	return &listing, nil
+}
+
 func (c *Client) ReadFS(ctx context.Context, project, remotePath string) (TextFile, error) {
 	route := "/fs/read-text?project=" + url.QueryEscape(project) + "&path=" + url.QueryEscape(remotePath)
 	var file TextFile
@@ -183,6 +196,9 @@ func (c *Client) WriteFS(ctx context.Context, project, remotePath, content, hash
 }
 
 func (c *Client) TransferFS(ctx context.Context, sourceProject, sourcePath, targetProject, targetPath string, move bool) error {
+	if move && !c.Info.Capabilities["files_safe_move"] {
+		return fmt.Errorf("请升级对端后再跨项目移动文件")
+	}
 	var reply map[string]any
 	return c.Call(ctx, "POST", "/fs/transfer", map[string]any{
 		"source_project": sourceProject,

@@ -7,6 +7,7 @@ export type QueueTask = {
   status: "pending" | "running" | "done" | "failed" | "cancelled";
   error?: string;
   run: () => Promise<void>;
+  confirmRetry?: (resume: () => void) => void;
 };
 
 type Snapshot = { tasks: QueueTask[]; paused: boolean; running: boolean };
@@ -28,8 +29,8 @@ class FileQueue {
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getSnapshot = () => this.state;
 
-  enqueue(label: string, run: () => Promise<void>) {
-    this.state.tasks = [...this.state.tasks, { id: ++this.seq, label, status: "pending", run }];
+  enqueue(label: string, run: () => Promise<void>, confirmRetry?: QueueTask["confirmRetry"]) {
+    this.state.tasks = [...this.state.tasks, { id: ++this.seq, label, status: "pending", run, confirmRetry }];
     this.emit();
     void this.drain();
   }
@@ -85,7 +86,19 @@ class FileQueue {
     }
   }
   clear() { this.state.tasks = this.state.tasks.filter((task) => task.status === "pending" || task.status === "running"); this.emit(); }
-  retry(task: QueueTask) { task.status = "pending"; task.error = undefined; this.state.paused = false; this.emit(); void this.drain(); }
+  retry(task: QueueTask) {
+    const resume = () => {
+      const current = this.state.tasks.find((item) => item.id === task.id);
+      if (!current || (current.status !== "failed" && current.status !== "cancelled")) return;
+      current.status = "pending";
+      current.error = undefined;
+      this.state.paused = false;
+      this.emit();
+      void this.drain();
+    };
+    if (task.confirmRetry) task.confirmRetry(resume);
+    else resume();
+  }
   remove(id: number) { this.state.tasks = this.state.tasks.filter((task) => task.id !== id || task.status === "running"); this.emit(); }
 }
 

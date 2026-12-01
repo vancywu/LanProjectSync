@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -435,8 +434,7 @@ func (m *Manager) Check(parent context.Context) error {
 			gm := m.gitee.verified.Manifest
 			m.view.GiteeVersion = gm.Version
 			m.view.GiteeSequence = gm.Sequence
-			m.view.GiteeAvailable = gm.Version != m.current || gm.Sequence != m.sequence ||
-				m.local == nil || !strings.EqualFold(gm.SHA256, m.local.Manifest.SHA256)
+			m.view.GiteeAvailable = gm.Sequence < m.sequence
 			if m.view.GiteeAvailable {
 				m.view.Status = "已是较新版本，可回退到 Gitee 正式版"
 			}

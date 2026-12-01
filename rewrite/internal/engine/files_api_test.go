@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,7 +158,7 @@ func TestCopyTreeSkipsInternalFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer dstRoot.Close()
-	if err := copyBetween(srcRoot, dstRoot, "source", "copy"); err != nil {
+	if err := CopyWorkspaceTree(t.Context(), srcRoot, dstRoot, "source", "copy", false); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{"copy/a.txt": "a", "copy/sub/b.txt": "b"} {
@@ -229,5 +230,54 @@ func TestFileTransferRejectsNestedProjectRoot(t *testing.T) {
 	}, &reply, "")
 	if err == nil || !strings.Contains(err.Error(), "源项目") {
 		t.Fatalf("nested target project was accepted: %v", err)
+	}
+}
+
+func TestMovingProjectFolderKeepsSkippedSource(t *testing.T) {
+	_, from, _, service, client := fixture(t)
+	to := t.TempDir()
+	sourceRelative := "nested-project/.lps-conflicts/run/paper.tex"
+	put(t, from, sourceRelative, "a retained version")
+	put(t, from, "nested-project/paper.tex", "the current version")
+	service.Mu.Lock()
+	service.Config.Projects["target"] = Project{Name: "Target", Path: to, FileWrite: true}
+	service.Mu.Unlock()
+	if err := client.TransferFS(t.Context(), "project", "nested-project", "target", "moved-project", true); err == nil {
+		t.Fatal("move accepted a directory containing skipped conflict copies")
+	}
+	raw, err := os.ReadFile(filepath.Join(from, filepath.FromSlash(sourceRelative)))
+	if err != nil || string(raw) != "a retained version" {
+		t.Fatalf("source conflict copy = %q, %v", raw, err)
+	}
+	if _, err := os.Stat(filepath.Join(to, "moved-project")); !os.IsNotExist(err) {
+		t.Fatalf("incomplete destination was published: %v", err)
+	}
+}
+
+func TestFileListingCanReadBeyondFirstPage(t *testing.T) {
+	_, root, _, _, client := fixture(t)
+	put(t, root, ".lps-conflicts/Paper/old.tex", "")
+	for i := 0; i < 2003; i++ {
+		put(t, root, fmt.Sprintf("file-%04d", i), "")
+	}
+	first, err := client.ListFS(t.Context(), "project", "", 0)
+	if err != nil || !first.Truncated || first.NextOffset < 2000 || len(first.Entries) != 2000 {
+		t.Fatalf("unexpected first page: %v", err)
+	}
+	second, err := client.ListFS(t.Context(), "project", "", first.NextOffset)
+	if err != nil || second.Truncated || second.NextOffset != 0 || len(second.Entries) != 3 {
+		t.Fatalf("unexpected second page: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, page := range []*FileListing{first, second} {
+		for _, entry := range page.Entries {
+			if seen[entry.Path] || InternalPath(entry.Name) {
+				t.Fatalf("duplicate or internal listing entry: %s", entry.Path)
+			}
+			seen[entry.Path] = true
+		}
+	}
+	if first.Skipped+second.Skipped != 1 {
+		t.Fatal("did not count the internal directory")
 	}
 }

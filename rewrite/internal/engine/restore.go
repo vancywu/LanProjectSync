@@ -72,7 +72,7 @@ func restoreBulk(ctx context.Context, record string, rootFS *os.Root, j *Journal
 }
 
 // restoreActions 逆序回滚每个动作：新建的删掉、原有的从备份树搬回。
-func restoreActions(ctx context.Context, rootFS, oldFS *os.Root, j *Journal, p Plan, ops *operationIndex, oldErr error, report Reporter) error {
+func restoreActions(ctx context.Context, rootFS, oldFS *os.Root, j *Journal, p Plan, ops *operationIndex, staged map[int]bool, oldErr error, report Reporter) error {
 	var e error
 	for i := ops.Len() - 1; i >= 0; i-- {
 		if e = ContextError(ctx); e != nil {
@@ -86,6 +86,16 @@ func restoreActions(ctx context.Context, rootFS, oldFS *os.Root, j *Journal, p P
 		to, e := RootName(a.Path)
 		if e != nil {
 			return e
+		}
+		if staged[in.Action] {
+			target := filepath.Join(".lps-transfer-"+j.StageID, to)
+			if _, err := rootFS.Lstat(target); os.IsNotExist(err) {
+				if err := renameRoot(rootFS, to, target); err != nil {
+					return err
+				}
+			} else if err != nil {
+				return err
+			}
 		}
 		if a.Before == nil {
 			if _, e := rootFS.Lstat(to); e == nil {
@@ -230,6 +240,11 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 	if e = ValidatePlan(p, false); e != nil {
 		return record, e
 	}
+	if j.StageID != "" {
+		if _, e = StageDir(j.Root, j.StageID); e != nil {
+			return record, e
+		}
+	}
 	ops, e := openOperationIndex(filepath.Join(folder, "operations.jsonl"), p, originalJournal, j.Format, j.Bulk)
 	if e != nil {
 		return record, e
@@ -255,6 +270,7 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 		ops.Close()
 		ops = &operationIndex{legacy: intents}
 	}
+	staged := map[int]bool{}
 	for i := 0; i < ops.Len(); i++ {
 		in, readErr := ops.At(i)
 		if readErr != nil {
@@ -267,6 +283,9 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 		}
 		if !force && !Same(cur, a.After) && !sameForPlan(cur, a.Before, j.TemporaryOld && p.Quick) && !(j.TemporaryOld && cur == nil && a.Before != nil && a.Before.Kind == "file") {
 			return record, fmt.Errorf("文件在同步后已变化：%s", a.Path)
+		}
+		if j.StageID != "" && a.Op == "copy" && Same(cur, a.After) {
+			staged[in.Action] = true
 		}
 		if a.Before != nil && a.Before.Kind == "file" {
 			if oldErr != nil {
@@ -295,7 +314,7 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 	if e = store(); e != nil {
 		return record, e
 	}
-	if e = restoreActions(ctx, rootFS, oldFS, &j, p, ops, oldErr, report); e != nil {
+	if e = restoreActions(ctx, rootFS, oldFS, &j, p, ops, staged, oldErr, report); e != nil {
 		return record, e
 	}
 	j.State = "restored"

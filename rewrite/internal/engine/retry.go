@@ -70,6 +70,34 @@ func RetryExists(data, id string) bool {
 	return err == nil
 }
 
+func HasPendingRetry(data, root string) bool {
+	paths, _ := filepath.Glob(filepath.Join(data, "retries", "*.json"))
+	root = filepath.Clean(root)
+	for _, name := range paths {
+		id := strings.TrimSuffix(filepath.Base(name), ".json")
+		record, err := loadRetryRecord(data, id)
+		if err != nil || !strings.EqualFold(filepath.Clean(record.Root), root) {
+			continue
+		}
+		// A project on a disconnected drive is still pending. A stage missing
+		// from a present project has no files left for the retry to apply.
+		if stage, err := StageDir(record.Root, id); err == nil {
+			if _, err := os.Stat(stage); os.IsNotExist(err) {
+				if info, err := os.Stat(record.Root); err == nil && info.IsDir() {
+					continue
+				}
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func RetryRoot(data, id string) (string, error) {
+	record, err := loadRetryRecord(data, id)
+	return record.Root, err
+}
+
 func failureCount(failures []ApplyFailure) int {
 	count := 0
 	for _, failure := range failures {
@@ -214,7 +242,7 @@ func RetryApply(ctx context.Context, data, id string, cache *Cache, report Repor
 	if err != nil {
 		return "", nil, err
 	}
-	if _, err := retryJournalState(data, id); err != nil {
+	if err := checkRetryRecovery(data, id); err != nil {
 		return "", nil, err
 	}
 	stage, err := StageDir(record.Root, id)
@@ -222,25 +250,28 @@ func RetryApply(ctx context.Context, data, id string, cache *Cache, report Repor
 		return "", nil, err
 	}
 	if info, statErr := os.Stat(stage); statErr != nil || !info.IsDir() {
+		if os.IsNotExist(statErr) {
+			if root, err := os.Stat(record.Root); err == nil && root.IsDir() {
+				if err := os.Remove(retryPath(data, id)); err != nil && !os.IsNotExist(err) {
+					return "", nil, err
+				}
+			}
+		}
 		return "", nil, fmt.Errorf("失败文件暂存区已不存在，请重新同步")
 	}
-	// Keep the previous attempt's journal for diagnosis, but never append a new
-	// plan's action indexes to it. ApplyWithBackupPartial opens a fresh journal.
-	journal := filepath.Join(data, "backups", id, "operations.jsonl")
-	if _, statErr := os.Stat(journal); statErr == nil {
-		_ = os.Remove(journal + ".previous")
-		if renameErr := os.Rename(journal, journal+".previous"); renameErr != nil {
-			return "", nil, fmt.Errorf("无法准备重试恢复记录：%w", renameErr)
-		}
-	} else if !os.IsNotExist(statErr) {
-		return "", nil, statErr
-	}
-	result, failures, err := ApplyWithBackupPartial(ctx, record.Root, data, id, record.Plan, nil, record.Standalone, nil, cache, report, record.Backup)
+	// The original backup already covers these paths. The retry uses its own
+	// temporary rollback while consuming the original job's stage.
+	var failures []ApplyFailure
+	result, err := applyWithBackup(applyOptions{
+		ctx: ctx, root: record.Root, data: data, id: ID(), stageID: id,
+		plan: record.Plan, standalone: record.Standalone, retryBackup: record.Backup,
+		report: report, failures: &failures,
+	})
 	if err != nil {
 		return result, nil, err
 	}
-	if len(failures) == 0 {
-		_ = os.Remove(retryPath(data, id))
+	if !RetryExists(data, id) && !record.Backup {
+		_ = os.RemoveAll(filepath.Join(data, "backups", id))
 	}
 	return result, failures, nil
 }
@@ -255,7 +286,7 @@ func DiscardRetry(data, id string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := retryJournalState(data, id); err != nil {
+	if err := checkRetryRecovery(data, id); err != nil {
 		return err
 	}
 	cleanupStage(data, record.Root, id)
@@ -270,24 +301,36 @@ func DiscardRetry(data, id string) error {
 	return nil
 }
 
-func retryJournalState(data, id string) (string, error) {
-	raw, err := os.ReadFile(filepath.Join(data, "backups", id, "journal.json"))
-	if os.IsNotExist(err) {
-		return "", nil
-	}
+func checkRetryRecovery(data, id string) error {
+	original := filepath.Join(data, "backups", id, "journal.json")
+	records, err := filepath.Glob(filepath.Join(data, "backups", "*", "journal.json"))
 	if err != nil {
-		return "", err
+		return err
 	}
-	var journal Journal
-	if err := json.Unmarshal(raw, &journal); err != nil {
-		return "", fmt.Errorf("失败文件恢复记录损坏：%w", err)
+	for _, name := range records {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			if name == original && !os.IsNotExist(err) {
+				return err
+			}
+			continue
+		}
+		var journal Journal
+		if err := json.Unmarshal(raw, &journal); err != nil {
+			if name == original {
+				return fmt.Errorf("失败文件恢复记录损坏：%w", err)
+			}
+			continue
+		}
+		if name != original && journal.StageID != id {
+			continue
+		}
+		switch journal.State {
+		case "applying", "restoring", "recovery_required":
+			return fmt.Errorf("该批次仍在恢复中，请先处理历史页的恢复项")
+		}
 	}
-	switch journal.State {
-	case "applying", "restoring", "recovery_required":
-		return journal.State, fmt.Errorf("该批次仍在恢复中，请先处理历史页的恢复项")
-	default:
-		return journal.State, nil
-	}
+	return nil
 }
 
 // detachStageRegistry keeps a partial stage from being swept by

@@ -38,6 +38,7 @@ export const TERMINAL_RETRY_MAX_MS = 4_000;
 export const STORAGE_KEYS = {
   // Color mode ("light" | "dark").
   theme: "lps.theme",
+  sidebarCollapsed: "lps.sidebar.collapsed",
   // Terminal quick-command list (JSON).
   quickCommands: "lps.quick.commands.v1",
 } as const;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Badge, Button, Dropdown, Field, Input, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger,
   MessageBar, Option, Select, Spinner, Switch, Tab, TabList, Text, makeStyles, mergeClasses, tokens,
@@ -172,10 +172,18 @@ export default function SyncPage({ embedded = false, device, preferredRemoteProj
   const [mirror, setMirror] = useState(false);
   const [auto, setAuto] = useState({ enabled: false, watch: false, schedule: "off", time: "09:00", direction: "push", conflict_keep: true });
   const [autoOpen, setAutoOpen] = useState(false);
+  const manualDirection = useRef(direction);
+  manualDirection.current = direction;
 
   const peerReady = device ? device.activePeer && !!state.peer : !!state.peer;
   const peerName = device?.name || state.peer?.name || "";
   const autoForLocal: AutoSyncProfile | null = state.auto_sync.find((profile) => profile.project === local) || null;
+  const autoEnabled = autoForLocal?.enabled ?? false;
+  const autoWatch = autoForLocal?.watch ?? false;
+  const autoSchedule = autoForLocal?.schedule || "off";
+  const autoTime = autoForLocal?.time || "09:00";
+  const autoDirection = autoForLocal?.direction;
+  const autoConflictKeep = autoForLocal?.conflict_keep !== false;
   const peerProjects = peerReady ? (state.peer?.projects ?? []) : [];
   const active = state.busy || state.receiving;
 
@@ -197,13 +205,15 @@ export default function SyncPage({ embedded = false, device, preferredRemoteProj
   }, [local, peerReady, state.peer?.id, peerProjects, state.mappings, state.projects, preferredRemoteProject]);
 
   useEffect(() => {
-    const profile = autoForLocal;
-    if (profile) {
-      setAuto({ enabled: profile.enabled, watch: profile.watch, schedule: profile.schedule || "off", time: profile.time || "09:00", direction: profile.direction || "push", conflict_keep: profile.conflict_keep !== false });
-    } else {
-      setAuto({ enabled: false, watch: false, schedule: "off", time: "09:00", direction: direction === "pull" ? "pull" : "push", conflict_keep: true });
-    }
-  }, [autoForLocal, direction]);
+    setAuto({
+      enabled: autoEnabled,
+      watch: autoWatch,
+      schedule: autoSchedule,
+      time: autoTime,
+      direction: autoDirection || manualDirection.current,
+      conflict_keep: autoConflictKeep,
+    });
+  }, [local, autoEnabled, autoWatch, autoSchedule, autoTime, autoDirection, autoConflictKeep]);
 
   const localProject = state.projects.find((project) => project.id === local);
   const remoteProjectObj = peerProjects.find((project) => project.id === remote);

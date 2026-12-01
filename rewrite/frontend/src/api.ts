@@ -250,7 +250,18 @@ export type PreviewPage = {
 };
 export type FileRoot = { id: string; name: string; path: string; kind: string; writable: boolean };
 export type FileEntry = { name: string; path: string; dir: boolean; link: boolean; size: number; modified: number; mode: string };
-export type FileListing = { path: string; parent: string; entries: FileEntry[]; truncated: boolean; read_only: boolean };
+export type FileListing = { path: string; parent: string; entries: FileEntry[]; truncated: boolean; read_only: boolean; next_offset?: number };
+export type FolderCheckpoint = Record<string, { size: number; modified: number }>;
+type FolderTransfer = {
+  project: string;
+  remote: string;
+  local: string;
+  upload: boolean;
+  overwrite: boolean;
+  move: boolean;
+  completed: FolderCheckpoint;
+};
+type FolderTransferResult = { completed?: FolderCheckpoint; error?: string };
 export type TextFile = { content: string; hash: string; size: number; modified: number };
 
 export type Command = { action: string; [key: string]: unknown };
@@ -307,14 +318,14 @@ declare global {
           ShellFileIcon(name: string, isDir: boolean, size: number): Promise<string>;
           LocalFiles(path: string): Promise<FileListing>;
           RemoteFiles(project: string, path: string): Promise<FileListing>;
+          FilePage(project: string, path: string, offset: number): Promise<FileListing>;
           LocalMkdir(parent: string, name: string): Promise<string>;
           LocalRename(path: string, name: string): Promise<string>;
           LocalDelete(path: string): Promise<void>;
           RemoteFileOp(project: string, op: string, path: string, name: string): Promise<void>;
           UploadFile(project: string, remotePath: string, localPath: string, overwrite: boolean): Promise<number>;
           DownloadFile(project: string, remotePath: string, localPath: string, overwrite: boolean): Promise<number>;
-          UploadPath(project: string, remoteBase: string, localPath: string, overwrite: boolean): Promise<number>;
-          DownloadPath(project: string, remotePath: string, localBase: string, isDir: boolean, overwrite: boolean): Promise<number>;
+          TransferFolder(request: FolderTransfer): Promise<FolderTransferResult>;
           ReadLocalText(path: string): Promise<TextFile>;
           WriteLocalText(path: string, content: string, hash: string): Promise<void>;
           ReadRemoteText(project: string, path: string): Promise<TextFile>;
@@ -351,11 +362,11 @@ export async function logs(): Promise<string[]> {
 export async function fileRoots(): Promise<FileRoot[]> {
   return window.go.main.App.FileRoots();
 }
-export async function localFiles(path: string): Promise<FileListing> {
-  return window.go.main.App.LocalFiles(path);
+export async function localFiles(path: string, offset = 0): Promise<FileListing> {
+  return offset ? window.go.main.App.FilePage("", path, offset) : window.go.main.App.LocalFiles(path);
 }
-export async function remoteFiles(project: string, path: string): Promise<FileListing> {
-  return window.go.main.App.RemoteFiles(project, path);
+export async function remoteFiles(project: string, path: string, offset = 0): Promise<FileListing> {
+  return offset ? window.go.main.App.FilePage(project, path, offset) : window.go.main.App.RemoteFiles(project, path);
 }
 export async function localMkdir(parent: string, name: string): Promise<string> {
   return window.go.main.App.LocalMkdir(parent, name);
@@ -375,11 +386,8 @@ export async function uploadFile(project: string, remotePath: string, localPath:
 export async function downloadFile(project: string, remotePath: string, localPath: string, overwrite: boolean): Promise<number> {
   return window.go.main.App.DownloadFile(project, remotePath, localPath, overwrite);
 }
-export async function uploadPath(project: string, remoteBase: string, localPath: string, overwrite: boolean): Promise<number> {
-  return window.go.main.App.UploadPath(project, remoteBase, localPath, overwrite);
-}
-export async function downloadPath(project: string, remotePath: string, localBase: string, isDir: boolean, overwrite: boolean): Promise<number> {
-  return window.go.main.App.DownloadPath(project, remotePath, localBase, isDir, overwrite);
+export async function transferFolder(request: FolderTransfer): Promise<FolderTransferResult> {
+  return window.go.main.App.TransferFolder(request);
 }
 export async function readLocalText(path: string): Promise<TextFile> {
   return window.go.main.App.ReadLocalText(path);

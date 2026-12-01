@@ -156,7 +156,7 @@ type App struct {
 	terminalPeers         map[string]*terminalPeer
 	autoMu                sync.Mutex
 	autoRunning           bool
-	autoWatchers          map[string]context.CancelFunc
+	autoWatchers          map[string]*autoWatcher
 	autoPending           map[string]*time.Timer
 	autoSuppress          map[string]time.Time
 	conflicts             []ConflictRecord
@@ -254,7 +254,7 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 		return nil, e
 	}
 	a := &App{outgoing: map[string]engine.JobView{}, data: data, legacy: legacy, cfg: cfg, cache: cache, notify: make(chan struct{}, 1), args: args, build: build, retries: []engine.RetryView{}, frontendAssets: assetFS, links: map[string]*peerLink{},
-		autoWatchers: map[string]context.CancelFunc{}, autoPending: map[string]*time.Timer{}, autoSuppress: map[string]time.Time{}}
+		autoWatchers: map[string]*autoWatcher{}, autoPending: map[string]*time.Timer{}, autoSuppress: map[string]time.Time{}}
 	a.papilot = papilot.NewManager(filepath.Join(data, "integrations", "papilot"))
 	if removed := cleanupLegacySnapshots(data); len(removed) > 0 {
 		a.Log("已清理旧版暂存副本记录：" + strings.Join(removed, "、"))
@@ -401,6 +401,9 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	if busy {
 		transfers++
 	}
+	if a.fileTransferView().Active {
+		transfers++
+	}
 	if transfers == 0 && hosted == 0 && !papilotActive {
 		return false
 	}
@@ -472,6 +475,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		a.cancel()
 	}
 	a.mu.Unlock()
+	a.CancelFileTransfer()
 
 	if !preserveTerminals {
 		// End locally hosted terminals when the user chose not to keep them running.

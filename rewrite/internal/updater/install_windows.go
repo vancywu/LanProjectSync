@@ -596,7 +596,9 @@ func restoreAndReturn(root, backup, staged string, cause error) error {
 func finishInstall(configPath, health, backup, staged string) error {
 	_ = os.Remove(health)
 	_ = os.Remove(configPath)
-	_ = os.Remove(staged)
+	if digest, ok := strings.CutSuffix(filepath.Base(staged), "-"+AssetName); ok {
+		_ = cleanupOtherCaches(filepath.Dir(staged), digest, AssetName)
+	}
 	_ = os.RemoveAll(backup)
 	_ = os.Remove(filepath.Join(filepath.Dir(configPath), "update-result.json"))
 	return nil

@@ -47,7 +47,10 @@ test.beforeEach(async ({ page }) => {
       LocalFiles: async (path) => listing(path),
       RemoteFiles: async (_project, path) => ({ ...listing(path), entries: [] }),
       UploadFile: async (_project, remotePath, localPath) => { (window as any).__transferCalls.push(["file", remotePath, localPath]); },
-      UploadPath: async (_project, remotePath, localPath) => { (window as any).__transferCalls.push(["directory", remotePath, localPath]); },
+      TransferFolder: async (request) => {
+        (window as any).__transferCalls.push(["directory", request.remote, request.local]);
+        return { completed: request.completed };
+      },
       ShellFileIcon: async () => "",
       Terminal: async (_host, command) => {
         if (command.op === "request" || command.op === "permission") return { state: "approved", offset: 0, exit: 0 };
@@ -144,6 +147,50 @@ test("1040 窗口下侧栏不越界且页面无横向滚动", async ({ page }) =
     return { nav: nav.scrollWidth > nav.clientWidth, page: document.documentElement.scrollWidth > window.innerWidth, inside };
   });
   expect(overflow).toEqual({ nav: false, page: false, inside: true });
+});
+
+test("侧栏可用键盘折叠，保留设备和工具入口并记住状态", async ({ page }) => {
+  await page.setViewportSize({ width: 1040, height: 700 });
+  const nav = page.getByRole("navigation", { name: "主导航" });
+  const collapse = nav.getByRole("button", { name: "收起侧边栏" });
+  const expand = nav.getByRole("button", { name: "展开侧边栏" });
+  const device = nav.getByRole("button", { name: "书房主机" });
+  const deviceName = device.getByText("书房主机", { exact: true });
+  const expandedWidth = await nav.evaluate((element) => element.clientWidth);
+
+  await expect(deviceName).toBeVisible();
+  await collapse.press("Enter");
+  await expect(expand).toHaveAttribute("aria-expanded", "false");
+  await expect(expand).toBeFocused();
+  await expect(deviceName).toBeHidden();
+  expect(await nav.evaluate((element) => element.clientWidth)).toBeLessThan(expandedWidth - 100);
+
+  await page.evaluate(async () => {
+    const current = await (window as any).go.main.App.State();
+    current.terminal.requests = [{ id: "terminal-1", state: "waiting" }];
+    (window as any).__stateListener(current);
+  });
+  const receive = nav.getByRole("button", { name: "接收审批" });
+  await expect(receive.getByText("1", { exact: true })).toBeVisible();
+
+  await nav.getByRole("button", { name: "侧栏添加设备" }).click();
+  const addDevice = page.getByRole("dialog", { name: "添加协作设备" });
+  await expect(addDevice).toBeVisible();
+  await addDevice.getByRole("button", { name: "取消" }).click();
+
+  await device.hover();
+  await expect(page.getByRole("tooltip").filter({ hasText: "书房主机 · 已连接" })).toBeVisible();
+  await device.click();
+  await expect(device).toHaveAttribute("aria-current", "page");
+  await expect(nav.getByRole("button", { name: "论文写作" })).toBeVisible();
+  await expand.press("Space");
+  await expect(deviceName).toBeVisible();
+  await expect(device).toHaveAttribute("aria-current", "page");
+  await collapse.click();
+
+  await page.reload();
+  await expect(expand).toBeVisible();
+  await expect(deviceName).toBeHidden();
 });
 
 test("设置页在空数组为 null 时仍可渲染", async ({ page }) => {
