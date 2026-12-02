@@ -10,6 +10,8 @@ import (
 
 // Only outgoing capabilities need secrecy. Server grants store their hashes.
 // DPAPI binds these credentials to the current Windows user's profile.
+var ErrVaultUnsupported = errors.New("此平台不支持安全保存终端凭据")
+
 type Vault struct {
 	mu     sync.Mutex
 	path   string

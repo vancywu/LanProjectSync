@@ -79,7 +79,7 @@ func copyBackupDigest(ctx context.Context, source, target *os.Root, name string,
 	}
 	identity := identityFile(f)
 	hash := sha256.New()
-	if err := RootWrite(ctx, target, name, io.TeeReader(&contextReader{ctx: ctx, r: f}, hash), 0600); err != nil {
+	if err := RootWrite(ctx, target, name, io.TeeReader(&contextReader{ctx: ctx, r: f}, hash), 0600|(initial.Mode().Perm()&0111)); err != nil {
 		return "", err
 	}
 	if err := checkTransferSource(source, f, local, initial, identity, name); err != nil {

@@ -49,7 +49,7 @@ type managedProcess struct {
 
 func newManagedProcess(manager *Manager, version string) (*managedProcess, error) {
 	versionRoot := manager.versionDir(version)
-	nodeExe := filepath.Join(manager.nodeHome, "node.exe")
+	nodeExe := nodeExecutable(manager.nodeHome)
 	supervisorPath := filepath.Join(manager.root, "supervisor.mjs")
 	entry := filepath.Join(versionRoot, "node_modules", "papilot", "bin", "papilot.mjs")
 	if !fileExists(nodeExe) || !fileExists(entry) {
@@ -68,7 +68,7 @@ func newManagedProcess(manager *Manager, version string) (*managedProcess, error
 	cmd := exec.Command(nodeExe, supervisorPath, entry, "--port", strconv.Itoa(listenPort), "--data", manager.dataDir)
 	hideConsole(cmd)
 	cmd.Dir = versionRoot
-	cmd.Env = replaceEnv(os.Environ(), map[string]string{
+	cmd.Env = augmentProcessEnv(replaceEnv(os.Environ(), map[string]string{
 		"PAPILOT_DATA":               manager.dataDir,
 		"PAPILOT_DESKTOP":            "1",
 		"PAPILOT_INSTALL_METHOD":     "managed",
@@ -76,7 +76,7 @@ func newManagedProcess(manager *Manager, version string) (*managedProcess, error
 		"PAPILOT_DESKTOP_DEMO":       "0",
 		"NPM_CONFIG_CACHE":           manager.cacheDir,
 		"NPM_CONFIG_UPDATE_NOTIFIER": "false",
-	})
+	}))
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -196,18 +196,7 @@ func (p *managedProcess) stop(ctx context.Context, force bool) error {
 }
 
 func (p *managedProcess) killTree() {
-	if p.cmd == nil || p.cmd.Process == nil {
-		return
-	}
-	if runtimeOS() == "windows/amd64" {
-		kill := exec.Command("taskkill.exe", "/PID", strconv.Itoa(p.cmd.Process.Pid), "/T", "/F")
-		hideConsole(kill)
-		if output, err := kill.CombinedOutput(); err == nil {
-			p.manager.appendLog(string(output))
-			return
-		}
-	}
-	_ = p.cmd.Process.Kill()
+	killProcessTree(p.cmd, p.manager.appendLog)
 }
 
 func (p *managedProcess) readProtocol(reader io.Reader) {

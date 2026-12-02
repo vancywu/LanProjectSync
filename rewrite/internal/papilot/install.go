@@ -1,7 +1,9 @@
 package papilot
 
 import (
+	"archive/tar"
 	"archive/zip"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +19,25 @@ import (
 )
 
 func runtimeOS() string { return runtime.GOOS + "/" + runtime.GOARCH }
+
+func supportedRuntime() bool {
+	osArch := runtimeOS()
+	return osArch == "windows/amd64" || osArch == "darwin/arm64"
+}
+
+func nodeExecutable(nodeHome string) string {
+	if runtimeOS() == "darwin/arm64" {
+		return filepath.Join(nodeHome, "bin", "node")
+	}
+	return filepath.Join(nodeHome, "node.exe")
+}
+
+func npmCLIPath(nodeHome string) string {
+	if runtimeOS() == "darwin/arm64" {
+		return filepath.Join(nodeHome, "lib", "node_modules", "npm", "bin", "npm-cli.js")
+	}
+	return filepath.Join(nodeHome, "node_modules", "npm", "bin", "npm-cli.js")
+}
 
 func (m *Manager) fetchLatest(ctx context.Context) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, npmLatest, nil)
@@ -46,21 +67,27 @@ func (m *Manager) fetchLatest(ctx context.Context) (string, error) {
 }
 
 func (m *Manager) ensureNode(ctx context.Context) error {
-	if runtimeOS() != "windows/amd64" {
-		return errors.New("Papilot 集成目前支持 Windows x64。")
+	if !supportedRuntime() {
+		return errors.New("Papilot 集成目前支持 Windows x64 与 macOS Apple Silicon。")
 	}
-	nodeExe := filepath.Join(m.nodeHome, "node.exe")
-	npmCLI := filepath.Join(m.nodeHome, "node_modules", "npm", "bin", "npm-cli.js")
+	nodeExe := nodeExecutable(m.nodeHome)
+	npmCLI := npmCLIPath(m.nodeHome)
 	if fileExists(nodeExe) && fileExists(npmCLI) {
 		return nil
 	}
 	if err := os.MkdirAll(m.cacheDir, 0700); err != nil {
 		return fmt.Errorf("创建 Papilot 缓存目录失败：%w", err)
 	}
-	archivePath := filepath.Join(m.cacheDir, "node-v"+nodeVersion+"-win-x64.zip")
+	archiveName := "node-v" + nodeVersion + "-win-x64.zip"
+	prefix := "node-v" + nodeVersion + "-win-x64/"
+	if runtimeOS() == "darwin/arm64" {
+		archiveName = "node-v" + nodeVersion + "-darwin-arm64.tar.gz"
+		prefix = "node-v" + nodeVersion + "-darwin-arm64/"
+	}
+	archivePath := filepath.Join(m.cacheDir, archiveName)
 	if !fileExists(archivePath) {
 		m.setProgress("下载 Node.js " + nodeVersion + "…")
-		url := "https://nodejs.org/dist/v" + nodeVersion + "/node-v" + nodeVersion + "-win-x64.zip"
+		url := "https://nodejs.org/dist/v" + nodeVersion + "/" + archiveName
 		if err := downloadFile(ctx, url, archivePath); err != nil {
 			return fmt.Errorf("下载 Node.js 运行时失败：%w", err)
 		}
@@ -73,12 +100,33 @@ func (m *Manager) ensureNode(ctx context.Context) error {
 		return err
 	}
 	defer os.RemoveAll(temp)
+	if runtimeOS() == "darwin/arm64" {
+		if err := extractNodeTarGz(ctx, archivePath, prefix, temp); err != nil {
+			return err
+		}
+	} else {
+		if err := extractNodeZip(ctx, archivePath, prefix, temp); err != nil {
+			return err
+		}
+	}
+	if !fileExists(nodeExecutable(temp)) || !fileExists(npmCLIPath(temp)) {
+		return errors.New("Node.js 压缩包缺少 node 或 npm。")
+	}
+	if err := os.RemoveAll(m.nodeHome); err != nil {
+		return err
+	}
+	if err := os.Rename(temp, m.nodeHome); err != nil {
+		return fmt.Errorf("安装 Node.js 运行时失败：%w", err)
+	}
+	return nil
+}
+
+func extractNodeZip(ctx context.Context, archivePath, prefix, temp string) error {
 	reader, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return fmt.Errorf("打开 Node.js 压缩包失败：%w", err)
 	}
 	defer reader.Close()
-	prefix := "node-v" + nodeVersion + "-win-x64/"
 	for _, entry := range reader.File {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -129,14 +177,93 @@ func (m *Manager) ensureNode(ctx context.Context) error {
 			return closeSourceErr
 		}
 	}
-	if !fileExists(filepath.Join(temp, "node.exe")) || !fileExists(filepath.Join(temp, "node_modules", "npm", "bin", "npm-cli.js")) {
-		return errors.New("Node.js 压缩包缺少 node.exe 或 npm。")
+	return nil
+}
+
+func extractNodeTarGz(ctx context.Context, archivePath, prefix, temp string) error {
+	file, err := os.Open(archivePath)
+	if err != nil {
+		return fmt.Errorf("打开 Node.js 压缩包失败：%w", err)
 	}
-	if err := os.RemoveAll(m.nodeHome); err != nil {
+	defer file.Close()
+	gz, err := gzip.NewReader(file)
+	if err != nil {
+		return fmt.Errorf("解压 Node.js 压缩包失败：%w", err)
+	}
+	defer gz.Close()
+
+	absTemp, err := filepath.Abs(temp)
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(temp, m.nodeHome); err != nil {
-		return fmt.Errorf("安装 Node.js 运行时失败：%w", err)
+	tr := tar.NewReader(gz)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		header, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("读取 Node.js 压缩包失败：%w", err)
+		}
+		name := strings.TrimPrefix(header.Name, "./")
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		relative := strings.TrimPrefix(name, prefix)
+		if relative == "" {
+			continue
+		}
+		clean := filepath.Clean(filepath.FromSlash(relative))
+		if clean == "." || clean == ".." || filepath.IsAbs(clean) || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("Node.js 压缩包路径无效：%s", header.Name)
+		}
+		destination := filepath.Join(absTemp, clean)
+		switch header.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(destination, 0700); err != nil {
+				return err
+			}
+		case tar.TypeReg, tar.TypeRegA:
+			if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
+				return err
+			}
+			mode := os.FileMode(header.Mode)&os.ModePerm | 0600
+			output, err := os.OpenFile(destination, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(output, contextReader{ctx: ctx, reader: tr})
+			chmodErr := output.Chmod(mode)
+			closeErr := output.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			if chmodErr != nil {
+				return chmodErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+		case tar.TypeSymlink:
+			if filepath.IsAbs(header.Linkname) || strings.HasPrefix(header.Linkname, "/") {
+				return fmt.Errorf("Node.js 压缩包链接目标无效：%s -> %s", header.Name, header.Linkname)
+			}
+			resolved := filepath.Clean(filepath.Join(filepath.Dir(destination), filepath.FromSlash(header.Linkname)))
+			rel, relErr := filepath.Rel(absTemp, resolved)
+			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return fmt.Errorf("Node.js 压缩包链接越界：%s -> %s", header.Name, header.Linkname)
+			}
+			if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
+				return err
+			}
+			_ = os.Remove(destination)
+			if err := os.Symlink(header.Linkname, destination); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -149,18 +276,18 @@ func (m *Manager) installVersion(ctx context.Context, version string) (string, e
 	if err != nil {
 		return "", err
 	}
-	nodeExe := filepath.Join(m.nodeHome, "node.exe")
-	npmCLI := filepath.Join(m.nodeHome, "node_modules", "npm", "bin", "npm-cli.js")
+	nodeExe := nodeExecutable(m.nodeHome)
+	npmCLI := npmCLIPath(m.nodeHome)
 	// The published server includes the web build. Install its Node dependencies
 	// without resolving optional peers such as b4a's React Native runtime.
 	cmd := exec.CommandContext(ctx, nodeExe, npmCLI, "install", "--prefix", stage, "--legacy-peer-deps", "--no-audit", "--no-fund", "--no-update-notifier", "papilot@"+version)
 	hideConsole(cmd)
-	cmd.Env = replaceEnv(os.Environ(), map[string]string{
+	cmd.Env = augmentProcessEnv(replaceEnv(os.Environ(), map[string]string{
 		"PAPILOT_DATA":               m.dataDir,
 		"PAPILOT_INSTALL_METHOD":     "managed",
 		"NPM_CONFIG_CACHE":           m.cacheDir,
 		"NPM_CONFIG_UPDATE_NOTIFIER": "false",
-	})
+	}))
 	output, err := cmd.CombinedOutput()
 	if writeErr := m.writeLog("install-"+version+".log", output); writeErr != nil {
 		os.RemoveAll(stage)

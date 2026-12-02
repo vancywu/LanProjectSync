@@ -14,8 +14,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"golang.org/x/sys/windows"
 )
 
 const (
@@ -186,14 +184,7 @@ func (s *Service) discovery() {
 
 func (s *Service) discoveryLoop() error {
 	lc := net.ListenConfig{Control: func(network, address string, raw syscall.RawConn) error {
-		var err error
-		raw.Control(func(fd uintptr) {
-			err = windows.SetsockoptInt(windows.Handle(fd), windows.SOL_SOCKET, windows.SO_REUSEADDR, 1)
-			if err == nil {
-				err = windows.SetsockoptInt(windows.Handle(fd), windows.SOL_SOCKET, windows.SO_BROADCAST, 1)
-			}
-		})
-		return err
+		return configureDiscoverySocket(raw)
 	}}
 	conn, e := lc.ListenPacket(s.ctx, "udp4", fmt.Sprintf(":%d", DiscoveryPort))
 	if e != nil {
@@ -338,7 +329,7 @@ func discoveryTargets(saved []string) []net.IP {
 	targets := map[string]net.IP{net.IPv4bcast.String(): net.IPv4bcast}
 	interfaces, _ := net.Interfaces()
 	for _, iface := range interfaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagBroadcast == 0 {
 			continue
 		}
 		addresses, _ := iface.Addrs()

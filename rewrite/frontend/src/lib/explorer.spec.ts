@@ -39,6 +39,13 @@ describe("parentLocalPath", () => {
   it("单个目录名保持原样", () => {
     expect(parentLocalPath("proj")).toBe("proj");
   });
+
+  it("POSIX 路径按正斜杠上卷且根目录止步", () => {
+    expect(parentLocalPath("/Users/me/proj")).toBe("/Users/me");
+    expect(parentLocalPath("/Users")).toBe("/");
+    expect(parentLocalPath("/")).toBe("/");
+    expect(parentLocalPath("/Users/")).toBe("/");
+  });
 });
 
 describe("isTextFile", () => {

@@ -108,6 +108,11 @@ func SelfTest(report string, assets fs.FS) (err error) {
 		var job string
 		select {
 		case job = <-incoming:
+		case e := <-done:
+			if e != nil {
+				return "", e
+			}
+			return "", fmt.Errorf("approval request finished before peer received job")
 		case <-ctx.Done():
 			return "", fmt.Errorf("approval request timed out")
 		}

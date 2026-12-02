@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -45,7 +44,7 @@ func (c *Cache) Close() {
 }
 
 func cachePathKey(path string) [32]byte {
-	return sha256.Sum256([]byte(strings.ToLower(path)))
+	return sha256.Sum256([]byte(nativePathKey(path)))
 }
 
 type cacheReader struct {

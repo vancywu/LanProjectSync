@@ -838,10 +838,12 @@ func (a *App) submit(ctx context.Context, id string) (engine.Status, error) {
 	req.Resume = resumeEnabled && p.Client.Info.Capabilities["resume_large"] && resumableKind
 	if req.Kind == "project" && p.Client.Info.Capabilities["auto_approval"] {
 		token, tokenErr := a.autoApprovalToken(p)
-		if tokenErr != nil {
+		if tokenErr != nil && !errors.Is(tokenErr, terminal.ErrVaultUnsupported) {
 			return engine.Status{}, fmt.Errorf("读取自动批准凭据失败：%w", tokenErr)
 		}
-		req.AutoToken = token
+		if tokenErr == nil {
+			req.AutoToken = token
+		}
 	}
 	var response struct {
 		ID string `json:"id"`

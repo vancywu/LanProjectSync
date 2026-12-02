@@ -334,7 +334,7 @@ func (s *Service) trackRequest(j *Job, r *http.Request) (*http.Request, func()) 
 
 func (s *Service) PathLocks(root, name string) []string {
 	target, _ := filepath.Abs(filepath.Join(root, filepath.FromSlash(name)))
-	keys := []string{"@path:" + strings.ToLower(filepath.Clean(target))}
+	keys := []string{"@path:" + nativePathKey(target)}
 	return keys
 }
 

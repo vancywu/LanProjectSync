@@ -18,7 +18,7 @@ const PRESETS: { label: string; rules: string[] }[] = [
   { label: "临时文件", rules: ["*.tmp", "*.temp", "~$*"] },
   { label: "日志", rules: ["*.log"] },
   { label: "构建与依赖", rules: ["node_modules", "dist", "build", ".next", "target"] },
-  { label: "系统杂项", rules: ["Thumbs.db", ".DS_Store"] },
+  { label: "系统杂项", rules: ["Thumbs.db", ".DS_Store", "._*"] },
   { label: "Python 缓存", rules: ["__pycache__", ".venv"] },
 ];
 

@@ -152,6 +152,7 @@ export type State = {
   active_job: { id: string; paused_by: string; can_resume: boolean } | null;
   id: string;
   name: string;
+  platform?: string;
   mappings: Record<string, string>;
   projects: Project[];
   devices: Peer[];

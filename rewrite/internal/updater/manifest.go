@@ -26,6 +26,45 @@ const (
 	MaxManifest = 256 << 10
 )
 
+func PlatformAssetName(goos, goarch string) string {
+	switch goos {
+	case "darwin":
+		if goarch == "" {
+			goarch = runtime.GOARCH
+		}
+		return "GeneralStore-darwin-" + goarch + ".zip"
+	default:
+		return AssetName
+	}
+}
+
+func PlatformManifestName(goos, goarch string) string {
+	switch goos {
+	case "darwin":
+		if goarch == "" {
+			goarch = runtime.GOARCH
+		}
+		return "update-manifest-darwin-" + goarch + ".json"
+	default:
+		return "update-manifest.json"
+	}
+}
+
+func DefaultAssetName() string {
+	return PlatformAssetName(runtime.GOOS, runtime.GOARCH)
+}
+
+func DefaultManifestName() string {
+	return PlatformManifestName(runtime.GOOS, runtime.GOARCH)
+}
+
+func isAllowedAssetForPlatform(asset, goos, goarch string) bool {
+	if asset == "" {
+		return false
+	}
+	return asset == AssetName || asset == PlatformAssetName(goos, goarch)
+}
+
 var versionPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$`)
 
 // Manifest is the signed description of one immutable release artifact.
@@ -119,23 +158,23 @@ func verifyEnvelope(raw []byte, key ed25519.PublicKey, now time.Time, installed 
 }
 
 func (m Manifest) Validate(now time.Time) error {
+	return m.ValidateFor(now, runtime.GOOS, runtime.GOARCH)
+}
+
+func (m Manifest) ValidateFor(now time.Time, goos, goarch string) error {
 	if m.Channel != "stable" {
 		return errors.New("更新产品或发布通道不匹配")
 	}
-	assetName := ""
-	switch m.Product {
-	case ProductID:
-		assetName = AssetName
-	default:
+	if m.Product != ProductID {
 		return errors.New("更新产品或发布通道不匹配")
 	}
 	if !versionPattern.MatchString(m.Version) || m.Sequence == 0 {
 		return errors.New("更新版本信息无效")
 	}
-	if m.Platform != runtime.GOOS || m.Arch != runtime.GOARCH {
+	if goos == "" || goarch == "" || m.Platform != goos || m.Arch != goarch {
 		return errors.New("该更新不适用于此设备")
 	}
-	if m.Asset != assetName || m.Size <= 0 || m.Size > MaxAsset || m.ChunkSize != ChunkSize {
+	if !isAllowedAssetForPlatform(m.Asset, m.Platform, m.Arch) || m.Size <= 0 || m.Size > MaxAsset || m.ChunkSize != ChunkSize {
 		return errors.New("更新文件规格无效")
 	}
 	if !validHash(m.SHA256) {
@@ -166,7 +205,7 @@ func Sign(m Manifest, key ed25519.PrivateKey) ([]byte, error) {
 	if len(key) != ed25519.PrivateKeySize {
 		return nil, errors.New("更新签名私钥无效")
 	}
-	if err := m.Validate(time.Unix(m.IssuedAt, 0)); err != nil {
+	if err := m.ValidateFor(time.Unix(m.IssuedAt, 0), m.Platform, m.Arch); err != nil {
 		return nil, err
 	}
 	payload, err := json.Marshal(m)
@@ -182,8 +221,18 @@ func BuildManifest(assetPath, version string, sequence uint64, notes string, iss
 }
 
 func BuildManifestFor(product, assetName, assetPath, version string, sequence uint64, notes string, issuedAt, expiresAt time.Time) (Manifest, error) {
+	return BuildManifestForTarget(product, assetName, assetPath, version, sequence, notes, runtime.GOOS, runtime.GOARCH, issuedAt, expiresAt)
+}
+
+func BuildManifestForTarget(product, assetName, assetPath, version string, sequence uint64, notes, goos, goarch string, issuedAt, expiresAt time.Time) (Manifest, error) {
 	var m Manifest
-	if product != ProductID || assetName != AssetName {
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	if goarch == "" {
+		goarch = runtime.GOARCH
+	}
+	if product != ProductID || !isAllowedAssetForPlatform(assetName, goos, goarch) {
 		return m, errors.New("更新产品或文件名无效")
 	}
 	if !versionPattern.MatchString(version) || sequence == 0 {
@@ -219,8 +268,8 @@ func BuildManifestFor(product, assetName, assetPath, version string, sequence ui
 			return m, readErr
 		}
 	}
-	m = Manifest{Product: product, Channel: "stable", Version: strings.TrimPrefix(version, "v"), Sequence: sequence, Platform: runtime.GOOS, Arch: runtime.GOARCH, Asset: assetName, Size: info.Size(), SHA256: hex.EncodeToString(full.Sum(nil)), ChunkSize: ChunkSize, Chunks: chunks, IssuedAt: issuedAt.Unix(), ExpiresAt: expiresAt.Unix(), Notes: notes}
-	return m, m.Validate(issuedAt)
+	m = Manifest{Product: product, Channel: "stable", Version: strings.TrimPrefix(version, "v"), Sequence: sequence, Platform: goos, Arch: goarch, Asset: assetName, Size: info.Size(), SHA256: hex.EncodeToString(full.Sum(nil)), ChunkSize: ChunkSize, Chunks: chunks, IssuedAt: issuedAt.Unix(), ExpiresAt: expiresAt.Unix(), Notes: notes}
+	return m, m.ValidateFor(issuedAt, goos, goarch)
 }
 
 func validHash(value string) bool {

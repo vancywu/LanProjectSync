@@ -24,6 +24,7 @@ import {
 } from "@fluentui/react-icons";
 import PageBar from "@/ui/PageBar";
 import EmptyState from "@/ui/EmptyState";
+import { useAppState } from "@/app/state";
 import {
   papilotCheckUpdate,
   papilotInstall,
@@ -82,6 +83,8 @@ function errorMessage(error: unknown): string {
 
 export default function PapilotPage() {
   const styles = useStyles();
+  const state = useAppState();
+  const isMac = state.platform === "darwin" || (typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent));
   const [status, setStatus] = useState<PapilotStatus | null>(null);
   const [localError, setLocalError] = useState("");
   const [dialog, setDialog] = useState<ConfirmAction>(null);
@@ -202,7 +205,7 @@ export default function PapilotPage() {
                 <Text size={500} weight="semibold">在本机写作和编译 LaTeX 论文</Text>
                 <Text className={styles.paragraph}>GeneralStore 会安装并管理 Papilot 与独立的 Node.js 运行时。论文目录由你选择，Papilot 设置和导入内容保存在 GeneralStore 用户数据目录。</Text>
                 <Button appearance="primary" icon={<ArrowSync24Regular />} disabled={working} onClick={() => void run(papilotInstall)}>安装 Papilot</Button>
-                <Text className={styles.note}>编译需要 Windows Git 和 TeX 发行版。使用 AI 编辑时，需在 Papilot 中配置 Agent 或服务商；稿件会按该服务商的设置处理。</Text>
+                <Text className={styles.note}>{isMac ? "编译需要本机 Git 和 TeX 发行版（如 MacTeX）。使用 AI 编辑时，需在 Papilot 中配置 Agent 或服务商；稿件会按该服务商的设置处理。" : "编译需要 Windows Git 和 TeX 发行版。使用 AI 编辑时，需在 Papilot 中配置 Agent 或服务商；稿件会按该服务商的设置处理。"}</Text>
               </div>
             )}
           </div>

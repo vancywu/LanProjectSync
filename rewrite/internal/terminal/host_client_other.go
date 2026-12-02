@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package terminal
 
@@ -6,6 +6,14 @@ import (
 	"errors"
 	"time"
 )
+
+type hostedSession struct{ managedSession }
+
+func (s *hostedSession) dispose() {}
+
+func stageDirForBinary(string, string) (string, string, error) {
+	return "", "", errors.New("此设备不支持独立终端宿主")
+}
 
 func discoverTermHostBinary() string { return "" }
 

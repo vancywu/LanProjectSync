@@ -134,7 +134,7 @@ func (m *Manager) Remote(ctx context.Context, c Command, cwd string) (Reply, err
 		return Reply{Sessions: views}, nil
 	}
 	if c.Op == "create" {
-		if !dimensions(c.Cols, c.Rows) || (c.Shell != "powershell" && c.Shell != "cmd") {
+		if !dimensions(c.Cols, c.Rows) || (c.Shell != "powershell" && c.Shell != "cmd" && c.Shell != "zsh" && c.Shell != "bash" && c.Shell != "sh") {
 			m.mu.Unlock()
 			return Reply{}, errors.New("终端参数无效")
 		}

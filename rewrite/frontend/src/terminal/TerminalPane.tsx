@@ -173,6 +173,8 @@ const TerminalPane = forwardRef<TerminalPaneHandle, Props>(function TerminalPane
     const subscription = readOnly ? undefined : term.onData((data) => sendInput(new TextEncoder().encode(data)));
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
+      if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "c" && term.hasSelection()) { void copySelection(); return false; }
+      if (!readOnly && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "v") { void pasteClipboard(); return false; }
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "c") { void copySelection(); return false; }
       if (!readOnly && (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "v") { void pasteClipboard(); return false; }
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "f") { setSearchOpen(true); return false; }

@@ -9,6 +9,7 @@ dist/
 *.spec
 LanProjectSync.exe
 update-manifest.json
+update-manifest-*.json
 *.private.pem
 *.signing-key.pem
 
@@ -47,6 +48,7 @@ release-*/
 ui-project/
 ui-peer-data/
 
-# Windows shell metadata.
+# Windows & macOS shell metadata.
 Thumbs.db
 desktop.ini
+.DS_Store

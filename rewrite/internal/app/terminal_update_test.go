@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -24,31 +25,40 @@ func TestCanInstallUpdateAllowsNonInProcessTerminals(t *testing.T) {
 		t.Fatal("expected no in-process sessions initially")
 	}
 
-	secret := terminal.Secret()
-	req, err := tm.Request(terminal.Command{Secret: secret, Name: "PeerA", Device: "peer-a"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tm.Decide(req.ID, true); err != nil {
-		t.Fatal(err)
-	}
-
 	if terminal.Supported() {
-		termHostExe := filepath.Join(t.TempDir(), "GeneralStore-TermHost.exe")
-		buildCmd := exec.Command("go", "build", "-ldflags", "-H=windowsgui", "-o", termHostExe, "../../cmd/termhost")
-		if out, err := buildCmd.CombinedOutput(); err != nil {
-			t.Fatalf("build cmd/termhost failed: %v\n%s", err, string(out))
-		}
-		tm.SetTermHostBinary(termHostExe)
-		hosted, err := tm.Remote(context.Background(), terminal.Command{Op: "create", Secret: secret, Shell: "cmd", Cols: 80, Rows: 24}, t.TempDir())
+		secret := terminal.Secret()
+		req, err := tm.Request(terminal.Command{Secret: secret, Name: "PeerA", Device: "peer-a"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := a.canInstallUpdate(); err != nil {
-			t.Fatalf("expected out-of-process running terminal to allow update, got %v", err)
-		}
-		if err := tm.EndLocal(hosted.ID); err != nil {
+		if err := tm.Decide(req.ID, true); err != nil {
 			t.Fatal(err)
+		}
+
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+			termHostName := "GeneralStore-TermHost"
+			buildArgs := []string{"build", "-o"}
+			if runtime.GOOS == "windows" {
+				termHostName = "GeneralStore-TermHost.exe"
+				buildArgs = []string{"build", "-ldflags", "-H=windowsgui", "-o"}
+			}
+			termHostExe := filepath.Join(t.TempDir(), termHostName)
+			buildArgs = append(buildArgs, termHostExe, "../../cmd/termhost")
+			buildCmd := exec.Command("go", buildArgs...)
+			if out, err := buildCmd.CombinedOutput(); err != nil {
+				t.Fatalf("build cmd/termhost failed: %v\n%s", err, string(out))
+			}
+			tm.SetTermHostBinary(termHostExe)
+			hosted, err := tm.Remote(context.Background(), terminal.Command{Op: "create", Secret: secret, Shell: "cmd", Cols: 80, Rows: 24}, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := a.canInstallUpdate(); err != nil {
+				t.Fatalf("expected out-of-process running terminal to allow update, got %v", err)
+			}
+			if err := tm.EndLocal(hosted.ID); err != nil {
+				t.Fatal(err)
+			}
 		}
 
 		tm.SetTermHostBinary("")

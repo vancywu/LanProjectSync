@@ -288,13 +288,20 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 			s.reply(w, r, 400, map[string]string{"error": "不能写入内部文件"})
 			return
 		}
+		srcInfo, srcErr := root.Lstat(rel)
+		if srcErr != nil {
+			s.reply(w, r, 400, map[string]string{"error": srcErr.Error()})
+			return
+		}
 		if _, err := RootSafe(root, rel); err != nil {
 			s.reply(w, r, 400, map[string]string{"error": err.Error()})
 			return
 		}
-		if _, statErr := root.Lstat(target); statErr == nil {
-			s.reply(w, r, 409, map[string]string{"error": "目标名称已存在，请换一个名称"})
-			return
+		if dstInfo, statErr := root.Lstat(target); statErr == nil {
+			if !os.SameFile(srcInfo, dstInfo) {
+				s.reply(w, r, 409, map[string]string{"error": "目标名称已存在，请换一个名称"})
+				return
+			}
 		} else if !os.IsNotExist(statErr) {
 			s.reply(w, r, 400, map[string]string{"error": statErr.Error()})
 			return
@@ -455,7 +462,12 @@ func copyTreeInto(ctx context.Context, srcRoot *os.Root, store *FileStore, src, 
 		return nil
 	}
 	defer source.Close()
+	mode := 0600 | (info.Mode().Perm() & 0111)
+	if tryCloneRootFile(ctx, srcRoot, filepath.FromSlash(src), store.root, dst, mode, false) {
+		return nil
+	}
 	_, err = store.WriteFile(ctx, dst, source, AtomicOptions{
+		Mode:        mode,
 		PreserveACL: true,
 	})
 	return err
@@ -515,6 +527,10 @@ func (s *Service) handleFileTransfer(w http.ResponseWriter, r *http.Request, bod
 		return
 	}
 	defer dstRoot.Close()
+	if SameRoot(sourceProject.Path, targetProject.Path) && sameOrDescendantPath(src, dst) {
+		s.reply(w, r, 400, map[string]string{"error": "目标不能是源目录自身或子目录"})
+		return
+	}
 	srcAbs, _ := filepath.Abs(sourceProject.Path)
 	dstAbs, _ := filepath.Abs(targetProject.Path)
 	if relative, relErr := filepath.Rel(srcAbs, dstAbs); relErr == nil && relative != "." && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {

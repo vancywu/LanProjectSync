@@ -4,13 +4,16 @@ export type TerminalSettings = {
   fontFamily: string;
   fontSize: number;
   lineHeight: number;
-  shell: "powershell" | "cmd";
+  shell: "powershell" | "cmd" | "zsh" | "bash" | "sh";
   theme: string;
   cursorBlink: boolean;
 };
 
+const VALID_SHELLS = new Set<TerminalSettings["shell"]>(["powershell", "cmd", "zsh", "bash", "sh"]);
+
 export const monoFontOptions = [
   { value: "'Cascadia Mono', Consolas, 'Microsoft YaHei UI', monospace", label: "Cascadia Mono" },
+  { value: "'SF Mono', Menlo, Monaco, 'PingFang SC', monospace", label: "SF Mono" },
   { value: "Consolas, 'Microsoft YaHei UI', monospace", label: "Consolas" },
   { value: "'JetBrains Mono', Consolas, 'Microsoft YaHei UI', monospace", label: "JetBrains Mono" },
   { value: "'Sarasa Mono SC', Consolas, 'Microsoft YaHei UI', monospace", label: "Sarasa Mono SC" },
@@ -34,7 +37,8 @@ function load(): TerminalSettings {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<TerminalSettings>;
-      return { ...DEFAULTS, ...parsed, fontFamily: resolveMonoFont(parsed.fontFamily) };
+      const shell = parsed.shell && VALID_SHELLS.has(parsed.shell) ? parsed.shell : DEFAULTS.shell;
+      return { ...DEFAULTS, ...parsed, shell, fontFamily: resolveMonoFont(parsed.fontFamily) };
     }
   } catch { /* ignore corrupt preferences */ }
   return { ...DEFAULTS };

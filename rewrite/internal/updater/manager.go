@@ -111,7 +111,7 @@ var updateHTTPClient = &http.Client{
 }
 
 func NewManager(data, current, sequence, publicKey string, peers func() []PeerSource, changed func()) *Manager {
-	return NewArtifactManager(data, ProductID, AssetName, "update-manifest.json", current, sequence, publicKey, peers, changed)
+	return NewArtifactManager(data, ProductID, DefaultAssetName(), DefaultManifestName(), current, sequence, publicKey, peers, changed)
 }
 
 func NewArtifactManager(data, product, asset, manifestName, current, sequence, publicKey string, peers func() []PeerSource, changed func()) *Manager {

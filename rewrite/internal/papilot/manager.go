@@ -126,7 +126,7 @@ func (m *Manager) StopForMaintenance(ctx context.Context) error {
 }
 
 func (m *Manager) versionInstalled(version string) bool {
-	if version == "" || !fileExists(filepath.Join(m.nodeHome, "node.exe")) {
+	if version == "" || !fileExists(nodeExecutable(m.nodeHome)) {
 		return false
 	}
 	root := filepath.Join(m.versionDir(version), "node_modules", "papilot")
@@ -311,8 +311,8 @@ func (m *Manager) startOperation(parent context.Context, operation string) (cont
 }
 
 func (m *Manager) installAndActivate(ctx context.Context, version, operation string) error {
-	if runtimeOS() != "windows/amd64" {
-		return errors.New("Papilot 集成目前支持 Windows x64。")
+	if !supportedRuntime() {
+		return errors.New("Papilot 集成目前支持 Windows x64 与 macOS Apple Silicon。")
 	}
 	if err := m.ensureNode(ctx); err != nil {
 		return err

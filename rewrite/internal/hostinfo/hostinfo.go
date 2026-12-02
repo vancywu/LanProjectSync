@@ -205,13 +205,19 @@ func Snapshot() (Report, error) {
 	}
 
 	if items, err := psnet.IOCounters(true); err == nil {
+		visible := make([]psnet.IOCountersStat, 0, len(items))
 		for _, item := range items {
+			if includeHostInterface(item.Name) {
+				visible = append(visible, item)
+			}
+		}
+		for _, item := range visible {
 			cur.net[item.Name] = item
 		}
 		if prev != nil {
 			elapsed := now.Sub(prev.at).Seconds()
 			if elapsed > 0.2 {
-				for _, item := range items {
+				for _, item := range visible {
 					if before, ok := prev.net[item.Name]; ok {
 						up := ratePerSecond(item.BytesSent, before.BytesSent, elapsed)
 						down := ratePerSecond(item.BytesRecv, before.BytesRecv, elapsed)
@@ -230,7 +236,7 @@ func Snapshot() (Report, error) {
 		}
 		s.Network.Sent = 0
 		s.Network.Recv = 0
-		for _, item := range items {
+		for _, item := range visible {
 			s.Network.Sent += item.BytesSent
 			s.Network.Recv += item.BytesRecv
 		}
@@ -337,12 +343,12 @@ func readHost() Host {
 		h.MHz = items[0].Mhz
 	}
 	if h.Cores == 0 {
-		if count, err := cpu.Counts(true); err == nil {
+		if count, err := cpu.Counts(false); err == nil {
 			h.Cores = count
 		}
 	}
 	if h.Threads == 0 {
-		if count, err := cpu.Counts(false); err == nil {
+		if count, err := cpu.Counts(true); err == nil {
 			h.Threads = count
 		}
 	}
@@ -353,13 +359,18 @@ func readHost() Host {
 }
 
 func readCPU() CPU {
-	c := CPU{Cores: runtime.NumCPU()}
+	c := CPU{Cores: runtime.NumCPU(), Threads: runtime.NumCPU()}
 	if items, err := cpu.Info(); err == nil && len(items) > 0 {
 		c.Model = items[0].ModelName
 		c.Cores = int(items[0].Cores)
 		c.MHz = items[0].Mhz
 	}
-	if count, err := cpu.Counts(false); err == nil {
+	if c.Cores == 0 {
+		if count, err := cpu.Counts(false); err == nil && count > 0 {
+			c.Cores = count
+		}
+	}
+	if count, err := cpu.Counts(true); err == nil && count > 0 {
 		c.Threads = count
 	}
 	return c
@@ -384,8 +395,9 @@ func readDisks(now time.Time, cur *sample, previous *sample) []Disk {
 	if err != nil {
 		parts = []disk.PartitionStat{}
 	}
+	targets := filterHostDisks(parts)
 	seen := map[string]bool{}
-	for _, part := range parts {
+	for _, part := range targets {
 		if part.Mountpoint == "" || seen[part.Mountpoint] {
 			continue
 		}
@@ -393,7 +405,7 @@ func readDisks(now time.Time, cur *sample, previous *sample) []Disk {
 			continue
 		}
 		seen[part.Mountpoint] = true
-		usage, err := disk.Usage(part.Mountpoint)
+		usage, err := disk.Usage(part.usagePath)
 		if err != nil || usage.Total == 0 {
 			continue
 		}
@@ -407,7 +419,7 @@ func readDisks(now time.Time, cur *sample, previous *sample) []Disk {
 			elapsed := now.Sub(previous.at).Seconds()
 			if elapsed > 0.2 {
 				for i := range result {
-					name := result[i].Device
+					name := diskIOCounterKey(result[i].Device)
 					before, ok := previous.disk[name]
 					after, present := cur.disk[name]
 					if !ok || !present {

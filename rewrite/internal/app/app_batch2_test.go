@@ -102,6 +102,7 @@ func TestLocalFilesHomeWritableAndSafetyGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("USERPROFILE", fakeHome)
+	t.Setenv("HOME", fakeHome)
 
 	a := newTestApp(t)
 	createdDir, err := a.LocalMkdir(fakeHome, "Workspace")

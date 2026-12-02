@@ -438,9 +438,7 @@ func (a *App) overlapsData(root string) bool {
 		}
 		left, _ := filepath.Abs(root)
 		right, _ := filepath.Abs(data)
-		left = strings.ToLower(filepath.Clean(left))
-		right = strings.ToLower(filepath.Clean(right))
-		if left == right || strings.HasPrefix(left, right+string(os.PathSeparator)) || strings.HasPrefix(right, left+string(os.PathSeparator)) {
+		if sameOrDescendantNative(left, right) || sameOrDescendantNative(right, left) {
 			return true
 		}
 	}

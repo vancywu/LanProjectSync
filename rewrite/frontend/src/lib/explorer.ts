@@ -24,6 +24,12 @@ export function parentRemotePath(value: string): string {
  * 盘符根 `C:\` 不能再上卷；`C:` 只有 3 个字符；反斜杠与正斜杠都可能出现。
  */
 export function parentLocalPath(value: string): string {
+  if (value.startsWith("/")) {
+    const normalized = value.replace(/\/+$/, "");
+    if (!normalized) return "/";
+    const index = normalized.lastIndexOf("/");
+    return index <= 0 ? "/" : normalized.slice(0, index);
+  }
   const normalized = value.replace(/[\\/]+$/, "");
   // 裸盘符（"C:"）在 Windows 上表示"该盘当前目录"，不是根目录；补回斜杠，
   // 否则上卷到根目录时会把浏览位置带到意料之外的地方。

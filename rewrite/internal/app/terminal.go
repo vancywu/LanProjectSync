@@ -99,7 +99,7 @@ func (a *App) Terminal(host string, cmd terminal.Command) (terminal.Reply, error
 	}
 	if !peer.info.Capabilities["remote_terminal"] {
 		a.dropTerminalPeer(peer.key)
-		return terminal.Reply{}, errors.New("对端需要支持远程终端的 Windows 新版")
+		return terminal.Reply{}, errors.New("对端需要支持远程终端的新版 GeneralStore")
 	}
 	a.service.Mu.Lock()
 	name := a.cfg.Name
@@ -117,7 +117,7 @@ func (a *App) Terminal(host string, cmd terminal.Command) (terminal.Reply, error
 		if again, retryErr := a.terminalPeerFor(ctx, host); retryErr == nil {
 			if !again.info.Capabilities["remote_terminal"] {
 				a.dropTerminalPeer(again.key)
-				return terminal.Reply{}, errors.New("对端需要支持远程终端的 Windows 新版")
+				return terminal.Reply{}, errors.New("对端需要支持远程终端的新版 GeneralStore")
 			}
 			peer = again
 			cmd.Secret = again.secret

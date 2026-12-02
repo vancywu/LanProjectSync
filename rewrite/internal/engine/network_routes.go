@@ -556,8 +556,8 @@ func (s *Service) RecoveryError(root string) error {
 		}
 		left, _ := filepath.Abs(root)
 		right, _ := filepath.Abs(data)
-		left = strings.ToLower(filepath.Clean(left))
-		right = strings.ToLower(filepath.Clean(right))
+		left = nativePathKey(left)
+		right = nativePathKey(right)
 		if left == right || strings.HasPrefix(left, right+string(os.PathSeparator)) || strings.HasPrefix(right, left+string(os.PathSeparator)) {
 			return fmt.Errorf("请选择软件数据目录以外的位置")
 		}
@@ -573,7 +573,7 @@ func (s *Service) RecoveryError(root string) error {
 				continue
 			}
 			var j Journal
-			if json.Unmarshal(body, &j) == nil && strings.EqualFold(filepath.Clean(j.Root), filepath.Clean(root)) && (j.State == "applying" || j.State == "restoring" || j.State == "recovery_required") {
+			if json.Unmarshal(body, &j) == nil && sameNativePath(j.Root, root) && (j.State == "applying" || j.State == "restoring" || j.State == "recovery_required") {
 				s.Mu.Lock()
 				active := s.Jobs[j.ID] != nil && s.Jobs[j.ID].Applying
 				s.Mu.Unlock()

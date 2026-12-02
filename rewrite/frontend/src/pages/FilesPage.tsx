@@ -168,10 +168,22 @@ function appendFilePage(current: FileListing | null, page: FileListing) {
 
 function joinPath(side: Side, dir: string, name: string): string {
   if (!SAFE(name)) throw new Error("文件名无法安全保存：" + name);
-  return side === "remote" ? (dir ? dir + "/" + name : name) : dir.replace(/[\\/]+$/, "") + "\\" + name;
+  if (side === "remote") return dir ? dir + "/" + name : name;
+  if (dir.startsWith("/")) return dir === "/" ? "/" + name : dir.replace(/\/+$/, "") + "/" + name;
+  return dir.replace(/[\\/]+$/, "") + "\\" + name;
 }
 
 function localCrumbs(path: string): Crumb[] {
+  if (path.startsWith("/")) {
+    const parts = path.split("/").filter(Boolean);
+    const crumbs: Crumb[] = [{ label: "/", path: "/" }];
+    let current = "";
+    for (const part of parts) {
+      current += "/" + part;
+      crumbs.push({ label: part, path: current });
+    }
+    return crumbs;
+  }
   const normalized = (path || "").replace(/\//g, "\\").replace(/\\+$/, "");
   if (!normalized) return [];
   const crumbs: Crumb[] = [];
@@ -219,6 +231,7 @@ export default function FilesPage({
 }: Props) {
   const styles = useStyles();
   const state = useAppState();
+  const isMac = state.platform === "darwin" || (typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent));
   const queue = useFileQueue();
   const { notify, ask } = useShell();
 
@@ -256,6 +269,18 @@ export default function FilesPage({
   const localEntries = useMemo(() => sortEntries(localListing), [localListing]);
   const remoteEntries = useMemo(() => sortEntries(remoteListing), [remoteListing]);
   const activeLocalRoot = useMemo(() => {
+    if (localPath.startsWith("/")) {
+      const normalizedLocalPath = localPath.replace(/\/+$/, "") || "/";
+      return (
+        roots
+          .filter((root) => {
+            if (!root.path.startsWith("/")) return false;
+            const rootPath = root.path.replace(/\/+$/, "") || "/";
+            return normalizedLocalPath === rootPath || (rootPath === "/" ? normalizedLocalPath.startsWith("/") : normalizedLocalPath.startsWith(rootPath + "/"));
+          })
+          .sort((left, right) => right.path.length - left.path.length)[0] || roots[0]
+      );
+    }
     const normalizedLocalPath = localPath.replace(/\//g, "\\").replace(/\\+$/, "").toLocaleLowerCase();
     return (
       roots
@@ -510,7 +535,7 @@ export default function FilesPage({
     if (!entries.length) return;
     if (!canWrite(side)) { notify("该共享目录为只读"); return; }
     const project = remoteProject;
-    const message = side === "local" ? "将 " + entries.length + " 项移到回收站？" : "永久删除对端的 " + entries.length + " 项？此操作不可撤销";
+    const message = side === "local" ? `将 ${entries.length} 项移到${isMac ? "废纸篓" : "回收站"}？` : "永久删除对端的 " + entries.length + " 项？此操作不可撤销";
     ask("删除", message, () => {
       void (async () => {
         try {
@@ -677,7 +702,7 @@ export default function FilesPage({
   function startDrag(side: Side, entry: FileEntry, event: ReactDragEvent) {
     let entries = selectedEntries(side);
     if (!entries.some((item) => item.path === entry.path)) entries = [entry];
-    drag.current = { side, entries, project: side === "remote" ? remoteProject : undefined, hostId: side === "remote" ? state.peer?.id : undefined, copy: event.ctrlKey };
+    drag.current = { side, entries, project: side === "remote" ? remoteProject : undefined, hostId: side === "remote" ? state.peer?.id : undefined, copy: isMac ? event.altKey : event.ctrlKey };
     event.dataTransfer.effectAllowed = "copyMove";
     event.dataTransfer.setData("text/plain", entry.name);
   }
@@ -938,7 +963,7 @@ export default function FilesPage({
       <AppDialog open={editor.open} onClose={() => setEditor({ ...editor, open: false })}
         title={<><span>{editor.entry?.name || "编辑文件"}</span><Badge size="small" appearance="outline">{editor.side === "local" ? "本机" : "对端"}</Badge></>}
         size="xlarge" footer={<>
-          <Text className={styles.editorMeta}>{formatBytes(editor.size)} · Ctrl+S 保存</Text><span className={styles.grow} />
+          <Text className={styles.editorMeta}>{formatBytes(editor.size)} · {isMac ? "⌘S" : "Ctrl+S"} 保存</Text><span className={styles.grow} />
           <Button appearance="secondary" onClick={() => setEditor({ ...editor, open: false })}>关闭</Button>
           <Button appearance="primary" icon={<Save24Regular />} disabled={editor.loading || editor.saving || (editor.side === "remote" && !remoteWritable)} onClick={() => void saveEditor()}>保存</Button>
         </>}>

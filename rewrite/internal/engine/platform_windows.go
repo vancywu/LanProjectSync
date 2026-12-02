@@ -145,3 +145,11 @@ func interfaceWireless(index int) bool {
 	result, _, _ := procGetIfEntry2.Call(uintptr(unsafe.Pointer(&row)))
 	return result == 0 && row.Type == ifTypeIEEE80211
 }
+
+func sameNativePath(a, b string) bool {
+	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+}
+
+func nativePathKey(path string) string {
+	return strings.ToLower(filepath.Clean(path))
+}

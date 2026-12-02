@@ -22,17 +22,35 @@ func main() {
 	publicPath := flag.String("public", "", "公钥输出路径")
 	asset := flag.String("asset", "", "发布文件路径")
 	product := flag.String("product", updater.ProductID, "发布产品标识")
-	assetName := flag.String("asset-name", updater.AssetName, "发布文件名")
+	platform := flag.String("platform", runtime.GOOS, "目标平台 (windows/darwin)")
+	arch := flag.String("arch", runtime.GOARCH, "目标架构 (amd64/arm64)")
+	assetName := flag.String("asset-name", "", "发布文件名（默认按目标平台生成）")
 	version := flag.String("version", "", "版本号")
 	sequence := flag.Uint64("sequence", 0, "严格递增的发布序号")
 	notes := flag.String("notes", "", "简短更新说明")
-	out := flag.String("out", "update-manifest.json", "签名清单输出路径")
+	out := flag.String("out", "", "签名清单输出路径（默认按目标平台命名）")
 	flag.Parse()
 	var err error
 	if *generate {
 		err = generateKey(*privatePath, *publicPath)
 	} else {
-		err = signAsset(*asset, *product, *assetName, *version, *sequence, *notes, *privatePath, *out)
+		targetOS := strings.TrimSpace(*platform)
+		if targetOS == "" {
+			targetOS = runtime.GOOS
+		}
+		targetArch := strings.TrimSpace(*arch)
+		if targetArch == "" {
+			targetArch = runtime.GOARCH
+		}
+		resolvedAssetName := strings.TrimSpace(*assetName)
+		if resolvedAssetName == "" {
+			resolvedAssetName = updater.PlatformAssetName(targetOS, targetArch)
+		}
+		resolvedOut := strings.TrimSpace(*out)
+		if resolvedOut == "" {
+			resolvedOut = updater.PlatformManifestName(targetOS, targetArch)
+		}
+		err = signAsset(*asset, *product, resolvedAssetName, targetOS, targetArch, *version, *sequence, *notes, *privatePath, resolvedOut)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -102,7 +120,7 @@ func generateKey(privatePath, publicPath string) error {
 	return nil
 }
 
-func signAsset(asset, product, assetName, version string, sequence uint64, notes, privatePath, output string) error {
+func signAsset(asset, product, assetName, targetOS, targetArch, version string, sequence uint64, notes, privatePath, output string) error {
 	if asset == "" || version == "" || sequence == 0 || privatePath == "" {
 		return fmt.Errorf("签名需指定 -asset、-version、-sequence 和 -private")
 	}
@@ -123,7 +141,7 @@ func signAsset(asset, product, assetName, version string, sequence uint64, notes
 		return fmt.Errorf("签名私钥必须是 Ed25519")
 	}
 	now := time.Now().UTC()
-	manifest, err := updater.BuildManifestFor(product, assetName, asset, version, sequence, notes, now, now.AddDate(1, 0, 0))
+	manifest, err := updater.BuildManifestForTarget(product, assetName, asset, version, sequence, notes, targetOS, targetArch, now, now.AddDate(1, 0, 0))
 	if err != nil {
 		return err
 	}

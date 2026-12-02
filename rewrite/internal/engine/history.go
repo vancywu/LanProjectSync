@@ -83,7 +83,7 @@ func CleanBackups(data, root string) error {
 		if value.State == "applying" || value.State == "restoring" || value.State == "recovery_required" {
 			return fmt.Errorf("请先恢复中断任务")
 		}
-		if root == "" || strings.EqualFold(filepath.Clean(root), filepath.Clean(value.Root)) {
+		if root == "" || sameNativePath(root, value.Root) {
 			if e = os.RemoveAll(folder); e != nil {
 				return e
 			}

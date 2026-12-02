@@ -189,10 +189,7 @@ type Args struct {
 }
 
 func NewApp(args Args, build Build, base fs.FS) (*App, error) {
-	local := os.Getenv("LOCALAPPDATA")
-	if local == "" {
-		local, _ = os.UserHomeDir()
-	}
+	local := legacyBaseDir()
 	data := args.Data
 	var e error
 	legacy := ""
@@ -234,11 +231,7 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 		return nil, e
 	}
 	assetFS := newFrontendAssetFS(baseAssets)
-	if executable, err := os.Executable(); err == nil {
-		if resolved, resolveErr := filepath.EvalSymlinks(executable); resolveErr == nil {
-			executable = resolved
-		}
-		installedFrontend := filepath.Join(filepath.Dir(executable), "frontend", "dist")
+	if installedFrontend := installedFrontendDir(); installedFrontend != "" {
 		_ = assetFS.SetRoot(installedFrontend)
 	}
 	engine.CleanupStaleStages(data)

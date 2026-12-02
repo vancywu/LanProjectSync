@@ -190,6 +190,7 @@ export default function AppHeader({
 }: Props) {
   const styles = useStyles();
   const state = useAppSelector((s) => ({
+    platform: s.platform,
     devices: s.devices,
     connections: s.connections,
     peer: s.peer,
@@ -209,6 +210,7 @@ export default function AppHeader({
     : null;
   const canControlWindow = !!desktopWindow?.runtime?.WindowMinimise;
   const desktop = !!desktopWindow?.go?.main?.App || canControlWindow;
+  const isMac = state.platform === "darwin" || (typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent));
   const [maximised, setMaximised] = useState(false);
 
   useEffect(() => {
@@ -226,7 +228,7 @@ export default function AppHeader({
   }
 
   function onDoubleClick(event: React.MouseEvent<HTMLElement>) {
-    if ((event.target as HTMLElement | null)?.closest("button, input, a")) return;
+    if (isMac || (event.target as HTMLElement | null)?.closest("button, input, a")) return;
     toggleMaximise();
   }
 
@@ -249,7 +251,7 @@ export default function AppHeader({
           className={styles.paletteTrigger}
           onClick={onCommandPalette}
           aria-label="打开命令面板"
-          title="快速搜索设备、工作区或操作 (Ctrl+K)"
+          title={isMac ? "快速搜索设备、工作区或操作 (⌘K)" : "快速搜索设备、工作区或操作 (Ctrl+K)"}
         >
           <Search24Regular />
           <span className={styles.paletteText}>
@@ -263,7 +265,7 @@ export default function AppHeader({
               <span>搜索设备、切换页面或运行操作…</span>
             )}
           </span>
-          <span className={styles.kbd}>Ctrl K</span>
+          <span className={styles.kbd}>{isMac ? "⌘ K" : "Ctrl K"}</span>
         </button>
       </div>
 
@@ -335,7 +337,7 @@ export default function AppHeader({
           </Tooltip>
         </div>
 
-        {desktop ? (
+        {desktop && !isMac ? (
           <div className={styles.windowControls}>
             <WindowControl icon={<Subtract24Regular />} title="最小化" aria-label="最小化" onClick={() => { if (canControlWindow) WindowMinimise(); }} />
             <WindowControl icon={maximised ? <SquareMultiple24Regular /> : <Square24Regular />} title={maximised ? "还原" : "最大化"} aria-label={maximised ? "还原" : "最大化"} onClick={toggleMaximise} />

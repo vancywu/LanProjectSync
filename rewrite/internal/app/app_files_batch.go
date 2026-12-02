@@ -9,10 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
-
-	"golang.org/x/sys/windows"
 
 	"lanprojectsync/internal/engine"
 )
@@ -110,11 +107,6 @@ func (a *App) transferFolder(req FolderTransfer) (int, error) {
 	}
 	defer finish()
 	return a.downloadDirectory(ctx, client, req, remote, target)
-}
-
-func isLocalFileLink(info fs.FileInfo) bool {
-	attributes, ok := info.Sys().(*syscall.Win32FileAttributeData)
-	return info.Mode()&os.ModeSymlink != 0 || ok && attributes.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 func uploadTree(ctx context.Context, root, target string, move bool) ([]uploadCandidate, error) {

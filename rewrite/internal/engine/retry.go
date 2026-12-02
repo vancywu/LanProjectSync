@@ -76,7 +76,7 @@ func HasPendingRetry(data, root string) bool {
 	for _, name := range paths {
 		id := strings.TrimSuffix(filepath.Base(name), ".json")
 		record, err := loadRetryRecord(data, id)
-		if err != nil || !strings.EqualFold(filepath.Clean(record.Root), root) {
+		if err != nil || !sameNativePath(record.Root, root) {
 			continue
 		}
 		// A project on a disconnected drive is still pending. A stage missing

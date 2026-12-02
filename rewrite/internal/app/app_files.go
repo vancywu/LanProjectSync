@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sys/windows"
-
 	"lanprojectsync/internal/engine"
 )
 
@@ -127,20 +125,15 @@ func (a *App) FileRoots() []FileRoot {
 	roots := []FileRoot{}
 	seen := map[string]bool{}
 	add := func(root FileRoot) {
-		key := strings.ToLower(filepath.Clean(root.Path))
+		key := localPathKey(root.Path)
 		if root.Path == "" || seen[key] {
 			return
 		}
 		seen[key] = true
 		roots = append(roots, root)
 	}
-	mask, _ := windows.GetLogicalDrives()
-	for i := 0; i < 26; i++ {
-		if mask&(1<<uint(i)) == 0 {
-			continue
-		}
-		drive := string(rune('A'+i)) + `:\`
-		add(FileRoot{ID: "drive:" + drive, Name: drive, Path: drive, Kind: "drive", Writable: true})
+	for _, root := range platformFileRoots() {
+		add(root)
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		add(FileRoot{ID: "home", Name: "主目录", Path: home, Kind: "home", Writable: true})
@@ -206,23 +199,10 @@ func (a *App) FilePage(project, path string, offset int) (*engine.FileListing, e
 
 func canCreateInLocalDir(dir string) bool {
 	clean := filepath.Clean(dir)
-	if home, err := os.UserHomeDir(); err == nil && strings.EqualFold(clean, filepath.Clean(home)) {
+	if home, err := os.UserHomeDir(); err == nil && sameLocalPath(clean, home) {
 		return true
 	}
 	return !protectedLocalPath(clean)
-}
-
-func sameOrDescendantNative(src, dst string) bool {
-	s := filepath.Clean(src)
-	d := filepath.Clean(dst)
-	if strings.EqualFold(s, d) {
-		return true
-	}
-	prefix := strings.ToLower(s)
-	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
-		prefix += string(filepath.Separator)
-	}
-	return strings.HasPrefix(strings.ToLower(d), prefix)
 }
 
 func validBaseName(name string) error {
@@ -268,8 +248,9 @@ func (a *App) LocalRename(path, name string) (string, error) {
 	if protectedLocalPath(target) || internalLocalPath(target) || a.overlapsData(target) {
 		return "", fmt.Errorf("系统目录禁止写入")
 	}
-	if _, err := os.Lstat(target); err == nil {
-		if !strings.EqualFold(filepath.Clean(path), filepath.Clean(target)) {
+	if dstInfo, err := os.Lstat(target); err == nil {
+		srcInfo, srcErr := os.Lstat(path)
+		if srcErr != nil || !os.SameFile(srcInfo, dstInfo) {
 			return "", fmt.Errorf("目标名称已存在")
 		}
 	} else if !os.IsNotExist(err) {
@@ -409,7 +390,7 @@ func (a *App) DownloadPath(project, remotePath, localBase string, isDir, overwri
 func localParent(path string) string {
 	clean := filepath.Clean(path)
 	parent := filepath.Dir(clean)
-	if strings.EqualFold(parent, clean) {
+	if parent == clean {
 		return ""
 	}
 	return parent
@@ -534,7 +515,7 @@ func (a *App) LocalMove(src, dst string) error {
 	if err == nil {
 		return nil
 	}
-	if !errors.Is(err, windows.ERROR_NOT_SAME_DEVICE) {
+	if !isCrossDeviceRenameError(err) {
 		return err
 	}
 	if copyErr := copyLocalTree(ctx, src, dst, true); copyErr != nil {

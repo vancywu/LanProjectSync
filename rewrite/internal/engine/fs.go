@@ -342,6 +342,9 @@ func RootWrite(ctx context.Context, root *os.Root, name string, source io.Reader
 		if openErr != nil {
 			return openErr
 		}
+		if mode&0111 != 0 {
+			_ = opened.Chmod(mode)
+		}
 		out = opened
 		return nil
 	}); err != nil {
@@ -579,6 +582,9 @@ func (w *stageBatchWriter) finish(err error) error {
 }
 
 func RootCopy(ctx context.Context, sourceRoot *os.Root, sourceName string, targetRoot *os.Root, targetName string) error {
+	if err := ContextError(ctx); err != nil {
+		return err
+	}
 	local, err := RootSafe(sourceRoot, sourceName)
 	if err != nil {
 		return err
@@ -595,7 +601,40 @@ func RootCopy(ctx context.Context, sourceRoot *os.Root, sourceName string, targe
 		}
 		return fmt.Errorf("不是普通文件：%s", sourceName)
 	}
-	return RootWrite(ctx, targetRoot, targetName, &contextReader{ctx: ctx, r: f}, 0600)
+	mode := 0600 | (info.Mode().Perm() & 0111)
+	if tryCloneRootFile(ctx, sourceRoot, local, targetRoot, targetName, mode, true) {
+		return nil
+	}
+	return RootWrite(ctx, targetRoot, targetName, &contextReader{ctx: ctx, r: f}, mode)
+}
+
+func tryCloneRootFile(ctx context.Context, sourceRoot *os.Root, srcLocal string, targetRoot *os.Root, targetName string, mode os.FileMode, allowOverwrite bool) bool {
+	if ContextError(ctx) != nil || sourceRoot == nil || targetRoot == nil {
+		return false
+	}
+	dstLocal, err := RootSafe(targetRoot, targetName)
+	if err != nil {
+		return false
+	}
+	if !allowOverwrite {
+		if _, statErr := targetRoot.Lstat(dstLocal); !os.IsNotExist(statErr) {
+			return false
+		}
+	}
+	if dir := filepath.Dir(dstLocal); dir != "." {
+		if err := asUser(func() error { return targetRoot.MkdirAll(dir, 0700) }); err != nil {
+			return false
+		}
+	}
+	tmp := rootTempName(dstLocal)
+	if !cloneFileNoFollow(filepath.Join(sourceRoot.Name(), srcLocal), filepath.Join(targetRoot.Name(), tmp), mode) {
+		return false
+	}
+	if err := asUser(func() error { return renameRoot(targetRoot, tmp, dstLocal) }); err != nil {
+		_ = targetRoot.Remove(tmp)
+		return false
+	}
+	return true
 }
 
 type contextReader struct {
@@ -832,7 +871,7 @@ func SameRoot(a, b string) bool {
 			return av == bv
 		}
 	}
-	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	return sameNativePath(a, b)
 }
 
 func ownedStageName(name string) bool {

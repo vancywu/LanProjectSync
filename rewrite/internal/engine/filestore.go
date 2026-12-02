@@ -125,6 +125,9 @@ func (s *FileStore) Create(name string, opts AtomicOptions) (*AtomicFile, error)
 		if openErr != nil {
 			return openErr
 		}
+		if mode&0111 != 0 {
+			_ = opened.Chmod(mode)
+		}
 		file = opened
 		return nil
 	}); err != nil {

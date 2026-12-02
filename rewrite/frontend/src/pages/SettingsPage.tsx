@@ -22,7 +22,7 @@ import { runCommand, useAppState } from "@/app/state";
 import { copyText } from "@/lib/clipboard";
 import PageShell from "@/app/PageShell";
 import { useShell } from "@/app/AppProvider";
-import { monoFontOptions, saveTerminalSettings, useTerminalSettings } from "@/terminal/settings";
+import { monoFontOptions, saveTerminalSettings, type TerminalSettings, useTerminalSettings } from "@/terminal/settings";
 import { terminalThemes } from "@/terminal/themes";
 import Panel from "@/ui/Panel";
 import { List, ListRow } from "@/ui/List";
@@ -127,6 +127,7 @@ interface Props {
 export default function SettingsPage({ initialSection = "device", onSectionChange }: Props) {
   const styles = useStyles();
   const state = useAppState();
+  const isMac = state.platform === "darwin";
   const terminalSettings = useTerminalSettings();
   const { mode, toggleMode, notify, ask } = useShell();
   const projects = state.projects;
@@ -175,7 +176,13 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
   const busy = state.busy || state.receiving;
   const runningTerminalCount = state.terminal.sessions.filter((session) => session.state === "running").length;
   const runningTerminals = runningTerminalCount > 0;
-  const sectionInfo = SETTINGS_SECTIONS.find((item) => item.id === section) || SETTINGS_SECTIONS[0];
+  const sectionInfo = useMemo(() => {
+    const base = SETTINGS_SECTIONS.find((item) => item.id === section) || SETTINGS_SECTIONS[0];
+    if (isMac && base.id === "access") {
+      return { ...base, description: "自动批准授权管理" };
+    }
+    return base;
+  }, [isMac, section]);
 
   function selectSection(next: SettingsSection) {
     setSection(next);
@@ -418,8 +425,11 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
                 </Select>
               </Field>
               <Field label="默认 Shell">
-                <Select value={terminalSettings.shell} onChange={(event) => saveTerminalSettings({ shell: event.target.value as "powershell" | "cmd" })}>
-                  <option value="powershell">PowerShell</option><option value="cmd">命令提示符</option>
+                <Select value={terminalSettings.shell} onChange={(event) => saveTerminalSettings({ shell: event.target.value as TerminalSettings["shell"] })}>
+                  <option value="powershell">PowerShell</option>
+                  <option value="cmd">命令提示符</option>
+                  <option value="zsh">Zsh (macOS)</option>
+                  <option value="bash">Bash (macOS)</option>
                 </Select>
               </Field>
             </div>
@@ -441,9 +451,11 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
                 ))}
               </List>
             </Panel>
-            <Panel title="本机文件权限" icon={<FolderOpen24Regular />} badge={<Badge appearance="tint" color="warning">管理员创建的文件</Badge>} description="修复当前账户无法访问的项目文件">
-              <div><Button icon={<FolderOpen24Regular />} disabled={busy} onClick={() => setACLOpen(true)}>检查并修复文件权限</Button></div>
-            </Panel>
+            {!isMac ? (
+              <Panel title="本机文件权限" icon={<FolderOpen24Regular />} badge={<Badge appearance="tint" color="warning">管理员创建的文件</Badge>} description="修复当前账户无法访问的项目文件">
+                <div><Button icon={<FolderOpen24Regular />} disabled={busy} onClick={() => setACLOpen(true)}>检查并修复文件权限</Button></div>
+              </Panel>
+            ) : null}
           </>
         ) : null}
 
@@ -493,7 +505,7 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
       </div>
 
       <ProjectDialog project={project} onClose={() => setProject(null)} />
-      <ACLRepairDialog open={aclOpen} onClose={() => setACLOpen(false)} />
+      {!isMac ? <ACLRepairDialog open={aclOpen} onClose={() => setACLOpen(false)} /> : null}
     </PageShell>
   );
 }
