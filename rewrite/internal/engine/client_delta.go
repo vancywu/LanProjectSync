@@ -43,7 +43,7 @@ func (c *Client) uploadDelta(ctx context.Context, data, id, name, root string, e
 	}
 	defer source.Close()
 	info, err := source.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() != expected.Size || info.ModTime().UnixNano() != expected.MTime {
+	if err != nil || !info.Mode().IsRegular() || info.Size() != expected.Size || !matchesManifestMTime(info.ModTime(), expected.MTime) {
 		return fmt.Errorf("文件已变化：%s", name)
 	}
 	if data == "" {
@@ -85,7 +85,7 @@ func (c *Client) uploadDelta(ctx context.Context, data, id, name, root string, e
 		return err
 	}
 	after, err := source.Stat()
-	if err != nil || after.Size() != expected.Size || after.ModTime().UnixNano() != expected.MTime {
+	if err != nil || after.Size() != expected.Size || !matchesManifestMTime(after.ModTime(), expected.MTime) {
 		return fmt.Errorf("发送期间文件发生变化：%s", name)
 	}
 	patchInfo, err := os.Stat(patchPath)

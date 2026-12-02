@@ -6,15 +6,27 @@ REWRITE_ROOT="$SCRIPT_DIR/rewrite"
 VERSION_FILE="$REWRITE_ROOT/VERSION"
 PLIST_TEMPLATE="$SCRIPT_DIR/macos/Info.plist.tmpl"
 
+resolve_file_abs() {
+  local p="$1"
+  local dir base
+  dir="$(cd "$(dirname "$p")" && pwd)"
+  base="$(basename "$p")"
+  printf '%s/%s\n' "$dir" "$base"
+}
+
 SKIP_TESTS=0
 SKIP_FRONTEND_BUILD=0
 SKIP_SELFTEST=0
-BUILD_DMG=0
-BUILD_UPDATE_ZIP=0
+BUILD_DMG=1
+BUILD_UPDATE_ZIP=1
+KEEP_APP=0
 NO_NETBIRD=0
 VERSION=""
 SEQUENCE=""
+DESTINATION=""
 UPDATE_PUBLIC_KEY_PATH="${UPDATE_PUBLIC_KEY_PATH:-}"
+PRIVATE_KEY_PATH="${UPDATE_PRIVATE_KEY_PATH:-}"
+RELEASE_NOTES=""
 SIGN_IDENTITY="${APPLE_SIGN_IDENTITY:--}"
 NOTARIZE=0
 NOTARY_PROFILE="${APPLE_NOTARY_PROFILE:-}"
@@ -37,8 +49,20 @@ while [[ $# -gt 0 ]]; do
       BUILD_DMG=1
       shift
       ;;
+    --no-dmg)
+      BUILD_DMG=0
+      shift
+      ;;
     --update-zip)
       BUILD_UPDATE_ZIP=1
+      shift
+      ;;
+    --no-update-zip)
+      BUILD_UPDATE_ZIP=0
+      shift
+      ;;
+    --keep-app)
+      KEEP_APP=1
       shift
       ;;
     --no-netbird)
@@ -69,6 +93,18 @@ while [[ $# -gt 0 ]]; do
       SEQUENCE="${1#*=}"
       shift
       ;;
+    --destination)
+      if [[ $# -lt 2 ]]; then
+        echo "--destination 需要输出目录参数" >&2
+        exit 1
+      fi
+      DESTINATION="$2"
+      shift 2
+      ;;
+    --destination=*)
+      DESTINATION="${1#*=}"
+      shift
+      ;;
     --update-public-key)
       if [[ $# -lt 2 ]]; then
         echo "--update-public-key 需要公钥文件路径参数" >&2
@@ -79,6 +115,30 @@ while [[ $# -gt 0 ]]; do
       ;;
     --update-public-key=*)
       UPDATE_PUBLIC_KEY_PATH="${1#*=}"
+      shift
+      ;;
+    --private-key)
+      if [[ $# -lt 2 ]]; then
+        echo "--private-key 需要私钥文件路径参数" >&2
+        exit 1
+      fi
+      PRIVATE_KEY_PATH="$2"
+      shift 2
+      ;;
+    --private-key=*)
+      PRIVATE_KEY_PATH="${1#*=}"
+      shift
+      ;;
+    --notes)
+      if [[ $# -lt 2 ]]; then
+        echo "--notes 需要更新说明参数" >&2
+        exit 1
+      fi
+      RELEASE_NOTES="$2"
+      shift 2
+      ;;
+    --notes=*)
+      RELEASE_NOTES="${1#*=}"
       shift
       ;;
     --sign-identity)
@@ -145,12 +205,51 @@ fi
 
 echo "版本 $VERSION (序号 $SEQUENCE) · 来源 rewrite/VERSION"
 
+if [[ -n "$UPDATE_PUBLIC_KEY_PATH" ]]; then
+  if [[ ! -f "$UPDATE_PUBLIC_KEY_PATH" ]]; then
+    echo "缺少更新验签公钥文件: $UPDATE_PUBLIC_KEY_PATH" >&2
+    exit 1
+  fi
+  UPDATE_PUBLIC_KEY_PATH="$(resolve_file_abs "$UPDATE_PUBLIC_KEY_PATH")"
+fi
+
+if [[ -n "$PRIVATE_KEY_PATH" ]]; then
+  if [[ ! -f "$PRIVATE_KEY_PATH" ]]; then
+    echo "缺少更新签名私钥文件: $PRIVATE_KEY_PATH" >&2
+    exit 1
+  fi
+  if [[ "$BUILD_UPDATE_ZIP" -eq 0 ]]; then
+    echo "指定 --private-key 签发更新清单时不能启用 --no-update-zip" >&2
+    exit 1
+  fi
+  PRIVATE_KEY_PATH="$(resolve_file_abs "$PRIVATE_KEY_PATH")"
+fi
+
+if [[ -z "$DESTINATION" ]]; then
+  DESTINATION="$SCRIPT_DIR/../releases/$VERSION"
+fi
+mkdir -p "$DESTINATION"
+DEST_DIR="$(cd "$DESTINATION" && pwd)"
+
 for cmd in go npm codesign base64; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "缺少构建工具: $cmd" >&2
     exit 1
   fi
 done
+
+if [[ ! -f "$REWRITE_ROOT/build/appicon.png" ]]; then
+  if ! command -v sips >/dev/null 2>&1; then
+    echo "缺少构建工具: sips（用于生成 appicon.png）" >&2
+    exit 1
+  fi
+  if [[ ! -f "$SCRIPT_DIR/app.ico" ]]; then
+    echo "缺少应用图标源文件: $SCRIPT_DIR/app.ico" >&2
+    exit 1
+  fi
+  mkdir -p "$REWRITE_ROOT/build"
+  sips -s format png -z 256 256 "$SCRIPT_DIR/app.ico" --out "$REWRITE_ROOT/build/appicon.png" >/dev/null
+fi
 
 if [[ "$BUILD_DMG" -eq 1 ]] && ! command -v hdiutil >/dev/null 2>&1; then
   echo "缺少构建工具: hdiutil" >&2
@@ -175,11 +274,6 @@ if ! command -v wails >/dev/null 2>&1; then
   go install github.com/wailsapp/wails/v2/cmd/wails@v2.15.0
 fi
 
-if [[ ! -f "$REWRITE_ROOT/build/appicon.png" ]]; then
-  echo "缺少应用图标: $REWRITE_ROOT/build/appicon.png" >&2
-  exit 1
-fi
-
 mkdir -p "$REWRITE_ROOT/build/darwin"
 sed \
   -e "s/__VERSION__/$VERSION/g" \
@@ -188,10 +282,6 @@ sed \
 
 LDFLAGS="-s -w -X main.appVersion=$VERSION -X main.releaseSequence=$SEQUENCE"
 if [[ -n "$UPDATE_PUBLIC_KEY_PATH" ]]; then
-  if [[ ! -f "$UPDATE_PUBLIC_KEY_PATH" ]]; then
-    echo "缺少更新验签公钥文件: $UPDATE_PUBLIC_KEY_PATH" >&2
-    exit 1
-  fi
   UPDATE_PUBLIC_KEY_B64="$(base64 < "$UPDATE_PUBLIC_KEY_PATH" | tr -d '\r\n')"
   if [[ -z "$UPDATE_PUBLIC_KEY_B64" ]]; then
     echo "更新验签公钥内容为空: $UPDATE_PUBLIC_KEY_PATH" >&2
@@ -266,7 +356,7 @@ fi
 
 UPDATE_ZIP_PATH=""
 if [[ "$BUILD_UPDATE_ZIP" -eq 1 ]]; then
-  UPDATE_ZIP_PATH="$REWRITE_ROOT/build/bin/GeneralStore-darwin-arm64.zip"
+  UPDATE_ZIP_PATH="$DEST_DIR/GeneralStore-darwin-arm64.zip"
   rm -f "$UPDATE_ZIP_PATH"
   ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$UPDATE_ZIP_PATH"
   echo "更新包构建完成: $UPDATE_ZIP_PATH"
@@ -275,7 +365,7 @@ fi
 DMG_PATH=""
 if [[ "$BUILD_DMG" -eq 1 ]]; then
   DMG_STAGE="$(mktemp -d /tmp/GeneralStore-dmg.XXXXXX)"
-  DMG_PATH="$REWRITE_ROOT/build/bin/GeneralStore-$VERSION-darwin-arm64.dmg"
+  DMG_PATH="$DEST_DIR/GeneralStore-$VERSION-darwin-arm64.dmg"
   rm -f "$DMG_PATH"
   cp -R "$APP_BUNDLE" "$DMG_STAGE/GeneralStore.app"
   ln -s /Applications "$DMG_STAGE/Applications"
@@ -311,4 +401,38 @@ if [[ "$NOTARIZE" -eq 1 ]]; then
   fi
 fi
 
-echo "构建完成: $APP_BUNDLE"
+MANIFEST_PATH=""
+if [[ -n "$PRIVATE_KEY_PATH" && "$BUILD_UPDATE_ZIP" -eq 1 && -n "$UPDATE_ZIP_PATH" ]]; then
+  MANIFEST_PATH="$DEST_DIR/update-manifest-darwin-arm64.json"
+  go run ./cmd/release \
+    -platform darwin \
+    -arch arm64 \
+    -asset "$UPDATE_ZIP_PATH" \
+    -version "$VERSION" \
+    -sequence "$SEQUENCE" \
+    -notes "$RELEASE_NOTES" \
+    -private "$PRIVATE_KEY_PATH" \
+    -out "$MANIFEST_PATH"
+  chmod 644 "$MANIFEST_PATH"
+  if [[ -n "$UPDATE_PUBLIC_KEY_PATH" ]]; then
+    go run ./cmd/release-verifier \
+      -exe "$UPDATE_ZIP_PATH" \
+      -app-exe "$APP_BUNDLE/Contents/MacOS/GeneralStore" \
+      -manifest "$MANIFEST_PATH" \
+      -public-key "$UPDATE_PUBLIC_KEY_PATH" \
+      -version "$VERSION" \
+      -sequence "$SEQUENCE"
+  fi
+fi
+
+if [[ "$KEEP_APP" -eq 0 ]]; then
+  rm -rf "$APP_BUNDLE" "$REWRITE_ROOT/build"
+  if [[ "$SKIP_FRONTEND_BUILD" -eq 0 ]]; then
+    rm -rf "$REWRITE_ROOT/frontend/dist"
+  fi
+  echo "已清理松散 .app 与构建中间产物"
+else
+  echo "已保留应用包: $APP_BUNDLE"
+fi
+
+echo "构建完成: $DEST_DIR"

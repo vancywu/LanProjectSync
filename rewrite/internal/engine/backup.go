@@ -71,7 +71,7 @@ func Backup(ctx context.Context, root string, p Plan, folder string, report Repo
 			if err != nil {
 				return err
 			}
-			if !sameForPlan(current, a.Before, true) {
+			if !sameCurrentForPlan(current, a.Before, true) {
 				return fmt.Errorf("备份前文件已变化：%s", a.Path)
 			}
 			hash, err := copyBackupDigest(ctx, projectFS, oldFS, a.Path, a.Before)
@@ -169,25 +169,33 @@ func currentAtLocal(ctx context.Context, root *os.Root, name, local string) (*En
 	if e != nil || !os.SameFile(opened, after) || after.Size() != opened.Size() || after.ModTime() != opened.ModTime() || linked(filepath.Join(root.Name(), local), after) {
 		return nil, fmt.Errorf("文件在检查期间发生变化：%s", name)
 	}
-	return &Entry{Kind: "file", Size: opened.Size(), SHA: HashPtr(sha), MTime: opened.ModTime().UnixNano()}, nil
+	return &Entry{Kind: "file", Size: opened.Size(), SHA: HashPtr(sha), MTime: manifestMTime(opened.ModTime())}, nil
 }
 
-func rootEntryIdentity(root *os.Root, name string) (string, error) {
+func openStageEntry(root *os.Root, name string) (*os.File, string, error) {
 	local, err := RootSafe(root, name)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	f, err := root.Open(local)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
-	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
+		f.Close()
 		if err != nil {
-			return "", err
+			return nil, "", err
 		}
-		return "", fmt.Errorf("暂存文件类型无效")
+		return nil, "", fmt.Errorf("暂存文件类型无效")
 	}
-	return fmt.Sprintf("%d|%d|%s", fi.Size(), fi.ModTime().UnixNano(), identityFile(f)), nil
+	return f, fmt.Sprintf("%d|%d|%s", fi.Size(), fi.ModTime().UnixNano(), identityFile(f)), nil
+}
+
+func rootEntryIdentity(root *os.Root, name string) (string, error) {
+	file, stamp, err := openStageEntry(root, name)
+	if err != nil {
+		return "", err
+	}
+	return stamp, file.Close()
 }

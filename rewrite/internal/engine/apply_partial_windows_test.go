@@ -3,10 +3,12 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -24,6 +26,27 @@ func lockWithoutDelete(t *testing.T, path string) windows.Handle {
 		t.Fatal(err)
 	}
 	return handle
+}
+
+func TestStageBatchRetriesWindowsSharingViolation(t *testing.T) {
+	path := t.TempDir()
+	put(t, path, "pkg/file.dat", "stale")
+	name := filepath.Join(path, "pkg", "file.dat")
+	handle := lockWithoutDelete(t, name)
+	root := mustOpenRoot(t, path)
+	writer := newStageBatchWriter(context.Background(), root)
+	released := make(chan error, 1)
+	time.AfterFunc(50*time.Millisecond, func() { released <- windows.CloseHandle(handle) })
+	err := writer.write("pkg/file.dat", bytes.NewBufferString("received"), 0600)
+	if err := writer.finish(err); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-released; err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(name); err != nil || string(got) != "received" {
+		t.Fatalf("staged file = %q, %v", got, err)
+	}
 }
 
 func TestPartialApplyRetriesLockedTargetAfterRelease(t *testing.T) {

@@ -1,6 +1,9 @@
 # 发布流程
 
-正式发布目录位于源码仓库外的 `releases/<version>/`。Gitee 更新源需要同一批构建生成的 `GeneralStore-Setup.exe` 和 `update-manifest.json`。便携分发使用 `GeneralStore-<version>-win64.zip`，其中包含程序、终端宿主和前端资源。
+正式发布目录位于源码仓库外的 `releases/<version>/`。按项目发布交付物规范，每个正式版本仅保留与上传以下 5 个跨平台核心产物（不保留松散 `.app`、松散 `.exe`、前端资源散件或便携 ZIP）：
+
+- **Windows (`windows/amd64`)（2 个文件）**：`GeneralStore-Setup.exe`、`update-manifest.json`
+- **macOS (`darwin/arm64`)（3 个文件）**：`GeneralStore-<version>-darwin-arm64.dmg`、`GeneralStore-darwin-arm64.zip`、`update-manifest-darwin-arm64.json`
 
 ## 版本与序号
 
@@ -71,19 +74,36 @@ sequence = 61
 
 未传 `-UpdatePublicKeyPath` 时，EXE 内没有验签公钥，自动更新会显示为不可用；不要用这种构建作为正式发布物。
 
-### 一键构建、签名、验签、打包
+### Windows：一键构建、打包、签名与验签
 
 ```powershell
 .\scripts\release.ps1 `
-  -Version 0.14.5 `
-  -Sequence 61 `
-  -Destination ..\releases\0.14.5 `
+  -Version 0.14.6 `
+  -Sequence 62 `
+  -Destination ..\releases\0.14.6 `
   -PublicKeyPath C:\keys\update-signing.public.pem `
   -PrivateKeyPath C:\keys\update-signing.private.pem `
   -Notes "本次更新说明"
 ```
 
-脚本会调用 `build.ps1`，生成并校验 `update-manifest.json`，打包 zip，最后输出 zip/exe/manifest 的 SHA-256。已构建过 EXE 时可用 `-SkipBuild`，但仍会重新签名和验签。
+脚本会在系统临时目录调用 `build.ps1` 构建并自检应用，随后调用 `package-installer.ps1` 将安装包输出至 `..\releases\<version>\GeneralStore-Setup.exe`，生成并校验 `update-manifest.json`，并在结束时自动清理临时构建目录与仓库外冗余文件。若 `GeneralStore-Setup.exe` 已存在并仅需重新签名清单，可加 `-SkipBuild`。
+
+### macOS (`darwin/arm64`)：构建、打包、签名与验签
+
+```bash
+./build-macos.sh \
+  --update-public-key /path/to/update-signing.public.pem \
+  --private-key /path/to/update-signing.private.pem \
+  --notes "本次更新说明"
+```
+
+脚本从 `rewrite/VERSION` 读取版本与序号，使用 `sips` 从 `app.ico` 自动生成临时 `build/appicon.png`，构建包含 `GeneralStore-TermHost` 与 NetBird 的应用并运行 `--self-test` 和单元测试，直接输出以下产物至 `../releases/<version>/`（可通过 `--destination` 覆盖）：
+
+- `GeneralStore-<version>-darwin-arm64.dmg`（用户手动安装镜像）
+- `GeneralStore-darwin-arm64.zip`（应用内自动更新包）
+- `update-manifest-darwin-arm64.json`（传入 `--private-key` 时自动签发并使用 `cmd/release-verifier` 验签）
+
+打包完成后会自动清理松散 `GeneralStore.app` 及 `rewrite/build/`、`rewrite/frontend/dist/` 等中间产物（仅在本地调试需保留 `.app` 时显式传入 `--keep-app`）。对外分发时可再传入 `--sign-identity "Developer ID Application: <名称>" --notarize --notary-profile "<profile>"`。
 
 ## 3. 生成签名清单
 
@@ -92,13 +112,23 @@ sequence = 61
 ```powershell
 cd rewrite
 
+# Windows (windows/amd64)
 go run ./cmd/release `
-  -asset ..\..\releases\0.14.5\GeneralStore-Setup.exe `
-  -version 0.14.5 `
-  -sequence 61 `
+  -platform windows -arch amd64 `
+  -asset ..\..\releases\0.14.6\GeneralStore-Setup.exe `
+  -version 0.14.6 -sequence 62 `
   -notes "本次更新说明" `
   -private C:\keys\update-signing.private.pem `
-  -out ..\..\releases\0.14.5\update-manifest.json
+  -out ..\..\releases\0.14.6\update-manifest.json
+
+# macOS (darwin/arm64，在 Windows 或 macOS 上均可跨平台签发)
+go run ./cmd/release `
+  -platform darwin -arch arm64 `
+  -asset ..\..\releases\0.14.6\GeneralStore-darwin-arm64.zip `
+  -version 0.14.6 -sequence 62 `
+  -notes "本次更新说明" `
+  -private C:\keys\update-signing.private.pem `
+  -out ..\..\releases\0.14.6\update-manifest-darwin-arm64.json
 ```
 
 输出包含：
@@ -134,13 +164,19 @@ go run ./cmd/release `
 ```powershell
 cd rewrite
 
+# 校验 Windows 安装器与清单（可选通过 -app-exe 同时校验内嵌公钥）
 go run ./cmd/release-verifier `
-  -exe ..\..\releases\0.14.5\GeneralStore-Setup.exe `
-  -app-exe ..\..\releases\0.14.5\GeneralStore.exe `
-  -manifest ..\..\releases\0.14.5\update-manifest.json `
+  -exe ..\..\releases\0.14.6\GeneralStore-Setup.exe `
+  -manifest ..\..\releases\0.14.6\update-manifest.json `
   -public-key C:\keys\update-signing.public.pem `
-  -version 0.14.5 `
-  -sequence 61
+  -version 0.14.6 -sequence 62
+
+# 在 macOS 上校验 Darwin 更新包与清单
+go run ./cmd/release-verifier \
+  -exe ../../releases/0.14.6/GeneralStore-darwin-arm64.zip \
+  -manifest ../../releases/0.14.6/update-manifest-darwin-arm64.json \
+  -public-key /path/to/update-signing.public.pem \
+  -version 0.14.6 -sequence 62
 ```
 
 成功输出：
@@ -173,50 +209,37 @@ Get-Content .\self-test.json
 
 自检会使用独立临时目录，不修改真实项目数据。
 
-## 6. 打包与分发
+## 6. 归档布局与分发
 
-`scripts/release.ps1` 会把发布目录填成下面这样（`SHA256SUMS.txt` 覆盖全部产物，
-LF 行尾，`sha256sum -c` 与 `certutil` 都能直接校验）：
+`scripts/release.ps1` 与 `build-macos.sh` 共同将正式发布目录 `releases/<version>/` 维持为最精简的 5 文件结构（不再留存松散 `GeneralStore.app`、松散 EXE、前端散件、`win64.zip`、`SHA256SUMS.txt` 等冗余文件）：
 
 ```text
 releases/<version>/
 ├── GeneralStore-Setup.exe
-├── GeneralStore.exe
-├── GeneralStore-TermHost.exe
-├── frontend/dist/
-├── app-version.txt
 ├── update-manifest.json
-├── RELEASE-NOTES.md
-├── install.ps1
-├── uninstall.ps1
-├── SHA256SUMS.txt
-└── GeneralStore-<version>-win64.zip
+├── GeneralStore-<version>-darwin-arm64.dmg
+├── GeneralStore-darwin-arm64.zip
+└── update-manifest-darwin-arm64.json
 ```
 
-脚本最后一步会把 `CHANGELOG.md` 的"未发布"小节归档成本次的版本号，并重新留一个空的
-未发布节；如果 CHANGELOG 里已有同名小节，只警告不改动。重建历史版本时用
-`-SkipChangelog` 跳过这一步。
+`scripts/release.ps1` 最后一步会把 `CHANGELOG.md` 的"未发布"小节归档成本次的版本号，并重新留一个空的未发布节；如果 CHANGELOG 里已有同名小节，只警告不改动。重建历史版本时用 `-SkipChangelog` 跳过这一步。
 
 可分发的渠道：
 
-- 局域网更新：客户端从附近设备或配置的发布源获取清单和分块。
-- 手动分发：提供安装器或便携 ZIP。
-- Gitee 更新源：上传 `GeneralStore-Setup.exe` 和 `update-manifest.json`。便携 ZIP 与校验和清单可一并附上。
-
-安装器在 Gitee 上使用清单 `asset` 字段对应的名称 `GeneralStore-Setup.exe`。
+- **Gitee Release（双端统一更新源）**：在同一个 `v<version>` Release 下上传上述 **5 个文件**。Windows 端读取 `update-manifest.json` 与 `GeneralStore-Setup.exe`；macOS 端读取 `update-manifest-darwin-arm64.json` 与 `GeneralStore-darwin-arm64.zip`（新用户手动下载 `.dmg`）。
+- **局域网更新**：同平台设备从附近已更新设备的本地缓存获取清单和分块（Windows↔Windows / macOS↔macOS）。
+- **手动安装**：Windows 分发 `GeneralStore-Setup.exe`，macOS 分发 `GeneralStore-<version>-darwin-arm64.dmg`。
 
 ## 7. 发布检查清单
 
-- [ ] `scripts/verify.ps1` 通过
+- [ ] `scripts/verify.ps1` / `build-macos.sh` 内建测试与自检全部通过
 - [ ] `rewrite/VERSION` 的 version 与 sequence 已按发布规则递增
-- [ ] `SHA256SUMS.txt` 覆盖发布目录里的全部产物
-- [ ] `go test ./...` 通过（集成测试按需）
-- [ ] 使用正式公钥构建
-- [ ] `cmd/release` 生成清单
-- [ ] `cmd/release-verifier` 校验通过
+- [ ] 双端均使用同一套正式更新公钥构建
+- [ ] `cmd/release` 与 `cmd/release-verifier` 生成并校验通过双端清单
 - [ ] 在干净设备完成冒烟测试
-- [ ] `releases/<version>/` 包含安装器、便携程序与资源、更新清单、版本文件、说明、安装脚本、校验和与发布 ZIP
+- [ ] `releases/<version>/` 仅包含规范的 5 个双端交付文件（无松散 `.app` / `.exe` / 中间产物残留）
 - [ ] 私钥未进入仓库或发布物
+- [ ] 阶段性测试/构建中间产物已用 `clean.ps1 -Apply` 或 `build-macos.sh` 默认清理回收
 - [ ] `CHANGELOG.md` 的未发布小节已归档（`release.ps1` 自动完成）
 - [ ] 提交版本变更并记录发布
 

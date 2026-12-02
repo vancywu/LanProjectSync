@@ -15,20 +15,33 @@ func recordStagedActions(root, id string, actions []Action, p Plan, verified map
 		return err
 	}
 	defer stageRoot.Close()
-	for _, action := range actions {
+	folders := transferFolder{root: stageRoot}
+	defer folders.close()
+	stamps := make([]string, len(actions))
+	for i, action := range actions {
 		if action.After == nil {
 			continue
 		}
-		stamp, stampErr := rootEntryIdentity(stageRoot, action.Path)
-		if stampErr != nil {
-			return stampErr
+		folder, leaf, err := folders.file(action.Path, false)
+		if err != nil {
+			return err
 		}
-		mu.Lock()
+		stamp, err := rootEntryIdentity(folder, leaf)
+		if err != nil {
+			return err
+		}
+		stamps[i] = stamp
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for i, action := range actions {
+		if action.After == nil {
+			continue
+		}
 		p.Source[action.Path] = *action.After
-		if verified != nil {
-			verified[action.Path] = stamp
+		if verified != nil && stamps[i] != "" {
+			verified[action.Path] = stamps[i]
 		}
-		mu.Unlock()
 	}
 	return nil
 }

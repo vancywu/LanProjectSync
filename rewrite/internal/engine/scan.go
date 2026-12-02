@@ -298,7 +298,7 @@ func (r *scanRun) start() {
 				} else {
 					v := r.manifest[item.name]
 					v.Size = stableInfo.Size()
-					v.MTime = stableInfo.ModTime().UnixNano()
+					v.MTime = manifestMTime(stableInfo.ModTime())
 					v.SHA = &sha
 					r.manifest[item.name] = v
 					r.completed++
@@ -452,11 +452,11 @@ func (r *scanRun) walk(dir string) error {
 			return fmt.Errorf("扫描期间文件发生变化：%s", outputName)
 		}
 		fileIdentity := identityFile(f)
-		entryValue := Entry{Kind: "file", Size: openInfo.Size(), MTime: openInfo.ModTime().UnixNano()}
+		entryValue := Entry{Kind: "file", Size: openInfo.Size(), MTime: manifestMTime(openInfo.ModTime())}
 		var filePath, stamp string
 		if !r.metadata && r.cache != nil {
 			filePath = filepath.Join(r.rootPath, local)
-			stamp = fmt.Sprintf("%d|%d|%s", entryValue.Size, entryValue.MTime, fileIdentity)
+			stamp = fmt.Sprintf("%d|%d|%s", entryValue.Size, openInfo.ModTime().UnixNano(), fileIdentity)
 		}
 		var pending scanItem
 		hasPending := false
@@ -596,7 +596,7 @@ func ScanSelectedModeSkipped(ctx context.Context, root, name string, rules []str
 				return nil, nil, fmt.Errorf("扫描期间文件发生变化：%s", name)
 			}
 		}
-		return Manifest{name: Entry{Kind: "file", Size: opened.Size(), SHA: HashPtr(hash), MTime: opened.ModTime().UnixNano()}}, nil, nil
+		return Manifest{name: Entry{Kind: "file", Size: opened.Size(), SHA: HashPtr(hash), MTime: manifestMTime(opened.ModTime())}}, nil, nil
 	}
 	subRoot, e := rootFS.OpenRoot(local)
 	if e != nil {

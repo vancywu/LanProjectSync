@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -348,6 +349,7 @@ var applyRetryDelays = []time.Duration{120 * time.Millisecond, 300 * time.Millis
 const applyRetryBudget = 3 * time.Second
 
 type retryBudget struct {
+	mu        sync.Mutex
 	remaining time.Duration
 }
 
@@ -355,29 +357,18 @@ func newRetryBudget() *retryBudget {
 	return &retryBudget{remaining: applyRetryBudget}
 }
 
-func (b *retryBudget) wait(ctx context.Context, delay time.Duration) error {
+func (b *retryBudget) reserve(delay time.Duration) (time.Duration, bool) {
 	if b == nil {
-		delay = 0
-	} else {
-		if b.remaining <= 0 {
-			return nil
-		}
-		if delay > b.remaining {
-			delay = b.remaining
-		}
-		b.remaining -= delay
+		return 0, true
 	}
-	if delay <= 0 {
-		return ContextError(ctx)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.remaining <= 0 {
+		return 0, false
 	}
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ContextError(ctx)
-	case <-timer.C:
-		return nil
-	}
+	delay = min(delay, b.remaining)
+	b.remaining -= delay
+	return delay, true
 }
 
 func retryFileAction(ctx context.Context, budget *retryBudget, action func() error) (int, error) {
@@ -394,12 +385,18 @@ func retryFileAction(ctx context.Context, budget *retryBudget, action func() err
 		if !retryableFileError(err) || attempts > len(applyRetryDelays) {
 			return attempts, err
 		}
-		if budget != nil && budget.remaining <= 0 {
+		delay, ok := budget.reserve(applyRetryDelays[attempts-1])
+		if !ok {
 			return attempts, err
 		}
-		delay := applyRetryDelays[attempts-1]
-		if err := budget.wait(ctx, delay); err != nil {
-			return attempts, err
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return attempts, ContextError(ctx)
+			case <-timer.C:
+			}
 		}
 	}
 }

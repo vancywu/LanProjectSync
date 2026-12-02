@@ -25,6 +25,24 @@ func quickManifest(t *testing.T, root string) Manifest {
 	return m
 }
 
+func TestQuickPlanConvergesAtNTFSTimestampPrecision(t *testing.T) {
+	actual := time.Unix(1_800_000_000, 123456789)
+	ntfs := time.Unix(1_800_000_000, 123456700)
+	source := Entry{Kind: "file", Size: 8, MTime: manifestMTime(actual)}
+	target := Entry{Kind: "file", Size: 8, MTime: manifestMTime(ntfs)}
+	p, err := BuildPlanMode(Manifest{"file": source}, Manifest{"file": target}, []string{""}, false, true)
+	if err != nil || len(p.Actions) != 0 {
+		t.Fatalf("same content needs another sync: %+v, %v", p.Actions, err)
+	}
+	legacy := Entry{Kind: "file", Size: 8, MTime: actual.UnixNano()}
+	if !matchesManifestMTime(actual, source.MTime) || !sameCurrentForPlan(&target, &legacy, true) {
+		t.Fatal("new timestamp or prior metadata is not recognized")
+	}
+	if matchesManifestMTime(actual.Add(time.Millisecond), source.MTime) {
+		t.Fatal("a later modification matched the approved timestamp")
+	}
+}
+
 func TestQuickPlanUsesSizeAndTimeAndKeepsActionsAfterHashing(t *testing.T) {
 	source := Manifest{"same": {Kind: "file", Size: 3, MTime: 100, SHA: HashPtr(Digest([]byte("new")))}}
 	target := Manifest{"same": {Kind: "file", Size: 3, MTime: 100, SHA: HashPtr(Digest([]byte("old")))}}

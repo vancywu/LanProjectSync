@@ -101,7 +101,7 @@ func (c *Client) uploadWhole(ctx context.Context, id, name, rootPath string, exp
 	}
 	defer f.Close()
 	fi, e := f.Stat()
-	if e != nil || !fi.Mode().IsRegular() || fi.Size() != expected.Size || fi.ModTime().UnixNano() != expected.MTime {
+	if e != nil || !fi.Mode().IsRegular() || fi.Size() != expected.Size || !matchesManifestMTime(fi.ModTime(), expected.MTime) {
 		return fmt.Errorf("文件已变化：%s", name)
 	}
 	initialIdentity := identityFile(f)
@@ -283,7 +283,7 @@ func (c *Client) uploadResumable(ctx context.Context, id, name, rootPath string,
 	}
 	defer f.Close()
 	initial, err := f.Stat()
-	if err != nil || !initial.Mode().IsRegular() || initial.Size() != expected.Size || initial.ModTime().UnixNano() != expected.MTime {
+	if err != nil || !initial.Mode().IsRegular() || initial.Size() != expected.Size || !matchesManifestMTime(initial.ModTime(), expected.MTime) {
 		return fmt.Errorf("文件已变化：%s", name)
 	}
 	initialIdentity := identityFile(f)
@@ -373,12 +373,57 @@ func (c *Client) Batch(ctx context.Context, id, root string, actions []Action, g
 	return c.batch(ctx, id, root, actions, grant, fast, tick)
 }
 
+// batchSourceFailures reports only the entries left out of an otherwise
+// successful packet. The caller can commit the other files as usual.
+type batchSourceFailures struct {
+	files []ActionResult
+}
+
+func (e *batchSourceFailures) Error() string {
+	return fmt.Sprintf("批次中 %d 个源文件无法读取", len(e.files))
+}
+
+func readBatchSource(ctx context.Context, folders *transferFolder, action Action, payload []byte, fast bool) error {
+	folder, name, err := folders.file(action.Path, false)
+	if err != nil {
+		return err
+	}
+	if _, err = RootSafe(folder, name); err != nil {
+		return err
+	}
+	file, err := openSourceRetry(ctx, folder, name)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	initial, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !initial.Mode().IsRegular() || initial.Size() != action.After.Size || !matchesManifestMTime(initial.ModTime(), action.After.MTime) {
+		return fmt.Errorf("文件已变化：%s", action.Path)
+	}
+	identity := identityFile(file)
+	if _, err = io.ReadFull(file, payload); err != nil {
+		return err
+	}
+	if err = checkTransferSource(folder, file, name, initial, identity, action.Path); err != nil {
+		return err
+	}
+	if !fast && Digest(payload) != action.After.Hash() {
+		return fmt.Errorf("内容已变化：%s", action.Path)
+	}
+	return nil
+}
+
 func (c *Client) batch(ctx context.Context, id, root string, actions []Action, grant string, fast bool, tick func(int64)) error {
 	rootFS, e := OpenSafeRoot(root)
 	if e != nil {
 		return e
 	}
 	defer rootFS.Close()
+	folders := transferFolder{root: rootFS}
+	defer folders.close()
 	version := batchVersionFor(c.Info.Capabilities)
 	profile := batchProfileFor(version)
 	if len(actions) == 0 || len(actions) > profile.MaxFiles {
@@ -409,47 +454,39 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 	}
 	defer releaseBuffer()
 	body := (*buffer)[:4+len(header)+int(size)]
-	binary.BigEndian.PutUint32(body[:4], uint32(len(header)))
-	copy(body[4:], header)
-	offset := 4 + len(header)
+	payloadStart := 4 + len(header)
+	offset := payloadStart
+	names = names[:0]
+	sourceFailures := &batchSourceFailures{}
 	for _, action := range actions {
 		if err := ContextError(ctx); err != nil {
 			return err
 		}
-		local, e := RootSafe(rootFS, action.Path)
-		if e != nil {
-			return e
-		}
-		file, e := openSourceRetry(ctx, rootFS, local)
-		if e != nil {
-			return e
-		}
-		initial, e := file.Stat()
-		if e != nil || !initial.Mode().IsRegular() || initial.Size() != action.After.Size || initial.ModTime().UnixNano() != action.After.MTime {
-			file.Close()
-			return fmt.Errorf("文件已变化：%s", action.Path)
-		}
-		identity := identityFile(file)
 		payload := body[offset : offset+int(action.After.Size)]
-		_, e = io.ReadFull(file, payload)
-		if e == nil {
-			e = checkTransferSource(rootFS, file, local, initial, identity, action.Path)
+		if err := readBatchSource(ctx, &folders, action, payload, fast); err != nil {
+			if ctx.Err() != nil {
+				return ContextError(ctx)
+			}
+			sourceFailures.files = append(sourceFailures.files, ActionResult{Path: action.Path, Op: action.Op, State: ResultFailed, Message: err.Error()})
+			continue
 		}
-		closeErr := file.Close()
-		if e != nil {
-			return e
-		}
-		if closeErr != nil {
-			return closeErr
-		}
-		if !fast && Digest(payload) != action.After.Hash() {
-			return fmt.Errorf("内容已变化：%s", action.Path)
-		}
+		names = append(names, action.Path)
 		offset += len(payload)
 	}
-	if offset != len(body) {
-		return fmt.Errorf("批次总大小无效")
+	if len(names) == 0 {
+		return sourceFailures
 	}
+	if len(sourceFailures.files) > 0 {
+		header, e = json.Marshal(names)
+		if e != nil {
+			return e
+		}
+		size = int64(offset - payloadStart)
+		copy(body[4+len(header):], body[payloadStart:offset])
+		body = body[:4+len(header)+int(size)]
+	}
+	binary.BigEndian.PutUint32(body[:4], uint32(len(header)))
+	copy(body[4:], header)
 	wireBody := body
 	encoding := ""
 	if c.Info.Capabilities["batch_gzip"] && batchAllText(names) {
@@ -486,5 +523,11 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 	if e != nil {
 		return watchdog.err(e)
 	}
-	return watchdog.err(c.response(res, nonce, nil))
+	if err := watchdog.err(c.response(res, nonce, nil)); err != nil {
+		return err
+	}
+	if len(sourceFailures.files) > 0 {
+		return sourceFailures
+	}
+	return nil
 }

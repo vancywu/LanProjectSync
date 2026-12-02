@@ -51,6 +51,16 @@ type Entry struct {
 	MTime int64     `json:"mtime_ns"`
 }
 
+// NTFS stores times in 100 ns units. Use that precision in new manifests so
+// a file received from APFS does not look changed on the next quick scan.
+func manifestMTime(t time.Time) int64 {
+	return t.Truncate(100 * time.Nanosecond).UnixNano()
+}
+
+func matchesManifestMTime(t time.Time, expected int64) bool {
+	return t.UnixNano() == expected || manifestMTime(t) == expected
+}
+
 func appendEntryFast(buf []byte, e *Entry) []byte {
 	if e.Kind == "dir" {
 		return append(buf, `{"kind":"dir"}`...)

@@ -3,10 +3,61 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestApplyPromotesIndependentNewTreesAndKeepsUnplannedFilesOut(t *testing.T) {
+	ctx := context.Background()
+	source, target, data := t.TempDir(), t.TempDir(), t.TempDir()
+	put(t, target, "existing/keep.dat", "keep")
+	for _, folder := range []string{"new", "existing/nested", "with-extra"} {
+		for i := 0; i < 12; i++ {
+			put(t, source, fmt.Sprintf("%s/sub/item-%02d.dat", folder, i), "payload")
+		}
+	}
+	p := plan(t, source, target, []string{""}, false)
+	id := ID()
+	if err := createStage(data, target, id, p); err != nil {
+		t.Fatal(err)
+	}
+	stage, err := StageDir(target, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range p.Actions {
+		if action.Op == "copy" {
+			put(t, stage, action.Path, "payload")
+		}
+	}
+	put(t, stage, "with-extra/stray.dat", "outside the approved plan")
+	progress := map[string]bool{}
+	if err = prepareBackup(ctx, target, p, filepath.Join(data, "backups", id), nil, true); err != nil {
+		t.Fatal(err)
+	}
+	record, err := Apply(ctx, target, data, id, p, nil, false, nil, nil, func(p Progress) {
+		if p.Phase == "apply" && p.Path != "" {
+			progress[p.Path] = true
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !progress["new"] || !progress["existing/nested"] {
+		t.Fatalf("missing subtree promotions: %v", progress)
+	}
+	if _, err := os.Stat(filepath.Join(target, "with-extra", "stray.dat")); !os.IsNotExist(err) {
+		t.Fatalf("unplanned file reached target: %v", err)
+	}
+	if _, err := Restore(ctx, record, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := manifest(t, target); len(got) != 2 || got["existing/keep.dat"].Hash() != Digest([]byte("keep")) {
+		t.Fatalf("unexpected restored tree: %+v", got)
+	}
+}
 
 func TestRestoreBulkSwapRestoresOldTree(t *testing.T) {
 	root := t.TempDir()

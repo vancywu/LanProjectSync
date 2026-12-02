@@ -48,6 +48,9 @@ Add-Target -Path (Join-Path $rewrite 'frontend\.build-tmp-ui') -Why 'UI 测试�
 foreach ($stale in @(Get-ChildItem -LiteralPath $repo -Filter '*.out' -File -ErrorAction SilentlyContinue)) { Add-Target -Path $stale.FullName -Why '分析/测量临时输出' }
 foreach ($stale in @(Get-ChildItem -LiteralPath $rewrite -Filter '*.out' -File -ErrorAction SilentlyContinue)) { Add-Target -Path $stale.FullName -Why '分析/测量临时输出' }
 foreach ($stale in @(Get-ChildItem -LiteralPath $repo -Directory -Filter '.gocache*' -ErrorAction SilentlyContinue)) { Add-Target -Path $stale.FullName -Why '本地 Go 构建缓存副本' }
+Add-Target -Path (Join-Path $rewrite 'rsrc_windows_amd64.syso') -Why 'Windows 资源中间文件；build.ps1 会重新生成'
+foreach ($stale in @(Get-ChildItem -LiteralPath $repo -Directory -Filter 'release-*' -ErrorAction SilentlyContinue)) { Add-Target -Path $stale.FullName -Why '本地临时发布构建目录' }
+foreach ($stale in @(Get-ChildItem -LiteralPath $repo -Filter '.DS_Store' -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/](\.git|node_modules)[\\/]' })) { Add-Target -Path $stale.FullName -Why 'macOS Finder 元数据缓存' }
 
 if ($Deep) {
     Add-Target -Path (Join-Path $ToolchainRoot 'gotmp') -Why 'GOTMPDIR：测试临时 EXE 的集中位置'

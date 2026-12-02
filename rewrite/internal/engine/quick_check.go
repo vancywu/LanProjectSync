@@ -31,7 +31,7 @@ func CurrentMetadataAt(root *os.Root, name string) (*Entry, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("不支持的文件类型：%s", name)
 	}
-	return &Entry{Kind: "file", Size: info.Size(), MTime: info.ModTime().UnixNano()}, nil
+	return &Entry{Kind: "file", Size: info.Size(), MTime: manifestMTime(info.ModTime())}, nil
 }
 
 // CurrentMetadataFastAt is for paths that have already been validated by the
@@ -59,7 +59,7 @@ func CurrentMetadataFastAt(root *os.Root, name string) (*Entry, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("不支持的文件类型：%s", name)
 	}
-	return &Entry{Kind: "file", Size: info.Size(), MTime: info.ModTime().UnixNano()}, nil
+	return &Entry{Kind: "file", Size: info.Size(), MTime: manifestMTime(info.ModTime())}, nil
 }
 
 // Hash the exact bytes being backed up instead of rereading a large backup.
@@ -74,7 +74,7 @@ func copyBackupDigest(ctx context.Context, source, target *os.Root, name string,
 	}
 	defer f.Close()
 	initial, err := f.Stat()
-	if err != nil || !initial.Mode().IsRegular() || initial.Size() != expected.Size || initial.ModTime().UnixNano() != expected.MTime {
+	if err != nil || !initial.Mode().IsRegular() || initial.Size() != expected.Size || !matchesManifestMTime(initial.ModTime(), expected.MTime) {
 		return "", fmt.Errorf("备份文件无效：%s", name)
 	}
 	identity := identityFile(f)
@@ -99,11 +99,15 @@ func (s *Service) checkQuickSource(job *Job, root *os.Root, file *os.File, name 
 	if err != nil || !os.SameFile(info, current) || !info.Mode().IsRegular() || linked(filepath.Join(root.Name(), filepath.FromSlash(name)), current) {
 		return fmt.Errorf("发送文件已变化：%s", name)
 	}
-	stamp := fmt.Sprintf("%d|%d|%s", info.Size(), info.ModTime().UnixNano(), identityFile(file))
+	return s.rememberQuickSource(job, name, info, identityFile(file))
+}
+
+func (s *Service) rememberQuickSource(job *Job, name string, info os.FileInfo, identity string) error {
+	stamp := fmt.Sprintf("%d|%d|%s", info.Size(), info.ModTime().UnixNano(), identity)
 	s.Mu.Lock()
 	defer s.Mu.Unlock()
 	expected := job.Copy[name]
-	if expected == nil || info.Size() != expected.Size || info.ModTime().UnixNano() != expected.MTime {
+	if expected == nil || info.Size() != expected.Size || !matchesManifestMTime(info.ModTime(), expected.MTime) {
 		return fmt.Errorf("发送文件已变化：%s", name)
 	}
 	if job.SourceStamps == nil {

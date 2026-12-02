@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 // maxDeltaSignatureBytes bounds the JSON signature a pull receiver uploads.
@@ -58,7 +59,7 @@ func (c *Client) downloadDelta(ctx context.Context, id, name, root, stage string
 	defer old.Close()
 	oldInfo, err := old.Stat()
 	if err != nil || !oldInfo.Mode().IsRegular() || oldInfo.Size() != before.Size ||
-		before.MTime != 0 && oldInfo.ModTime().UnixNano() != before.MTime {
+		before.MTime != 0 && !matchesManifestMTime(oldInfo.ModTime(), before.MTime) {
 		return deltaPullFallback("旧文件已变化")
 	}
 	signature, err := computeDeltaSignature(ctx, old, oldInfo.Size(), oldInfo.ModTime().UnixNano())
@@ -242,7 +243,7 @@ func (s *Service) receiveDeltaPull(w http.ResponseWriter, r *http.Request, id st
 	if expected == nil || expected.Kind != "file" || expected.Size < deltaMinFile ||
 		!hasBefore || before.Kind != "file" || before.Size < deltaMinFile ||
 		signature.Size != before.Size ||
-		before.MTime != 0 && signature.MTime != before.MTime {
+		before.MTime != 0 && !matchesManifestMTime(time.Unix(0, signature.MTime), before.MTime) {
 		return fmt.Errorf("文件不在拉取增量范围")
 	}
 	projectRoot, err := OpenSafeRoot(j.Root)
@@ -261,7 +262,7 @@ func (s *Service) receiveDeltaPull(w http.ResponseWriter, r *http.Request, id st
 	defer source.Close()
 	info, err := source.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() != expected.Size ||
-		expected.MTime != 0 && info.ModTime().UnixNano() != expected.MTime {
+		expected.MTime != 0 && !matchesManifestMTime(info.ModTime(), expected.MTime) {
 		return fmt.Errorf("发送端文件已变化")
 	}
 	if err := s.reserve(j, []string{name}); err != nil {

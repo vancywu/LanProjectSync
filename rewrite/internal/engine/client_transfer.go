@@ -346,6 +346,9 @@ func transferControlled(req transferRequest) (Status, error) {
 	if e := ContextError(ctx); e != nil {
 		return fail(e)
 	}
+	if direction == "pull" && keepStage && len(failedCopy) > 0 {
+		return fail(fmt.Errorf("仍有 %d 个文件未传完，已保留暂存文件，可继续传输", len(failedCopy)))
+	}
 	// Every unit completed successfully. Make the terminal transfer event
 	// authoritative: retry refunds and integer scaling can leave the running
 	// byte counter a little short, and a final "99%" event must not survive
@@ -580,6 +583,13 @@ func (w *transferWorker) run(units <-chan transferUnit) {
 					}
 				} else {
 					e = w.c.Batch(attemptCtx, w.id, w.root, unit.actions, w.grant, w.c.Info.Capabilities["fast_send"] && unit.actions[0].After.SHA == nil, progress, w.paths)
+					var sourceFailures *batchSourceFailures
+					if errors.As(e, &sourceFailures) {
+						for _, file := range sourceFailures.files {
+							w.recordFailure(file.Path, file.Op, file.Message)
+						}
+						e = nil
+					}
 				}
 			} else {
 				a := unit.actions[0]
@@ -700,10 +710,12 @@ func (w *transferWorker) run(units <-chan transferUnit) {
 // produceUnits 把计划拆成批次包与单文件，交给工作协程消费；返回时 units 已关闭。
 func produceUnits(ctx context.Context, c *Client, p Plan, direction string, workers int, units chan transferUnit) {
 	batchVersion := batchVersionFor(c.Info.Capabilities)
-	maxBatchFiles, maxBatchFileBytes := batchProfileFor(batchVersion).MaxFiles, batchProfileFor(batchVersion).MaxFileBytes
+	profile := batchProfileFor(batchVersion)
+	// The receiver accepts larger legacy packets, but many tiny files are
+	// limited by staging work even when they fit within the byte budget.
+	maxBatchFiles := min(512, profile.MaxFiles)
 	canPack := direction == "push" && c.Info.Capabilities["batch_files"] ||
 		direction == "pull" && c.Info.Capabilities["batch_download"]
-	profile := batchProfileFor(batchVersion)
 	var packs [][]Action
 	singles := []Action{}
 	if canPack {
@@ -712,7 +724,7 @@ func produceUnits(ctx context.Context, c *Client, p Plan, direction string, work
 			if action.Op != "copy" || action.After == nil {
 				continue
 			}
-			if action.After.Size > maxBatchFileBytes {
+			if action.After.Size > profile.MaxFileBytes {
 				singles = append(singles, action)
 				continue
 			}

@@ -281,7 +281,7 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 		if e != nil {
 			return record, e
 		}
-		if !force && !Same(cur, a.After) && !sameForPlan(cur, a.Before, j.TemporaryOld && p.Quick) && !(j.TemporaryOld && cur == nil && a.Before != nil && a.Before.Kind == "file") {
+		if !force && !Same(cur, a.After) && !sameCurrentForPlan(cur, a.Before, j.TemporaryOld && p.Quick) && !(j.TemporaryOld && cur == nil && a.Before != nil && a.Before.Kind == "file") {
 			return record, fmt.Errorf("文件在同步后已变化：%s", a.Path)
 		}
 		if j.StageID != "" && a.Op == "copy" && Same(cur, a.After) {
@@ -296,10 +296,10 @@ func Restore(ctx context.Context, record string, force bool, report Reporter) (s
 				if e != nil {
 					return record, e
 				}
-				if old == nil && sameForPlan(cur, a.Before, p.Quick) {
+				if old == nil && sameCurrentForPlan(cur, a.Before, p.Quick) {
 					continue
 				}
-				if !sameForPlan(old, a.Before, true) {
+				if !sameCurrentForPlan(old, a.Before, true) {
 					return record, fmt.Errorf("临时旧文件已变化：%s", a.Path)
 				}
 			} else {

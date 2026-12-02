@@ -5,11 +5,48 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestApplyParallelCopiesRollBackOnCancellation(t *testing.T) {
+	source, target, data := t.TempDir(), t.TempDir(), t.TempDir()
+	for i := 0; i < 40; i++ {
+		name := fmt.Sprintf("file-%02d.dat", i)
+		put(t, source, name, "new data")
+		put(t, target, name, "original data")
+	}
+	before := manifest(t, target)
+	p := plan(t, source, target, []string{""}, false)
+	id := ID()
+	if err := createStage(data, target, id, p); err != nil {
+		t.Fatal(err)
+	}
+	stage, err := StageDir(target, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range p.Actions {
+		put(t, stage, action.Path, "new data")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err = ApplyWithBackup(ctx, target, data, id, p, nil, false, nil, nil, func(progress Progress) {
+		if progress.Phase == "apply" && progress.Done > 0 {
+			cancel()
+		}
+	}, false)
+	if !errors.Is(err, ErrCancelled) {
+		t.Fatalf("apply returned %v", err)
+	}
+	if !Equivalent(before, manifest(t, target)) {
+		t.Fatal("cancellation left a mix of old and new files")
+	}
+}
 
 func TestRollbackPreservesUnrelatedAndModifiedBackupRefused(t *testing.T) {
 	a, b, data, s, c := fixture(t)

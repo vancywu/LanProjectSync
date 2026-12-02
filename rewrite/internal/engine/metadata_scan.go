@@ -87,7 +87,7 @@ func scanMetadata(ctx context.Context, root *os.Root, prefix string, rules []str
 						if !info.Mode().IsRegular() {
 							return fmt.Errorf("不支持的文件类型：%s", name)
 						}
-						entry = Entry{Kind: "file", Size: info.Size(), MTime: info.ModTime().UnixNano()}
+						entry = Entry{Kind: "file", Size: info.Size(), MTime: manifestMTime(info.ModTime())}
 					}
 					if !send(result{name: name, entry: entry}) {
 						return ErrCancelled

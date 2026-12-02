@@ -53,12 +53,19 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 		return s.receiveBatch(w, r, j, stageRoot, sha)
 	}
 	name := r.URL.Query().Get("path")
-	expected := j.Copy[name]
+	s.Mu.Lock()
+	approved := j.Copy[name]
+	var expected Entry
+	if approved != nil {
+		expected = *approved
+	}
+	fast := j.Req.Fast || j.Req.Plan.Quick
+	s.Mu.Unlock()
 	encoding := strings.TrimSpace(strings.ToLower(r.Header.Get(headerEncoding)))
 	if encoding != "" && encoding != "gzip" {
 		return fmt.Errorf("不支持的文件压缩格式")
 	}
-	if expected == nil || (!(j.Req.Fast || j.Req.Plan.Quick) && sha != expected.Hash()) || ((j.Req.Fast || j.Req.Plan.Quick) && sha != strings.Repeat("0", 64)) {
+	if approved == nil || !fast && sha != expected.Hash() || fast && sha != strings.Repeat("0", 64) {
 		return fmt.Errorf("文件与获批版本不一致")
 	}
 	if encoding == "" && r.ContentLength != expected.Size || encoding != "" && (r.ContentLength < 0 || r.ContentLength > expected.Size+1<<20) {
@@ -68,11 +75,6 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 	if e != nil {
 		return e
 	}
-	if dir := filepath.Dir(local); dir != "." {
-		if e = asUser(func() error { return stageRoot.MkdirAll(dir, 0700) }); e != nil {
-			return e
-		}
-	}
 	if e = s.reserve(j, []string{name}); e != nil {
 		return e
 	}
@@ -80,16 +82,22 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 	tmp := rootTempName(local)
 	defer stageRoot.Remove(tmp)
 	var out *os.File
-	if e = asUser(func() error {
-		opened, openErr := stageRoot.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if openErr != nil {
-			return openErr
-		}
-		out = opened
-		return nil
+	retries := newRetryBudget()
+	if _, e = retryFileAction(r.Context(), retries, func() error {
+		return asUser(func() error {
+			if dir := filepath.Dir(local); dir != "." {
+				if err := stageRoot.MkdirAll(dir, 0700); err != nil {
+					return err
+				}
+			}
+			var err error
+			out, err = stageRoot.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			return err
+		})
 	}); e != nil {
 		return e
 	}
+	defer out.Close()
 	h := sha256.New()
 	remaining := expected.Size
 	var body io.Reader = r.Body
@@ -131,7 +139,7 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 		}
 	}
 	actual := hex.EncodeToString(h.Sum(nil))
-	if !(j.Req.Fast || j.Req.Plan.Quick) && actual != expected.Hash() {
+	if !fast && actual != expected.Hash() {
 		out.Close()
 		return fmt.Errorf("文件校验失败")
 	}
@@ -146,7 +154,9 @@ func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, bat
 	if e = out.Close(); e != nil {
 		return e
 	}
-	if e = asUser(func() error { return renameRoot(stageRoot, tmp, local) }); e != nil {
+	if _, e = retryFileAction(r.Context(), retries, func() error {
+		return asUser(func() error { return renameRoot(stageRoot, tmp, local) })
+	}); e != nil {
 		return e
 	}
 	s.received(j, name, actual, stageRoot)
@@ -179,8 +189,15 @@ func (s *Service) receivedBatch(j *Job, names, hashes []string, root *os.Root) {
 		err   error
 	}
 	stamps := make([]stamped, len(names))
+	folders := transferFolder{root: root}
+	defer folders.close()
 	for i, name := range names {
-		stamps[i].stamp, stamps[i].err = rootEntryIdentity(root, name)
+		folder, leaf, err := folders.file(name, false)
+		if err != nil {
+			stamps[i].err = err
+			continue
+		}
+		stamps[i].stamp, stamps[i].err = rootEntryIdentity(folder, leaf)
 	}
 	s.Mu.Lock()
 	defer s.Mu.Unlock()
@@ -235,22 +252,23 @@ func (s *Service) receiveBatch(w http.ResponseWriter, r *http.Request, j *Job, s
 	seen := make(map[string]bool, len(names))
 	expectedEntries := make([]Entry, len(names))
 	total := int64(0)
+	s.Mu.Lock()
 	for i, name := range names {
-		s.Mu.Lock()
 		expected := j.Copy[name]
-		if expected != nil {
-			expectedEntries[i] = *expected
-		}
-		s.Mu.Unlock()
 		if seen[name] || expected == nil || expected.Size < 0 || expected.Size > profile.MaxFileBytes {
+			s.Mu.Unlock()
 			return fmt.Errorf("文件不在获批范围")
 		}
+		expectedEntries[i] = *expected
 		seen[name] = true
 		total += expected.Size
 		if total > profile.PayloadBytes {
+			s.Mu.Unlock()
 			return fmt.Errorf("批次总大小无效")
 		}
 	}
+	fast := j.Req.Fast || j.Req.Plan.Quick
+	s.Mu.Unlock()
 	if err := s.reserve(j, names); err != nil {
 		return err
 	}
@@ -279,7 +297,7 @@ func (s *Service) receiveBatch(w http.ResponseWriter, r *http.Request, j *Job, s
 			return fmt.Errorf("批次文件不完整")
 		}
 		actual := hex.EncodeToString(hash.Sum(nil))
-		if !(j.Req.Fast || j.Req.Plan.Quick) && actual != expectedEntries[i].Hash() {
+		if !fast && actual != expectedEntries[i].Hash() {
 			return fmt.Errorf("文件校验失败")
 		}
 		hashes = append(hashes, actual)

@@ -288,6 +288,49 @@ func RootSafe(root *os.Root, name string) (string, error) {
 	return local, nil
 }
 
+// transferFolder keeps sibling file operations relative to one checked directory.
+// This avoids walking all ancestors again for every file in a batch.
+type transferFolder struct {
+	root *os.Root
+	dir  *os.Root
+	name string
+}
+
+func (f *transferFolder) close() {
+	if f.dir != nil {
+		_ = f.dir.Close()
+		f.dir = nil
+	}
+}
+
+func (f *transferFolder) file(name string, create bool) (*os.Root, string, error) {
+	local, err := RootName(name)
+	if err != nil {
+		return nil, "", err
+	}
+	parent, leaf := filepath.Dir(local), filepath.Base(local)
+	if parent == "." {
+		return f.root, leaf, nil
+	}
+	if f.dir == nil || f.name != parent {
+		if _, err := RootSafe(f.root, filepath.ToSlash(parent)); err != nil {
+			return nil, "", err
+		}
+		if create {
+			if err := f.root.MkdirAll(parent, 0700); err != nil {
+				return nil, "", err
+			}
+		}
+		dir, err := f.root.OpenRoot(parent)
+		if err != nil {
+			return nil, "", err
+		}
+		f.close()
+		f.dir, f.name = dir, parent
+	}
+	return f.dir, leaf, nil
+}
+
 func RootHash(ctx context.Context, root *os.Root, name string) (string, error) {
 	hash, err := RootHashArray(ctx, root, name)
 	if err != nil {
@@ -463,25 +506,25 @@ func rootWriteStage(ctx context.Context, root *os.Root, name string, source io.R
 const stageBatchSyncWorkers = 4
 
 type stageBatchWriter struct {
-	ctx         context.Context
-	cancel      context.CancelFunc
-	root        *os.Root
-	verifiedDir map[string]struct{}
-	slots       chan struct{}
-	wg          sync.WaitGroup
-	mu          sync.Mutex
-	err         error
-	written     []string
+	ctx     context.Context
+	cancel  context.CancelFunc
+	folder  transferFolder
+	retries *retryBudget
+	slots   chan struct{}
+	wg      sync.WaitGroup
+	mu      sync.Mutex
+	err     error
+	written []string
 }
 
 func newStageBatchWriter(ctx context.Context, root *os.Root) *stageBatchWriter {
 	writeCtx, cancel := context.WithCancel(ctx)
 	return &stageBatchWriter{
-		ctx:         writeCtx,
-		cancel:      cancel,
-		root:        root,
-		verifiedDir: make(map[string]struct{}),
-		slots:       make(chan struct{}, stageBatchSyncWorkers),
+		ctx:     writeCtx,
+		cancel:  cancel,
+		folder:  transferFolder{root: root},
+		retries: newRetryBudget(),
+		slots:   make(chan struct{}, stageBatchSyncWorkers),
 	}
 }
 
@@ -511,31 +554,29 @@ func (w *stageBatchWriter) write(name string, source io.Reader, mode os.FileMode
 	if err := w.currentError(); err != nil {
 		return err
 	}
-	local, err := RootSafe(w.root, name)
-	if err != nil {
-		w.fail(err)
-		return err
-	}
 	var out *os.File
-	if err = asUser(func() error {
-		opened, openErr := openStageFileExclusive(w.root, local, mode, w.verifiedDir)
-		if openErr == nil {
-			out = opened
-			w.mu.Lock()
-			w.written = append(w.written, name)
-			w.mu.Unlock()
-		}
-		return openErr
-	}); err != nil {
+	_, err := retryFileAction(w.ctx, w.retries, func() error {
+		return asUser(func() error {
+			folder, leaf, err := w.folder.file(name, true)
+			if err != nil {
+				return err
+			}
+			out, err = openStageFileExclusive(folder, leaf, mode, nil)
+			return err
+		})
+	})
+	if err != nil {
+		err = fmt.Errorf("写入暂存文件 %s：%w", name, err)
 		w.fail(err)
 		return err
 	}
+	local := filepath.FromSlash(name)
+	w.written = append(w.written, local)
 	buffer := copyBuffers.Get().(*[]byte)
 	_, err = io.CopyBuffer(out, &contextReader{ctx: w.ctx, r: source}, *buffer)
 	copyBuffers.Put(buffer)
 	if err != nil {
 		_ = out.Close()
-		_ = w.root.Remove(local)
 		w.fail(err)
 		return err
 	}
@@ -543,7 +584,6 @@ func (w *stageBatchWriter) write(name string, source io.Reader, mode os.FileMode
 	case w.slots <- struct{}{}:
 	case <-w.ctx.Done():
 		_ = out.Close()
-		_ = w.root.Remove(local)
 		return w.currentError()
 	}
 	w.wg.Add(1)
@@ -556,8 +596,7 @@ func (w *stageBatchWriter) write(name string, source io.Reader, mode os.FileMode
 			syncErr = closeErr
 		}
 		if syncErr != nil {
-			_ = w.root.Remove(local)
-			w.fail(syncErr)
+			w.fail(fmt.Errorf("保存暂存文件 %s：%w", name, syncErr))
 		}
 	}()
 	return nil
@@ -567,14 +606,10 @@ func (w *stageBatchWriter) finish(err error) error {
 	w.fail(err)
 	w.wg.Wait()
 	writeErr := w.currentError()
-	w.mu.Lock()
-	written := append([]string(nil), w.written...)
-	w.mu.Unlock()
+	w.folder.close()
 	if writeErr != nil {
-		for _, name := range written {
-			if local, err := RootSafe(w.root, name); err == nil {
-				_ = w.root.Remove(local)
-			}
+		for _, local := range w.written {
+			_ = w.folder.root.Remove(local)
 		}
 	}
 	w.cancel()

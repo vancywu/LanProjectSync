@@ -332,29 +332,36 @@ type stagedCommit struct {
 	Old         string
 	KeepOld     bool
 	PreserveACL bool
+	// Apply has already checked the paths and staged content in its plan.
+	EnsuredDirs    map[string]bool
+	EnsuredOldDirs map[string]bool
 }
 
 func commitStaged(ctx context.Context, budget *retryBudget, c stagedCommit) (int, error) {
 	attempts := 0
-	target, err := RootSafe(c.Root, filepath.ToSlash(c.Target))
-	if err != nil {
-		return attempts, err
-	}
-	stage, err := RootSafe(c.StageRoot, filepath.ToSlash(c.Stage))
-	if err != nil {
-		return attempts, err
+	target, stage := c.Target, filepath.FromSlash(c.Stage)
+	if c.EnsuredDirs == nil {
+		var err error
+		target, err = RootSafe(c.Root, filepath.ToSlash(c.Target))
+		if err != nil {
+			return attempts, err
+		}
+		stage, err = RootSafe(c.StageRoot, filepath.ToSlash(c.Stage))
+		if err != nil {
+			return attempts, err
+		}
+		stageInfo, err := c.StageRoot.Lstat(stage)
+		if err != nil {
+			return attempts, err
+		}
+		if !stageInfo.Mode().IsRegular() {
+			return attempts, fmt.Errorf("暂存内容不是普通文件")
+		}
 	}
 	stageAbs := filepath.Join(c.StageRoot.Name(), stage)
 	targetAbs := filepath.Join(c.Root.Name(), target)
 	oldAbs := ""
 	oldMoved := false
-	stageInfo, err := c.StageRoot.Lstat(stage)
-	if err != nil {
-		return attempts, err
-	}
-	if stageInfo.IsDir() || stageInfo.Mode()&os.ModeSymlink != 0 {
-		return attempts, fmt.Errorf("暂存内容不是普通文件")
-	}
 	targetInfo, targetErr := c.Root.Lstat(target)
 	if targetErr == nil {
 		if targetInfo.IsDir() {
@@ -376,17 +383,24 @@ func commitStaged(ctx context.Context, budget *retryBudget, c stagedCommit) (int
 		if c.OldRoot == nil {
 			return attempts, fmt.Errorf("回滚目录未打开")
 		}
-		oldLocal, oldErr := RootSafe(c.OldRoot, filepath.ToSlash(c.Old))
-		if oldErr != nil {
-			return attempts, oldErr
+		oldLocal := c.Old
+		if c.EnsuredDirs == nil {
+			var oldErr error
+			oldLocal, oldErr = RootSafe(c.OldRoot, filepath.ToSlash(c.Old))
+			if oldErr != nil {
+				return attempts, oldErr
+			}
 		}
 		oldAbs = filepath.Join(c.OldRoot.Name(), oldLocal)
 		if targetErr == nil {
-			if dir := filepath.Dir(oldLocal); dir != "." {
+			if dir := filepath.Dir(oldLocal); dir != "." && !c.EnsuredOldDirs[dir] {
 				n, mkdirErr := retryFileAction(ctx, budget, func() error { return asUser(func() error { return c.OldRoot.MkdirAll(dir, 0700) }) })
 				attempts += n
 				if mkdirErr != nil {
 					return attempts, mkdirErr
+				}
+				if c.EnsuredOldDirs != nil {
+					c.EnsuredOldDirs[dir] = true
 				}
 			}
 			n, renameErr := retryFileAction(ctx, budget, func() error { return asUser(func() error { return os.Rename(longPath(targetAbs), longPath(oldAbs)) }) })
@@ -397,7 +411,7 @@ func commitStaged(ctx context.Context, budget *retryBudget, c stagedCommit) (int
 			oldMoved = true
 		}
 	}
-	if dir := filepath.Dir(target); dir != "." {
+	if dir := filepath.Dir(target); dir != "." && !c.EnsuredDirs[dir] {
 		n, mkdirErr := retryFileAction(ctx, budget, func() error { return asUser(func() error { return c.Root.MkdirAll(dir, 0700) }) })
 		attempts += n
 		if mkdirErr != nil {
@@ -405,6 +419,9 @@ func commitStaged(ctx context.Context, budget *retryBudget, c stagedCommit) (int
 				_, _ = retryFileAction(context.Background(), newRetryBudget(), func() error { return os.Rename(longPath(oldAbs), longPath(targetAbs)) })
 			}
 			return attempts, mkdirErr
+		}
+		if c.EnsuredDirs != nil {
+			c.EnsuredDirs[dir] = true
 		}
 	}
 	n, renameErr := retryFileAction(ctx, budget, func() error {
@@ -423,7 +440,9 @@ func commitStaged(ctx context.Context, budget *retryBudget, c stagedCommit) (int
 	if oldMoved && !c.KeepOld {
 		_ = asUser(func() error { return os.Remove(longPath(oldAbs)) })
 	}
-	syncDir(filepath.Dir(targetAbs))
+	if c.EnsuredDirs == nil {
+		syncDir(filepath.Dir(targetAbs))
+	}
 	return attempts, nil
 }
 

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -117,6 +118,46 @@ func TestLargeBatchTransferAndLegacyFallback(t *testing.T) {
 				t.Fatal("batch transfer mismatch")
 			}
 		})
+	}
+}
+
+func TestBatchKeepsHealthyFilesWhenSourceChangesAfterApproval(t *testing.T) {
+	ctx := context.Background()
+	source, target, data, service, client := fixture(t)
+	put(t, source, "packages/lib/a.dat", "first")
+	put(t, source, "packages/lib/b.dat", "approved")
+	put(t, source, "packages/lib/c.dat", "last")
+	plan := plan(t, source, target, []string{""}, false)
+	var job struct{ ID string }
+	if err := client.Call(ctx, http.MethodPost, "/jobs", Request{Kind: "project", Project: "project", Direction: "push", Plan: plan}, &job, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Approve(job.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	put(t, source, "packages/lib/b.dat", "different size after approval")
+	status, _ := service.Status(job.ID)
+	result, err := Transfer(ctx, client, job.ID, source, data, plan, "push", status["grant"].(string), nil, 8, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Results) != 1 || result.Results[0].Path != "packages/lib/b.dat" || result.Results[0].State != ResultFailed {
+		t.Fatalf("unexpected result: %+v", result.Results)
+	}
+	service.Mu.Lock()
+	batches := service.Jobs[job.ID].Batches
+	service.Mu.Unlock()
+	if batches != 1 {
+		t.Fatalf("healthy files used %d batches, want one packet", batches)
+	}
+	for name, want := range map[string]string{"a.dat": "first", "c.dat": "last"} {
+		got, err := os.ReadFile(filepath.Join(target, "packages", "lib", name))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s = %q, %v, want %q", name, got, err, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(target, "packages", "lib", "b.dat")); !os.IsNotExist(err) {
+		t.Fatalf("changed file should be skipped: %v", err)
 	}
 }
 
@@ -354,6 +395,132 @@ func BenchmarkSmallFileTransfer(b *testing.B) {
 			})
 		}
 	}
+}
+
+func BenchmarkNestedSmallFileTransfer(b *testing.B) {
+	benchmarkNestedSmallFiles(b, 4096, 2048, 32, false)
+}
+
+func BenchmarkNestedSmallFileOverwrite(b *testing.B) {
+	benchmarkNestedSmallFiles(b, 4096, 2048, 32, true)
+}
+
+func BenchmarkProjectScaleSmallFileTransfer(b *testing.B) {
+	benchmarkNestedSmallFiles(b, 82_966, 9_166, 60, false)
+}
+
+func benchmarkNestedSmallFiles(b *testing.B, files, size, filesPerDir int, overwrite bool) {
+	const workers = 32
+	ctx := context.Background()
+	source, data, targets := b.TempDir(), b.TempDir(), b.TempDir()
+	payload := bytes.Repeat([]byte("x"), size)
+	writeTree := func(root string, body []byte, mtime time.Time) {
+		for i := 0; i < files; i++ {
+			group := i / filesPerDir
+			folder := filepath.Join(root, fmt.Sprintf("tree-%d", group/64), "packages", fmt.Sprintf("package-%03d", group), "lib", "src")
+			if i%filesPerDir == 0 {
+				if err := os.MkdirAll(folder, 0700); err != nil {
+					b.Fatal(err)
+				}
+			}
+			name := filepath.Join(folder, fmt.Sprintf("item-%03d.dat", i%filesPerDir))
+			if err := os.WriteFile(name, body, 0600); err != nil {
+				b.Fatal(err)
+			}
+			if !mtime.IsZero() {
+				if err := os.Chtimes(name, mtime, mtime); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+	}
+	writeTree(source, payload, time.Time{})
+	manifest, _, err := Scan(ctx, source, nil, true, workers, nil, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	var mu sync.Mutex
+	var verify, apply time.Time
+	cfg := &Config{ID: ID(), Name: "benchmark", Code: "benchmark-paired-code", Parallel: workers, Projects: map[string]Project{}}
+	service, err := NewService(data, cfg, nil, 0, false, func(name string, value any) {
+		progress, ok := value.(Progress)
+		if name != "progress" || !ok || progress.Done != 0 {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch progress.Phase {
+		case "verify":
+			verify = time.Now()
+		case "apply":
+			apply = time.Now()
+		}
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer service.Close()
+	client := NewClient(fmt.Sprintf("127.0.0.1:%d", service.Port()), cfg.Code)
+	defer client.Close()
+	if _, err = client.Connect(ctx, nil); err != nil {
+		b.Fatal(err)
+	}
+	client.Info.Capabilities["multipath"] = false
+	var transferTime, verifyTime, applyTime time.Duration
+	b.SetBytes(int64(files * size))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		target := filepath.Join(targets, fmt.Sprint(i))
+		if err := os.Mkdir(target, 0700); err != nil {
+			b.Fatal(err)
+		}
+		targetManifest := Manifest{}
+		if overwrite {
+			writeTree(target, bytes.Repeat([]byte("o"), size), time.Now().Add(-time.Hour))
+			var err error
+			targetManifest, _, err = Scan(ctx, target, nil, true, workers, nil, nil)
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+		service.Mu.Lock()
+		cfg.Projects["project"] = Project{Path: target}
+		service.Mu.Unlock()
+		plan, err := BuildPlanMode(manifest, targetManifest, []string{""}, false, true)
+		if err != nil {
+			b.Fatal(err)
+		}
+		var job struct{ ID string }
+		if err = client.Call(ctx, http.MethodPost, "/jobs", Request{Kind: "project", Project: "project", Direction: "push", Plan: plan}, &job, ""); err != nil {
+			b.Fatal(err)
+		}
+		if err = service.Approve(job.ID, ""); err != nil {
+			b.Fatal(err)
+		}
+		status, _ := service.Status(job.ID)
+		mu.Lock()
+		verify, apply = time.Time{}, time.Time{}
+		mu.Unlock()
+		started := time.Now()
+		b.StartTimer()
+		result, err := Transfer(ctx, client, job.ID, source, data, plan, "push", status["grant"].(string), nil, workers, nil, nil)
+		b.StopTimer()
+		if err != nil || len(result.Results) != 0 {
+			b.Fatalf("transfer error %v, %d failed actions", err, len(result.Results))
+		}
+		mu.Lock()
+		if !verify.IsZero() && !apply.IsZero() {
+			transferTime += verify.Sub(started)
+			verifyTime += apply.Sub(verify)
+			applyTime += time.Since(apply)
+		}
+		mu.Unlock()
+	}
+	b.ReportMetric(float64(transferTime.Milliseconds())/float64(b.N), "transfer-ms/op")
+	b.ReportMetric(float64(verifyTime.Milliseconds())/float64(b.N), "verify-ms/op")
+	b.ReportMetric(float64(applyTime.Milliseconds())/float64(b.N), "apply-ms/op")
 }
 
 func TestSizedBufferPoolTryAcquireIsBounded(t *testing.T) {

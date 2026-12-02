@@ -30,7 +30,7 @@ func (c *Client) uploadParallelChunks(ctx context.Context, paths *TransferPaths,
 	}
 	defer file.Close()
 	initial, err := file.Stat()
-	if err != nil || !initial.Mode().IsRegular() || initial.Size() != expected.Size || initial.ModTime().UnixNano() != expected.MTime {
+	if err != nil || !initial.Mode().IsRegular() || initial.Size() != expected.Size || !matchesManifestMTime(initial.ModTime(), expected.MTime) {
 		if err != nil {
 			return err
 		}

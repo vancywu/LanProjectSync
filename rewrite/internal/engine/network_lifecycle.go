@@ -50,6 +50,12 @@ func (s *Service) commit(j *Job, skip map[string]bool, prepare func(Plan) (map[s
 			return err
 		}
 	}
+	if j.Resumable && len(skip) > 0 {
+		s.Mu.Unlock()
+		message := fmt.Sprintf("仍有 %d 个文件未传完，已保留暂存文件，可继续传输", len(skip))
+		s.Interrupt(j, message)
+		return fmt.Errorf("%s", message)
+	}
 	j.Applying = true
 	j.State = "applying"
 	j.Message = "正在校验并应用文件"

@@ -5,6 +5,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 )
 
 func Scope(m Manifest, selections []string) Manifest {
@@ -195,6 +196,16 @@ func sameForPlan(a, b *Entry, quick bool) bool {
 		return a == b
 	}
 	return a.Kind == b.Kind && (a.Kind == "dir" || a.Size == b.Size && a.MTime == b.MTime)
+}
+
+func sameCurrentForPlan(current, expected *Entry, quick bool) bool {
+	if !quick || current == nil || expected == nil || current.Kind == "dir" {
+		return sameForPlan(current, expected, quick)
+	}
+	// Locally read entries use portable precision. Old journals can still
+	// contain the original APFS time, which is valid for the same file.
+	return current.Kind == expected.Kind && current.Size == expected.Size &&
+		current.MTime == manifestMTime(time.Unix(0, expected.MTime))
 }
 
 // BuildPlanModeSkipped is BuildPlanMode with link/reserved-name paths that

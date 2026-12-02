@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"path"
 	"sort"
 )
 
@@ -76,6 +77,9 @@ func packBatchActions(actions []Action, maxFiles int, maxBytes int64, maxHeader,
 			byBytes := int((totalBytes + minTargetBytes - 1) / minTargetBytes)
 			desired = min(desired, max(1, byBytes))
 		}
+		byPayload := int((totalBytes + maxBytes - 1) / maxBytes)
+		byFiles := (len(work) + maxFiles - 1) / maxFiles
+		desired = max(desired, byPayload, byFiles)
 		// Never create more bins than pairs: a one-file bin is a single and
 		// would not use the batch path at all.
 		desired = min(max(1, desired), max(1, len(work)/2))
@@ -85,6 +89,10 @@ func packBatchActions(actions []Action, maxFiles int, maxBytes int64, maxHeader,
 			header int
 		}
 		bins := make([]bin, desired)
+		directoryBin := make(map[string]int)
+		averageBytes := (totalBytes + int64(desired) - 1) / int64(desired)
+		directoryBytes := min(maxBytes, averageBytes+max(64*1024, averageBytes/8))
+		directoryFiles := min(maxFiles, max(32, (len(work)+desired-1)/desired+16))
 		// Largest first is the standard LPT heuristic: place the expensive
 		// files on the least-loaded bin while all bins are still empty enough
 		// to absorb them evenly.
@@ -96,12 +104,18 @@ func packBatchActions(actions []Action, maxFiles int, maxBytes int64, maxHeader,
 		})
 		for _, item := range work {
 			best := -1
-			for i := range bins {
-				if len(bins[i].items) >= maxFiles || bins[i].bytes+item.action.After.Size > maxBytes || bins[i].header+item.nameBytes+1 > maxHeader {
-					continue
-				}
-				if best < 0 || bins[i].bytes < bins[best].bytes {
-					best = i
+			dir := path.Dir(item.action.Path)
+			if i, ok := directoryBin[dir]; dir != "." && ok && len(bins[i].items) < directoryFiles && bins[i].bytes+item.action.After.Size <= directoryBytes && bins[i].header+item.nameBytes+1 <= maxHeader {
+				best = i
+			}
+			if best < 0 {
+				for i := range bins {
+					if len(bins[i].items) >= maxFiles || bins[i].bytes+item.action.After.Size > maxBytes || bins[i].header+item.nameBytes+1 > maxHeader {
+						continue
+					}
+					if best < 0 || bins[i].bytes < bins[best].bytes || bins[i].bytes == bins[best].bytes && len(bins[i].items) < len(bins[best].items) {
+						best = i
+					}
 				}
 			}
 			if best < 0 {
@@ -113,6 +127,9 @@ func packBatchActions(actions []Action, maxFiles int, maxBytes int64, maxHeader,
 			bins[best].items = append(bins[best].items, item)
 			bins[best].bytes += item.action.After.Size
 			bins[best].header += item.nameBytes
+			if dir != "." {
+				directoryBin[dir] = best
+			}
 		}
 		for i := range bins {
 			if len(bins[i].items) == 0 {

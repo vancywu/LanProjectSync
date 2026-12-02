@@ -56,7 +56,7 @@ func bulkSwapEligible(ctx context.Context, projectFS *os.Root, candidate string,
 		if !ok || current.Kind != expected.Kind {
 			return false, nil
 		}
-		if current.Kind == "file" && (current.Size != expected.Size || expected.MTime != 0 && current.MTime != expected.MTime) {
+		if current.Kind == "file" && (current.Size != expected.Size || expected.MTime != 0 && !sameCurrentForPlan(&current, &expected, true)) {
 			return false, nil
 		}
 	}

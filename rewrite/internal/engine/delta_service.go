@@ -37,7 +37,7 @@ func (s *Service) deltaSignature(ctx context.Context, id, grant, name string) (d
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() != before.Size || before.MTime != 0 && info.ModTime().UnixNano() != before.MTime {
+	if err != nil || !info.Mode().IsRegular() || info.Size() != before.Size || before.MTime != 0 && !matchesManifestMTime(info.ModTime(), before.MTime) {
 		return deltaSignature{}, fmt.Errorf("旧版本已变化，回退整文件传输")
 	}
 	if err := s.reserve(j, []string{name}); err != nil {
@@ -107,7 +107,7 @@ func (s *Service) receiveDelta(w http.ResponseWriter, r *http.Request, id string
 	}
 	defer old.Close()
 	oldInfo, err := old.Stat()
-	if err != nil || !oldInfo.Mode().IsRegular() || oldInfo.Size() != before.Size || before.MTime != 0 && oldInfo.ModTime().UnixNano() != before.MTime {
+	if err != nil || !oldInfo.Mode().IsRegular() || oldInfo.Size() != before.Size || before.MTime != 0 && !matchesManifestMTime(oldInfo.ModTime(), before.MTime) {
 		return fmt.Errorf("旧版本已变化，请重试")
 	}
 	if err := s.reserve(j, []string{name}); err != nil {
