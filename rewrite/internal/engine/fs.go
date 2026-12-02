@@ -256,6 +256,10 @@ var errParentNotDir = errors.New("路径中的父项不是目录")
 // RootSafe checks existing components while os.Root ensures that a component
 // swapped after this check still cannot escape the pinned directory.
 func RootSafe(root *os.Root, name string) (string, error) {
+	return rootSafe(root, name, false)
+}
+
+func rootSafe(root *os.Root, name string, requireDirectory bool) (string, error) {
 	local, err := RootName(name)
 	if err != nil {
 		return "", err
@@ -278,7 +282,7 @@ func RootSafe(root *os.Root, name string) (string, error) {
 			if info.Mode()&os.ModeSymlink != 0 || linked(filepath.Join(root.Name(), cur), info) {
 				return "", fmt.Errorf("拒绝访问链接：%s", name)
 			}
-			if cur != local && !info.IsDir() {
+			if (requireDirectory || cur != local) && !info.IsDir() {
 				return "", fmt.Errorf("%w：%s", errParentNotDir, name)
 			}
 		} else if !os.IsNotExist(statErr) {
@@ -317,7 +321,7 @@ func (f *transferFolder) file(name string, create bool) (*os.Root, string, error
 		return f.root, leaf, nil
 	}
 	if f.dir == nil || f.name != parent {
-		if _, err := RootSafe(f.root, filepath.ToSlash(parent)); err != nil {
+		if _, err := rootSafe(f.root, filepath.ToSlash(parent), true); err != nil {
 			return nil, "", err
 		}
 		if create {

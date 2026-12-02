@@ -5,7 +5,6 @@ package engine
 import (
 	"errors"
 	"os"
-	"syscall"
 
 	"golang.org/x/sys/windows"
 )
@@ -37,5 +36,6 @@ func retryableFileError(err error) bool {
 }
 
 func isOSNotDirectoryError(err error) bool {
-	return err != nil && (errors.Is(err, windows.ERROR_DIRECTORY) || errors.Is(err, syscall.ENOTDIR))
+	// ENOTDIR aliases ERROR_PATH_NOT_FOUND on Windows, including missing directories.
+	return errors.Is(err, windows.ERROR_DIRECTORY)
 }
