@@ -32,9 +32,9 @@ type darwinWatcher struct {
 }
 
 var (
-	fsWatchMu     sync.Mutex
-	fsWatchNext   uintptr
-	fsWatchByID   = map[uintptr]*darwinWatcher{}
+	fsWatchMu   sync.Mutex
+	fsWatchNext uintptr
+	fsWatchByID = map[uintptr]*darwinWatcher{}
 )
 
 //export goFSEventsCallback
