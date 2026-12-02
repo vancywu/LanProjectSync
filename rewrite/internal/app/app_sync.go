@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -895,6 +896,8 @@ func (a *App) submit(ctx context.Context, id string) (engine.Status, error) {
 				out.Message = "传输未完成"
 			}
 		}
+		counts := engine.CountResults(transferStatus.Results, len(p.Plan.Actions), out.State == "complete")
+		out.ResultCounts = counts
 		a.lastResult = &TransferResult{ID: out.ID, Name: p.Name, Direction: p.Direction, State: out.State, Message: out.Message, Summary: p.Metrics, Plan: p.Plan, Results: transferStatus.Results, Created: engine.Now()}
 		a.outgoing[out.ID] = out
 		if a.transferID == out.ID {
@@ -907,7 +910,6 @@ func (a *App) submit(ctx context.Context, id string) (engine.Status, error) {
 		a.writeOutgoingSnapshot(saved)
 		a.changed()
 		level, event := "info", "transfer.complete"
-		counts := engine.CountResults(transferStatus.Results, len(p.Plan.Actions), true)
 		if counts.Failed > 0 || counts.Skipped > 0 || len(p.Plan.Skipped) > 0 {
 			level, event = "warn", "transfer.partial"
 		}
@@ -918,6 +920,9 @@ func (a *App) submit(ctx context.Context, id string) (engine.Status, error) {
 			level, event = "warn", "transfer.cancelled"
 		}
 		a.logJobEvent(level, event, out.Message, out.ID, p.PID, p.Direction, out.State, transferStarted, nil)
+		for _, detail := range summarizeResultReasons(transferStatus.Results, 5) {
+			a.Log(detail)
+		}
 		if failed {
 			if !cancelled && resumeSaved {
 				// Keep the remote stage and grant so an explicit resume can reuse it.
@@ -1025,4 +1030,58 @@ func pathLess(a, b string) bool {
 		a, b = a[ai+1:], b[bi+1:]
 	}
 	return a < b
+}
+
+func summarizeResultReasons(results []engine.ActionResult, maxReasons int) []string {
+	if len(results) == 0 || maxReasons <= 0 {
+		return nil
+	}
+	type reasonGroup struct {
+		message string
+		sample  string
+		count   int
+	}
+	groups := map[string]*reasonGroup{}
+	for _, result := range results {
+		if result.State == engine.ResultOK || result.State == "" {
+			continue
+		}
+		message := strings.TrimSpace(result.Message)
+		if message == "" {
+			message = "状态：" + result.State
+		}
+		group := groups[message]
+		if group == nil {
+			group = &reasonGroup{message: message, sample: result.Path}
+			groups[message] = group
+		} else if group.sample == "" || (result.Path != "" && result.Path < group.sample) {
+			group.sample = result.Path
+		}
+		group.count++
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	ordered := make([]*reasonGroup, 0, len(groups))
+	for _, group := range groups {
+		ordered = append(ordered, group)
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].count != ordered[j].count {
+			return ordered[i].count > ordered[j].count
+		}
+		return ordered[i].message < ordered[j].message
+	})
+	if len(ordered) > maxReasons {
+		ordered = ordered[:maxReasons]
+	}
+	lines := make([]string, len(ordered))
+	for i, group := range ordered {
+		sample := group.sample
+		if sample == "" {
+			sample = "(未指定路径)"
+		}
+		lines[i] = fmt.Sprintf("传输失败原因（%d 个文件，示例 %s）：%s", group.count, sample, group.message)
+	}
+	return lines
 }

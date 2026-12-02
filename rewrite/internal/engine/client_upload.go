@@ -416,6 +416,13 @@ func readBatchSource(ctx context.Context, folders *transferFolder, action Action
 	return nil
 }
 
+func batchFinalizeTimeout(fileCount int) time.Duration {
+	const base = 90 * time.Second
+	const maxTimeout = 5 * time.Minute
+	scaled := time.Duration(fileCount) * 500 * time.Millisecond
+	return min(maxTimeout, max(base, scaled))
+}
+
 func (c *Client) batch(ctx context.Context, id, root string, actions []Action, grant string, fast bool, tick func(int64)) error {
 	rootFS, e := OpenSafeRoot(root)
 	if e != nil {
@@ -506,7 +513,7 @@ func (c *Client) batch(ctx context.Context, id, root string, actions []Action, g
 		if wire >= bodyLen {
 			if !extended {
 				extended = true
-				watchdog.extend(90 * time.Second)
+				watchdog.extend(batchFinalizeTimeout(len(names)))
 			}
 		} else {
 			watchdog.touch()

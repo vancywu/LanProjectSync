@@ -435,12 +435,24 @@ func pollRemoteStatus(ctx context.Context, c *Client, id string, control *Transf
 	return done
 }
 
+var stateRetryDelays = []time.Duration{
+	250 * time.Millisecond,
+	500 * time.Millisecond,
+	1 * time.Second,
+	1500 * time.Millisecond,
+	2 * time.Second,
+	2 * time.Second,
+	3 * time.Second,
+	3 * time.Second,
+}
+
 // transferSingle 单独传输一个文件，供批次失败后的文件级回退使用。
 func transferSingle(ctx context.Context, c *Client, id, root, direction, grant string, action Action, control *TransferControl, paths *TransferPaths, tick func(int64, string), record func(string, Entry, string)) error {
 	if action.After == nil {
 		return fmt.Errorf("批次文件无效：%s", action.Path)
 	}
 	attemptLimit := 3
+	stateAttempt := 0
 	var last error
 	for attempt := 0; attempt < attemptLimit; {
 		if err := control.Wait(ctx); err != nil {
@@ -494,6 +506,18 @@ func transferSingle(ctx context.Context, c *Client, id, root, direction, grant s
 			return ContextError(ctx)
 		}
 		if control.PausedBy() != "" {
+			continue
+		}
+		if transferStateRetry(err) && stateAttempt < len(stateRetryDelays) {
+			delay := stateRetryDelays[stateAttempt]
+			stateAttempt++
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ContextError(ctx)
+			case <-timer.C:
+			}
 			continue
 		}
 		if !retryableTransferError(err) {
@@ -561,6 +585,7 @@ func (w *transferWorker) run(units <-chan transferUnit) {
 			attemptLimit = 20
 		}
 		deltaTried := false
+		stateAttempt := 0
 	retry:
 		for attempt := 0; attempt < attemptLimit; {
 			if e = w.control.Wait(w.ctx); e != nil {
@@ -664,6 +689,19 @@ func (w *transferWorker) run(units <-chan transferUnit) {
 					e = ContextError(w.ctx)
 					break retry
 				case <-time.After(250 * time.Millisecond):
+				}
+				continue
+			}
+			if transferStateRetry(e) && stateAttempt < len(stateRetryDelays) {
+				delay := stateRetryDelays[stateAttempt]
+				stateAttempt++
+				timer := time.NewTimer(delay)
+				select {
+				case <-w.ctx.Done():
+					timer.Stop()
+					e = ContextError(w.ctx)
+					break retry
+				case <-timer.C:
 				}
 				continue
 			}

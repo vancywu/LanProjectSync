@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -346,7 +347,10 @@ func detachStageRegistry(data, id string) error {
 // so a tree full of locked Office files cannot spend a second on every file.
 var applyRetryDelays = []time.Duration{120 * time.Millisecond, 300 * time.Millisecond, 600 * time.Millisecond}
 
-const applyRetryBudget = 3 * time.Second
+const (
+	applyRetryBudget    = 3 * time.Second
+	applyRetryMaxBudget = 30 * time.Second
+)
 
 type retryBudget struct {
 	mu        sync.Mutex
@@ -355,6 +359,21 @@ type retryBudget struct {
 
 func newRetryBudget() *retryBudget {
 	return &retryBudget{remaining: applyRetryBudget}
+}
+
+func newRetryBudgetWith(limit time.Duration) *retryBudget {
+	if limit <= 0 {
+		limit = applyRetryBudget
+	}
+	return &retryBudget{remaining: limit}
+}
+
+func newApplyRetryBudget(actionCount int) *retryBudget {
+	if actionCount < 2000 {
+		return newRetryBudget()
+	}
+	scaled := time.Duration(actionCount/2000+1) * applyRetryBudget
+	return newRetryBudgetWith(min(applyRetryMaxBudget, scaled))
 }
 
 func (b *retryBudget) reserve(delay time.Duration) (time.Duration, bool) {
@@ -369,6 +388,17 @@ func (b *retryBudget) reserve(delay time.Duration) (time.Duration, bool) {
 	delay = min(delay, b.remaining)
 	b.remaining -= delay
 	return delay, true
+}
+
+func isNotDirectoryError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errParentNotDir) || isOSNotDirectoryError(err) {
+		return true
+	}
+	var pathErr *os.PathError
+	return errors.As(err, &pathErr) && pathErr.Err != nil && pathErr.Err.Error() == "not a directory"
 }
 
 func retryFileAction(ctx context.Context, budget *retryBudget, action func() error) (int, error) {

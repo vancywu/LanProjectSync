@@ -238,10 +238,17 @@ func (r *applyRun) persistIntents(start, size int, journalWriter *bufio.Writer, 
 		if currentErr == nil {
 			current, currentErr = CurrentMetadataFastAt(folder, leaf)
 		}
-		if currentErr != nil && !os.IsNotExist(currentErr) {
+		parentNotDir := isNotDirectoryError(currentErr)
+		if currentErr != nil && !os.IsNotExist(currentErr) && !parentNotDir {
 			return nil, 0, currentErr
 		}
-		same, compareErr := currentMatchesPlan(r.ctx, folder, leaf, current, a.Before, r.plan.Quick)
+		var same bool
+		var compareErr error
+		if parentNotDir {
+			same = false
+		} else {
+			same, compareErr = currentMatchesPlan(r.ctx, folder, leaf, current, a.Before, r.plan.Quick)
+		}
 		if compareErr != nil {
 			return nil, 0, compareErr
 		}
@@ -274,7 +281,7 @@ func (r *applyRun) persistIntents(start, size int, journalWriter *bufio.Writer, 
 					return nil, 0, pathErr
 				}
 				_, statErr := r.projectFS.Stat(local)
-				if os.IsNotExist(statErr) {
+				if os.IsNotExist(statErr) || isNotDirectoryError(statErr) {
 					parentMissing[parent] = true
 					parents = append(parents, parent)
 				} else if statErr != nil {
@@ -558,12 +565,12 @@ func (r *applyRun) execute() error {
 	return ContextError(r.ctx)
 }
 
-func verifyStagedFile(ctx context.Context, folders *transferFolder, action Action, verified string) error {
+func verifyStagedFile(ctx context.Context, folders *transferFolder, budget *retryBudget, action Action, verified string) error {
 	folder, leaf, err := folders.file(action.Path, false)
 	if err != nil {
 		return err
 	}
-	file, stamp, err := openStageEntry(folder, leaf)
+	file, stamp, err := openStageEntryRetry(ctx, budget, folder, leaf)
 	if err != nil {
 		return err
 	}
@@ -578,8 +585,12 @@ func verifyStagedFile(ctx context.Context, folders *transferFolder, action Actio
 		}
 	}
 	_ = file.Close()
-	mtime := time.Unix(0, action.After.MTime)
-	_ = folder.Chtimes(leaf, mtime, mtime)
+	if action.After.MTime != 0 {
+		mtime := time.Unix(0, action.After.MTime)
+		_, _ = retryFileAction(ctx, budget, func() error {
+			return folder.Chtimes(leaf, mtime, mtime)
+		})
+	}
 	return nil
 }
 
@@ -593,6 +604,7 @@ func verifyStage(ctx context.Context, p Plan, stageFS *os.Root, verified map[str
 	}
 	verifyCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	budget := newApplyRetryBudget(int(total))
 	workers := min(8, (len(p.Actions)+255)/256)
 	chunk := (len(p.Actions) + workers - 1) / workers
 	var wg sync.WaitGroup
@@ -612,7 +624,7 @@ func verifyStage(ctx context.Context, p Plan, stageFS *os.Root, verified map[str
 				if action.Op != "copy" {
 					continue
 				}
-				if err := verifyStagedFile(verifyCtx, &folders, action, verified[action.Path]); err != nil {
+				if err := verifyStagedFile(verifyCtx, &folders, budget, action, verified[action.Path]); err != nil {
 					mu.Lock()
 					if firstErr == nil {
 						firstErr = err
@@ -731,7 +743,7 @@ func applyWithBackup(opts applyOptions) (string, error) {
 	verified, report, backup := opts.verified, opts.report, opts.backup
 	failuresOut := opts.failures
 	partial := failuresOut != nil
-	retryBudget := newRetryBudget()
+	retryBudget := newApplyRetryBudget(len(p.Actions))
 	failures := []ApplyFailure{}
 	if failuresOut != nil {
 		defer func() { *failuresOut = failures }()

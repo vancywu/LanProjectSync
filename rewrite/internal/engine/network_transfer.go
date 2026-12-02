@@ -2,6 +2,7 @@ package engine
 
 import (
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (s *Service) receive(w http.ResponseWriter, r *http.Request, id string, batch bool, sha string) error {
@@ -191,13 +193,18 @@ func (s *Service) receivedBatch(j *Job, names, hashes []string, root *os.Root) {
 	stamps := make([]stamped, len(names))
 	folders := transferFolder{root: root}
 	defer folders.close()
+	retries := newRetryBudgetWith(15 * time.Second)
 	for i, name := range names {
 		folder, leaf, err := folders.file(name, false)
 		if err != nil {
 			stamps[i].err = err
 			continue
 		}
-		stamps[i].stamp, stamps[i].err = rootEntryIdentity(folder, leaf)
+		file, stamp, stampErr := openStageEntryRetry(context.Background(), retries, folder, leaf)
+		if file != nil {
+			_ = file.Close()
+		}
+		stamps[i].stamp, stamps[i].err = stamp, stampErr
 	}
 	s.Mu.Lock()
 	defer s.Mu.Unlock()

@@ -14,3 +14,7 @@ func retryableFileError(err error) bool {
 	}
 	return errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EBUSY)
 }
+
+func isOSNotDirectoryError(err error) bool {
+	return err != nil && errors.Is(err, syscall.ENOTDIR)
+}

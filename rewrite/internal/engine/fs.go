@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 func Relative(name string) (string, error) {
@@ -249,6 +251,8 @@ func RootName(name string) (string, error) {
 	return filepath.FromSlash(name), nil
 }
 
+var errParentNotDir = errors.New("路径中的父项不是目录")
+
 // RootSafe checks existing components while os.Root ensures that a component
 // swapped after this check still cannot escape the pinned directory.
 func RootSafe(root *os.Root, name string) (string, error) {
@@ -275,7 +279,7 @@ func RootSafe(root *os.Root, name string) (string, error) {
 				return "", fmt.Errorf("拒绝访问链接：%s", name)
 			}
 			if cur != local && !info.IsDir() {
-				return "", fmt.Errorf("路径中的父项不是目录：%s", name)
+				return "", fmt.Errorf("%w：%s", errParentNotDir, name)
 			}
 		} else if !os.IsNotExist(statErr) {
 			return "", statErr
@@ -503,7 +507,12 @@ func rootWriteStage(ctx context.Context, root *os.Root, name string, source io.R
 	return nil
 }
 
-const stageBatchSyncWorkers = 4
+const (
+	stageBatchSyncWorkers     = 4
+	stageBatchGlobalSyncLimit = 16
+)
+
+var stageBatchGlobalSyncSlots = make(chan struct{}, stageBatchGlobalSyncLimit)
 
 type stageBatchWriter struct {
 	ctx     context.Context
@@ -523,7 +532,7 @@ func newStageBatchWriter(ctx context.Context, root *os.Root) *stageBatchWriter {
 		ctx:     writeCtx,
 		cancel:  cancel,
 		folder:  transferFolder{root: root},
-		retries: newRetryBudget(),
+		retries: newRetryBudgetWith(15 * time.Second),
 		slots:   make(chan struct{}, stageBatchSyncWorkers),
 	}
 }
@@ -590,7 +599,15 @@ func (w *stageBatchWriter) write(name string, source io.Reader, mode os.FileMode
 	go func() {
 		defer w.wg.Done()
 		defer func() { <-w.slots }()
-		syncErr := out.Sync()
+		select {
+		case stageBatchGlobalSyncSlots <- struct{}{}:
+		case <-w.ctx.Done():
+			_ = out.Close()
+			w.fail(w.currentError())
+			return
+		}
+		defer func() { <-stageBatchGlobalSyncSlots }()
+		_, syncErr := retryFileAction(w.ctx, w.retries, out.Sync)
 		closeErr := out.Close()
 		if syncErr == nil {
 			syncErr = closeErr

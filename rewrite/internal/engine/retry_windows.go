@@ -5,6 +5,7 @@ package engine
 import (
 	"errors"
 	"os"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 )
@@ -33,4 +34,8 @@ func retryableFileError(err error) bool {
 		}
 	}
 	return false
+}
+
+func isOSNotDirectoryError(err error) bool {
+	return err != nil && (errors.Is(err, windows.ERROR_DIRECTORY) || errors.Is(err, syscall.ENOTDIR))
 }

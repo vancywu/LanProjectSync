@@ -198,7 +198,7 @@ func (c *Client) BatchDownload(ctx context.Context, id, root string, actions []A
 	if !sameProof(proof, proofFromResponse(res)) {
 		return fmt.Errorf("批次响应校验失败，请重新连接")
 	}
-	watchdog.extend(90 * time.Second)
+	watchdog.extend(batchFinalizeTimeout(len(actions)))
 	if err = stageWriter.finish(nil); err != nil {
 		stageFinished = true
 		return watchdog.err(err)

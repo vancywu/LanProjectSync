@@ -192,6 +192,25 @@ func openStageEntry(root *os.Root, name string) (*os.File, string, error) {
 	return f, fmt.Sprintf("%d|%d|%s", fi.Size(), fi.ModTime().UnixNano(), identityFile(f)), nil
 }
 
+func openStageEntryRetry(ctx context.Context, budget *retryBudget, root *os.Root, name string) (*os.File, string, error) {
+	var (
+		file  *os.File
+		stamp string
+	)
+	_, err := retryFileAction(ctx, budget, func() error {
+		var openErr error
+		file, stamp, openErr = openStageEntry(root, name)
+		return openErr
+	})
+	if err != nil {
+		if file != nil {
+			_ = file.Close()
+		}
+		return nil, "", err
+	}
+	return file, stamp, nil
+}
+
 func rootEntryIdentity(root *os.Root, name string) (string, error) {
 	file, stamp, err := openStageEntry(root, name)
 	if err != nil {
