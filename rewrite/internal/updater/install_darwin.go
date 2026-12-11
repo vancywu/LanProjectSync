@@ -285,12 +285,6 @@ func RunInstallHelper(configPath string, publicKeyText ...string) (err error) {
 	}
 	bundleSwapped = true
 
-	if cfg.Manifest != "" {
-		sidecar := filepath.Join(filepath.Dir(cfg.Target), DefaultManifestName())
-		if err := copySynced(cfg.Manifest, sidecar, 0600); err != nil {
-			return fmt.Errorf("保存更新清单失败：%w", err)
-		}
-	}
 	_ = os.Remove(cfg.Health)
 	newArgs := append(appLaunchArgs(cfg.Args), "--update-health-file", cfg.Health)
 	newProcess := exec.Command(cfg.Target, newArgs...)
@@ -308,12 +302,12 @@ func RunInstallHelper(configPath string, publicKeyText ...string) (err error) {
 		case <-ticker.C:
 			if hInfo, err := os.Stat(cfg.Health); err == nil && hInfo.Size() > 0 {
 				bundleSwapped = false
-				return finishInstall(configAbs, cfg.Health, rollbackPath, stageDir, cfg.Staged)
+				return finishInstall(configAbs, cfg.Health, rollbackPath, stageDir, cfg.Staged, cfg.Manifest)
 			}
 		case childErr := <-childDone:
 			if hInfo, err := os.Stat(cfg.Health); err == nil && hInfo.Size() > 0 {
 				bundleSwapped = false
-				return finishInstall(configAbs, cfg.Health, rollbackPath, stageDir, cfg.Staged)
+				return finishInstall(configAbs, cfg.Health, rollbackPath, stageDir, cfg.Staged, cfg.Manifest)
 			}
 			if childErr == nil {
 				childErr = errors.New("新版程序启动后立即退出")
@@ -656,7 +650,10 @@ func relaunchTarget(target string, args []string) {
 	}
 }
 
-func finishInstall(configPath, health, rollbackPath, stageDir, staged string) error {
+func finishInstall(configPath, health, rollbackPath, stageDir, staged, manifest string) error {
+	if manifest != "" {
+		_ = os.Rename(manifest, filepath.Join(filepath.Dir(staged), shareManifestName))
+	}
 	_ = os.Remove(health)
 	_ = os.Remove(configPath)
 	if digest, ok := strings.CutSuffix(filepath.Base(staged), "-"+DefaultAssetName()); ok {

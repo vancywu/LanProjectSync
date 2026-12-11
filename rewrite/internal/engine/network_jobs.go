@@ -15,6 +15,19 @@ import (
 var errPathInUse = errors.New("目标路径正在使用，请稍后重试")
 
 func (s *Service) Request(req Request) (string, error) {
+	return s.request(context.Background(), req)
+}
+
+func (s *Service) request(ctx context.Context, req Request) (string, error) {
+	if req.Initiator != "" && req.Initiator != InitiatorAgent {
+		return "", fmt.Errorf("申请来源无效")
+	}
+	if req.Kind == "" {
+		req.Kind = "project"
+	}
+	if req.Initiator == InitiatorAgent && (req.RequestID == "" || req.RequesterID == "") {
+		return "", fmt.Errorf("Harness 传输申请无效")
+	}
 	if req.AutoToken != "" && !validApprovalToken(req.AutoToken) {
 		return "", fmt.Errorf("自动批准凭据无效")
 	}
@@ -28,6 +41,17 @@ func (s *Service) Request(req Request) (string, error) {
 	}
 	if req.Direction != "push" && req.Direction != "pull" {
 		return "", fmt.Errorf("方向无效")
+	}
+	if req.RequestID != "" && (len(req.RequestID) != 32 || strings.Trim(req.RequestID, "0123456789abcdef") != "") {
+		return "", fmt.Errorf("申请编号无效")
+	}
+	if req.Initiator == InitiatorAgent {
+		s.Mu.Lock()
+		id, err := s.existingAgentRequestLocked(req)
+		s.Mu.Unlock()
+		if id != "" || err != nil {
+			return id, err
+		}
 	}
 	if e := normalizeWirePlan(&req.Plan); e != nil {
 		return "", e
@@ -53,9 +77,6 @@ func (s *Service) Request(req Request) (string, error) {
 		req.Plan = p
 	} else if req.PlanFormat != "" {
 		return "", fmt.Errorf("不支持的清单格式")
-	}
-	if req.Kind == "" {
-		req.Kind = "project"
 	}
 	if req.Fast && (req.Kind == "project" || req.Direction != "push") {
 		return "", fmt.Errorf("快速发送请求无效")
@@ -111,16 +132,23 @@ func (s *Service) Request(req Request) (string, error) {
 		}
 		req.Excludes = []string{}
 	}
-	if req.RequestID != "" && (len(req.RequestID) != 32 || strings.Trim(req.RequestID, "0123456789abcdef") != "") {
-		return "", fmt.Errorf("申请编号无效")
-	}
 	s.Mu.Lock()
+	if req.Initiator == InitiatorAgent {
+		if id, err := s.existingAgentRequestLocked(req); id != "" || err != nil {
+			s.Mu.Unlock()
+			return id, err
+		}
+	}
+	if err := ContextError(ctx); err != nil {
+		s.Mu.Unlock()
+		return "", err
+	}
 	if s.Reconfiguring {
 		s.Mu.Unlock()
 		return "", fmt.Errorf("设备正在配对，请稍后重试")
 	}
 	for _, j := range s.Jobs {
-		if req.RequestID != "" && req.RequestID == j.Req.RequestID && req.RequesterID == j.Req.RequesterID {
+		if req.RequestID != "" && req.RequestID == j.Req.RequestID && req.RequesterID == j.Req.RequesterID && req.Initiator == j.Req.Initiator {
 			s.Mu.Unlock()
 			return j.ID, nil
 		}
@@ -139,9 +167,13 @@ func (s *Service) Request(req Request) (string, error) {
 		s.Mu.Unlock()
 		return "", fmt.Errorf("待处理申请过多")
 	}
-	ctx, cancel := context.WithCancel(s.ctx)
+	jobCtx, cancel := context.WithCancel(s.ctx)
+	jobID := req.RequestID
+	if req.Initiator != InitiatorAgent {
+		jobID = ID()
+	}
 	resumableKind := req.Kind == "project" || req.Kind == "single-file" || req.Kind == "single-directory"
-	j := &Job{ID: ID(), Req: req, State: "waiting", Message: "等待对端批准", Root: root, Created: Now(), Touched: time.Now(), Ctx: ctx, Cancel: cancel, Active: map[string]bool{}, RangeStates: map[string]*parallelChunkState{}, RangeActive: map[string]map[int64]bool{}, Cancels: map[string]context.CancelFunc{}, Verified: map[string]string{}, Copy: map[string]*Entry{}, Summary: Summary(req.Plan), Resumable: resumableKind && req.Resume && s.Config.ResumeEnabled}
+	j := &Job{ID: jobID, Req: req, State: "waiting", Message: "等待对端批准", Root: root, Created: Now(), Touched: time.Now(), Ctx: jobCtx, Cancel: cancel, Active: map[string]bool{}, RangeStates: map[string]*parallelChunkState{}, RangeActive: map[string]map[int64]bool{}, Cancels: map[string]context.CancelFunc{}, Verified: map[string]string{}, Copy: map[string]*Entry{}, Summary: Summary(req.Plan), Resumable: resumableKind && req.Resume && s.Config.ResumeEnabled}
 	for i := range j.Req.Plan.Actions {
 		a := &j.Req.Plan.Actions[i]
 		if a.Op == "copy" {
@@ -160,6 +192,21 @@ func (s *Service) Request(req Request) (string, error) {
 	s.Report(Progress{Phase: "approval"})
 	s.emit("incoming", j.ID)
 	return j.ID, nil
+}
+
+func (s *Service) existingAgentRequestLocked(req Request) (string, error) {
+	if j := s.Jobs[req.RequestID]; j != nil {
+		if j.Req.Initiator != InitiatorAgent || j.Req.RequesterID != req.RequesterID || j.Req.Project != req.Project || j.Req.Kind != req.Kind || j.Req.Direction != req.Direction {
+			return "", fmt.Errorf("申请编号已被占用")
+		}
+		return j.ID, nil
+	}
+	for _, j := range s.Completed {
+		if j.ID == req.RequestID {
+			return "", fmt.Errorf("申请已结束")
+		}
+	}
+	return "", nil
 }
 
 func (s *Service) autoApprove(j *Job) {
@@ -215,10 +262,13 @@ func (s *Service) Status(id string) (map[string]any, error) {
 		j.Touched = time.Now()
 	}
 	out := map[string]any{"id": id, "state": j.State, "message": j.Message, "grant": j.Grant, "direction": j.Req.Direction, "project": j.Req.Project, "created": j.Created, "apply_progress": j.Progress, "paused_by": j.PausedBy, "auto_approved": j.AutoApproved}
+	if j.Req.Initiator == InitiatorAgent {
+		out["in_flight"] = j.Busy > 0 || j.Applying
+	}
 	if len(j.Results) > 0 {
 		out["results"] = j.Results
 	}
-	if (j.State == "approved" || j.State == "paused") && j.Req.Kind == "single-directory" {
+	if (j.State == "approved" || j.State == "paused") && j.Req.Kind != "project" {
 		out["skip_paths"] = j.Skip
 	}
 	return out, nil
@@ -458,9 +508,18 @@ func (s *Service) approve(id, destination string, automatic bool) error {
 				return e
 			}
 			if len(p.Actions) == 0 {
-				return fmt.Errorf("目标内容相同，无需传输")
+				if j.Req.Initiator != InitiatorAgent {
+					return fmt.Errorf("目标内容相同，无需传输")
+				}
+				s.Mu.Lock()
+				for _, action := range j.Req.Plan.Actions {
+					j.Results = append(j.Results, ActionResult{Path: action.Path, Op: action.Op, State: ResultSkipped})
+				}
+				s.Mu.Unlock()
+				s.Finish(j, "complete", "所选位置无需写入，已跳过全部发送项")
+				return nil
 			}
-			j.Skip = []string{}
+			var skip []string
 			newCopy := map[string]*Entry{}
 			for i := range p.Actions {
 				a := &p.Actions[i]
@@ -468,15 +527,30 @@ func (s *Service) approve(id, destination string, automatic bool) error {
 					newCopy[a.Path] = a.After
 				}
 			}
-			for name, v := range p.Source {
-				if v.Kind == "file" && newCopy[name] == nil {
-					j.Skip = append(j.Skip, name)
+			if j.Req.Initiator == InitiatorAgent {
+				mkdirs := make(map[string]bool)
+				for _, action := range p.Actions {
+					if action.Op == "mkdir" {
+						mkdirs[action.Path] = true
+					}
+				}
+				for _, action := range j.Req.Plan.Actions {
+					if action.Op == "mkdir" && !mkdirs[action.Path] || action.Op == "copy" && newCopy[action.Path] == nil {
+						skip = append(skip, action.Path)
+					}
+				}
+			} else {
+				for name, v := range p.Source {
+					if v.Kind == "file" && newCopy[name] == nil {
+						skip = append(skip, name)
+					}
 				}
 			}
 			s.Mu.Lock()
 			j.Req.Plan = p
 			j.Copy = newCopy
 			j.Summary = Summary(p)
+			j.Skip = skip
 			s.Mu.Unlock()
 		}
 		if j.Req.Direction == "push" {

@@ -58,8 +58,9 @@ type AtomicOptions struct {
 }
 
 type WriteResult struct {
-	Size int64  `json:"size"`
-	SHA  string `json:"sha256"`
+	Size     int64    `json:"size"`
+	SHA      string   `json:"sha256"`
+	Modified *float64 `json:"modified,omitempty"`
 }
 
 var (
@@ -257,20 +258,23 @@ func (a *AtomicFile) Commit() (WriteResult, error) {
 		return WriteResult{}, statErr
 	}
 	old := filepath.Join(filepath.Dir(a.temp), ".lps-old-"+ID())
+	var modified float64
 	if _, err := commitStaged(context.Background(), newRetryBudget(), stagedCommit{
-		Root:        a.root,
-		Target:      a.name,
-		StageRoot:   a.root,
-		Stage:       filepath.ToSlash(a.temp),
-		OldRoot:     a.root,
-		Old:         filepath.ToSlash(old),
-		KeepOld:     false,
-		PreserveACL: a.opts.PreserveACL,
+		Root:          a.root,
+		Target:        a.name,
+		StageRoot:     a.root,
+		Stage:         filepath.ToSlash(a.temp),
+		OldRoot:       a.root,
+		Old:           filepath.ToSlash(old),
+		KeepOld:       false,
+		PreserveACL:   a.opts.PreserveACL,
+		StageModified: &modified,
 	}); err != nil {
 		a.Abort()
 		return WriteResult{}, err
 	}
 	a.committed = true
+	result.Modified = &modified
 	return result, nil
 }
 
@@ -335,6 +339,7 @@ type stagedCommit struct {
 	// Apply has already checked the paths and staged content in its plan.
 	EnsuredDirs    map[string]bool
 	EnsuredOldDirs map[string]bool
+	StageModified  *float64
 }
 
 func commitStaged(ctx context.Context, budget *retryBudget, c stagedCommit) (int, error) {
@@ -356,6 +361,9 @@ func commitStaged(ctx context.Context, budget *retryBudget, c stagedCommit) (int
 		}
 		if !stageInfo.Mode().IsRegular() {
 			return attempts, fmt.Errorf("暂存内容不是普通文件")
+		}
+		if c.StageModified != nil {
+			*c.StageModified = float64(stageInfo.ModTime().UnixNano()) / 1e9
 		}
 	}
 	stageAbs := filepath.Join(c.StageRoot.Name(), stage)

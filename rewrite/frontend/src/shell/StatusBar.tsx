@@ -100,25 +100,31 @@ interface Props {
   online: number;
   hosted: number;
   onHosted: () => void;
+  onAgentConfirm: () => void;
 }
 
-export default function StatusBar({ online, hosted, onHosted }: Props) {
+export default function StatusBar({ online, hosted, onHosted, onAgentConfirm }: Props) {
   const styles = useStyles();
   const state = useAppState();
   const busy = state.busy || state.receiving;
+  const agentActive = !!state.agent?.active;
   const activeOutgoing = state.active_job ? state.jobs.find((job) => job.id === state.active_job?.id) || null : null;
-  const activeIncoming =
+  const activeIncoming = agentActive ? null : (
     state.jobs.find((job) => !job.outgoing && job.id === state.progress.task_id) ||
     state.jobs.find((job) => !job.outgoing && (jobRunning(job) || job.state === "paused")) ||
-    null;
+    null
+  );
   const active = activeOutgoing || activeIncoming;
   const paused = !!active && active.state === "paused";
   const progress = !state.busy && activeIncoming?.progress?.phase ? activeIncoming.progress : state.progress;
-  const visible = busy || paused || !!state.error;
+  const showProgress = busy || paused;
   const percent = percentOf(progress);
-  const label = state.error || (paused ? "已暂停" : visible ? phaseLabel(progress, state.message) : "就绪");
+  const label = state.error || (paused ? "已暂停" : showProgress ? phaseLabel(progress, state.message) : "就绪");
   const canPause = !!active && jobPausable(active);
   const canResume = !!active && jobResumable(active);
+  const cancelAction = activeOutgoing || (state.busy && !state.agent?.confirmation)
+    ? { action: "cancel-transfer" } as const
+    : activeIncoming ? { action: "cancel-job", id: activeIncoming.id } as const : null;
   const summary = progressSummary(progress);
   const eta = !paused ? remainingText(progress) : "";
   const speedText = !paused && progress.phase === "transfer" && progress.speed ? " · " + formatBytes(progress.speed) + "/s" : "";
@@ -131,7 +137,7 @@ export default function StatusBar({ online, hosted, onHosted }: Props) {
         <PresenceDot tone={state.error ? "error" : paused ? "warning" : busy ? "connected" : "online"} size="sm" />
         <Text className={styles.message} title={label}>{label}</Text>
       </span>
-      {visible ? (
+      {showProgress ? (
         <>
           {paused ? <Badge density="compact" appearance="tint" color="warning" size="small">已暂停</Badge> : null}
           <ProgressBar
@@ -165,14 +171,14 @@ export default function StatusBar({ online, hosted, onHosted }: Props) {
               </Tooltip>
             ) : null
           ) : null}
-          {active ? (
+          {cancelAction ? (
             <Tooltip content="取消任务" relationship="label">
               <Button
                 className={styles.actionBtn}
                 size="small"
                 appearance="subtle"
                 icon={<Dismiss24Regular />}
-                onClick={() => void runCommand(activeOutgoing ? { action: "cancel-transfer" } : { action: "cancel-job", id: activeIncoming!.id })}
+                onClick={() => void runCommand(cancelAction)}
                 aria-label="取消任务"
               />
             </Tooltip>
@@ -181,6 +187,8 @@ export default function StatusBar({ online, hosted, onHosted }: Props) {
       ) : null}
       <span className={styles.grow} />
       <div className={styles.meta}>
+        {state.agent?.confirmation ? <Button size="small" appearance="outline" onClick={onAgentConfirm}>确认 Harness 传输</Button>
+          : state.agent?.active ? <Badge size="small" appearance="tint" color="informative">Harness</Badge> : null}
         {state.progress.scheduling && state.progress.scheduling.paths.length > 1 ? (
           <Badge density="compact" appearance="tint" size="small" color="informative">{state.progress.scheduling.paths.length} 条链路</Badge>
         ) : null}

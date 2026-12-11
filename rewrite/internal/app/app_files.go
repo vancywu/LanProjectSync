@@ -289,45 +289,69 @@ func (a *App) RemoteFileOp(project, op, path, name string) error {
 }
 
 func (a *App) UploadFile(project, remotePath, localPath string, overwrite bool) (int64, error) {
-	a.mu.Lock()
-	client := a.client
-	a.mu.Unlock()
-	if client == nil {
-		return 0, fmt.Errorf("请先连接设备")
-	}
-	ctx, finish, err := a.beginFileTransfer("上传", filepath.Base(localPath))
-	if err != nil {
-		return 0, err
-	}
-	defer finish()
-	ctx, cancel := context.WithTimeout(ctx, time.Hour)
-	defer cancel()
-	n, err := client.UploadFS(ctx, project, remotePath, localPath, overwrite, a.setFileTransferBytes)
-	if err == nil {
-		a.setFileTransfer("上传", filepath.Base(localPath), 1, 1, n)
-	}
-	return n, err
+	return a.transferFile(project, remotePath, localPath, true, overwrite, false)
 }
 
 func (a *App) DownloadFile(project, remotePath, localPath string, overwrite bool) (int64, error) {
+	return a.transferFile(project, remotePath, localPath, false, overwrite, false)
+}
+
+func (a *App) MoveFile(project, remotePath, localPath string, upload, overwrite bool) error {
+	_, err := a.transferFile(project, remotePath, localPath, upload, overwrite, true)
+	return err
+}
+
+func (a *App) transferFile(project, remotePath, localPath string, upload, overwrite, move bool) (int64, error) {
 	a.mu.Lock()
 	client := a.client
 	a.mu.Unlock()
 	if client == nil {
 		return 0, fmt.Errorf("请先连接设备")
 	}
-	ctx, finish, err := a.beginFileTransfer("下载", path.Base(remotePath))
+	op, name := "下载", path.Base(remotePath)
+	if upload {
+		op, name = "上传", filepath.Base(localPath)
+	}
+	ctx, finish, err := a.beginFileTransfer(op, name)
 	if err != nil {
 		return 0, err
 	}
 	defer finish()
 	ctx, cancel := context.WithTimeout(ctx, time.Hour)
 	defer cancel()
-	n, err := client.DownloadFS(ctx, project, remotePath, localPath, overwrite, a.setFileTransferBytes)
-	if err == nil {
-		a.setFileTransfer("下载", path.Base(remotePath), 1, 1, n)
+	var result engine.WriteResult
+	if upload {
+		var source os.FileInfo
+		if move {
+			if !filepath.IsAbs(localPath) || a.overlapsData(localPath) || internalLocalPath(localPath) || protectedLocalPath(localPath) {
+				return 0, fmt.Errorf("此路径不可剪切")
+			}
+			source, err = os.Lstat(localPath)
+			if err != nil {
+				return 0, err
+			}
+			if !source.Mode().IsRegular() || isLocalFileLink(source) {
+				return 0, fmt.Errorf("只能剪切普通文件")
+			}
+		}
+		result, err = client.UploadFS(ctx, project, remotePath, localPath, overwrite, a.setFileTransferBytes)
+		if err == nil && move {
+			current, statErr := os.Lstat(localPath)
+			if statErr != nil || !os.SameFile(source, current) || source.Size() != current.Size() || !source.ModTime().Equal(current.ModTime()) {
+				return result.Size, fmt.Errorf("源文件已变化，已保留源路径")
+			}
+			if err := ctx.Err(); err != nil {
+				return result.Size, err
+			}
+			err = a.LocalDelete(localPath)
+		}
+	} else {
+		result, err = client.DownloadFS(ctx, project, remotePath, localPath, overwrite, move, a.setFileTransferBytes)
 	}
-	return n, err
+	if err == nil {
+		a.setFileTransfer(op, name, 1, 1, result.Size)
+	}
+	return result.Size, err
 }
 
 func joinRemote(base, name string) string {

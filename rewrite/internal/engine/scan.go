@@ -366,7 +366,11 @@ func (r *scanRun) walk(dir string) error {
 		if dir != "" {
 			name = dir + "/" + name
 		}
-		if r.excludes.Excluded(name) || syncSkipPath(name) {
+		outputName := name
+		if r.prefix != "" {
+			outputName = r.prefix + "/" + name
+		}
+		if r.excludes.Excluded(outputName) || syncSkipPath(name) {
 			return nil
 		}
 		if _, err := Relative(name); err != nil {
@@ -375,11 +379,7 @@ func (r *scanRun) walk(dir string) error {
 			// Skipping the entry keeps the rest of a Linux/macOS-derived
 			// work tree usable; Plan.Skipped carries the warning to both
 			// peers and to the final completion message.
-			skippedName := name
-			if r.prefix != "" {
-				skippedName = r.prefix + "/" + name
-			}
-			r.skipped = append(r.skipped, skippedName)
+			r.skipped = append(r.skipped, outputName)
 			return nil
 		}
 		local := filepath.FromSlash(name)
@@ -392,10 +392,6 @@ func (r *scanRun) walk(dir string) error {
 			return err
 		}
 		full := filepath.Join(r.rootFS.Name(), local)
-		outputName := name
-		if r.prefix != "" {
-			outputName = r.prefix + "/" + name
-		}
 		if enumeratedLink(full, fi) || fi.Mode()&os.ModeSymlink != 0 {
 			// Links can escape the project, form cycles, or require
 			// privileges on the peer. Skip the link subtree and keep the

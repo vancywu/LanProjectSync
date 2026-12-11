@@ -3,8 +3,12 @@ package updater
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -133,6 +137,100 @@ func TestPartialCandidateIsNotAdvertised(t *testing.T) {
 	m.chunkReady = []bool{true, false}
 	if _, ok := m.UpdateManifest(ProductID); ok {
 		t.Fatal("partial candidate was advertised to LAN peers")
+	}
+}
+
+func TestCheckIgnoresUpdateFromOtherPlatform(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherOS, otherArch := "darwin", "arm64"
+	if runtime.GOOS == otherOS {
+		otherOS, otherArch = "windows", "amd64"
+	}
+	assetName := PlatformAssetName(otherOS, otherArch)
+	asset := filepath.Join(t.TempDir(), assetName)
+	if err := os.WriteFile(asset, []byte("different platform"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	manifest, err := BuildManifestForTarget(ProductID, assetName, asset, "1.0.1", 2, "", otherOS, otherArch, now, now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := Sign(manifest, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &engine.Config{ID: engine.ID(), Name: "Update peer", Code: "paired-update-test"}
+	peer, err := engine.NewService(t.TempDir(), cfg, nil, 0, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	peer.Updates = &Manager{product: ProductID, local: &VerifiedManifest{Envelope: signed}}
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	oldAPI, oldPage := giteeReleaseAPI, giteeReleasePage
+	giteeReleaseAPI, giteeReleasePage = server.URL, server.URL
+	t.Cleanup(func() { giteeReleaseAPI, giteeReleasePage = oldAPI, oldPage })
+
+	m := &Manager{product: ProductID, asset: DefaultAssetName(), manifest: DefaultManifestName(), current: "1.0.0", sequence: 1, key: pub}
+	m.view.HasKey = true
+	m.peers = func() []PeerSource {
+		return []PeerSource{{Address: fmt.Sprintf("127.0.0.1:%d", peer.Port()), Code: cfg.Code}}
+	}
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if view := m.View(); view.Error != "" || view.Available || view.Status != "已是最新版本" {
+		t.Fatalf("foreign asset affected update status: %+v", view)
+	}
+}
+
+func TestLoadPendingInstallManifestKeepsPreviousShareUntilStartup(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	assetName := DefaultAssetName()
+	asset := filepath.Join(root, assetName)
+	if err := os.WriteFile(asset, []byte("installed update"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	manifest, err := BuildManifestFor(ProductID, assetName, asset, "1.0.1", 2, "", now, now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := Sign(manifest, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := Verify(signed, pub, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(root, verified.Digest+"-"+assetName)
+	if err := os.Rename(asset, cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, InstallManifestName), signed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	share := filepath.Join(root, shareManifestName)
+	if err := os.WriteFile(share, []byte("previous release"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{data: root, product: ProductID, asset: assetName, manifest: DefaultManifestName(), current: "1.0.1", sequence: 2, key: pub}
+	m.loadLocalManifest()
+	if m.local == nil || m.local.Digest != verified.Digest || m.localPath != cache {
+		t.Fatalf("matching staged update not available: %v, %q", m.local, m.localPath)
+	}
+	if raw, err := os.ReadFile(share); err != nil || string(raw) != "previous release" {
+		t.Fatalf("previous LAN share changed before startup confirmation: %q, %v", raw, err)
 	}
 }
 

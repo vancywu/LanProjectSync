@@ -29,6 +29,7 @@ New-Item -ItemType Directory -Path $env:GOCACHE, $env:GOTMPDIR, $env:GOPATH, $en
 
 # 版本单一来源：rewrite\VERSION。脚本默认值与 EXE 内的默认值来自同一份文件。
 . (Join-Path $PSScriptRoot 'scripts\version.ps1')
+. (Join-Path $PSScriptRoot 'scripts\code-signing.ps1')
 $versionDefaults = Read-VersionFile -RepoRoot $PSScriptRoot
 if (-not $Version) { $Version = $versionDefaults.Version }
 if ($ReleaseSequence -eq 0) { $ReleaseSequence = $versionDefaults.Sequence }
@@ -112,21 +113,7 @@ try {
         }
     }
     if ($CodeSignThumbprint) {
-        $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
-        if (-not $signtool) {
-            $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-            $signtool = Get-ChildItem -Path $kits -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
-                Where-Object { $_.FullName -match '\\x64\\' } |
-                Sort-Object FullName -Descending |
-                Select-Object -First 1 -ExpandProperty FullName
-        }
-        if (-not $signtool) { throw 'signtool.exe not found; install Windows SDK or omit CodeSignThumbprint' }
-        foreach ($signTarget in @((Join-Path $rewriteRoot 'build\bin\GeneralStore.exe'), $termHostOut)) {
-            & $signtool sign /sha1 $CodeSignThumbprint /fd SHA256 /tr $TimestampUrl /td SHA256 $signTarget
-            if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing failed' }
-            & $signtool verify /pa /v $signTarget
-            if ($LASTEXITCODE -ne 0) { throw 'Authenticode verification failed' }
-        }
+        Invoke-GeneralStoreCodeSigning -Paths @((Join-Path $rewriteRoot 'build\bin\GeneralStore.exe'), $termHostOut) -Thumbprint $CodeSignThumbprint -TimestampUrl $TimestampUrl
     }
     New-Item -ItemType Directory -Path $Destination -Force | Out-Null
     $target = Join-Path $Destination 'GeneralStore.exe'

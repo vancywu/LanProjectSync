@@ -50,15 +50,15 @@ func scanMetadata(ctx context.Context, root *os.Root, prefix string, rules []str
 					if dir != "" {
 						name = dir + "/" + name
 					}
-					if excludes.Excluded(name) || syncSkipPath(name) {
+					outputName := name
+					if prefix != "" {
+						outputName = prefix + "/" + name
+					}
+					if excludes.Excluded(outputName) || syncSkipPath(name) {
 						return nil
 					}
 					if _, err := Relative(name); err != nil {
-						skippedName := name
-						if prefix != "" {
-							skippedName = prefix + "/" + name
-						}
-						if !send(result{name: skippedName, skipped: true}) {
+						if !send(result{name: outputName, skipped: true}) {
 							return ErrCancelled
 						}
 						return nil
@@ -73,11 +73,7 @@ func scanMetadata(ctx context.Context, root *os.Root, prefix string, rules []str
 						return err
 					}
 					if info.Mode()&os.ModeSymlink != 0 || enumeratedLink(filepath.Join(root.Name(), local), info) {
-						skippedName := name
-						if prefix != "" {
-							skippedName = prefix + "/" + name
-						}
-						if !send(result{name: skippedName, skipped: true}) {
+						if !send(result{name: outputName, skipped: true}) {
 							return ErrCancelled
 						}
 						return nil

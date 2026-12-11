@@ -216,6 +216,19 @@ func BuildPlanModeSkipped(source, target Manifest, selections []string, mirror, 
 	return BuildPlanModeSkippedExcluded(source, target, selections, nil, mirror, quick, sourceSkipped, targetSkipped)
 }
 
+func withoutSkippedSubtrees(m Manifest, skipped map[string]struct{}) Manifest {
+	if len(skipped) == 0 {
+		return m
+	}
+	filtered := make(Manifest, len(m))
+	for name, entry := range m {
+		if !underSkipped(skipped, name) {
+			filtered[name] = entry
+		}
+	}
+	return filtered
+}
+
 func BuildPlanModeSkippedExcluded(source, target Manifest, selections, exclusions []string, mirror, quick bool, sourceSkipped, targetSkipped []string) (Plan, error) {
 	if len(source) > maxManifestEntries || len(target) > maxManifestEntries || len(source)+len(target) > maxPlanEntries || len(selections) > 100_000 || len(exclusions) > 100_000 {
 		return Plan{}, fmt.Errorf("文件清单过大")
@@ -239,22 +252,30 @@ func BuildPlanModeSkippedExcluded(source, target Manifest, selections, exclusion
 			return p, e
 		}
 	}
-	names := make([]string, 0, len(p.Source))
 	folded := make(map[string]string, len(p.Source))
-	for name := range p.Source {
-		names = append(names, name)
+	scoped := len(p.Source) < len(source) || len(p.Target) < len(target)
+	caseConflicts := map[string]struct{}{}
+	rememberConflict := func(previous, name string) {
+		if previous != name {
+			caseConflicts[previous] = struct{}{}
+			caseConflicts[name] = struct{}{}
+		}
 	}
 	for _, m := range []Manifest{p.Source, p.Target} {
 		for name, entry := range m {
 			if _, e := Relative(name); e != nil {
 				return p, e
 			}
-			fold := strings.ToLower(name)
-			if old, ok := folded[fold]; ok && old != name {
-				return p, fmt.Errorf("两端文件名大小写冲突")
-			}
-			if _, ok := folded[fold]; !ok {
-				folded[fold] = name
+			for candidate := name; candidate != "."; candidate = path.Dir(candidate) {
+				fold := strings.ToLower(candidate)
+				if previous, ok := folded[fold]; ok {
+					rememberConflict(previous, candidate)
+					break
+				}
+				folded[fold] = candidate
+				if !scoped {
+					break
+				}
 			}
 			if entry.Kind != "file" && entry.Kind != "dir" || entry.Size < 0 {
 				return p, fmt.Errorf("文件清单无效")
@@ -266,9 +287,29 @@ func BuildPlanModeSkippedExcluded(source, target Manifest, selections, exclusion
 			}
 		}
 	}
+	if scoped {
+		// A path selected on one device can still alias a path outside the
+		// exact-case selection on the other device.
+		for _, m := range []Manifest{source, target} {
+			for name := range m {
+				if previous, ok := folded[strings.ToLower(name)]; ok {
+					rememberConflict(previous, name)
+				}
+			}
+		}
+	}
+	var caseSkipped []string
+	for name := range caseConflicts {
+		caseSkipped = append(caseSkipped, name)
+	}
+	p.Source = withoutSkippedSubtrees(p.Source, caseConflicts)
+	p.Target = withoutSkippedSubtrees(p.Target, caseConflicts)
+	p.Skipped = mergeSkipped(sourceSkipped, targetSkipped, caseSkipped)
+	names := make([]string, 0, len(p.Source))
 	actionCapacity := 0
 	deleteCount := 0
 	for name, value := range p.Source {
+		names = append(names, name)
 		var before *Entry
 		if target, ok := p.Target[name]; ok {
 			before = &target
@@ -326,7 +367,6 @@ func BuildPlanModeSkippedExcluded(source, target Manifest, selections, exclusion
 			p.Actions = append(p.Actions, Action{entry.name, "delete", &v, nil})
 		}
 	}
-	p.Skipped = mergeSkipped(sourceSkipped, targetSkipped)
 	if len(p.Skipped) > 0 {
 		p.Actions = filterSkippedActions(p.Actions, p.Skipped)
 	}

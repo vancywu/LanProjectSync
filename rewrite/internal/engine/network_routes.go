@@ -347,7 +347,7 @@ func (s *Service) routeJobsPost(w http.ResponseWriter, r *http.Request, body []b
 		s.failReply(w, r, e)
 		return
 	}
-	id, e := s.Request(req)
+	id, e := s.request(r.Context(), req)
 	if e != nil {
 		s.failReply(w, r, e)
 		return
@@ -377,10 +377,13 @@ func (s *Service) routeJob(w http.ResponseWriter, r *http.Request, parts []strin
 			http.Error(w, "请求方法无效", http.StatusMethodNotAllowed)
 			return
 		}
+		s.Mu.Lock()
+		found := s.Jobs[id] != nil
+		s.Mu.Unlock()
 		if !s.Suspend(id, "用户取消，可从历史继续") {
 			s.Cancel(id, false)
 		}
-		s.reply(w, r, 200, map[string]bool{"ok": true})
+		s.reply(w, r, 200, map[string]bool{"ok": true, "found": found})
 	case "pause", "resume":
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)

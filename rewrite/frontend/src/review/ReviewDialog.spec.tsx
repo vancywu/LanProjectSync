@@ -80,6 +80,60 @@ describe("ReviewDialog", () => {
     vi.useRealTimers();
   });
 
+  it("confirms the fixed Harness preview using its local approval job", async () => {
+    const preview = makePreview();
+    render(
+      <FluentProvider theme={lightTheme}>
+        <ReviewDialog target={{ preview, incoming: false, agent: {
+          preview, job_id: "local-confirmation", peer_name: "工作电脑", remote_name: "远程项目",
+          scope: "整个项目", skipped: 2, expires_at: "2026-12-10T12:00:00Z", direction: "push", mirror: false,
+        } }} onClose={vi.fn()} />
+      </FluentProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText(/工作电脑 \/ 远程项目/)).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "选择 a.txt" })).not.toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "允许一次并申请对端批准" })); });
+    expect(runCommandMock).toHaveBeenCalledWith({ action: "agent-approve-transfer", id: "local-confirmation" });
+  });
+
+  it("requires accepting local deletions before requesting a mirror pull", async () => {
+    const preview = makePreview();
+    preview.summary.delete = 1;
+    previewChildrenMock.mockResolvedValue({
+      rows: [{ path: "old.txt", op: "delete", status: "delete", kind: "file" }],
+      total: 1,
+      counts: { new: 0, overwrite: 0, delete: 1 },
+    });
+    render(
+      <FluentProvider theme={lightTheme}>
+        <ReviewDialog target={{ preview, incoming: false, agent: {
+          preview, job_id: "mirror-confirmation", peer_name: "来源电脑", remote_name: "来源项目",
+          scope: "整个项目", skipped: 0, expires_at: "2026-12-10T12:00:00Z", direction: "pull", mirror: true,
+        } }} onClose={vi.fn()} />
+      </FluentProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText(/写入本机项目 Demo/)).toBeInTheDocument();
+    const confirm = screen.getByRole("button", { name: "允许一次并申请对端批准" });
+    expect(confirm).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "确认移除本机多余内容（1 项）" }));
+    expect(confirm).toBeEnabled();
+  });
+
+  it("shows the sender's Harness origin and only offers one-time incoming approval", async () => {
+    render(
+      <FluentProvider theme={lightTheme}>
+        <ReviewDialog target={{ preview: { ...makeIncomingJob("waiting"), initiator: "agent" }, incoming: true }} onClose={vi.fn()} />
+      </FluentProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText("对端 Harness 请求")).toBeInTheDocument();
+    expect(screen.queryByLabelText("以后自动批准此设备同步此项目")).not.toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "批准并接收" })); });
+    expect(runCommandMock).toHaveBeenCalledWith({ action: "approve", id: "job-1", authorize_sync: false });
+  });
+
   it("clears loading and keeps submit enabled when search filter is cleared before debounce", async () => {
     render(
       <FluentProvider theme={lightTheme}>

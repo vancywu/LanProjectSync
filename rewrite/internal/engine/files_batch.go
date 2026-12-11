@@ -65,10 +65,11 @@ type FileBatchTarget struct {
 }
 
 type FileBatchResult struct {
-	Files int    `json:"files"`
-	Dirs  int    `json:"dirs"`
-	Bytes int64  `json:"bytes"`
-	Error string `json:"error,omitempty"`
+	Files    int       `json:"files"`
+	Dirs     int       `json:"dirs"`
+	Bytes    int64     `json:"bytes"`
+	Modified []float64 `json:"modified,omitempty"`
+	Error    string    `json:"error,omitempty"`
 }
 
 func (e FileBatchEntry) hash() string {
@@ -321,6 +322,7 @@ func (s *Service) handleFileBatchUpload(w http.ResponseWriter, r *http.Request, 
 		}
 		result.Files++
 		result.Bytes += written.Size
+		result.Modified = append(result.Modified, *written.Modified)
 	}
 	s.reply(w, r, 200, result)
 	return nil
@@ -687,6 +689,7 @@ func (c *Client) BatchDownloadFS(ctx context.Context, project, localRoot string,
 		}
 		result.Files++
 		result.Bytes += written.Size
+		result.Modified = append(result.Modified, *written.Modified)
 		if tick != nil {
 			tick(written.Size)
 		}

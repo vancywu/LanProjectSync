@@ -3,6 +3,7 @@
 package updater
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -98,6 +99,8 @@ func LaunchInstall(staged, expectedSHA, data string, parentPID int, manifestPath
 	}
 	cmd := exec.Command(helper, "--apply-update-helper", configPath)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	var helperStderr bytes.Buffer
+	cmd.Stderr = &helperStderr
 	if err := cmd.Start(); err != nil {
 		_ = os.Remove(configPath)
 		return err
@@ -116,6 +119,9 @@ func LaunchInstall(staged, expectedSHA, data string, parentPID int, manifestPath
 			}
 			_ = os.Remove(configPath)
 			if waitErr != nil {
+				if message := strings.TrimSpace(helperStderr.String()); message != "" {
+					return fmt.Errorf("更新助手启动失败：%s", message)
+				}
 				return fmt.Errorf("更新助手启动失败：%w", waitErr)
 			}
 			return errors.New("更新助手未完成启动")
@@ -176,6 +182,14 @@ func RunInstallHelper(configPath string, publicKeyText ...string) (err error) {
 	if err := validateInstallConfig(cfg, configPath, current); err != nil {
 		return err
 	}
+	if cfg.Manifest != "" {
+		if len(publicKeyText) == 0 || strings.TrimSpace(publicKeyText[0]) == "" {
+			return errors.New("当前程序缺少更新验签公钥")
+		}
+		if err := verifyInstallerManifest(cfg, publicKeyText[0]); err != nil {
+			return err
+		}
+	}
 	proc, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE, false, cfg.Parent)
 	if err != nil {
 		return fmt.Errorf("无法确认旧程序：%w", err)
@@ -214,14 +228,6 @@ func RunInstallHelper(configPath string, publicKeyText ...string) (err error) {
 	}
 	if got, err := fileSHA(cfg.Staged); err != nil || !strings.EqualFold(got, cfg.SHA256) {
 		return errors.New("待安装文件校验失败")
-	}
-	if cfg.Manifest != "" {
-		if len(publicKeyText) == 0 || strings.TrimSpace(publicKeyText[0]) == "" {
-			return errors.New("当前程序缺少更新验签公钥")
-		}
-		if err := verifyInstallerManifest(cfg, publicKeyText[0]); err != nil {
-			return err
-		}
 	}
 	root := filepath.Dir(cfg.Target)
 	backup := filepath.Join(root, "data", "update-rollback-"+fmt.Sprint(time.Now().UnixNano()))

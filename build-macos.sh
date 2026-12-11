@@ -333,13 +333,14 @@ if [[ "$SIGN_IDENTITY" == "-" ]]; then
 else
   codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 fi
+codesign --verify --deep --strict "$APP_BUNDLE"
 
 if [[ "$SKIP_TESTS" -eq 0 ]]; then
   if [[ "$NO_NETBIRD" -eq 1 ]]; then
-    go test -tags nonetbird ./internal/engine ./internal/terminal ./internal/papilot ./internal/netbird ./internal/updater ./internal/hostinfo ./internal/app
+    go test -tags nonetbird ./internal/engine ./internal/terminal ./internal/papilot ./internal/netbird ./internal/updater ./internal/hostinfo ./internal/app ./internal/agentapi ./internal/mcpserver
     go vet -tags nonetbird . ./internal/...
   else
-    go test ./internal/engine ./internal/terminal ./internal/papilot ./internal/netbird ./internal/updater ./internal/hostinfo ./internal/app
+    go test ./internal/engine ./internal/terminal ./internal/papilot ./internal/netbird ./internal/updater ./internal/hostinfo ./internal/app ./internal/agentapi ./internal/mcpserver
     go vet . ./internal/...
   fi
 fi

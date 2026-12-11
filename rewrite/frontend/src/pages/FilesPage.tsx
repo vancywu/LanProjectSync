@@ -573,12 +573,12 @@ export default function FilesPage({
       } else if (mode === "cut") await api.remoteMove(targetProject, entry.path, destination);
       else await api.remoteCopy(targetProject, entry.path, destination);
     } else if (sourceSide === "local") {
-      await api.uploadFile(targetProject, destination, entry.path, overwrite);
-      if (mode === "cut") await api.localDelete(entry.path);
+      if (mode === "cut") await api.moveFile(targetProject, destination, entry.path, true, overwrite);
+      else await api.uploadFile(targetProject, destination, entry.path, overwrite);
     } else {
       const remoteSource = sourceProject || targetProject;
-      await api.downloadFile(remoteSource, entry.path, destination, overwrite);
-      if (mode === "cut") await api.remoteFileOp(remoteSource, "delete", entry.path);
+      if (mode === "cut") await api.moveFile(remoteSource, entry.path, destination, false, overwrite);
+      else await api.downloadFile(remoteSource, entry.path, destination, overwrite);
     }
   }
 
@@ -644,12 +644,21 @@ export default function FilesPage({
     if (targetSide === "remote" && !remoteWritable) { notify("该共享项目为只读"); return; }
 
     if (sourceSide !== targetSide) {
+      const key = (name: string) => name.toLowerCase();
+      const selectedNames = new Set<string>();
+      for (const entry of entries) {
+        const name = key(entry.name);
+        if (selectedNames.has(name)) {
+          notify("所选项目存在大小写名称冲突：" + entry.name, "error");
+          return;
+        }
+        selectedNames.add(name);
+      }
       try {
         let targetListing = targetSide === "local"
           ? targetDir === localPath && localListing ? localListing : await api.localFiles(targetDir)
           : targetProject === remoteProject && targetDir === remotePath && remoteListing ? remoteListing : await api.remoteFiles(targetProject, targetDir);
         if (targetSide === "remote" && targetListing.read_only) { notify("目标目录为只读"); return; }
-        const key = (name: string) => name.toLocaleLowerCase();
         const names = new Set(targetListing.entries.map((entry) => key(entry.name)));
         while (targetListing.next_offset && !entries.some((entry) => names.has(key(entry.name)))) {
           targetListing = targetSide === "local"

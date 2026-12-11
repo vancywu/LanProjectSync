@@ -1,5 +1,9 @@
 # 协议说明
 
+## Harness 本机控制
+
+`--mcp` 使用标准输入输出与客户端交换 JSON-RPC。MCP 代理和 `ctl` 通过 Windows 本机命名管道或 macOS Unix socket 连接桌面端。`agent-control.json` 记录 IPC 协议版本、桌面实例和端点地址。IPC 使用 4 字节大端长度前缀和 JSON 消息，请求上限为 256 KiB，响应上限为 1 MiB。预览、作业查询和请求去重绑定当前 IPC 会话。两端实际传输沿用下文的 TLS 作业协议。 [工具契约与确认流程](HARNESS-INTEGRATION.md#5-工具契约)
+
 本文描述设备之间实际使用的局域网协议。协议面向两台已使用相同配对码的 Windows 设备，不面向公网，也不替代应用层审批。
 
 ## 传输与身份
@@ -64,8 +68,8 @@ HMAC-SHA256(key, nonce + "|" + status + "|" + SHA-256(responseBody) + "|" + peer
 | `POST` | `/progress` | 上报进度（需要已认证连接） |
 | `GET` | `/manifest/<project>` | 扫描对端项目并返回清单；`?excludes=<json>&quick=1` |
 | `POST` | `/jobs` | 创建同步/发送申请；支持 gzip 和紧凑格式 |
-| `GET` | `/jobs/<id>` | 查询作业状态、摘要、进度、授权状态 |
-| `POST` | `/jobs/<id>/cancel` | 取消作业或拒绝申请 |
+| `GET` | `/jobs/<id>` | 查询作业状态、摘要、进度和授权。Harness 作业的 `in_flight` 表示引擎仍在处理该任务 |
+| `POST` | `/jobs/<id>/cancel` | 取消作业或拒绝申请。`found` 表示接收端当时存在该作业，清理进度可从作业状态查询 |
 | `POST` | `/jobs/<id>/pause` | 暂停传输；需要 `X-Grant` |
 | `POST` | `/jobs/<id>/resume` | 继续传输；需要 `X-Grant` |
 | `POST` | `/jobs/<id>/fail` | 对端上报失败；需要 `X-Grant` |
@@ -79,8 +83,8 @@ HMAC-SHA256(key, nonce + "|" + status + "|" + SHA-256(responseBody) + "|" + peer
 | `POST` | `/jobs/<id>/discard` | 放弃 interrupted 任务并清理暂存区 |
 | `POST` | `/jobs/<id>/batch-download` | 按名称列表下载小文件批次包；`?v=3` 协商 v3；同时带 `length=1` 才返回准确 `Content-Length` 和 `X-Proof` 头；可 gzip；缺省/v2 及旧 v3 仍走流式响应和 trailer 以兼容旧客户端 |
 
-- v3 包在发送前完成有界内存组装，因此响应头在文件读取完成后才提交；源文件缺失/变化会返回普通 HTTP 错误，而不是已提交 200 后截断。只有客户端显式协商 `batch_length`（请求带 `length=1`）时才会走这条路径；响应缓冲最多同时复用 8 个 4 MiB 槽位，槽位耗尽后即使请求了 `length=1` 也会退回流式响应和 trailer，旧 v3 客户端同样如此，客户端两种响应都兼容。
-- 包按 LPT 均衡大小，名称表按实际 JSON 转义后的编码长度计入预算；客户端收到包错误后立即用有界并行 worker 拆成逐文件重试，不重发整包。协商 `batch_length` 的 v3 pull，其 `Content-Length` 是压缩后线上字节数；`X-Proof` 仍对解压后的逻辑包计算。
+| `GET` | `/fs/download?project=...&path=...` | 文件工作区下载。剪切请求携带 `move=1`，响应返回 `X-LPS-File-Revision` |
+| `POST` | `/fs/op` | 文件工作区操作。剪切使用 `op=delete-file` 和下载响应的 `revision` 条件式删除 |
 | `PUT` | `/fs/batch-upload` | 文件工作区目录批量上传；`files_batch` 能力，包内清单含目录/大小/SHA-256 |
 | `POST` | `/fs/batch-download` | 文件工作区目录批量下载；请求为路径清单，响应带 `X-Proof` trailer |
 | `GET` | `/jobs/<id>/delta-signature?path=...` | 获取旧版本 FastCDC 分块签名（push） |
@@ -94,7 +98,16 @@ HMAC-SHA256(key, nonce + "|" + status + "|" + SHA-256(responseBody) + "|" + peer
 | `GET` | `/updates/manifest` | 获取本机可分享的签名更新清单 |
 | `GET` | `/updates/chunk?manifest=<digest>&index=<n>` | 获取更新分块 |
 
+- v3 包在发送前完成有界内存组装，因此响应头在文件读取完成后才提交；源文件缺失/变化会返回普通 HTTP 错误，而不是已提交 200 后截断。只有客户端显式协商 `batch_length`（请求带 `length=1`）时才会走这条路径；响应缓冲最多同时复用 8 个 4 MiB 槽位，槽位耗尽后即使请求了 `length=1` 也会退回流式响应和 trailer，旧 v3 客户端同样如此，客户端两种响应都兼容。
+- 包按 LPT 均衡大小，名称表按实际 JSON 转义后的编码长度计入预算；客户端收到包错误后立即用有界并行 worker 拆成逐文件重试，不重发整包。协商 `batch_length` 的 v3 pull，其 `Content-Length` 是压缩后线上字节数；`X-Proof` 仍对解压后的逻辑包计算。
+
 所有路由都先经过请求签名校验；传输、暂停、提交、完成等作业级操作另外校验 `X-Grant`，状态查询由请求签名保护；终端路由还会校验终端授权。
+
+### 文件工作区剪切与重试
+
+跨端目录传输沿用文件批次的名称规则，整棵目录按不区分大小写的相对路径识别冲突。远端单文件剪切需要项目的 `FileWrite` 授权和 `files_checked_delete` 能力。客户端校验并提交本地副本后，服务端比较请求中的版本标记和当前路径的文件版本，文件变化时保留源路径。
+
+单文件上传结果的可选 `modified` 表示目标文件的修改时间。批量上传的 `modified` 数组按成功文件的提交顺序返回，同序列的 `files` 只统计普通文件。重试只复用源与目标元数据一致的成功项。兼容对端只能提供完成数量时，重试按普通文件冲突处理这些目标。
 
 ### pull 增量
 
@@ -133,6 +146,7 @@ waiting ──批准──> checking ──> approved ──> transferring ─�
 ```
 
 - 扫描器遇到符号链接、目录联接、Windows 保留名、尾随点/空格、非法字符、过长名称或大小写冲突时，不跟随、不写入清单，而是把该路径加入 `skipped`。大小写冲突保留排序后的第一项，并在完成信息中提示未完全一致。
+- 两端清单里的路径仅大小写不同，计划将两种名称及其子树排除。选择性同步也会检查所选文件的父目录和对端同名路径。
 - `.git`、普通隐藏文件、临时文件和用户自建的 `.lps-*` 名称不是跳过对象；扫描只排除应用自己的精确事务目录（`.lps-transfer-<32hex>`、`.lps-rollback-<32hex>`）和 `.lps-conflicts`。扫描期间文件被 Git/IDE 改写时，发送端会在有界次数内重试稳定读取，而不是静默少传。
 - 该路径下的 `copy`、`mkdir` 和镜像 `delete` 动作会被发送端剔除；`skipped` 随计划发送，接收端在紧凑计划重建、独立目录重建和恢复时沿用。
 - 接收端不得在 `skipped` 路径下创建、覆盖或删除内容；新发送端只向声明 `skip_links` 的对端发送含跳过项的计划；含非法 Windows 名称时还要求 `skip_invalid_names`，否则提示升级，避免静默不同步。
@@ -147,6 +161,8 @@ waiting ──批准──> checking ──> approved ──> transferring ─�
 |---|---|
 | `compact_jobs` | 支持大清单的紧凑作业请求 |
 | `idempotent_jobs` | 作业创建可安全重试 |
+| `agent_sync_origin` | 普通和紧凑作业请求支持 `initiator: "agent"`，接收端显示 Harness 来源并要求人工批准 |
+| `agent_transfer` | 支持 Harness 项目拉取、镜像和独立发送。独立发送由接收端选定保存位置 |
 | `fast_send` | 独立文件/文件夹快速发送 |
 | `batch_files` | 小文件批量接口 |
 | `batch_v2` | 新版批量协议（1024 文件、单文件 1 MiB、单包 2 MiB） |
@@ -155,6 +171,7 @@ waiting ──批准──> checking ──> approved ──> transferring ─�
 | `batch_gzip` | 纯文本批次可协商 gzip；混合包不压缩 |
 | `batch_download` | pull 方向的小文件批次包下载 |
 | `files_batch` | 文件工作区目录批量上传/下载（7 MiB、3000 项、单文件 4 MiB） |
+| `files_checked_delete` | 远端单文件剪切支持按下载时的文件版本删除源文件 |
 | `phase_progress` | 分阶段进度 |
 | `resume_large` | 大文件断点续传 |
 | `multipath` | 多网卡传输 |

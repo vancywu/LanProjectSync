@@ -3,8 +3,8 @@
 ## 调研结论
 
 - **Syncthing** 的自定义升级服务器允许把升级元数据和安装包放到自建/局域网端点，客户端仍验证升级包；这与本项目的“局域网优先、Gitee 兜底”一致。参考：[Custom Upgrade Server](https://docs.syncthing.net/users/custom-upgrades.html)。
-- 自更新由独立助手进程接管。旧程序退出后，助手备份当前安装文件并运行 Inno Setup。
-- 局域网版本不能绕开签名：无论来源是 Gitee 还是 LAN，都用 embedded Ed25519 公钥验证 manifest，再按分块 SHA-256 校验 EXE。
+- 自更新由独立助手进程接管。Windows 运行 Inno Setup 安装器，macOS 交换签名应用包。
+- Gitee 与局域网更新都使用内嵌 Ed25519 公钥验证清单，再按分块 SHA-256 校验更新包。
 
 ## 来源选择
 
@@ -16,6 +16,7 @@
 选择规则：
 
 - 序列号（`sequence`）是发布顺序的权威值；
+- 局域网候选按当前平台和架构筛选。其他平台的清单不影响本机检查状态。
 - LAN 与 Gitee 序列号相同时，优先 LAN（便于本地分发，下载也从 peer 开始）；
 - LAN 序列号高于 Gitee 时，选 LAN；
 - Gitee 序列号更高时，选 Gitee（避免局域网旧分支覆盖正式修复）；
@@ -36,17 +37,17 @@
 
 ## 局域网如何真正成为更新源
 
-- 启动时读取程序同级的 `update-manifest.json` 或数据目录中的共享清单，校验当前版本、序号及对应安装器；
-- 自动更新成功后，把清单保存到程序同级，并保留下载缓存中已验签的安装器。重启时从两者恢复局域网共享；
+- 启动时校验签名清单的版本、序号及对应更新包。Windows 可从程序目录或更新缓存读取，macOS 从应用数据目录和更新缓存读取。
+- macOS 安装时使用数据目录中的 `updates/update-manifest.json`。新版启动确认后，更新助手将其保存为 `updates/share-manifest.json`。旧程序回滚时仍可使用此前的共享清单和缓存。
 - peer 的 `UpdateManifest` 优先返回已完整下载的候选；否则返回自身当前版本的签名 manifest；
 - `ReadUpdateChunk` 从与签名清单匹配的安装器按块提供数据，接收端逐块校验。
 
-手工部署后要作为局域网更新源，可将同一批发布生成的 `GeneralStore-Setup.exe` 和 `update-manifest.json` 一起放在程序目录。通过更新器安装时，下载缓存中的对应安装器也可用于共享。
+Windows 手工部署后，可将同批发布的 `GeneralStore-Setup.exe` 和 `update-manifest.json` 放在程序目录作为局域网更新源。通过更新器安装时，两端都以缓存中的对应更新包提供共享。
 
 ## 安装与回滚
 
-- 安装前等待当前文件任务和项目传输结束。更新助手等待旧进程退出，10 秒后可终止仍未退出的进程。
-- 助手先把程序、终端宿主和前端资源备份到安装目录下的 `data/update-rollback-*`，再静默运行安装包。
+- 安装前等待当前文件任务和项目传输结束。Windows 更新助手在接管前校验已下载的签名清单。清单无效或过期时，当前桌面保持运行并显示失败原因。接管后，助手等待旧进程退出，10 秒后可终止仍未退出的进程。
+- Windows 助手先把程序、终端宿主和前端资源备份到安装目录下的 `data/update-rollback-*`，再静默运行安装包。macOS 助手在应用包同级保留原包，交换新旧应用包。
 - 新版前端需在 45 秒内写入启动确认。安装或启动确认失败时，助手恢复旧安装文件并重新启动。
 - 启动确认后移除临时回滚目录，保留当前版本的安装包供局域网共享。
 
@@ -59,7 +60,9 @@
 - `TestPartialCandidateIsNotAdvertised`
 - `TestRetryFileOperationRetriesTransientFailure`
 - `TestInstalledUpdateKeepsItsLANInstaller`
-- 全量 `go test ./...`、`go vet ./...`、前端 `npm run build`
+- `TestCheckIgnoresUpdateFromOtherPlatform`
+- `TestLoadPendingInstallManifestKeepsPreviousShareUntilStartup`
+- macOS 发行前完成包签名验证、应用内更新、Finder 再启动和失败回滚验收。
 
 ## 参考
 

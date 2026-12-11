@@ -1,6 +1,7 @@
 package app
 
 import (
+	"lanprojectsync/internal/agentapi"
 	"lanprojectsync/internal/engine"
 	"path"
 	"sort"
@@ -203,6 +204,14 @@ func (a *App) previewRowsFor(id string) ([]FileRow, FileStatusCounts, []string) 
 		found = true
 	}
 	a.mu.Unlock()
+	if !found {
+		a.agentPreviewMu.Lock()
+		if job := a.activeAgentTransfer; job != nil && job.plan != nil && job.plan.ID == id && job.status.State == agentapi.JobLocalConfirm && !job.decided {
+			actions = job.plan.Plan.Actions
+			found = true
+		}
+		a.agentPreviewMu.Unlock()
+	}
 	if !found {
 		a.service.Mu.Lock()
 		j := a.service.Jobs[id]

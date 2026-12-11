@@ -28,8 +28,12 @@ func TestUnavailableSettingsPortRestoresService(t *testing.T) {
 	}
 	c := engine.NewClient(testAddress(a), old.Code)
 	defer c.Close()
-	if _, e = c.Connect(context.Background(), nil); e != nil {
+	info, e := c.Connect(context.Background(), nil)
+	if e != nil {
 		t.Fatal(e)
+	}
+	if !info.Capabilities["host_metrics"] {
+		t.Fatal("restored service lost host metrics")
 	}
 }
 
@@ -50,6 +54,12 @@ func TestResetPreservesExplicitPortAndProjectFiles(t *testing.T) {
 	body, _ := os.ReadFile(filepath.Join(root, "untouched"))
 	if string(body) != "keep" {
 		t.Fatal("project changed")
+	}
+	c := engine.NewClient(testAddress(a), a.cfg.Code)
+	defer c.Close()
+	info, e := c.Connect(t.Context(), nil)
+	if e != nil || !info.Capabilities["host_metrics"] {
+		t.Fatalf("reset service metrics capability = %t, err = %v", info.Capabilities["host_metrics"], e)
 	}
 }
 

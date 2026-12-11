@@ -150,16 +150,17 @@ func (a *App) closeLink(link *peerLink, notify bool) {
 	if link == nil {
 		return
 	}
+	link.client.Close()
 	if !notify {
-		link.client.Close()
 		return
 	}
 	identity := a.identity(link.session, false, false)
 	go func() {
 		ctx, cn := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cn()
-		link.client.Call(ctx, "GET", "/info", identity, nil, "")
-		link.client.Close()
+		peer := link.client.ControlClient()
+		defer peer.Close()
+		_ = peer.Call(ctx, "GET", "/info", identity, nil, "")
 	}()
 }
 
@@ -318,10 +319,15 @@ func (a *App) heartbeat(ctx context.Context) {
 	}
 }
 
-func (a *App) relay(ctx context.Context, client *engine.Client, phase string, share bool, taskIDs ...string) (engine.Reporter, func()) {
-	task := engine.ID()
-	if len(taskIDs) > 0 {
-		task = taskIDs[0]
+func (a *App) relay(ctx context.Context, client *engine.Client, phase string, share bool, task string, observe engine.Reporter) (engine.Reporter, func()) {
+	if task == "" {
+		task = engine.ID()
+	}
+	publish := func(p engine.Progress) {
+		a.report(p)
+		if observe != nil {
+			observe(p)
+		}
 	}
 	mu := sync.Mutex{}
 	latest := engine.Progress{TaskID: task, Phase: phase}
@@ -371,14 +377,14 @@ func (a *App) relay(ctx context.Context, client *engine.Client, phase string, sh
 					}
 					if accept {
 						lastRemote = remote.Updated
-						a.report(remote)
+						publish(remote)
 					}
 				}
 				cn()
 			}
 		}
 	}()
-	report := func(p engine.Progress) { p.TaskID = task; mu.Lock(); latest = p; mu.Unlock(); a.report(p) }
+	report := func(p engine.Progress) { p.TaskID = task; mu.Lock(); latest = p; mu.Unlock(); publish(p) }
 	return report, func() {
 		cancel()
 		select {

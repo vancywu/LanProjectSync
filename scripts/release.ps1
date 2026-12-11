@@ -20,6 +20,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 $rewrite = Join-Path $repo 'rewrite'
 . (Join-Path $rewrite 'toolchain.ps1')
 . (Join-Path $PSScriptRoot 'version.ps1')
+. (Join-Path $PSScriptRoot 'code-signing.ps1')
 $versionDefaults = Read-VersionFile -RepoRoot $repo
 if (-not $Version) { $Version = $versionDefaults.Version }
 if ($Sequence -eq 0) { $Sequence = $versionDefaults.Sequence }
@@ -31,12 +32,15 @@ New-Item -ItemType Directory -Path $destinationPath -Force | Out-Null
 
 $installer = Join-Path $destinationPath 'GeneralStore-Setup.exe'
 $manifest = Join-Path $destinationPath 'update-manifest.json'
-$stageDir = Join-Path ([IO.Path]::GetTempPath()) ('GeneralStore-release-' + [guid]::NewGuid().ToString('N'))
+$stageParent = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath
+$stageDir = Join-Path $stageParent ('GeneralStore-release-' + [guid]::NewGuid().ToString('N'))
 
 try {
+    New-Item -ItemType Directory -Path $stageDir | Out-Null
     $stageExe = ''
+    $candidateInstaller = $installer
+    $candidateManifest = Join-Path $stageDir 'update-manifest.json'
     if (-not $SkipBuild) {
-        New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
         & (Join-Path $repo 'build.ps1') -Version $Version -ReleaseSequence $Sequence -UpdatePublicKeyPath $PublicKeyPath -Destination $stageDir -SkipChecks:$SkipChecks -SkipTests:$SkipTests -SkipFrontendBuild:$SkipFrontendBuild -CodeSignThumbprint $CodeSignThumbprint -TimestampUrl $TimestampUrl
         if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 
@@ -47,27 +51,45 @@ try {
         if (-not (Test-Path -LiteralPath (Join-Path $stageDir 'frontend\dist\index.html'))) { throw 'frontend build output is missing' }
 
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install.ps1'), (Join-Path $PSScriptRoot 'uninstall.ps1') -Destination $stageDir -Force
-        & (Join-Path $PSScriptRoot 'package-installer.ps1') -SourceDir $stageDir -OutputDir $destinationPath -Version $Version
+        $packageDir = Join-Path $stageDir 'package'
+        & (Join-Path $PSScriptRoot 'package-installer.ps1') -SourceDir $stageDir -OutputDir $packageDir -Version $Version
         if ($LASTEXITCODE -ne 0) { throw 'installer packaging failed' }
+        $candidateInstaller = Join-Path $packageDir 'GeneralStore-Setup.exe'
     } elseif (-not (Test-Path -LiteralPath $installer)) {
         throw "missing $installer (or omit -SkipBuild to rebuild)"
     }
 
+    if ($CodeSignThumbprint) {
+        if ($SkipBuild) {
+            Assert-GeneralStoreCodeSignature -Path $candidateInstaller -Thumbprint $CodeSignThumbprint
+        } else {
+            Invoke-GeneralStoreCodeSigning -Paths $candidateInstaller -Thumbprint $CodeSignThumbprint -TimestampUrl $TimestampUrl
+        }
+    }
+
     Push-Location $rewrite
     try {
-        & go run ./cmd/release -platform windows -arch amd64 -asset $installer -version $Version -sequence $Sequence -notes $Notes -private $PrivateKeyPath -out $manifest
+        & go run ./cmd/release -platform windows -arch amd64 -asset $candidateInstaller -version $Version -sequence $Sequence -notes $Notes -private $PrivateKeyPath -out $candidateManifest
         if ($LASTEXITCODE -ne 0) { throw 'installer manifest signing failed' }
         if ($stageExe -and (Test-Path -LiteralPath $stageExe)) {
-            & go run ./cmd/release-verifier -exe $installer -app-exe $stageExe -manifest $manifest -public-key $PublicKeyPath -version $Version -sequence $Sequence
+            & go run ./cmd/release-verifier -exe $candidateInstaller -app-exe $stageExe -manifest $candidateManifest -public-key $PublicKeyPath -version $Version -sequence $Sequence
         } else {
-            & go run ./cmd/release-verifier -exe $installer -manifest $manifest -public-key $PublicKeyPath -version $Version -sequence $Sequence
+            & go run ./cmd/release-verifier -exe $candidateInstaller -manifest $candidateManifest -public-key $PublicKeyPath -version $Version -sequence $Sequence
         }
         if ($LASTEXITCODE -ne 0) { throw 'installer manifest verification failed' }
     } finally {
         Pop-Location
     }
+    if (-not $SkipBuild) { Copy-Item -LiteralPath $candidateInstaller -Destination $installer -Force }
+    Copy-Item -LiteralPath $candidateManifest -Destination $manifest -Force
 } finally {
-    Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $stageDir) {
+        $resolved = Get-Item -LiteralPath $stageDir -Force
+        if ($resolved.FullName -eq $stageDir -and (Split-Path -Parent $resolved.FullName) -eq $stageParent -and
+            -not ($resolved.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Remove-Item -LiteralPath $resolved.FullName -Recurse -Force
+        }
+    }
 }
 
 Write-Host 'Windows 发布产物（仅保留规范文件，SHA-256）：'

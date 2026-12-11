@@ -52,7 +52,7 @@ function stateColor(state: string): "brand" | "danger" | "success" | "warning" |
 }
 
 function describe(job: Job): string {
-  const who = job.requester || "对端设备";
+  const who = (job.requester || "对端设备") + (job.initiator === "agent" ? "（Harness）" : "");
   if (job.kind !== "project") return who + " 请求发送" + (job.kind === "single-file" ? "文件" : "文件夹") + "到本机";
   return job.direction === "push" ? who + " 请求写入本机项目" : who + " 请求取回本机项目内容";
 }

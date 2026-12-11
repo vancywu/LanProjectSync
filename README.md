@@ -59,7 +59,7 @@ GeneralStore 是一款支持 Windows 和 Apple Silicon macOS 的局域网主机�
 - 大文件推送和拉取都支持 FastCDC 内容定义分块增量，只传变化块；目标不匹配或对端不支持时自动回退整文件
 - 单个大文本文件自动 gzip；纯文本小文件批次在 `batch_gzip` 协商且确实节省空间时才 gzip，混合文本/二进制保持原样
 - 可选超大文件压力测试（默认跳过）：`cd rewrite; $env:LPS_STRESS='1'; $env:LPS_STRESS_MB='1024'; go test ./internal/engine -run TestHugeFileTransferStress -v -timeout 30m`
-- 远程终端：对端授权后，可以其 Windows 用户身份执行命令
+- 远程终端：对端授权后，可使用该设备登录用户的终端
 - 局域网自动更新：优先从附近设备获取签名版本，Gitee 作为兜底；也可显式回退到 Gitee 权威版本
 - 更新替换带重试、超时和回滚，减少部分主机卡住/替换过慢
 - 目标文件被其他程序占用时不再中止整次同步：已就绪文件继续应用，失败文件保留暂存副本，可在历史页关闭占用程序后重试
@@ -72,6 +72,10 @@ GeneralStore 是一款支持 Windows 和 Apple Silicon macOS 的局域网主机�
 - 由 GeneralStore 管理 Papilot 的安装、启动、停止、更新、重装和卸载；卸载时可选择保留 Papilot 数据
 - 论文项目仍保存在你选择的本机目录；编译使用 Windows Git 与 TeX 发行版，AI 编辑使用 Papilot 中配置的 Agent 或服务商
 - 详见[Papilot 集成说明](docs/PAPILOT-INTEGRATION.md)
+
+### Harness 本机接入（开发中）
+
+从源码构建后，在「设置 → AI 接入」启用访问并授权设备和项目。设置页可复制 Codex 和 Claude Code 的 MCP 配置，参数使用当前可执行文件和数据目录。客户端用 `--mcp` 启动同一可执行文件，即可查询授权资源、预览并执行项目推拉，或独立发送项目内的文件和目录。推送和拉取分别授权，镜像删除需在对应项目对上开启。每次传输由两端分别批准，独立发送由接收方选择保存位置。命令行可用 `ctl peers`、`ctl projects` 查询，或用 `ctl sync`、`ctl send` 发起和跟踪任务。 [配置与命令示例](docs/HARNESS-INTEGRATION.md#6-harness-配置与命令行) · [GeneralStore Skill](skills/generalstore/SKILL.md) · [开发计划](docs/HARNESS-IMPLEMENTATION-PLAN.md)
 
 技术细节：[架构](docs/ARCHITECTURE.md) · [协议](docs/PROTOCOL.md) · [传输与增量策略](docs/TRANSFER.md) · [多链路调度](docs/SCHEDULING.md) · [自动同步](docs/AUTOMATION.md) · [更新机制](docs/UPDATER.md) · [性能说明](docs/PERFORMANCE.md) · [历史工程记录](docs/archive/)
 
@@ -93,6 +97,10 @@ GeneralStore 是一款支持 Windows 和 Apple Silicon macOS 的局域网主机�
 断点续传默认关闭，可在设置 → 同步与传输中切换。目标文件在传输完成后、应用前被其他程序修改时，该文件会被跳过并在完成信息中单独计数，不会再中止整次应用。旧版本以管理员身份运行留下的“拒绝访问”文件，可在设置 → 文件权限中一次性扫描并修复
 
 ## 从源码构建
+
+Windows 使用 `build.ps1`，Apple Silicon macOS 使用 `build-macos.sh`。工具链、开发验证和双平台 CI 见[开发说明](docs/DEVELOPMENT.md)，安装器与自动更新包的生成命令见[发布流程](docs/RELEASE.md)。
+
+### Windows 本地构建
 
 需要 Windows 10/11、WebView2、Go 1.27.3 或更高版本、Node.js 22 或更高版本，以及 PowerShell
 

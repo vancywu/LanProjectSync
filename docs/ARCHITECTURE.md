@@ -1,11 +1,11 @@
 # 架构说明
 
-本文描述邻同步（LanProjectSync）当前实现的组件边界、数据流、事务模型和资源限制。它面向维护者，不改变任何运行时行为或默认配置。
+本文描述 GeneralStore（LanProjectSync）的组件边界、数据流、事务模型和资源限制。
 
 ## 目标与约束
 
-- **平台**：Windows 10/11；依赖 ConPTY、DPAPI 和 WebView2。
-- **部署**：多文件目录发布（`GeneralStore.exe` + 同级 `frontend/dist/` 静态前端资源），不依赖 Python 或外部服务。
+- **平台**：Windows 使用 WebView2、ConPTY 和 DPAPI。Apple Silicon macOS 使用系统 WebView、PTY 和 FSEvents。
+- **部署**：Windows 使用按用户部署的安装器，macOS 使用 DMG 分发应用包。两端共用 Go 引擎和 React 前端。
 - **网络**：局域网直连，不经过云端；默认 TCP `47831`，UDP 发现 `47832`。
 - **安全边界**：配对码是预共享密钥；覆盖/删除默认需要接收端批准；终端需要单独授权。
 - **数据安全**：先暂存、再日志化应用；失败或中断可回滚/恢复；备份可选。
@@ -14,9 +14,10 @@
 
 | 形态 | 入口 | 说明 |
 |---|---|---|
-| 桌面客户端 | 无参数启动 | Wails + WebView2，从可执行文件同级 `frontend/dist/` 加载 React 界面 |
+| 桌面客户端 | 无参数启动 | Wails 加载 React 界面。Windows 前端位于可执行文件同级的 `frontend/dist/`，macOS 前端在应用包 `Contents/Resources/` 中 |
+| Harness | `--mcp` 或 `ctl` | 通过同账户 IPC 控制当前桌面实例。`--mcp` 使用标准输入输出，`ctl` 提供命令行入口 |
 | 自检 | `--self-test <report>` | 隔离环境启动双端内核并执行完整传输 |
-| 更新替换助手 | `--apply-update-helper <args>` | 由更新流程调用，替换正在运行的 EXE |
+| 更新替换助手 | `--apply-update-helper <args>` | 接管平台安装流程，等待新版启动并处理回滚 |
 
 桌面应用通过 [internal/app/app.go](../rewrite/internal/app/app.go) 管理状态和命令分发；`main` 包只留进程入口、版本注入和一层嵌入了 `*app.App` 的绑定外壳 [bind.go](../rewrite/bind.go)。
 
@@ -32,7 +33,7 @@ App 编排层 internal/app (app.go, app_state.go, app_peers.go, app_sync.go, app
         │
         ├── engine.Service   入站 TLS/HTTP 服务：发现、审批、作业、落盘
         ├── engine.Client    出站 TLS 客户端：清单、上传、下载、续传、多路径
-        ├── terminal.Manager ConPTY 会话与终端授权
+        ├── terminal.Manager 终端会话与授权
         └── updater.Manager  签名更新清单、分块下载、安装助手
 ```
 
@@ -42,6 +43,7 @@ App 编排层 internal/app (app.go, app_state.go, app_peers.go, app_sync.go, app
 |---|---|---|
 | `main` | 进程入口、Wails 生命周期、CLI 模式与绑定外壳 | [main.go](../rewrite/main.go)、[bind.go](../rewrite/bind.go)、[app_version.go](../rewrite/app_version.go) |
 | `internal/app` | 桌面应用编排：状态、命令分发、连接与同步、自检 | [app.go](../rewrite/internal/app/app.go)、[app_state.go](../rewrite/internal/app/app_state.go)、[app_peers.go](../rewrite/internal/app/app_peers.go)、[app_sync.go](../rewrite/internal/app/app_sync.go)、[app_actions.go](../rewrite/internal/app/app_actions.go)、[selftest.go](../rewrite/internal/app/selftest.go) |
+| `internal/agentapi` 与 `internal/mcpserver` | 本机端点、会话与 MCP 工具转换。项目授权、审批与任务进度由 `internal/app` 处理 | [接入设计](HARNESS-INTEGRATION.md) |
 | `internal/engine` | 协议、扫描、计划、传输、事务、恢复 | [network.go](../rewrite/internal/engine/network.go)、[network_routes.go](../rewrite/internal/engine/network_routes.go)、[client.go](../rewrite/internal/engine/client.go)、[scan.go](../rewrite/internal/engine/scan.go)、[plan.go](../rewrite/internal/engine/plan.go)、[apply.go](../rewrite/internal/engine/apply.go)、[restore.go](../rewrite/internal/engine/restore.go) |
 | `internal/terminal` | PTY 会话、屏幕仿真、授权与凭据 | [manager.go](../rewrite/internal/terminal/manager.go) |
 | `internal/updater` | 清单验签、分块下载、EXE 替换 | [manager.go](../rewrite/internal/updater/manager.go)、[manifest.go](../rewrite/internal/updater/manifest.go) |
@@ -79,6 +81,12 @@ App 编排层 internal/app (app.go, app_state.go, app_peers.go, app_sync.go, app
 - 发起端在完成时弹出结果列表，复用批准时的计划树；`Status` 只携带失败/跳过项，成功项由计划推断，避免大计划重复传输成功记录。
 - 传输失败进入 `interrupted` 时保留计划、暂存区、已完成文件和分块标记；每个任务单独写入 `data/interrupted/<任务摘要>.json`。发送端续传会话写入 `transfer-resumes.json`，不再绑定源快照。续传请求保持幂等，暂停不是终态，7 天无活动自动清理。
 - push 续传由接收端重新批准后只补缺失文件，服务端用完整计划 apply；pull 续传在本地重哈希暂存区，只下载缺失文件，但使用独立 apply plan 应用完整内容。源文件在续传时可能已变化，由读时校验决定逐文件结果。
+
+### 异地链路中断与任务收尾
+
+- 同步控制请求跟随当前设备连接。心跳确认掉线或用户断开设备时，正在收取清单、提交申请和读取作业状态的请求会退出。状态栏在检查、提交和审批期间都提供取消入口。
+- 等待人工批准保留独立的审批期限。成功取得作业状态会刷新连接等待时间，连续约 15–20 秒未收到状态响应则结束本地等待。接收端确认请求设备离线且作业 45 秒无活动后，结束未完成的检查和申请，或挂起可续传的空闲作业。
+- 提交和完成回执每次最多等待 15 秒，之后按原作业编号查询状态。已开始的应用由接收端事务收尾。重连后能查到作业已完成时，发送端会补齐历史结果并清理续传记录。
 
 ### 增量与压缩
 
@@ -186,18 +194,18 @@ App 编排层 internal/app (app.go, app_state.go, app_peers.go, app_sync.go, app
 
 更新源是“局域网优先、Gitee 兜底”：
 
-- Gitee release manifest 与已验证局域设备的 `updates/manifest` 并行获取；
+- 并行获取 Gitee 签名清单与已验证局域设备的 `updates/manifest`，按操作系统和架构筛选局域网候选。
 - 相同 sequence 优先 LAN；LAN sequence 更高时选 LAN；Gitee sequence 更高时选 Gitee；
 - 同一 digest 的 LAN peer 会附加到候选，下载先走 LAN，再回落到 Gitee asset URL；
 - Gitee manifest 即使低于当前 sequence 也单独保留，设置页允许显式回退到 Gitee 权威版本；
-- 当前版本对应的签名 manifest 可从发布目录 `update-manifest.json` 或数据目录 `updates/share-manifest.json` 读取，因此较新的 LAN 主机可以直接作为更新源；
+- 主机有当前版本的签名清单和匹配的缓存更新包时，可向同平台设备提供更新。macOS 的共享清单位于 `updates/share-manifest.json`。
 - 未完整下载的候选 manifest 不会对 LAN 公布，避免 peer 只拿到清单却取不到分块。
 
-安装 helper 有界等待旧进程（10 秒），超时终止已 idle 的旧进程；复制/rename/回滚带退避重试，同卷更新文件先 move 再校验；新版本健康检查 120 秒，失败回滚并重启旧版本。详细设计见 [UPDATER.md](UPDATER.md)。
+更新助手在旧进程退出后启动安装。Windows 执行安装器，macOS 交换应用包。新版启动后写入健康标记，助手据此保留新版本或恢复并重启原版本。详细设计见 [UPDATER.md](UPDATER.md)。
 
 ## 数据目录
 
-默认位于可执行文件旁的 `data\`（即 `<exeDir>\data`，显式 `--data` 使用独立目录，不执行默认迁移；首次启动会兼容迁移 `%LOCALAPPDATA%\GeneralStore`、`%LOCALAPPDATA%\LanProjectSync-Go` 和 `%LOCALAPPDATA%\LanProjectSync`）：
+Windows 默认使用可执行文件旁的 `data\`，初次启动兼容迁移旧版 LocalAppData 数据。macOS 默认使用 `~/Library/Application Support/GeneralStore`。显式 `--data` 使用独立目录。
 
 | 文件/目录 | 内容 |
 |---|---|
@@ -209,8 +217,8 @@ App 编排层 internal/app (app.go, app_state.go, app_peers.go, app_sync.go, app
 | `incoming.json`、`outgoing.json` | 接收/发出的作业视图 |
 | `activity.log` | 最近 200 条活动日志 |
 | `terminal-permissions.json` | 终端授权（服务端保存哈希） |
-| `terminal-credentials.dat` | 终端客户端凭据（DPAPI 加密） |
-| `updates/` | 更新偏好、下载分块、就绪的 EXE、`share-manifest.json` |
+| `terminal-credentials.dat` | 由当前平台保护的终端客户端凭据 |
+| `updates/` | 更新偏好、下载分块、就绪的更新包和 `share-manifest.json` |
 | `retries/` | 未应用文件批次的重试计划与失败列表；暂存文件仍在项目 `.lps-transfer-<job>/` |
 
 项目文件本身不在数据目录中；数据目录与项目目录的重叠会被拒绝。
@@ -223,6 +231,4 @@ App 编排层 internal/app (app.go, app_state.go, app_peers.go, app_sync.go, app
 - **更新**：`engine.UpdateProvider` 只暴露清单和分块读取；实际下载/安装由 `updater.Manager` 负责。
 - **界面**：页面在 [App.tsx](../rewrite/frontend/src/App.tsx) 中按路由状态切换；终端工作区与网络设置页为独立页面。
 
-## 非目标
-
-当前实现不提供云同步、跨平台客户端、断点续传之外的增量内容算法（如 rsync delta）、文件锁语义或 ACL 继承。这些属于独立设计议题，不应在未更新协议文档的情况下隐式加入。
+项目文件在用户设备间直接传输。引擎为自己的作业做路径互斥，其他程序仍按本机文件系统的规则使用文件。覆盖时尽量保留目标已有访问权限。

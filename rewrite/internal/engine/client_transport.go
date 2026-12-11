@@ -60,7 +60,7 @@ func (c *Client) request(ctx context.Context, method, route string, body io.Read
 	c.mu.Unlock()
 	if pinned != "" && pinned != fp {
 		res.Body.Close()
-		return nil, "", fmt.Errorf("设备证书已变化，请重新连接")
+		return nil, "", ErrPeerCertificateChanged
 	}
 	return res, nonce, nil
 }
@@ -195,7 +195,19 @@ func (c *Client) responseStream(res *http.Response, nonce string, out any) error
 	return nil
 }
 
-func (c *Client) Call(ctx context.Context, method, route string, obj, out any, grant string) error {
+func (c *Client) Call(ctx context.Context, method, route string, obj, out any, grant string) (err error) {
+	if c.closed.Err() != nil {
+		return ErrPeerDisconnected
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(c.closed, func() { cancel(ErrPeerDisconnected) })
+	defer func() {
+		stop()
+		if err != nil && context.Cause(ctx) == ErrPeerDisconnected {
+			err = ErrPeerDisconnected
+		}
+		cancel(nil)
+	}()
 	if paths := c.CurrentTransferPaths(); paths != nil {
 		return useControlPath(ctx, c, paths, func(client *Client) error {
 			return client.callRaw(ctx, method, route, obj, out, grant)

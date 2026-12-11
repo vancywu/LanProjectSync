@@ -63,6 +63,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "版本信息无效：", e)
 		os.Exit(1)
 	}
+	if handled, err := runHarness(os.Args[1:]); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	args := app.Args{}
 	flag.StringVar(&args.Data, "data", "", "独立数据目录")
 	flag.IntVar(&args.Port, "port", 0, "传输端口")

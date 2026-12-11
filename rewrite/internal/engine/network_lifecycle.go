@@ -179,7 +179,10 @@ func (s *Service) Finish(j *Job, state, message string) {
 		progress.Phase = "done"
 		progress.Speed = 0
 	}
-	record := JobView{ID: j.ID, Name: name, State: state, Message: message, Kind: j.Req.Kind, Direction: j.Req.Direction, Requester: j.Req.Requester, Created: j.Created, Summary: j.Summary, ResultCounts: CountResults(j.Results, len(j.Req.Plan.Actions), state == "complete"), Progress: progress}
+	record := JobView{ID: j.ID, Name: name, State: state, Message: message, Kind: j.Req.Kind, Direction: j.Req.Direction, Requester: j.Req.Requester, Initiator: j.Req.Initiator, Created: j.Created, Summary: j.Summary, ResultCounts: CountResults(j.Results, len(j.Req.Plan.Actions), state == "complete"), Progress: progress}
+	if j.Req.Initiator == InitiatorAgent && j.Req.Kind != "project" {
+		record.ResultCounts.Skipped += len(j.Skip)
+	}
 	found := false
 	for i, v := range s.Completed {
 		if v.ID == j.ID {
@@ -332,12 +335,25 @@ func (s *Service) maintain() {
 			devicesChanged := false
 			expired := []*Job{}
 			expiredResumable := []*Job{}
+			var disconnected []string
 			s.pruneNoncesLocked(now)
 			s.pruneAuthFailuresLocked(now)
 			for id, j := range s.Jobs {
 				if Terminal(j.State) && j.Busy == 0 && !j.Applying && now.Sub(j.Touched) > 30*time.Minute {
 					delete(s.Jobs, id)
 					continue
+				}
+				if j.Req.RequesterID != "" && !s.Peers[j.Req.RequesterID].Connected && now.Sub(j.Touched) >= 45*time.Second {
+					switch j.State {
+					case "waiting", "checking", "resume-waiting":
+						disconnected = append(disconnected, id)
+						continue
+					case "approved", "transferring":
+						if j.Busy == 0 && !j.Applying {
+							disconnected = append(disconnected, id)
+							continue
+						}
+					}
 				}
 				// A resumable job can legitimately sit through a reconnect or
 				// an approval decision. Keep it, but reclaim it after a bounded
@@ -370,6 +386,11 @@ func (s *Service) maintain() {
 				}
 			}
 			s.Mu.Unlock()
+			for _, id := range disconnected {
+				if !s.Suspend(id, "与请求端的连接已断开，可在重连后续传") {
+					s.Cancel(id, false)
+				}
+			}
 			for _, j := range expired {
 				s.Cancel(j.ID, false)
 			}

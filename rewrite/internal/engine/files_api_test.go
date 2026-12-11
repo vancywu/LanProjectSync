@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFileListIsRootConfined(t *testing.T) {
@@ -104,12 +105,49 @@ func TestFileUploadDownloadRoundTrip(t *testing.T) {
 		t.Fatalf("overwrite upload mismatch: %q %v", raw, err)
 	}
 	downloaded := filepath.Join(t.TempDir(), "downloaded.txt")
-	if _, err := client.DownloadFS(context.Background(), "project", "uploaded.txt", downloaded, false); err != nil {
+	if _, err := client.DownloadFS(context.Background(), "project", "uploaded.txt", downloaded, false, false); err != nil {
 		t.Fatal(err)
 	}
 	raw, err = os.ReadFile(downloaded)
 	if err != nil || string(raw) != "file panel overwrite" {
 		t.Fatalf("download content mismatch: %q %v", raw, err)
+	}
+}
+
+func TestDownloadMoveKeepsEditedSource(t *testing.T) {
+	_, remote, _, _, client := fixture(t)
+	put(t, remote, "draft.txt", "first")
+	source := filepath.Join(remote, "draft.txt")
+	local := filepath.Join(t.TempDir(), "draft.txt")
+	edited := false
+	_, err := client.DownloadFS(t.Context(), "project", "draft.txt", local, false, true, func(done, total int64) {
+		if done != total || edited {
+			return
+		}
+		put(t, remote, "draft.txt", "later")
+		modified := time.Now().Add(time.Hour)
+		if err := os.Chtimes(source, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+		edited = true
+	})
+	if !edited || err == nil || !strings.Contains(err.Error(), "源文件已变化") {
+		t.Fatalf("move accepted an edited source: edited=%v err=%v", edited, err)
+	}
+	if raw, err := os.ReadFile(local); err != nil || string(raw) != "first" {
+		t.Fatalf("local file = %q, %v", raw, err)
+	}
+	if raw, err := os.ReadFile(source); err != nil || string(raw) != "later" {
+		t.Fatalf("remote file = %q, %v", raw, err)
+	}
+	if _, err := client.DownloadFS(t.Context(), "project", "draft.txt", local, true, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(source); !os.IsNotExist(err) {
+		t.Fatalf("unchanged source was not moved: %v", err)
+	}
+	if raw, err := os.ReadFile(local); err != nil || string(raw) != "later" {
+		t.Fatalf("moved file = %q, %v", raw, err)
 	}
 }
 

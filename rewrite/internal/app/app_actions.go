@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,40 +17,41 @@ import (
 )
 
 type Command struct {
-	AuthorizeSync        bool     `json:"authorize_sync"`
-	Action               string   `json:"action"`
-	Address              string   `json:"address"`
-	ID                   string   `json:"id"`
-	Kind                 string   `json:"kind"`
-	Project              string   `json:"project"`
-	Remote               string   `json:"remote"`
-	Direction            string   `json:"direction"`
-	Mirror               bool     `json:"mirror"`
-	Selections           []string `json:"selections"`
-	Exclusions           []string `json:"exclusions,omitempty"`
-	Reuse                bool     `json:"reuse"`
-	Path                 string   `json:"path"`
-	Name                 string   `json:"name"`
-	Code                 string   `json:"code"`
-	Parallel             int      `json:"parallel"`
-	BackupEnabled        bool     `json:"backup_enabled"`
-	FullCheck            bool     `json:"full_check"`
-	ResumeEnabled        bool     `json:"resume_enabled"`
-	Port                 int      `json:"port"`
-	LANEnabled           bool     `json:"lan_enabled"`
-	NetBirdManagementURL string   `json:"netbird_management_url"`
-	NetBirdDeviceName    string   `json:"netbird_device_name"`
-	NetBirdSetupKey      string   `json:"netbird_setup_key"`
-	Rules                []string `json:"rules"`
-	FileWrite            *bool    `json:"file_write,omitempty"`
-	AutoCheck            bool     `json:"auto_check"`
-	AutoDownload         bool     `json:"auto_download"`
-	AutoEnabled          bool     `json:"auto_enabled"`
-	AutoWatch            bool     `json:"auto_watch"`
-	AutoSchedule         string   `json:"auto_schedule"`
-	AutoTime             string   `json:"auto_time"`
-	AutoDirection        string   `json:"auto_direction"`
-	AutoConflictKeep     bool     `json:"auto_conflict_keep"`
+	AuthorizeSync        bool                `json:"authorize_sync"`
+	Action               string              `json:"action"`
+	Address              string              `json:"address"`
+	ID                   string              `json:"id"`
+	Kind                 string              `json:"kind"`
+	Project              string              `json:"project"`
+	Remote               string              `json:"remote"`
+	Direction            string              `json:"direction"`
+	Mirror               bool                `json:"mirror"`
+	Selections           []string            `json:"selections"`
+	Exclusions           []string            `json:"exclusions,omitempty"`
+	Reuse                bool                `json:"reuse"`
+	Path                 string              `json:"path"`
+	Name                 string              `json:"name"`
+	Code                 string              `json:"code"`
+	Parallel             int                 `json:"parallel"`
+	BackupEnabled        bool                `json:"backup_enabled"`
+	FullCheck            bool                `json:"full_check"`
+	ResumeEnabled        bool                `json:"resume_enabled"`
+	Port                 int                 `json:"port"`
+	LANEnabled           bool                `json:"lan_enabled"`
+	NetBirdManagementURL string              `json:"netbird_management_url"`
+	NetBirdDeviceName    string              `json:"netbird_device_name"`
+	NetBirdSetupKey      string              `json:"netbird_setup_key"`
+	Rules                []string            `json:"rules"`
+	FileWrite            *bool               `json:"file_write,omitempty"`
+	AutoCheck            bool                `json:"auto_check"`
+	AutoDownload         bool                `json:"auto_download"`
+	AutoEnabled          bool                `json:"auto_enabled"`
+	AutoWatch            bool                `json:"auto_watch"`
+	AutoSchedule         string              `json:"auto_schedule"`
+	AutoTime             string              `json:"auto_time"`
+	AutoDirection        string              `json:"auto_direction"`
+	AutoConflictKeep     bool                `json:"auto_conflict_keep"`
+	Agent                *engine.AgentConfig `json:"agent,omitempty"`
 }
 
 func (a *App) Action(cmd Command) error {
@@ -63,6 +66,9 @@ func (a *App) Action(cmd Command) error {
 // 的行为悄悄分叉。表外的命令一律按无效处理。
 func (a *App) actions() map[string]func(Command) error {
 	return map[string]func(Command) error{
+		"agent-settings":            a.actionAgentSettings,
+		"agent-approve-transfer":    a.actionAgentTransferDecision,
+		"agent-reject-transfer":     a.actionAgentTransferDecision,
 		"netbird-start":             a.actionNetBirdStart,
 		"netbird-stop":              a.actionNetBirdStop,
 		"netbird-refresh":           a.actionNetBirdRefresh,
@@ -220,7 +226,7 @@ func (a *App) actionInstallUpdate(cmd Command) error {
 	if err := os.MkdirAll(updatesDir, 0700); err != nil {
 		return err
 	}
-	manifestPath := filepath.Join(updatesDir, "update-manifest.json")
+	manifestPath := filepath.Join(updatesDir, updater.InstallManifestName)
 	if err := os.WriteFile(manifestPath, artifact.Envelope, 0600); err != nil {
 		return fmt.Errorf("保存已验签的更新清单失败：%w", err)
 	}
@@ -414,9 +420,18 @@ func (a *App) actionForgetPeer(cmd Command) error {
 	a.cfg.ForgetPeer(address, id)
 	if id != "" {
 		delete(a.service.Peers, id)
+		if _, allowed := a.cfg.Agent.Peers[id]; allowed {
+			a.cfg.Agent.Peers = maps.Clone(a.cfg.Agent.Peers)
+			delete(a.cfg.Agent.Peers, id)
+		}
+		matches := func(grant engine.AgentSyncGrant) bool { return grant.PeerID == id }
+		a.cfg.Agent.PushGrants = slices.DeleteFunc(slices.Clone(a.cfg.Agent.PushGrants), matches)
+		a.cfg.Agent.PullGrants = slices.DeleteFunc(slices.Clone(a.cfg.Agent.PullGrants), matches)
+		a.cfg.Agent.SendGrants = slices.DeleteFunc(slices.Clone(a.cfg.Agent.SendGrants), func(grant engine.AgentSendGrant) bool { return grant.PeerID == id })
 	}
 	err := a.save()
 	a.service.Mu.Unlock()
+	a.cancelAgentTransferForPeer(id)
 	a.dropTerminalPeers(address, id)
 	if err != nil {
 		return err
@@ -556,15 +571,17 @@ func (a *App) actionApprove(cmd Command) error {
 	approve := func() error {
 		a.service.Mu.Lock()
 		j := a.service.Jobs[cmd.ID]
-		a.service.Mu.Unlock()
 		if j == nil {
+			a.service.Mu.Unlock()
 			return fmt.Errorf("申请不存在")
 		}
-		if j.State == "resume-waiting" {
+		state, kind := j.State, j.Req.Kind
+		a.service.Mu.Unlock()
+		if state == "resume-waiting" {
 			return a.service.ApproveResume(cmd.ID)
 		}
 		dest := cmd.Path
-		if j.Req.Kind != "project" && dest == "" {
+		if kind != "project" && dest == "" {
 			var e error
 			a.approvalPicker.Lock()
 			dest, e = a.Pick("directory")

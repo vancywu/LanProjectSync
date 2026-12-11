@@ -6,7 +6,10 @@ import (
 	"strings"
 )
 
-const shareManifestName = "share-manifest.json"
+const (
+	shareManifestName   = "share-manifest.json"
+	InstallManifestName = "update-manifest.json"
+)
 
 // loadLocalManifest lets this host advertise the exact signed release it is
 // currently running. Without this, a newer host that has no pending candidate
@@ -22,24 +25,11 @@ func (m *Manager) loadLocalManifest() {
 	if err != nil {
 		return
 	}
-	type manifestCandidate struct {
-		path string
-		raw  []byte
-	}
-	paths := []string{filepath.Join(m.data, shareManifestName)}
-	var candidates []manifestCandidate
-	for _, path := range paths {
-		if raw, readErr := os.ReadFile(path); readErr == nil {
-			candidates = append(candidates, manifestCandidate{path: path, raw: raw})
-		}
-	}
 	sidecar := filepath.Join(filepath.Dir(exe), m.manifest)
-	if raw, readErr := os.ReadFile(sidecar); readErr == nil {
-		candidates = append(candidates, manifestCandidate{path: sidecar, raw: raw})
-	}
-	for _, candidate := range candidates {
-		raw := candidate.raw
-		if len(raw) == 0 || len(raw) > MaxManifest {
+	paths := []string{filepath.Join(m.data, shareManifestName), filepath.Join(m.data, InstallManifestName), sidecar}
+	for _, candidate := range paths {
+		raw, err := os.ReadFile(candidate)
+		if err != nil || len(raw) == 0 || len(raw) > MaxManifest {
 			continue
 		}
 		verified, verifyErr := VerifyInstalled(raw, m.key)
@@ -65,8 +55,8 @@ func (m *Manager) loadLocalManifest() {
 		}
 		m.local = &verified
 		m.localPath = assetPath
-		if candidate.path != filepath.Join(m.data, shareManifestName) {
-			_ = os.WriteFile(filepath.Join(m.data, shareManifestName), raw, 0600)
+		if candidate == sidecar {
+			m.persistShareManifest(verified)
 		}
 		return
 	}

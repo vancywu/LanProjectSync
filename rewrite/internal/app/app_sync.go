@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -38,12 +38,12 @@ func (a *App) transferSettings() (parallel int, backup bool) {
 
 func (a *App) prepare(ctx context.Context, cmd Command) error {
 	a.mu.Lock()
-	client, peer := a.client, a.peer
+	client, peer, generation := a.client, a.peer, a.generation
 	a.mu.Unlock()
 	if client == nil || peer == nil {
 		return fmt.Errorf("请先连接设备")
 	}
-	report, finish := a.relay(ctx, client, "walk", false)
+	report, finish := a.relay(ctx, client, "walk", false, "", nil)
 	defer finish()
 	kind := cmd.Kind
 	if kind == "" {
@@ -56,53 +56,47 @@ func (a *App) prepare(ctx context.Context, cmd Command) error {
 	if direction != "push" && direction != "pull" {
 		return fmt.Errorf("同步方向无效")
 	}
-	state := prepareState{}
 	p := &Preview{ID: engine.ID(), Kind: kind, PID: cmd.Project, RID: cmd.Remote, Direction: direction, Client: client}
-	var e error
 	if kind == "file" || kind == "directory" {
-		state, e = a.prepareStandalone(ctx, &cmd, kind, client, p, report)
+		state, err := a.prepareStandalone(ctx, &cmd, kind, client, p, report)
+		if err != nil {
+			return err
+		}
+		if err := planSyncPreview(ctx, p, state, cmd.Selections, cmd.Exclusions, cmd.Mirror, false, peer.Capabilities); err != nil {
+			return err
+		}
 	} else {
-		state, e = a.prepareProject(ctx, &cmd, direction, client, peer, p, report)
+		if err := a.prepareProject(ctx, cmd, peer, p, report); err != nil {
+			return err
+		}
 	}
-	if e != nil {
-		return e
-	}
-	fullCheck, _ := a.syncOptions()
-	quickPlan := p.Kind != "file" && p.Kind != "directory" && !fullCheck && client.Info.Capabilities["quick_sync"]
-	plan, e := engine.BuildPlanModeSkippedExcluded(state.source, state.target, cmd.Selections, cmd.Exclusions, cmd.Mirror, quickPlan, state.sourceSkipped, state.targetSkipped)
-	if e != nil {
-		return e
-	}
-	if len(plan.Skipped) > 0 && !client.Info.Capabilities["skip_links"] {
-		return fmt.Errorf("对端版本不支持链接跳过，请先更新两端软件")
-	}
-	if engine.SkippedNeedsV2(plan.Skipped) && !client.Info.Capabilities["skip_invalid_names"] {
-		return fmt.Errorf("对端版本不支持无效 Windows 名称跳过，请先更新两端软件")
-	}
-	p.Plan = plan
-	p.Metrics = engine.Summary(plan)
+	plan := p.Plan
 	a.mu.Lock()
+	if a.generation != generation {
+		a.mu.Unlock()
+		return fmt.Errorf("设备已切换，请重新检查")
+	}
 	a.preview = p
 	a.message = "请确认传输内容"
 	if len(plan.Actions) == 0 {
 		a.message = "所选内容已同步"
 		if len(plan.Skipped) > 0 {
-			a.message = "所选内容仅包含已跳过的链接、保留名称或无效路径"
+			a.message = "所选内容仅包含已跳过的路径"
 		}
 	} else if len(plan.Skipped) > 0 {
-		a.message = fmt.Sprintf("请确认传输内容（已跳过 %d 项链接、保留名称或无效路径）", len(plan.Skipped))
+		a.message = fmt.Sprintf("请确认传输内容（已跳过 %d 个路径）", len(plan.Skipped))
 	}
 	a.mu.Unlock()
-	if len(state.warnings) > 0 {
-		limit := len(state.warnings)
+	if len(plan.Skipped) > 0 {
+		limit := len(plan.Skipped)
 		if limit > 10 {
 			limit = 10
 		}
-		for _, name := range state.warnings[:limit] {
-			a.Log("已跳过链接、保留名称或无效 Windows 路径：" + name)
+		for _, name := range plan.Skipped[:limit] {
+			a.Log("已跳过路径：" + name)
 		}
-		if len(state.warnings) > limit {
-			a.Log(fmt.Sprintf("已跳过 %d 项链接、保留名称或无效路径", len(state.warnings)))
+		if len(plan.Skipped) > limit {
+			a.Log(fmt.Sprintf("已跳过 %d 个路径", len(plan.Skipped)))
 		}
 	}
 	a.changed()
@@ -115,7 +109,6 @@ type prepareState struct {
 	target        engine.Manifest
 	sourceSkipped []string
 	targetSkipped []string
-	warnings      []string
 }
 
 // prepareStandalone 处理单文件/单目录：扫描选中项并用文件夹名做前缀。
@@ -174,7 +167,6 @@ func (a *App) prepareStandalone(ctx context.Context, cmd *Command, kind string, 
 		for i := range skipped {
 			skipped[i] = name + "/" + skipped[i]
 		}
-		st.warnings = skipped
 		st.sourceSkipped = skipped
 		st.source = make(engine.Manifest, len(children)+1)
 		st.source[name] = engine.Entry{Kind: "dir"}
@@ -188,27 +180,20 @@ func (a *App) prepareStandalone(ctx context.Context, cmd *Command, kind string, 
 	return st, nil
 }
 
-// prepareProject 处理项目同步：解析规则并并行扫描两端。
-func (a *App) prepareProject(ctx context.Context, cmd *Command, direction string, client *engine.Client, peer *engine.Info, p *Preview, report engine.Reporter) (prepareState, error) {
-	var st prepareState
+func (a *App) prepareProject(ctx context.Context, cmd Command, peer *engine.Info, p *Preview, report engine.Reporter) error {
 	a.service.Mu.Lock()
 	project, ok := a.cfg.Projects[cmd.Project]
 	fullCheck, parallel := a.cfg.FullCheck, a.cfg.Parallel
 	a.service.Mu.Unlock()
 	if !ok {
-		return st, fmt.Errorf("请选择本机项目")
+		return fmt.Errorf("请选择本机项目")
 	}
-	var remote *engine.RemoteProject
-	for i := range peer.Projects {
-		if peer.Projects[i].ID == cmd.Remote {
-			remote = &peer.Projects[i]
-		}
-	}
-	if remote == nil {
-		return st, fmt.Errorf("请选择对端项目")
+	remote, ok := findRemoteProject(peer.Projects, cmd.Remote)
+	if !ok {
+		return fmt.Errorf("请选择对端项目")
 	}
 	if e := a.service.RecoveryError(project.Path); e != nil {
-		return st, e
+		return e
 	}
 	a.service.Mu.Lock()
 	mapping := a.cfg.Mappings[peer.ID]
@@ -223,69 +208,34 @@ func (a *App) prepareProject(ctx context.Context, cmd *Command, direction string
 	a.service.Mu.Unlock()
 	rules, e := engine.MergeRules(project.Excludes, remote.Excludes)
 	if e != nil {
-		return st, e
+		return e
 	}
 	project.Excludes = rules
 	p.Project = project
 	p.Name = project.Name
-	scanRoot := project.Path
 	p.SourceRoot = project.Path
-	quick := !fullCheck && client.Info.Capabilities["quick_sync"]
-	key := fmt.Sprintf("%s|%s|%s|%t", cmd.Project, cmd.Remote, client.Address, quick)
+	quick := !fullCheck && peer.Capabilities["quick_sync"]
+	key := fmt.Sprintf("%s|%s|%s|%t", cmd.Project, cmd.Remote, peer.ID, quick)
 	a.mu.Lock()
 	cached := cmd.Reuse && a.scanKey == key && a.local != nil && a.remote != nil
-	local, remoteM := a.local, a.remote
-	localSkipped, remoteSkipped := a.localSkipped, a.remoteSkipped
+	state := prepareState{source: a.local, target: a.remote, sourceSkipped: a.localSkipped, targetSkipped: a.remoteSkipped}
 	a.mu.Unlock()
 	if !cached {
-		localSkipped, remoteSkipped = nil, nil
-		var wg sync.WaitGroup
-		wg.Add(2)
-		var le, re error
-		go func() {
-			defer wg.Done()
-			local, localSkipped, le = engine.Scan(ctx, scanRoot, rules, quick, parallel, a.cache, func(p engine.Progress) {
-				if p.Phase == "complete" {
-					p.Phase = "peer-wait"
-				}
-				report(p)
-			})
-		}()
-		go func() {
-			defer wg.Done()
-			remoteM, remoteSkipped, re = client.ManifestMode(ctx, cmd.Remote, rules, quick)
-		}()
-		wg.Wait()
-		if le != nil {
-			return st, le
-		}
-		if re != nil {
-			return st, re
+		state, e = scanProjectPair(ctx, p.Client, project, remote.ID, quick, parallel, a.cache, report)
+		if e != nil {
+			return e
 		}
 		a.mu.Lock()
-		a.scanKey = key
-		a.local = local
-		a.remote = remoteM
-		a.localSkipped = localSkipped
-		a.remoteSkipped = remoteSkipped
+		if a.client == p.Client {
+			a.scanKey = key
+			a.local, a.remote = state.source, state.target
+			a.localSkipped, a.remoteSkipped = state.sourceSkipped, state.targetSkipped
+		}
 		a.mu.Unlock()
 	}
-	st.source, st.target = local, remoteM
-	st.sourceSkipped, st.targetSkipped = localSkipped, remoteSkipped
-	if direction == "pull" {
-		st.source, st.target = st.target, st.source
-		st.sourceSkipped, st.targetSkipped = st.targetSkipped, st.sourceSkipped
-	}
-	st.warnings = append(append([]string{}, localSkipped...), remoteSkipped...)
-	if len(cmd.Selections) == 0 {
-		cmd.Selections = []string{""}
-	}
-	return st, nil
+	return planSyncPreview(ctx, p, state, cmd.Selections, cmd.Exclusions, cmd.Mirror, quick, peer.Capabilities)
 }
 
-// previewRows builds the confirmation list. A directory can be both an action
-// (mkdir/delete) and a scope row used for "select whole folder". Merge those
-// into one row so the review table never shows the same directory twice.
 func isResumeGone(err error) bool {
 	if err == nil {
 		return false
@@ -355,6 +305,8 @@ func queryJobStatus(ctx context.Context, client *engine.Client, jobID string, st
 	return client.Call(requestCtx, "GET", "/jobs/"+jobID, nil, state, "")
 }
 
+const controlLinkTimeout = 15 * time.Second
+
 func retryIdempotentControlCall(ctx context.Context, client *engine.Client, method, route string, obj, out any, grant string) error {
 	delays := [...]time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second}
 	for attempt := 0; ; attempt++ {
@@ -368,7 +320,7 @@ func retryIdempotentControlCall(ctx context.Context, client *engine.Client, meth
 	}
 }
 
-func (a *App) resumeTransfer(ctx context.Context, id string) error {
+func (a *App) resumeTransfer(ctx context.Context, id string) (err error) {
 	a.mu.Lock()
 	client := a.client
 	var resume TransferResume
@@ -413,9 +365,17 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 			_ = client.Call(q, "POST", "/jobs/"+id+"/cancel", nil, nil, "")
 		}
 	}()
+	var state engine.Status
 	var reply engine.ResumeReply
 	if err := retryIdempotentControlCall(ctx, client, "POST", "/jobs/"+id+"/resume-request", nil, nil, resume.Grant); err != nil {
-		if isResumeGone(err) {
+		if !isResumeGone(err) {
+			return err
+		}
+		// The receiver may already have committed the job before the old connection was lost.
+		if probeErr := queryJobStatus(ctx, client, id, &state); probeErr != nil && !isResumeGone(probeErr) {
+			return fmt.Errorf("无法确认对端续传状态：%w", probeErr)
+		}
+		if state.State != "complete" {
 			// A record left by a terminal/removed peer job otherwise stays in
 			// the history forever and every retry only produces a delete
 			// prompt. Remove the pointer first, then cascade local stage cleanup.
@@ -424,16 +384,19 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 			}
 			return fmt.Errorf("对端续传会话已失效，已清理本地记录；请重新检查并开始新的同步")
 		}
-		return err
 	}
-	var state engine.Status
 	approved := false
 	reqKind := resume.Kind
 	if reqKind == "" {
 		reqKind = "project"
 	}
+	reportPlan := resume.Plan
+	if len(resume.DestinationSkipped) > 0 {
+		reportPlan.Actions = slices.Concat(resume.Plan.Actions, resume.DestinationSkipped)
+	}
 	out := engine.JobView{
 		ID:        id,
+		Initiator: resume.Initiator,
 		Name:      resume.Project,
 		Kind:      reqKind,
 		Direction: resume.Direction,
@@ -447,23 +410,47 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	a.outgoing[id] = out
 	a.mu.Unlock()
 	a.changed()
+	defer func() {
+		if err == nil || out.State != "resume-waiting" {
+			return
+		}
+		out.State, out.Message = "interrupted", err.Error()
+		a.mu.Lock()
+		a.outgoing[id] = out
+		saved := a.snapshotOutgoingLocked()
+		a.mu.Unlock()
+		a.writeOutgoingSnapshot(saved)
+		a.changed()
+	}()
 	deadline := time.Now().Add(10 * time.Minute)
+	lastReply := time.Now()
 	for time.Now().Before(deadline) {
-		if err := queryJobStatus(ctx, client, id, &state); err != nil {
-			if isResumeGone(err) {
+		var pollErr error
+		if state.State != "complete" {
+			pollErr = queryJobStatus(ctx, client, id, &state)
+		}
+		if pollErr != nil {
+			if ctx.Err() != nil {
+				return engine.ContextError(ctx)
+			}
+			if isResumeGone(pollErr) {
 				if removeErr := a.dropResumeAndArtifacts(resume, client, true); removeErr != nil {
 					a.Log("清理失效续传记录失败：" + removeErr.Error())
 				}
 				return fmt.Errorf("对端续传会话已失效，已清理本地记录；请重新检查并开始新的同步")
 			}
-			if engine.IsRetryableTransferError(err) {
+			if engine.IsRetryableTransferError(pollErr) {
+				if time.Since(lastReply) >= controlLinkTimeout {
+					return fmt.Errorf("等待对端同意续传：%w", engine.ErrPeerDisconnected)
+				}
 				if waitErr := waitControlRetry(ctx, time.Second); waitErr != nil {
 					return waitErr
 				}
 				continue
 			}
-			return err
+			return pollErr
 		}
+		lastReply = time.Now()
 		switch state.State {
 		case "approved", "transferring":
 			approved = true
@@ -475,9 +462,12 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 			}
 			out.State = "complete"
 			out.Message = msg
+			results := appendDestinationSkips(state.Results, resume.DestinationSkipped)
+			out.ResultCounts = engine.CountResults(results, len(reportPlan.Actions), true)
+			out.ResultCounts.Skipped += len(resume.Plan.Skipped)
 			a.mu.Lock()
 			a.outgoing[id] = out
-			a.lastResult = &TransferResult{ID: id, Name: resume.Project, Direction: resume.Direction, State: "complete", Message: msg, Summary: engine.Summary(resume.Plan), Plan: resume.Plan, Results: state.Results, Created: engine.Now()}
+			a.lastResult = &TransferResult{ID: id, Name: resume.Project, Direction: resume.Direction, State: "complete", Message: msg, Summary: engine.Summary(reportPlan), Plan: reportPlan, Results: results, Created: engine.Now()}
 			saved := a.snapshotOutgoingLocked()
 			a.mu.Unlock()
 			a.writeOutgoingSnapshot(saved)
@@ -578,7 +568,7 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	a.transferGrant = reply.Grant
 	a.mu.Unlock()
 	a.changed()
-	report, finish := a.relay(ctx, client, "transfer", false, id)
+	report, finish := a.relay(ctx, client, "transfer", false, id, nil)
 	defer finish()
 	parallel, backup := a.transferSettings()
 	result, err := engine.TransferControlled(ctx, client, id, resume.SourceRoot, a.data, remaining, resume.Direction, reply.Grant, resume.Rules, parallel, a.cache, ctl, report, engine.TransferOptions{
@@ -591,6 +581,11 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 			return nil
 		}(),
 	})
+	if err != nil && resume.Initiator == engine.InitiatorAgent && result.LocalApplied {
+		result.Message = agentPullFinishUnconfirmed.Message
+		a.Log(result.Message)
+		err = nil
+	}
 	if err == nil {
 		resumeSessionActive = false
 	}
@@ -604,12 +599,14 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 		if errors.Is(err, engine.ErrCancelled) {
 			out.State = "cancelled"
 			out.Message = "已取消"
+		} else if errors.Is(err, engine.ErrPeerDisconnected) {
+			out.State, out.Message = "interrupted", "与对端连接已断开，可从历史继续"
 		} else {
 			out.State = "failed"
 			out.Message = err.Error()
 		}
 		a.outgoing[id] = out
-		a.lastResult = &TransferResult{ID: id, Name: resume.Project, Direction: resume.Direction, State: "failed", Message: err.Error(), Summary: engine.Summary(resume.Plan), Plan: resume.Plan, Created: engine.Now()}
+		a.lastResult = &TransferResult{ID: id, Name: resume.Project, Direction: resume.Direction, State: out.State, Message: out.Message, Summary: engine.Summary(reportPlan), Plan: reportPlan, Results: appendDestinationSkips(result.Results, resume.DestinationSkipped), Created: engine.Now()}
 		saved := a.snapshotOutgoingLocked()
 		a.mu.Unlock()
 		a.writeOutgoingSnapshot(saved)
@@ -622,8 +619,11 @@ func (a *App) resumeTransfer(ctx context.Context, id string) error {
 	}
 	out.State = "complete"
 	out.Message = msg
+	results := appendDestinationSkips(result.Results, resume.DestinationSkipped)
+	out.ResultCounts = engine.CountResults(results, len(reportPlan.Actions), true)
+	out.ResultCounts.Skipped += len(resume.Plan.Skipped)
 	a.outgoing[id] = out
-	a.lastResult = &TransferResult{ID: id, Name: resume.Project, Direction: resume.Direction, State: "complete", Message: result.Message, Summary: engine.Summary(resume.Plan), Plan: resume.Plan, Results: result.Results, Created: engine.Now()}
+	a.lastResult = &TransferResult{ID: id, Name: resume.Project, Direction: resume.Direction, State: "complete", Message: result.Message, Summary: engine.Summary(reportPlan), Plan: reportPlan, Results: results, Created: engine.Now()}
 	saved := a.snapshotOutgoingLocked()
 	a.mu.Unlock()
 	a.writeOutgoingSnapshot(saved)
@@ -717,9 +717,11 @@ func (a *App) lockTransferPaths(root string, selections []string) (func(), error
 
 // waitApproval 轮询对端作业状态，直到批准/暂停或超时。
 func waitApproval(ctx context.Context, c *engine.Client, jobID string) (engine.Status, error) {
+	const approvalWait = 610 * time.Second
 	var deadline time.Time
 	var state engine.Status
 	wait := 150 * time.Millisecond
+	lastReply := time.Now()
 	for {
 		if e := engine.ContextError(ctx); e != nil {
 			return state, e
@@ -731,6 +733,9 @@ func waitApproval(ctx context.Context, c *engine.Client, jobID string) (engine.S
 			if !engine.IsRetryableTransferError(e) {
 				return state, e
 			}
+			if time.Since(lastReply) >= controlLinkTimeout {
+				return state, fmt.Errorf("等待对端批准：%w", engine.ErrPeerDisconnected)
+			}
 			if !deadline.IsZero() && time.Now().After(deadline) {
 				return state, fmt.Errorf("等待对端批准超时")
 			}
@@ -739,6 +744,7 @@ func waitApproval(ctx context.Context, c *engine.Client, jobID string) (engine.S
 			}
 			continue
 		}
+		lastReply = time.Now()
 		if state.State == "approved" || state.State == "paused" {
 			return state, nil
 		}
@@ -752,7 +758,7 @@ func waitApproval(ctx context.Context, c *engine.Client, jobID string) (engine.S
 			if state.AutoApproved {
 				deadline = time.Time{}
 			} else if deadline.IsZero() {
-				deadline = time.Now().Add(610 * time.Second)
+				deadline = time.Now().Add(approvalWait)
 			}
 		default:
 			return state, fmt.Errorf("对端申请状态异常：%s", state.State)
@@ -790,7 +796,7 @@ func (a *App) autoApprovalToken(p *Preview) (string, error) {
 func (a *App) snapshotOutgoingLocked() map[string]engine.JobView {
 	saved := map[string]engine.JobView{}
 	for id, v := range a.outgoing {
-		if engine.Terminal(v.State) {
+		if engine.Terminal(v.State) || v.State == "interrupted" {
 			saved[id] = v
 		}
 	}
@@ -814,14 +820,31 @@ func (a *App) submit(ctx context.Context, id string) (engine.Status, error) {
 	if len(p.Plan.Actions) == 0 {
 		return engine.Status{}, fmt.Errorf("无需同步")
 	}
-	requestID := engine.ID()
-	report, finish := a.relay(ctx, p.Client, "request", true, requestID)
-	defer finish()
-	unlockPaths, lockErr := a.lockPreviewPaths(p)
-	if lockErr != nil {
-		return engine.Status{}, lockErr
+	req := a.syncRequest(p, engine.ID())
+	if req.Kind == "project" && p.Client.Info.Capabilities["auto_approval"] {
+		token, err := a.autoApprovalToken(p)
+		if err != nil && !errors.Is(err, terminal.ErrVaultUnsupported) {
+			return engine.Status{}, fmt.Errorf("读取自动批准凭据失败：%w", err)
+		}
+		if err == nil {
+			req.AutoToken = token
+		}
 	}
-	defer unlockPaths()
+	result, err := a.transferPreview(ctx, p, req, nil)
+	if err == nil {
+		a.mu.Lock()
+		a.message = result.Message
+		if a.preview == p {
+			a.preview = nil
+			a.clearManifestCacheLocked()
+		}
+		a.mu.Unlock()
+		a.changed()
+	}
+	return result, err
+}
+
+func (a *App) syncRequest(p *Preview, requestID string) engine.Request {
 	a.service.Mu.Lock()
 	requester, requesterID, resumeEnabled := a.cfg.Name, a.cfg.ID, a.cfg.ResumeEnabled
 	a.service.Mu.Unlock()
@@ -837,15 +860,17 @@ func (a *App) submit(ctx context.Context, id string) (engine.Status, error) {
 	}
 	resumableKind := req.Kind == "project" || p.Direction == "push" && (req.Kind == "single-file" || req.Kind == "single-directory")
 	req.Resume = resumeEnabled && p.Client.Info.Capabilities["resume_large"] && resumableKind
-	if req.Kind == "project" && p.Client.Info.Capabilities["auto_approval"] {
-		token, tokenErr := a.autoApprovalToken(p)
-		if tokenErr != nil && !errors.Is(tokenErr, terminal.ErrVaultUnsupported) {
-			return engine.Status{}, fmt.Errorf("读取自动批准凭据失败：%w", tokenErr)
-		}
-		if tokenErr == nil {
-			req.AutoToken = token
-		}
+	return req
+}
+
+func (a *App) transferPreview(ctx context.Context, p *Preview, req engine.Request, observe engine.Reporter) (result engine.Status, err error) {
+	agent := req.Initiator == engine.InitiatorAgent
+	unlockPaths, lockErr := a.lockPreviewPaths(p)
+	if lockErr != nil {
+		return engine.Status{}, lockErr
 	}
+	defer unlockPaths()
+	a.report(engine.Progress{TaskID: req.RequestID, Phase: "request"})
 	var response struct {
 		ID string `json:"id"`
 	}
@@ -856,17 +881,42 @@ func (a *App) submit(ctx context.Context, id string) (engine.Status, error) {
 			break
 		}
 		if ctx.Err() != nil {
-			return engine.Status{}, engine.ErrCancelled
+			break
 		}
 		if !engine.IsRetryableTransferError(e) {
 			break
 		}
-		time.Sleep(time.Duration(i+1) * 250 * time.Millisecond)
+		if err := waitControlRetry(ctx, time.Duration(i+1)*250*time.Millisecond); err != nil {
+			e = err
+			break
+		}
 	}
 	if e != nil {
-		return engine.Status{}, e
+		switch {
+		case agent && ctx.Err() != nil:
+			return cancelAgentPeerTransfer(p.Client, req.RequestID, false)
+		case ctx.Err() != nil:
+			return engine.Status{}, engine.ErrCancelled
+		case agent && engine.IsRetryableTransferError(e):
+			probe, stop := context.WithTimeout(ctx, 5*time.Second)
+			var existing engine.Status
+			queryErr := queryJobStatus(probe, p.Client, req.RequestID, &existing)
+			stop()
+			if queryErr != nil {
+				settled, settleErr := cancelAgentPeerTransfer(p.Client, req.RequestID, false)
+				if settleErr != nil || ctx.Err() != nil {
+					return settled, settleErr
+				}
+				return engine.Status{}, e
+			}
+			response.ID = existing.ID
+		default:
+			return engine.Status{}, e
+		}
 	}
-	out := engine.JobView{ID: response.ID, Name: p.Name, Kind: req.Kind, Direction: p.Direction, Requester: requester, Created: engine.Now(), Summary: p.Metrics, State: "waiting", Outgoing: true}
+	report, finish := a.relay(ctx, p.Client, "approval", true, req.RequestID, observe)
+	defer finish()
+	out := engine.JobView{ID: response.ID, Name: p.Name, Kind: req.Kind, Direction: p.Direction, Requester: req.Requester, Initiator: req.Initiator, Created: engine.Now(), Summary: p.Metrics, State: "waiting", Outgoing: true}
 	transferCtl := engine.NewTransferControl()
 	a.mu.Lock()
 	a.outgoing[out.ID] = out
@@ -879,26 +929,68 @@ func (a *App) submit(ctx context.Context, id string) (engine.Status, error) {
 	cancelled := false
 	resumeSaved := false
 	transferStarted := time.Now()
-	var transferStatus engine.Status
+	plan := p.Plan
+	var approvalSkipped []engine.Action
 	defer func() {
+		if agent && failed {
+			switch {
+			case ctx.Err() != nil || cancelled:
+				if observe != nil {
+					observe(engine.Progress{TaskID: response.ID, Phase: "cancel-requested"})
+				}
+				result, err = cancelAgentPeerTransfer(p.Client, response.ID, true)
+				failed = result.State != "complete"
+			case resumeSaved && !engine.Terminal(result.State):
+				result.State, result.Message = "interrupted", "传输中断，可从历史继续"
+			case !engine.Terminal(result.State):
+				settled, settleErr := cancelAgentPeerTransfer(p.Client, response.ID, true)
+				if settleErr != nil {
+					result, err = settled, settleErr
+				} else if settled.State == "complete" {
+					result, err, failed = settled, nil, false
+				}
+			}
+			if resumeSaved && engine.Terminal(result.State) {
+				if removeErr := a.removeResume(response.ID); removeErr != nil {
+					a.Log("清理续传记录失败：" + removeErr.Error())
+				}
+			}
+		}
+		result.ID = response.ID
+		resultPlan := plan
+		if agent {
+			result.Results = appendDestinationSkips(result.Results, approvalSkipped)
+			resultPlan = p.Plan
+		}
 		a.mu.Lock()
 		out.State = "complete"
-		out.Message = strings.TrimSpace(transferStatus.Message)
+		out.Message = strings.TrimSpace(result.Message)
 		if out.Message == "" {
 			out.Message = "已完成"
 		}
 		if failed {
-			if cancelled || ctx.Err() != nil || errors.Is(ctx.Err(), context.Canceled) {
+			if agent {
+				switch result.State {
+				case "cancelled", "rejected", "expired", "interrupted":
+					out.State = result.State
+				case "cancel_requested":
+					out.State, out.Message = "failed", "已请求取消，等待对端确认"
+				default:
+					out.State, out.Message = "failed", "传输未完成"
+				}
+			} else if cancelled || ctx.Err() != nil || errors.Is(ctx.Err(), context.Canceled) {
 				out.State = "cancelled"
 				out.Message = "已取消"
+			} else if resumeSaved && errors.Is(err, engine.ErrPeerDisconnected) {
+				out.State, out.Message = "interrupted", "与对端连接已断开，可从历史继续"
 			} else {
 				out.State = "failed"
 				out.Message = "传输未完成"
 			}
 		}
-		counts := engine.CountResults(transferStatus.Results, len(p.Plan.Actions), out.State == "complete")
+		counts := engine.CountResults(result.Results, len(resultPlan.Actions), out.State == "complete")
 		out.ResultCounts = counts
-		a.lastResult = &TransferResult{ID: out.ID, Name: p.Name, Direction: p.Direction, State: out.State, Message: out.Message, Summary: p.Metrics, Plan: p.Plan, Results: transferStatus.Results, Created: engine.Now()}
+		a.lastResult = &TransferResult{ID: out.ID, Name: p.Name, Direction: p.Direction, State: out.State, Message: out.Message, Summary: p.Metrics, Plan: resultPlan, Results: result.Results, Created: engine.Now()}
 		a.outgoing[out.ID] = out
 		if a.transferID == out.ID {
 			a.transferID = ""
@@ -919,11 +1011,15 @@ func (a *App) submit(ctx context.Context, id string) (engine.Status, error) {
 		if out.State == "cancelled" {
 			level, event = "warn", "transfer.cancelled"
 		}
-		a.logJobEvent(level, event, out.Message, out.ID, p.PID, p.Direction, out.State, transferStarted, nil)
-		for _, detail := range summarizeResultReasons(transferStatus.Results, 5) {
+		var fields map[string]any
+		if agent {
+			fields = map[string]any{"initiator": req.Initiator}
+		}
+		a.logJobEvent(level, event, out.Message, out.ID, p.PID, p.Direction, out.State, transferStarted, fields)
+		for _, detail := range summarizeResultReasons(result.Results, 5) {
 			a.Log(detail)
 		}
-		if failed {
+		if failed && !agent {
 			if !cancelled && resumeSaved {
 				// Keep the remote stage and grant so an explicit resume can reuse it.
 				a.changed()
@@ -937,7 +1033,11 @@ func (a *App) submit(ctx context.Context, id string) (engine.Status, error) {
 	report(engine.Progress{Phase: "approval"})
 	state, approveErr := waitApproval(ctx, p.Client, response.ID)
 	if approveErr != nil {
-		return engine.Status{}, approveErr
+		if agent && req.Kind != "project" && state.State == "complete" {
+			failed = false
+			return state, nil
+		}
+		return state, approveErr
 	}
 	out.State = "approved"
 	out.Message = "对方已批准"
@@ -947,17 +1047,20 @@ func (a *App) submit(ctx context.Context, id string) (engine.Status, error) {
 	transferCtl.Observe(state.PausedBy)
 	a.mu.Unlock()
 	a.changed()
-	plan := p.Plan
-	if p.Kind == "directory" && len(state.Skip) > 0 {
+	if (p.Kind == "directory" || agent && p.Kind == "file") && len(state.Skip) > 0 {
 		skipped := map[string]bool{}
 		for _, path := range state.Skip {
 			skipped[path] = true
 		}
 		actions := []engine.Action{}
 		for _, v := range plan.Actions {
-			if v.Op != "copy" || !skipped[v.Path] {
-				actions = append(actions, v)
+			if skipped[v.Path] && (v.Op == "copy" || agent && v.Op == "mkdir") {
+				if agent {
+					approvalSkipped = append(approvalSkipped, v)
+				}
+				continue
 			}
+			actions = append(actions, v)
 		}
 		plan.Actions = actions
 	}
@@ -968,10 +1071,11 @@ func (a *App) submit(ctx context.Context, id string) (engine.Status, error) {
 		}
 		if err := a.upsertResume(TransferResume{
 			SchemaVersion: 1,
-			ID:            response.ID, Kind: req.Kind, PeerID: p.Client.Info.ID, PeerAddress: p.Client.Address,
+			ID:            response.ID, Kind: req.Kind, Initiator: req.Initiator, PeerID: p.Client.Info.ID, PeerAddress: p.Client.Address,
 			Project: resumeName, Remote: p.RID, Direction: p.Direction,
 			Grant: state.Grant, SourceRoot: p.Project.Path, Plan: plan,
-			Rules: p.Project.Excludes, Created: engine.Now(), Touched: engine.Now(),
+			DestinationSkipped: approvalSkipped,
+			Rules:              p.Project.Excludes, Created: engine.Now(), Touched: engine.Now(),
 		}); err != nil {
 			return engine.Status{}, fmt.Errorf("保存续传记录失败：%w", err)
 		}
@@ -980,19 +1084,24 @@ func (a *App) submit(ctx context.Context, id string) (engine.Status, error) {
 	out.State = "transferring"
 	out.Message = "正在传输"
 	a.mu.Lock()
-	p.Plan = plan
 	a.outgoing[out.ID] = out
 	a.mu.Unlock()
 	a.changed()
+	if observe != nil {
+		observe(engine.Progress{TaskID: out.ID, Phase: "transfer"})
+	}
 	sourceRoot := p.Project.Path
 	parallel, backup := a.transferSettings()
-	result, e := engine.TransferControlled(ctx, p.Client, response.ID, sourceRoot, a.data, plan, p.Direction, state.Grant, p.Project.Excludes, parallel, a.cache, transferCtl, report, engine.TransferOptions{BackupEnabled: backup, KeepStage: p.Direction == "pull" && req.Resume})
-	transferStatus = result
-	if e != nil {
+	result, e = engine.TransferControlled(ctx, p.Client, response.ID, sourceRoot, a.data, plan, p.Direction, state.Grant, p.Project.Excludes, parallel, a.cache, transferCtl, report, engine.TransferOptions{BackupEnabled: backup, KeepStage: p.Direction == "pull" && req.Resume})
+	if e != nil && (!agent || !result.LocalApplied) {
 		cancelled = errors.Is(e, engine.ErrCancelled)
 		return result, e
 	}
 	failed = false
+	if e != nil {
+		result.State, result.Message = "complete", agentPullFinishUnconfirmed.Message
+		e = agentPullFinishUnconfirmed
+	}
 	if req.Resume {
 		if err := a.removeResume(response.ID); err != nil {
 			a.Log("清理续传记录失败：" + err.Error())
@@ -1000,12 +1109,14 @@ func (a *App) submit(ctx context.Context, id string) (engine.Status, error) {
 			engine.CleanupTransferStage(a.data, p.Project.Path, response.ID)
 		}
 	}
-	a.mu.Lock()
-	a.message = result.Message
-	a.preview = nil
-	a.clearManifestCacheLocked()
-	a.mu.Unlock()
-	return result, nil
+	return result, e
+}
+
+func appendDestinationSkips(results []engine.ActionResult, skipped []engine.Action) []engine.ActionResult {
+	for _, action := range skipped {
+		results = append(results, engine.ActionResult{Path: action.Path, Op: action.Op, State: engine.ResultSkipped})
+	}
+	return results
 }
 
 // pathLess orders paths segment by segment without allocating normalized keys.

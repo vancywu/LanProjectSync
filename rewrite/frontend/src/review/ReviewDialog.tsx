@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Job, Preview, FileRow, PreviewPage } from "@/api";
+import type { AgentConfirmation, Job, Preview, FileRow, PreviewPage } from "@/api";
 import * as api from "@/api";
 import {
   Badge, Button, Checkbox, Input, Select, Spinner, Tab, TabList, Text, makeStyles, tokens,
@@ -60,8 +60,10 @@ const useStyles = makeStyles({
   treeAction: { padding: "6px 10px", textAlign: "start", display: "flex", alignItems: "center", gap: "6px" },
 });
 
+export type ReviewTarget = { preview: Preview; incoming: false; agent?: AgentConfirmation } | { preview: Job; incoming: true } | null;
+
 interface Props {
-  target: { preview: Preview; incoming: false } | { preview: Job; incoming: true } | null;
+  target: ReviewTarget;
   onClose: () => void;
 }
 
@@ -99,6 +101,13 @@ export default function ReviewDialog({ target, onClose }: Props) {
   const inFlight = useRef(new Set<string>());
 
   const incoming = !!target?.incoming;
+  const agent = target && !target.incoming ? target.agent : undefined;
+  const incomingAgent = target?.incoming && target.preview.initiator === "agent";
+  const incomingPull = target?.incoming && target.preview.direction === "pull";
+  const incomingSend = target?.incoming && target.preview.kind !== "project";
+  const deletionTarget = agent?.direction === "pull" || incoming && !incomingPull ? "本机" : agent || incoming ? "对端" : "目标端";
+  const editable = !incoming && !agent;
+  const offerAutoApproval = incoming && !incomingAgent && target?.preview.kind === "project";
   const id = target?.preview.id || "";
   const preview = target?.preview;
   const hasFilter = !!search.trim() || !!status || !!kind;
@@ -173,7 +182,7 @@ export default function ReviewDialog({ target, onClose }: Props) {
   }
 
   const summary = preview?.summary || { copy: 0, mkdir: 0, delete: 0, bytes: 0 };
-  const deleteCount = incoming ? summary.delete : counts.delete;
+  const deleteCount = incoming || agent ? summary.delete : counts.delete;
   const total = incoming ? summary.copy + summary.mkdir + summary.delete : ((preview as Preview | undefined)?.count || 0);
 
   function ruleValue(path: string): boolean {
@@ -230,11 +239,14 @@ export default function ReviewDialog({ target, onClose }: Props) {
     if (!loaded.has(node.path)) void loadChildren(node.path, 0, false);
   }
 
-  async function submit() {
+  async function submit(approve = true) {
     if (!preview || submitting) return;
     setSubmitting(true);
     try {
-      const ok = await runCommand({ action: incoming ? "approve" : "send", id, authorize_sync: incoming && authorize });
+      const command = agent
+        ? { action: approve ? "agent-approve-transfer" : "agent-reject-transfer", id: agent.job_id }
+        : { action: incoming ? "approve" : "send", id, authorize_sync: offerAutoApproval && authorize };
+      const ok = await runCommand(command);
       if (ok) closeDialog();
     } finally {
       setSubmitting(false);
@@ -272,7 +284,7 @@ export default function ReviewDialog({ target, onClose }: Props) {
                 {isOpen ? <ChevronDown24Regular /> : <ChevronRight24Regular />}
               </button>
             ) : <span style={{ width: 20, display: "inline-block" }} />}
-            {!incoming ? <Checkbox checked={checkValue(row.path)} onChange={() => toggleNode(row.path)} aria-label={"选择 " + row.path} /> : null}
+            {editable ? <Checkbox checked={checkValue(row.path)} onChange={() => toggleNode(row.path)} aria-label={"选择 " + row.path} /> : null}
             {isDir ? <FolderOpen24Regular style={{ color: tokens.colorBrandForeground1, flex: "0 0 auto" }} /> : <Document24Regular style={{ color: tokens.colorNeutralForeground3, flex: "0 0 auto" }} />}
             <span className={styles.pathText + (isDir ? " " + styles.dirName : "")} title={row.path}>{filtered ? row.path : row.path.slice(row.path.lastIndexOf("/") + 1)}</span>
             {row.status ? <Badge size="small" appearance="tint" color={row.status === "new" ? "success" : row.status === "delete" ? "danger" : "warning"}>{row.status === "new" ? "新增" : row.status === "delete" ? "删除" : "覆盖"}</Badge> : null}
@@ -298,6 +310,10 @@ export default function ReviewDialog({ target, onClose }: Props) {
 
   const rootRows = children[ROOT] || [];
   const rootHasMore = (childTotal[ROOT] || 0) > rootRows.length;
+  const approvalText = incomingPull ? "批准读取" : incomingSend ? "批准并选择保存位置" : incoming ? "批准并接收" : agent ? "允许一次并申请对端批准" : "申请对端批准";
+  const targetText = agent?.source_path ? `发送 ${agent.source_path} 到 ${agent.peer_name} · 接收端选择保存位置`
+    : agent?.direction === "pull" ? `从 ${agent.peer_name} / ${agent.remote_name} 读取，写入本机项目 ${agent.preview.name} · ${agent.scope}`
+    : agent ? `推送到 ${agent.peer_name} / ${agent.remote_name} · ${agent.scope}` : "";
 
   return (
     <AppDialog
@@ -305,19 +321,23 @@ export default function ReviewDialog({ target, onClose }: Props) {
       onClose={closeDialog}
       size="xlarge"
       title={preview?.name || "同步确认"}
-      badge={<Badge appearance="tint" color={incoming ? "warning" : "brand"}>{incoming ? "对端请求" : "本机发起"}</Badge>}
+      badge={<Badge appearance="tint" color={incoming || agent ? "warning" : "brand"}>{incomingAgent ? "对端 Harness 请求" : agent ? "本机 Harness 请求" : incoming ? "对端请求" : "本机发起"}</Badge>}
       footer={<>
         <Button appearance="secondary" onClick={closeDialog}>关闭</Button>
-        <Button appearance="primary" disabled={!canSubmit} onClick={() => void submit()}>{incoming ? "批准并接收" : "申请对端批准"}</Button>
+        {agent ? <Button appearance="outline" disabled={submitting} onClick={() => void submit(false)}>拒绝申请</Button> : null}
+        <Button appearance="primary" disabled={!canSubmit} onClick={() => void submit()}>{approvalText}</Button>
       </>}
     >
-      {incoming ? <Text className={styles.meta}>对端请求同步到本机，批准后才会写入</Text> : null}
+      {agent ? <Text className={styles.meta}>{`${targetText} · ${new Date(agent.expires_at).toLocaleTimeString()} 前确认`}</Text> : null}
+      {incoming ? <Text className={styles.meta}>{incomingPull ? "对端请求读取本机项目" : incomingSend ? "选择本机文件夹作为保存位置" : "对端请求写入本机项目"}</Text> : null}
       <div className={styles.summary}>
+        {agent?.mirror ? <Badge appearance="tint" color="warning">镜像</Badge> : null}
         <Badge appearance="tint" color="informative">{summary.copy} 个文件</Badge>
         {summary.mkdir ? <Badge appearance="tint" color="subtle">{summary.mkdir} 个文件夹</Badge> : null}
         <Badge appearance="tint" color="subtle">{formatBytes(summary.bytes)}</Badge>
         {summary.delete ? <Badge appearance="tint" color="danger">移除 {summary.delete} 项</Badge> : null}
         <Text className={styles.meta}>{"新增 " + counts.new + " · 覆盖 " + counts.overwrite}</Text>
+        {agent?.skipped ? <Text className={styles.meta}>{"跳过 " + agent.skipped + " 项"}</Text> : null}
       </div>
 
       <div className={styles.tools}>
@@ -339,7 +359,7 @@ export default function ReviewDialog({ target, onClose }: Props) {
         ) : rootRows.length ? <>{renderRows(rootRows, 0, false)}{rootHasMore ? <div className={styles.treeAction}><Button size="small" appearance="subtle" disabled={loadingParents.has(ROOT)} onClick={() => void loadChildren(ROOT, childNextPage[ROOT] || 0, true)}>加载更多</Button></div> : null}</> : <div className={styles.empty}>{loading ? "正在加载变更清单" : "没有同步变更"}</div>}
       </div>
 
-      {!incoming && preview?.kind === "project" ? (
+      {editable && preview?.kind === "project" ? (
         <div className={styles.selectionBar}>
           <Text className={styles.meta}>{"已选 " + selection.size + " 项" + (exceptions.size > 0 ? "（含 " + exceptions.size + " 个例外）" : "")}</Text>
           <Button size="small" disabled={!undo.length} onClick={() => { const prev = undo[undo.length - 1]; if (prev) { setSelection(prev.sel); setExceptions(prev.exc); setUndo((u) => u.slice(0, -1)); } }}>撤销</Button>
@@ -348,10 +368,10 @@ export default function ReviewDialog({ target, onClose }: Props) {
         </div>
       ) : null}
 
-      {incoming || deleteCount ? (
+      {offerAutoApproval || deleteCount ? (
         <div className={styles.footerRow}>
-          {incoming && preview?.kind === "project" ? <Checkbox checked={authorize} onChange={(_, value) => setAuthorize(!!value.checked)} label="以后自动批准此设备同步此项目" /> : null}
-          {deleteCount ? <Checkbox checked={deleteOK} onChange={(_, value) => setDeleteOK(!!value.checked)} label={"确认移除目标端多余内容（" + deleteCount + " 项）"} /> : null}
+          {offerAutoApproval ? <Checkbox checked={authorize} onChange={(_, value) => setAuthorize(!!value.checked)} label="以后自动批准此设备同步此项目" /> : null}
+          {deleteCount ? <Checkbox checked={deleteOK} onChange={(_, value) => setDeleteOK(!!value.checked)} label={`确认移除${deletionTarget}多余内容（${deleteCount} 项）`} /> : null}
         </div>
       ) : null}
 

@@ -60,6 +60,7 @@ export type Preview = {
 export type Job = {
 	can_authorize?: boolean;
 	auto_approved?: boolean;
+  initiator?: "agent";
   outgoing?: boolean;
   id: string;
   name: string;
@@ -145,9 +146,37 @@ export type UpdateState = {
   preferences: { auto_check: boolean; auto_download: boolean };
 };
 export type UpdateNotice = { message: string; time: number } | null;
+export type AgentSendGrant = { peer_id: string; local_project_id: string };
+export type AgentSyncGrant = AgentSendGrant & { remote_project_id: string; mirror?: boolean };
+export type AgentLaunchConfig = { command: string; args: string[] };
+export type AgentSettings = {
+  enabled: boolean;
+  local_projects?: string[];
+  peers?: Record<string, string[]>;
+  excludes?: string[];
+  push_enabled?: boolean;
+  push_grants?: AgentSyncGrant[];
+  pull_enabled?: boolean;
+  pull_grants?: AgentSyncGrant[];
+  send_enabled?: boolean;
+  send_grants?: AgentSendGrant[];
+};
+export type AgentConfirmation = {
+  job_id: string;
+  preview: Preview;
+  peer_name: string;
+  remote_name: string;
+  expires_at: string;
+  skipped: number;
+  scope: string;
+  direction: "push" | "pull";
+  mirror: boolean;
+  source_path?: string;
+};
 export type State = {
 	sync_authorizations: {id:string;name:string;project:string}[];
 	terminal: TerminalLocal;
+  agent?: { settings: AgentSettings; running: boolean; error: string; confirmation?: AgentConfirmation | null; active?: boolean; launch?: AgentLaunchConfig | null };
   pairing: { id: string; address: string; name: string } | null;
   active_job: { id: string; paused_by: string; can_resume: boolean } | null;
   id: string;
@@ -252,7 +281,7 @@ export type PreviewPage = {
 export type FileRoot = { id: string; name: string; path: string; kind: string; writable: boolean };
 export type FileEntry = { name: string; path: string; dir: boolean; link: boolean; size: number; modified: number; mode: string };
 export type FileListing = { path: string; parent: string; entries: FileEntry[]; truncated: boolean; read_only: boolean; next_offset?: number };
-export type FolderCheckpoint = Record<string, { size: number; modified: number }>;
+export type FolderCheckpoint = Record<string, { source: { size: number; modified: number }; target_modified?: number }>;
 type FolderTransfer = {
   project: string;
   remote: string;
@@ -326,6 +355,7 @@ declare global {
           RemoteFileOp(project: string, op: string, path: string, name: string): Promise<void>;
           UploadFile(project: string, remotePath: string, localPath: string, overwrite: boolean): Promise<number>;
           DownloadFile(project: string, remotePath: string, localPath: string, overwrite: boolean): Promise<number>;
+          MoveFile(project: string, remotePath: string, localPath: string, upload: boolean, overwrite: boolean): Promise<void>;
           TransferFolder(request: FolderTransfer): Promise<FolderTransferResult>;
           ReadLocalText(path: string): Promise<TextFile>;
           WriteLocalText(path: string, content: string, hash: string): Promise<void>;
@@ -389,6 +419,10 @@ export async function downloadFile(project: string, remotePath: string, localPat
 }
 export async function transferFolder(request: FolderTransfer): Promise<FolderTransferResult> {
   return window.go.main.App.TransferFolder(request);
+}
+
+export async function moveFile(project: string, remotePath: string, localPath: string, upload: boolean, overwrite: boolean) {
+  return window.go.main.App.MoveFile(project, remotePath, localPath, upload, overwrite);
 }
 export async function readLocalText(path: string): Promise<TextFile> {
   return window.go.main.App.ReadLocalText(path);

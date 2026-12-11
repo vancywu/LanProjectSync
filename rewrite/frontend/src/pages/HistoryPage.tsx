@@ -139,7 +139,7 @@ export default function HistoryPage() {
   const [filter, setFilter] = useState<Filter>("all");
   const [expanded, setExpanded] = useState<string | null>(null);
 
-  const history = useMemo(() => state.jobs.filter(jobFinished), [state.jobs]);
+  const history = useMemo(() => state.jobs.filter((job) => jobFinished(job) || job.outgoing && job.state === "interrupted"), [state.jobs]);
   const counts = useMemo(() => ({
     all: history.length,
     complete: history.filter((job) => job.state === "complete").length,
@@ -243,7 +243,7 @@ export default function HistoryPage() {
                       </Badge>
                       <div className={styles.rowCopy}>
                         <span className={styles.rowName}>{job.name}</span>
-                        <span className={styles.meta}>{directionLabel(job)} · {formatDateTime(job.created)}</span>
+                        <span className={styles.meta}>{directionLabel(job)} · {job.initiator === "agent" ? "Harness · " : ""}{formatDateTime(job.created)}</span>
                       </div>
                       <Text className={mergeClasses(styles.meta, styles.amount)}>{formatBytes(job.summary?.bytes || 0)}</Text>
                       {expanded === job.id ? <ChevronDown24Regular /> : <ChevronRight24Regular />}

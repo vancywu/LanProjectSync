@@ -20,8 +20,12 @@ func validApprovalToken(token string) bool {
 	b, e := hex.DecodeString(token)
 	return e == nil && len(b) == 32
 }
+func (req Request) CanAuthorizeSync() bool {
+	return req.Initiator != InitiatorAgent && req.Kind == "project" && req.RequesterID != "" && validApprovalToken(req.AutoToken)
+}
+
 func (s *Service) autoAuthorizedLocked(req Request, root string) bool {
-	if req.Kind != "project" || req.RequesterID == "" || !validApprovalToken(req.AutoToken) {
+	if !req.CanAuthorizeSync() {
 		return false
 	}
 	project, exists := s.Config.Projects[req.Project]
@@ -42,7 +46,7 @@ func (s *Service) AuthorizeSync(id string) error {
 	s.Mu.Lock()
 	defer s.Mu.Unlock()
 	j := s.Jobs[id]
-	if j == nil || j.State != "waiting" || j.Req.Kind != "project" || j.Req.RequesterID == "" || !validApprovalToken(j.Req.AutoToken) {
+	if j == nil || j.State != "waiting" || !j.Req.CanAuthorizeSync() {
 		return fmt.Errorf("此申请无法保存自动批准授权，请两端使用新版")
 	}
 	p, ok := s.Config.Projects[j.Req.Project]

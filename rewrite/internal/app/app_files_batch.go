@@ -19,19 +19,24 @@ type FolderFile struct {
 	Modified float64 `json:"modified"`
 }
 
+type FolderCheckpoint struct {
+	Source         FolderFile `json:"source"`
+	TargetModified *float64   `json:"target_modified,omitempty"`
+}
+
 type FolderTransfer struct {
-	Project   string                `json:"project"`
-	Remote    string                `json:"remote"`
-	Local     string                `json:"local"`
-	Upload    bool                  `json:"upload"`
-	Overwrite bool                  `json:"overwrite"`
-	Move      bool                  `json:"move"`
-	Completed map[string]FolderFile `json:"completed"`
+	Project   string                      `json:"project"`
+	Remote    string                      `json:"remote"`
+	Local     string                      `json:"local"`
+	Upload    bool                        `json:"upload"`
+	Overwrite bool                        `json:"overwrite"`
+	Move      bool                        `json:"move"`
+	Completed map[string]FolderCheckpoint `json:"completed"`
 }
 
 type FolderTransferResult struct {
-	Completed map[string]FolderFile `json:"completed,omitempty"`
-	Error     string                `json:"error,omitempty"`
+	Completed map[string]FolderCheckpoint `json:"completed,omitempty"`
+	Error     string                      `json:"error,omitempty"`
 }
 
 type uploadCandidate struct {
@@ -54,7 +59,7 @@ type downloadCandidate struct {
 
 func (a *App) TransferFolder(req FolderTransfer) FolderTransferResult {
 	if req.Completed == nil {
-		req.Completed = map[string]FolderFile{}
+		req.Completed = map[string]FolderCheckpoint{}
 	}
 	if _, err := a.transferFolder(req); err != nil {
 		return FolderTransferResult{Completed: req.Completed, Error: err.Error()}
@@ -70,7 +75,7 @@ func (a *App) transferFolder(req FolderTransfer) (int, error) {
 		return 0, fmt.Errorf("请先连接设备")
 	}
 	if req.Completed == nil {
-		req.Completed = map[string]FolderFile{}
+		req.Completed = map[string]FolderCheckpoint{}
 	}
 	if req.Move {
 		clear(req.Completed)
@@ -109,8 +114,18 @@ func (a *App) transferFolder(req FolderTransfer) (int, error) {
 	return a.downloadDirectory(ctx, client, req, remote, target)
 }
 
+func addFolderPath(paths map[string]string, name string) error {
+	key := strings.ToLower(name)
+	if previous, exists := paths[key]; exists {
+		return fmt.Errorf("目标名称冲突：%s 与 %s", previous, name)
+	}
+	paths[key] = name
+	return nil
+}
+
 func uploadTree(ctx context.Context, root, target string, move bool) ([]uploadCandidate, error) {
 	var candidates []uploadCandidate
+	paths := map[string]string{}
 	files := 0
 	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -146,6 +161,9 @@ func uploadTree(ctx context.Context, root, target string, move bool) ([]uploadCa
 			return err
 		}
 		candidate := uploadCandidate{remote: joinRemote(target, filepath.ToSlash(rel)), local: name, dir: entry.IsDir()}
+		if err := addFolderPath(paths, candidate.remote); err != nil {
+			return err
+		}
 		if !candidate.dir {
 			candidate.size = info.Size()
 			candidate.modTime = info.ModTime().UnixNano()
@@ -156,8 +174,8 @@ func uploadTree(ctx context.Context, root, target string, move bool) ([]uploadCa
 	return candidates, err
 }
 
-func remoteFolderFileSizes(ctx context.Context, client *engine.Client, project, folder string) map[string]int64 {
-	files := map[string]int64{}
+func remoteFolderStamps(ctx context.Context, client *engine.Client, project, folder string) map[string]FolderFile {
+	files := map[string]FolderFile{}
 	for offset := 0; ; {
 		listCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		page, err := client.ListFS(listCtx, project, folder, offset)
@@ -167,7 +185,7 @@ func remoteFolderFileSizes(ctx context.Context, client *engine.Client, project, 
 		}
 		for _, entry := range page.Entries {
 			if !entry.Dir && !entry.Link {
-				files[entry.Path] = entry.Size
+				files[entry.Path] = FolderFile{Size: entry.Size, Modified: entry.Modified}
 			}
 		}
 		if page.NextOffset <= offset {
@@ -183,19 +201,19 @@ func (a *App) uploadDirectory(ctx context.Context, client *engine.Client, req Fo
 		return 0, err
 	}
 	pending := make([]uploadCandidate, 0, len(candidates))
-	targetFiles := map[string]map[string]int64{}
+	targetFiles := map[string]map[string]FolderFile{}
 	count, total := 0, 0
 	for _, candidate := range candidates {
 		if !candidate.dir {
 			total++
-			if stamp, ok := req.Completed[candidate.remote]; ok && stamp == candidate.stamp() {
+			if checkpoint, ok := req.Completed[candidate.remote]; ok && checkpoint.TargetModified != nil && checkpoint.Source == candidate.stamp() {
 				parent := path.Dir(candidate.remote)
-				sizes, found := targetFiles[parent]
+				stamps, found := targetFiles[parent]
 				if !found {
-					sizes = remoteFolderFileSizes(ctx, client, req.Project, parent)
-					targetFiles[parent] = sizes
+					stamps = remoteFolderStamps(ctx, client, req.Project, parent)
+					targetFiles[parent] = stamps
 				}
-				if size, exists := sizes[candidate.remote]; exists && size == stamp.Size {
+				if stamp, exists := stamps[candidate.remote]; exists && stamp.Size == checkpoint.Source.Size && stamp.Modified == *checkpoint.TargetModified {
 					count++
 					continue
 				}
@@ -219,14 +237,18 @@ func (a *App) uploadDirectory(ctx context.Context, client *engine.Client, req Fo
 			wire += n
 			a.setFileTransfer("上传", current, count, total, bytes+wire)
 		})
-		completed := result.Files
+		completed := 0
 		for _, item := range group {
-			if completed == 0 {
+			if completed == result.Files {
 				break
 			}
 			if !item.Dir {
-				req.Completed[item.Path] = FolderFile{Size: item.Size, Modified: float64(item.ModTime) / 1e9}
-				completed--
+				checkpoint := FolderCheckpoint{Source: FolderFile{Size: item.Size, Modified: float64(item.ModTime) / 1e9}}
+				if completed < len(result.Modified) {
+					checkpoint.TargetModified = &result.Modified[completed]
+				}
+				req.Completed[item.Path] = checkpoint
+				completed++
 			}
 		}
 		count += result.Files
@@ -268,14 +290,14 @@ func (a *App) uploadDirectory(ctx context.Context, client *engine.Client, req Fo
 			continue
 		}
 		ctxFile, cancel := context.WithTimeout(ctx, time.Hour)
-		n, err := client.UploadFS(ctxFile, req.Project, candidate.remote, candidate.local, req.Overwrite, a.setFileTransferBytes)
+		written, err := client.UploadFS(ctxFile, req.Project, candidate.remote, candidate.local, req.Overwrite, a.setFileTransferBytes)
 		cancel()
 		if err != nil {
 			return count, err
 		}
-		req.Completed[candidate.remote] = candidate.stamp()
+		req.Completed[candidate.remote] = FolderCheckpoint{Source: candidate.stamp(), TargetModified: written.Modified}
 		count++
-		bytes += n
+		bytes += written.Size
 		a.setFileTransfer("上传", candidate.remote, count, total, bytes)
 	}
 	if req.Move {
@@ -297,6 +319,7 @@ func (a *App) uploadDirectory(ctx context.Context, client *engine.Client, req Fo
 func downloadTree(ctx context.Context, client *engine.Client, project, source string, move bool) ([]downloadCandidate, []string, error) {
 	var files []downloadCandidate
 	dirs := []string{""}
+	paths := map[string]string{}
 	var walk func(rel, localRel string) error
 	walk = func(rel, localRel string) error {
 		for offset := 0; ; {
@@ -323,6 +346,9 @@ func downloadTree(ctx context.Context, client *engine.Client, project, source st
 					return fmt.Errorf("对端返回了无法保存的名称 %q：%w", entry.Name, err)
 				}
 				child := path.Join(localRel, entry.Name)
+				if err := addFolderPath(paths, child); err != nil {
+					return err
+				}
 				if entry.Dir {
 					dirs = append(dirs, child)
 					if err := walk(entry.Path, child); err != nil {
@@ -362,21 +388,30 @@ func (a *App) downloadDirectory(ctx context.Context, client *engine.Client, req 
 	if err != nil {
 		return 0, err
 	}
-	for _, dir := range dirs {
-		localDir, err := containedJoin(target, dir)
+	if err := os.MkdirAll(target, 0700); err != nil {
+		return 0, err
+	}
+	root, err := engine.OpenSafeRoot(target)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	for _, dir := range dirs[1:] {
+		localDir, err := engine.RootSafe(root, dir)
 		if err != nil {
 			return 0, err
 		}
-		if err := os.MkdirAll(localDir, 0700); err != nil {
+		if err := root.MkdirAll(localDir, 0700); err != nil {
 			return 0, err
 		}
 	}
 	pending := make([]downloadCandidate, 0, len(files))
 	count := 0
 	for _, file := range files {
-		if stamp, ok := req.Completed[file.remote]; ok && stamp == file.stamp {
+		if checkpoint, ok := req.Completed[file.remote]; ok && checkpoint.TargetModified != nil && checkpoint.Source == file.stamp {
 			localFile := filepath.Join(target, filepath.FromSlash(file.local))
-			if info, err := os.Lstat(localFile); err == nil && info.Mode().IsRegular() && !isLocalFileLink(info) && info.Size() == stamp.Size {
+			if info, err := os.Lstat(localFile); err == nil && info.Mode().IsRegular() && !isLocalFileLink(info) &&
+				info.Size() == checkpoint.Source.Size && float64(info.ModTime().UnixNano())/1e9 == *checkpoint.TargetModified {
 				count++
 				continue
 			}
@@ -400,8 +435,8 @@ func (a *App) downloadDirectory(ctx context.Context, client *engine.Client, req 
 			wire += n
 			a.setFileTransfer("下载", current, count, len(files), bytes+wire)
 		})
-		for _, item := range groupFiles[:result.Files] {
-			req.Completed[item.remote] = item.stamp
+		for i, item := range groupFiles[:result.Files] {
+			req.Completed[item.remote] = FolderCheckpoint{Source: item.stamp, TargetModified: &result.Modified[i]}
 		}
 		count += result.Files
 		bytes += result.Bytes
@@ -436,14 +471,14 @@ func (a *App) downloadDirectory(ctx context.Context, client *engine.Client, req 
 			return count, err
 		}
 		ctxFile, cancel := context.WithTimeout(ctx, time.Hour)
-		n, err := client.DownloadFS(ctxFile, req.Project, file.remote, localFile, req.Overwrite, a.setFileTransferBytes)
+		written, err := client.DownloadFS(ctxFile, req.Project, file.remote, localFile, req.Overwrite, false, a.setFileTransferBytes)
 		cancel()
 		if err != nil {
 			return count, err
 		}
-		req.Completed[file.remote] = file.stamp
+		req.Completed[file.remote] = FolderCheckpoint{Source: file.stamp, TargetModified: written.Modified}
 		count++
-		bytes += n
+		bytes += written.Size
 		a.setFileTransfer("下载", file.remote, count, len(files), bytes)
 	}
 	if req.Move {

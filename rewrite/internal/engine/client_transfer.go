@@ -54,12 +54,14 @@ func IsRetryableTransferError(err error) bool {
 }
 
 type Status struct {
+	LocalApplied bool           `json:"-"`
 	ID           string         `json:"id"`
 	State        string         `json:"state"`
 	Message      string         `json:"message"`
 	Grant        string         `json:"grant"`
 	PausedBy     string         `json:"paused_by"`
 	AutoApproved bool           `json:"auto_approved"`
+	InFlight     bool           `json:"in_flight"`
 	Skip         []string       `json:"skip_paths"`
 	CopyPaths    []string       `json:"copy_paths"`
 	Results      []ActionResult `json:"results,omitempty"`
@@ -212,10 +214,19 @@ func transferControlled(req transferRequest) (Status, error) {
 		defer cn()
 		_ = c.Call(q, "POST", "/jobs/"+id+"/fail", map[string]string{"message": message}, nil, grant)
 	}
+	var remoteMu sync.Mutex
+	var remoteFailure error
+	remoteErr := func() error { remoteMu.Lock(); defer remoteMu.Unlock(); return remoteFailure }
 	fail := func(e error) (Status, error) {
 		if parentCtx.Err() != nil {
 			cancelRemote()
 			return Status{}, ErrCancelled
+		}
+		if err := remoteErr(); err != nil {
+			return Status{}, err
+		}
+		if errors.Is(e, ErrPeerDisconnected) {
+			return Status{}, e
 		}
 		failRemote(e)
 		return Status{}, e
@@ -237,10 +248,7 @@ func transferControlled(req transferRequest) (Status, error) {
 			paths.Close()
 		}()
 	}
-	var remoteMu sync.Mutex
-	var remoteFailure error
 	statusDone := pollRemoteStatus(transferCtx, c, id, control, report, cancel, &remoteMu, &remoteFailure)
-	remoteErr := func() error { remoteMu.Lock(); defer remoteMu.Unlock(); return remoteFailure }
 	stopStatus := func() { cancel(); <-statusDone }
 	defer stopStatus()
 	if direction == "pull" {
@@ -391,32 +399,32 @@ func pollRemoteStatus(ctx context.Context, c *Client, id string, control *Transf
 			var state Status
 			err := c.Call(q, "GET", "/jobs/"+id, nil, &state, "")
 			cn()
-			if err != nil {
+			if err != nil && !errors.Is(err, ErrPeerDisconnected) {
 				return false
 			}
-			control.Observe(state.PausedBy)
-			if report != nil && (state.State == "applying" || state.Progress.Phase == "verify" || state.Progress.Phase == "apply") {
-				report(state.Progress)
-			}
-			if state.State == "failed" || state.State == "cancelled" || state.State == "rejected" || state.State == "expired" {
-				if state.State == "cancelled" {
-					mu.Lock()
-					*failure = ErrCancelled
-					mu.Unlock()
-					cancel()
-					return true
+			if err == nil {
+				control.Observe(state.PausedBy)
+				if report != nil && (state.State == "applying" || state.Progress.Phase == "verify" || state.Progress.Phase == "apply") {
+					report(state.Progress)
 				}
-				message := state.Message
-				if message == "" {
-					message = "对端已结束传输"
+				switch state.State {
+				case "cancelled":
+					err = ErrCancelled
+				case "failed", "rejected", "expired", "interrupted":
+					message := state.Message
+					if message == "" {
+						message = "对端已结束传输"
+					}
+					err = errors.New(message)
+				default:
+					return false
 				}
-				mu.Lock()
-				*failure = fmt.Errorf("%s", message)
-				mu.Unlock()
-				cancel()
-				return true
 			}
-			return false
+			mu.Lock()
+			*failure = err
+			mu.Unlock()
+			cancel()
+			return true
 		}
 		_ = poll()
 		ticker := time.NewTicker(500 * time.Millisecond)
@@ -901,12 +909,6 @@ func (f *transferFinish) pull() (Status, error) {
 		return f.fail(e)
 	}
 	results := mergeApplyResults(f.failures, failures)
-	if e := f.remoteErr(); e != nil {
-		return Status{}, e
-	}
-	if e := f.finishPull(); e != nil {
-		return Status{}, e
-	}
 	message := "同步完成"
 	if f.backup {
 		message += "，旧版本已保留"
@@ -920,7 +922,15 @@ func (f *transferFinish) pull() (Status, error) {
 	if n := len(f.plan.Skipped); n > 0 {
 		message += fmt.Sprintf("，跳过 %d 项链接/无效名称（未完全一致）", n)
 	}
-	return Status{State: "complete", Message: message, Results: nonOKResults(results)}, nil
+	result := Status{LocalApplied: true, Message: message, Results: nonOKResults(results)}
+	if e := f.remoteErr(); e != nil {
+		return result, e
+	}
+	if e := f.finishPull(); e != nil {
+		return result, e
+	}
+	result.State = "complete"
+	return result, nil
 }
 
 func (f *transferFinish) finishPull() error {
@@ -930,9 +940,7 @@ func (f *transferFinish) finishPull() error {
 			_, failErr := f.fail(e)
 			return failErr
 		}
-		callCtx, cancel := context.WithTimeout(f.ctx, 15*time.Second)
-		e := f.c.Call(callCtx, "POST", "/jobs/"+f.id+"/finish", nil, nil, f.grant)
-		cancel()
+		e := f.postCompletion("finish", nil, nil)
 		if e == nil {
 			finished = true
 			break
@@ -965,9 +973,7 @@ func (f *transferFinish) finishPull() error {
 					}
 					return ErrCancelled
 				case "approved", "transferring":
-					callCtx, cancel := context.WithTimeout(f.ctx, 15*time.Second)
-					retryErr := f.c.Call(callCtx, "POST", "/jobs/"+f.id+"/finish", nil, nil, f.grant)
-					cancel()
+					retryErr := f.postCompletion("finish", nil, nil)
 					if retryErr == nil {
 						finished = true
 					} else {
@@ -1008,6 +1014,13 @@ func (f *transferFinish) finishPull() error {
 	return nil
 }
 
+// Bound the first reply wait so a lost commit response can be resolved by polling job status.
+func (f *transferFinish) postCompletion(action string, body, out any) error {
+	ctx, cancel := context.WithTimeout(f.ctx, 15*time.Second)
+	defer cancel()
+	return f.c.Call(ctx, "POST", "/jobs/"+f.id+"/"+action, body, out, f.grant)
+}
+
 func (f *transferFinish) push() (Status, error) {
 	var commit any
 	if f.c.Info.Capabilities["commit_skip_bitmap"] && len(f.failedCopy) > 0 {
@@ -1025,7 +1038,7 @@ func (f *transferFinish) push() (Status, error) {
 			return f.fail(e)
 		}
 		var result Status
-		e := f.c.Call(f.ctx, "POST", "/jobs/"+f.id+"/commit", commit, &result, f.grant)
+		e := f.postCompletion("commit", commit, &result)
 		if e == nil {
 			result.Results = mergeResultLists(f.failures, result.Results)
 			return result, nil
@@ -1061,7 +1074,7 @@ func (f *transferFinish) push() (Status, error) {
 					deadline = time.Now().Add(45 * time.Second)
 				case "approved", "transferring":
 					var retryResult Status
-					if retryErr := f.c.Call(f.ctx, "POST", "/jobs/"+f.id+"/commit", commit, &retryResult, f.grant); retryErr == nil {
+					if retryErr := f.postCompletion("commit", commit, &retryResult); retryErr == nil {
 						retryResult.Results = mergeResultLists(f.failures, retryResult.Results)
 						return retryResult, nil
 					} else {

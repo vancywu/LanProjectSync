@@ -84,6 +84,7 @@ func (a *App) manageSettings(ctx context.Context, cmd Command) error {
 			restored.Legacy = a.legacy
 			restored.Updates = a
 			restored.SetTerminal(a.terminalManager())
+			restored.SetMetrics(hostMetrics{})
 			a.mu.Lock()
 			a.service = restored
 			a.mu.Unlock()
@@ -93,6 +94,7 @@ func (a *App) manageSettings(ctx context.Context, cmd Command) error {
 		replacement.Legacy = a.legacy
 		replacement.Updates = a
 		replacement.SetTerminal(a.terminalManager())
+		replacement.SetMetrics(hostMetrics{})
 		a.mu.Lock()
 		a.service = replacement
 		a.mu.Unlock()
@@ -325,6 +327,7 @@ func (a *App) manageResetData(ctx context.Context, cmd Command) error {
 	if err != nil {
 		return fmt.Errorf("清理数据前无法停止异地组网：%w", err)
 	}
+	a.stopAgent()
 	if tm := a.terminalManager(); tm != nil {
 		tm.Close()
 	}
@@ -382,6 +385,7 @@ func (a *App) manageResetData(ctx context.Context, cmd Command) error {
 	s.Legacy = a.legacy
 	s.Updates = a
 	s.SetTerminal(tm)
+	s.SetMetrics(hostMetrics{})
 	a.outgoing = map[string]engine.JobView{}
 	a.history = nil
 	a.historyAt = time.Time{}

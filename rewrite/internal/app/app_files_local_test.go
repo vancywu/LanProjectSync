@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"lanprojectsync/internal/engine"
 )
@@ -27,13 +28,19 @@ func TestFolderTransferRetriesOnlyUnfinishedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, maxFile := engine.FileBatchLimits()
-	for _, direction := range []string{"upload", "download"} {
-		t.Run(direction, func(t *testing.T) {
+	for _, scenario := range []struct {
+		name         string
+		upload, edit bool
+	}{
+		{name: "upload", upload: true}, {name: "download"},
+		{name: "upload-edited-target", upload: true, edit: true}, {name: "download-edited-target", edit: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
 			local := t.TempDir()
-			localFolder, remoteFolder := filepath.Join(local, direction), filepath.Join(remote, direction)
-			req := FolderTransfer{Project: "project", Remote: direction, Local: local}
+			localFolder, remoteFolder := filepath.Join(local, scenario.name), filepath.Join(remote, scenario.name)
+			req := FolderTransfer{Project: "project", Remote: scenario.name, Local: local}
 			source, target := remoteFolder, localFolder
-			if direction == "upload" {
+			if scenario.upload {
 				source, target = localFolder, remoteFolder
 				req.Upload, req.Local, req.Remote = true, source, ""
 			}
@@ -67,6 +74,21 @@ func TestFolderTransferRetriesOnlyUnfinishedFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			req.Completed = first.Completed
+			if scenario.edit {
+				name := filepath.Join(target, "small.txt")
+				if err := os.WriteFile(name, []byte("other file"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				modified := time.Now().Add(time.Hour)
+				if err := os.Chtimes(name, modified, modified); err != nil {
+					t.Fatal(err)
+				}
+				retry := a.TransferFolder(req)
+				if !strings.Contains(retry.Error, "文件已存在") {
+					t.Fatalf("retry skipped the changed destination: %+v", retry)
+				}
+				req.Completed, req.Overwrite = retry.Completed, true
+			}
 			if last := a.TransferFolder(req); last.Error != "" {
 				t.Fatal(last.Error)
 			}

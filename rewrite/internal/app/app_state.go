@@ -209,6 +209,10 @@ func (a *App) State() map[string]any {
 	a.refreshRetryViewsAsync()
 	netbirdView := a.netbird.View()
 	terminalView := a.localTerminalView()
+	a.agentMu.Lock()
+	agentRunning, agentError := a.agentServer != nil, a.agentError
+	a.agentMu.Unlock()
+	agentConfirmation, agentActive := a.agentActivity()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.service.Mu.Lock()
@@ -266,7 +270,7 @@ func (a *App) State() map[string]any {
 		if j.Req.Kind == "project" {
 			name = a.cfg.Projects[j.Req.Project].Name
 		}
-		jobs = append(jobs, engine.JobView{ID: j.ID, Name: name, State: j.State, Message: j.Message, Kind: j.Req.Kind, Direction: j.Req.Direction, Requester: j.Req.Requester, Created: j.Created, Summary: j.Summary, Progress: j.Progress, PausedBy: j.PausedBy, CanResume: j.PausedBy == a.cfg.ID, CanAuthorize: j.Req.Kind == "project" && len(j.Req.AutoToken) == 64 && j.Req.RequesterID != "", AutoApproved: j.AutoApproved})
+		jobs = append(jobs, engine.JobView{ID: j.ID, Name: name, State: j.State, Message: j.Message, Kind: j.Req.Kind, Direction: j.Req.Direction, Requester: j.Req.Requester, Initiator: j.Req.Initiator, Created: j.Created, Summary: j.Summary, Progress: j.Progress, PausedBy: j.PausedBy, CanResume: j.PausedBy == a.cfg.ID, CanAuthorize: j.Req.CanAuthorizeSync(), AutoApproved: j.AutoApproved})
 		if j.State == "checking" || j.State == "approved" || j.State == "transferring" || j.State == "applying" || j.State == "paused" {
 			receiving = true
 		}
@@ -306,7 +310,8 @@ func (a *App) State() map[string]any {
 	if len(conflicts) > 200 {
 		conflicts = conflicts[len(conflicts)-200:]
 	}
-	return map[string]any{"id": a.cfg.ID, "name": a.cfg.Name, "platform": runtime.GOOS, "projects": projects, "devices": devices, "connections": connections, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "conflicts": conflicts, "retries": a.retries, "auto_sync": autoSync, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "resume_enabled": a.cfg.ResumeEnabled, "code": a.cfg.Code, "fingerprint": a.service.Fingerprint, "port": a.service.Port(), "version": a.build.Version, "update": a.updates.View(), "update_notice": a.updateNotice, "mappings": mappings, "pairing": a.pairing, "terminal": terminalView, "sync_authorizations": syncAuthorizations, "netbird": netbirdView, "transfer_result": a.resultViewLocked(), "acl_repair": a.aclRepairViewLocked(), "resumes": a.resumeViews(), "file_transfer": a.fileTransferView()}
+	agentView := map[string]any{"settings": a.cfg.Agent, "running": agentRunning, "error": agentError, "confirmation": agentConfirmation, "active": agentActive, "launch": a.agentLaunch}
+	return map[string]any{"id": a.cfg.ID, "name": a.cfg.Name, "platform": runtime.GOOS, "projects": projects, "devices": devices, "connections": connections, "peer": a.peer, "busy": a.busy, "receiving": receiving || a.service.Scanning > 0 || a.pending && time.Since(a.progressSeen) < 20*time.Second, "message": a.message, "error": a.errorText, "progress": a.progress, "preview": preview, "jobs": jobs, "active_job": activeJob, "backups": a.history, "conflicts": conflicts, "retries": a.retries, "auto_sync": autoSync, "parallel": a.cfg.Parallel, "full_check": a.cfg.FullCheck, "backup_enabled": a.cfg.BackupEnabled, "resume_enabled": a.cfg.ResumeEnabled, "code": a.cfg.Code, "fingerprint": a.service.Fingerprint, "port": a.service.Port(), "version": a.build.Version, "update": a.updates.View(), "update_notice": a.updateNotice, "mappings": mappings, "pairing": a.pairing, "terminal": terminalView, "sync_authorizations": syncAuthorizations, "netbird": netbirdView, "transfer_result": a.resultViewLocked(), "acl_repair": a.aclRepairViewLocked(), "resumes": a.resumeViews(), "file_transfer": a.fileTransferView(), "agent": agentView}
 }
 
 // refreshRetryViewsAsync keeps retry-record disk reads out of State's global

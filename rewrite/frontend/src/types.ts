@@ -5,6 +5,7 @@ export type SettingsSection =
   | "sync"
   | "projects"
   | "access"
+  | "agent"
   | "terminal"
   | "updates"
   | "maintenance"

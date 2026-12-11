@@ -1,9 +1,5 @@
-# Windows-only verification.
-#
-# The application depends on ConPTY, WLAN, DPAPI, WebView2, and Windows task
-# scheduling, so Linux runners cannot build or test it. This workflow is meant
-# for a GitHub mirror of the canonical Gitee repository. For Gitee Go, run the
-# same command on a Windows host group:
+# Windows 验证使用原生 Windows runner，macOS 验证见 macos-ci.yml。
+# Gitee Go 的 Windows 主机组可执行同一入口：
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 #

@@ -33,6 +33,8 @@ type Client struct {
 	paths       *TransferPaths
 	dialContext func(context.Context, string, string) (net.Conn, error)
 	overlay     bool
+	closed      context.Context
+	disconnect  context.CancelFunc
 }
 
 func NewClient(address, code string) *Client {
@@ -57,7 +59,8 @@ func newClient(address string, key []byte, localIP net.IP) *Client {
 	if !strings.Contains(address, ":") {
 		address = net.JoinHostPort(address, strconv.Itoa(Port))
 	}
-	c := &Client{Address: address, Key: append([]byte(nil), key...), localIP: append(net.IP(nil), localIP...)}
+	closed, disconnect := context.WithCancel(context.Background())
+	c := &Client{Address: address, Key: append([]byte(nil), key...), localIP: append(net.IP(nil), localIP...), closed: closed, disconnect: disconnect}
 	tr := &http.Transport{
 		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12},
 		DisableCompression:    true,
@@ -108,7 +111,7 @@ func newClient(address string, key []byte, localIP net.IP) *Client {
 		pin := c.Fingerprint
 		c.mu.Unlock()
 		if pin != "" && (len(state.PeerCertificates) == 0 || Digest(state.PeerCertificates[0].Raw) != pin) {
-			return fmt.Errorf("设备证书已变化，请重新连接")
+			return ErrPeerCertificateChanged
 		}
 		return nil
 	}
@@ -137,7 +140,10 @@ func (c *Client) ControlClient() *Client {
 	control.Fingerprint = c.Fingerprint
 	return control
 }
-func (c *Client) Close() { c.Transport.CloseIdleConnections() }
+func (c *Client) Close() {
+	c.disconnect()
+	c.Transport.CloseIdleConnections()
+}
 
 // bindInterface pins new dials of this client to one adapter. It is best effort:
 // when the platform refuses the socket option the dial still uses the bound
@@ -226,7 +232,7 @@ func (c *Client) UpdateChunk(ctx context.Context, product, manifest string, inde
 	c.mu.Lock()
 	if c.Fingerprint != "" && c.Fingerprint != fp {
 		c.mu.Unlock()
-		return nil, fmt.Errorf("设备证书已变化，请重新连接")
+		return nil, ErrPeerCertificateChanged
 	}
 	c.Fingerprint = fp
 	c.mu.Unlock()

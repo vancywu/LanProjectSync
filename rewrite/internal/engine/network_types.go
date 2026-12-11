@@ -11,8 +11,11 @@ import (
 	"lanprojectsync/internal/terminal"
 )
 
+const InitiatorAgent = "agent"
+
 type Request struct {
 	AutoToken   string   `json:"auto_approval_token,omitempty"`
+	Initiator   string   `json:"initiator,omitempty"`
 	Direction   string   `json:"direction"`
 	Project     string   `json:"project,omitempty"`
 	Kind        string   `json:"kind,omitempty"`
@@ -75,6 +78,7 @@ func Terminal(state string) bool {
 type JobView struct {
 	CanAuthorize bool         `json:"can_authorize,omitempty"`
 	AutoApproved bool         `json:"auto_approved,omitempty"`
+	Initiator    string       `json:"initiator,omitempty"`
 	Outgoing     bool         `json:"outgoing,omitempty"`
 	ID           string       `json:"id"`
 	Name         string       `json:"name"`

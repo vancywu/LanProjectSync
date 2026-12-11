@@ -2,18 +2,16 @@
 
 ## 环境要求
 
-- Windows 10/11（x64）
-- Go **1.27+**
-- Node.js **22+**（当前构建使用 Node 24）
-- WebView2 Runtime
-- Windows PowerShell 5.1 或 PowerShell 7（脚本命令以 `powershell` 为例，7 可换成 `pwsh`）
-- 可选：Python 3.11+（仅用于旧协议互通测试）
+| 平台 | 工具链 |
+| --- | --- |
+| Windows 10/11 x64 | WebView2 Runtime、Windows PowerShell 5.1 或 PowerShell 7 |
+| Apple Silicon macOS | Xcode Command Line Tools、Bash，构建目标为 `darwin/arm64` |
 
-项目是 Windows-only：同步发现、终端与更新安装器依赖 Windows API。Linux 或 macOS 上无法完成完整编译。
+两端使用 `rewrite/go.mod` 声明的 Go 版本及 Node.js 22 或更高版本。CI 使用 Node 24。旧协议互通测试需要 Python 3.11 或更高版本。
 
 ## 获取工具链
 
-开发设备可以使用仓库自带的工具链脚本：
+Windows 开发设备可使用仓库自带的工具链脚本。
 
 ```powershell
 .\rewrite\toolchain.ps1
@@ -29,7 +27,7 @@
 
 因此 CI 只需把 Go 放进 `PATH`，本地也可以用 `LPS_GO` 指定私有工具链。
 
-## 常用命令
+## Windows 常用命令
 
 ```powershell
 # 安装前端依赖（首次或 package-lock 变化后）
@@ -53,7 +51,19 @@ cd rewrite\frontend
 
 完整发布流程见 [RELEASE.md](RELEASE.md)。
 
-## 统一验证入口
+## macOS 构建与验证
+
+Apple Silicon 上使用同一个入口完成 Wails 打包、包签名校验、Go 测试、`go vet` 和可执行文件自检。开发验证使用临时输出目录。
+
+```bash
+verification_dir="$(mktemp -d "${TMPDIR:-/tmp}/generalstore-verify.XXXXXX")"
+bash ./build-macos.sh --no-dmg --no-update-zip --destination "$verification_dir"
+rmdir "$verification_dir"
+```
+
+GitHub CI 在 Apple Silicon runner 上执行同一入口。Finder 安装、跨设备同步和自动更新验收使用实际安装包与双机环境。
+
+## Windows 验证入口
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1

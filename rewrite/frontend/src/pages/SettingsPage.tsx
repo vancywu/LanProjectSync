@@ -13,6 +13,7 @@ import {
   Eye24Regular,
   EyeOff24Regular,
   FolderOpen24Regular,
+  PlugConnected24Regular,
   ShieldLock24Regular,
   WindowConsole20Regular,
 } from "@fluentui/react-icons";
@@ -29,6 +30,7 @@ import { List, ListRow } from "@/ui/List";
 import ProjectDialog from "@/pages/settings/ProjectDialog";
 import UpdateChannel from "@/pages/settings/UpdateChannel";
 import ACLRepairDialog from "@/pages/settings/ACLRepairDialog";
+import AgentAccessSection from "@/pages/settings/AgentAccessSection";
 import type { SettingsSection } from "@/types";
 
 const SETTINGS_SECTIONS = [
@@ -36,6 +38,7 @@ const SETTINGS_SECTIONS = [
   { id: "sync", label: "同步", description: "传输并行度、校验方式、续传与端口", icon: <ArrowSync24Regular /> },
   { id: "projects", label: "项目", description: "管理本机共享与同步项目", icon: <FolderOpen24Regular /> },
   { id: "access", label: "权限", description: "自动批准授权与本机文件权限修复", icon: <ShieldLock24Regular /> },
+  { id: "agent", label: "AI 接入", description: "为本机 Harness 选择可查询的设备和项目", icon: <PlugConnected24Regular /> },
   { id: "terminal", label: "终端", description: "终端字体、主题、字号与默认 Shell", icon: <WindowConsole20Regular /> },
   { id: "updates", label: "更新", description: "更新来源、自动检查与安装", icon: <ArrowDownload24Regular /> },
   { id: "maintenance", label: "维护", description: "清理历史备份或恢复初始设置", icon: <Delete24Regular /> },
@@ -458,6 +461,8 @@ export default function SettingsPage({ initialSection = "device", onSectionChang
             ) : null}
           </>
         ) : null}
+
+        {section === "agent" ? <AgentAccessSection /> : null}
 
         {section === "maintenance" ? (
           <>

@@ -235,6 +235,7 @@ func writeCompactJobRequestTo(w io.Writer, req Request) error {
 		{"requester", req.Requester},
 		{"requester_id", req.RequesterID},
 		{"auto_approval_token", req.AutoToken},
+		{"initiator", req.Initiator},
 		{"request_id", req.RequestID},
 		{"fast_send", req.Fast},
 		{"resume", req.Resume},

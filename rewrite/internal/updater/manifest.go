@@ -66,6 +66,7 @@ func isAllowedAssetForPlatform(asset, goos, goarch string) bool {
 }
 
 var versionPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$`)
+var errPlatformMismatch = errors.New("该更新不适用于此设备")
 
 // Manifest is the signed description of one immutable release artifact.
 // Asset URLs are deliberately not trusted from metadata discovery; the release
@@ -172,7 +173,7 @@ func (m Manifest) ValidateFor(now time.Time, goos, goarch string) error {
 		return errors.New("更新版本信息无效")
 	}
 	if goos == "" || goarch == "" || m.Platform != goos || m.Arch != goarch {
-		return errors.New("该更新不适用于此设备")
+		return errPlatformMismatch
 	}
 	if !isAllowedAssetForPlatform(m.Asset, m.Platform, m.Arch) || m.Size <= 0 || m.Size > MaxAsset || m.ChunkSize != ChunkSize {
 		return errors.New("更新文件规格无效")

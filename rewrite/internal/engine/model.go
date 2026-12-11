@@ -26,7 +26,9 @@ const (
 
 var ErrCancelled = errors.New("操作已取消")
 var ErrPaused = errors.New("传输已暂停")
+var ErrPeerDisconnected = errors.New("与对端的连接已断开")
 var ErrPairingRequired = errors.New("配对码不一致，请输入对方设备的配对码")
+var ErrPeerCertificateChanged = errors.New("设备证书已变化，请重新连接")
 
 // randRead 默认是 crypto/rand.Read；测试里替换成会失败的实现，用来验证降级路径。
 var randRead = rand.Read
@@ -263,7 +265,33 @@ type AutoSync struct {
 	ConflictKeep bool    `json:"conflict_keep"` // keep a local conflict copy before a pull
 }
 
+type AgentSyncGrant struct {
+	PeerID          string `json:"peer_id"`
+	LocalProjectID  string `json:"local_project_id"`
+	RemoteProjectID string `json:"remote_project_id"`
+	Mirror          bool   `json:"mirror,omitempty"`
+}
+
+type AgentSendGrant struct {
+	PeerID         string `json:"peer_id"`
+	LocalProjectID string `json:"local_project_id"`
+}
+
+type AgentConfig struct {
+	Enabled       bool                `json:"enabled"`
+	LocalProjects []string            `json:"local_projects,omitempty"`
+	Peers         map[string][]string `json:"peers,omitempty"`
+	Excludes      []string            `json:"excludes,omitempty"`
+	PushEnabled   bool                `json:"push_enabled,omitempty"`
+	PushGrants    []AgentSyncGrant    `json:"push_grants,omitempty"`
+	PullEnabled   bool                `json:"pull_enabled,omitempty"`
+	PullGrants    []AgentSyncGrant    `json:"pull_grants,omitempty"`
+	SendEnabled   bool                `json:"send_enabled,omitempty"`
+	SendGrants    []AgentSendGrant    `json:"send_grants,omitempty"`
+}
+
 type Config struct {
+	Agent              AgentConfig                  `json:"agent,omitzero"`
 	SyncAuthorizations map[string]SyncAuthorization `json:"sync_authorizations,omitempty"`
 	AutoSync           map[string]AutoSync          `json:"auto_sync,omitempty"`
 	ID                 string                       `json:"id"`

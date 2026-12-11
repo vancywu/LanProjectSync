@@ -31,10 +31,7 @@ func TestAutoNextRunPresets(t *testing.T) {
 }
 
 func TestAutoRetrySurvivesSuppressionExtendedWhilePending(t *testing.T) {
-	root, err := os.MkdirTemp(".", ".test-auto-retry-")
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := t.TempDir()
 	dataDir := filepath.Join(root, "data")
 	projectPath := filepath.Join(root, "project")
 	if err := os.MkdirAll(projectPath, 0700); err != nil {
@@ -42,15 +39,9 @@ func TestAutoRetrySurvivesSuppressionExtendedWhilePending(t *testing.T) {
 	}
 	a, err := NewApp(Args{Data: dataDir, Port: freePort(t), NoDiscovery: true}, Build{}, nil)
 	if err != nil {
-		_ = os.RemoveAll(root)
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		a.shutdown(context.Background())
-		if err := os.RemoveAll(root); err != nil {
-			t.Errorf("remove test app root: %v", err)
-		}
-	})
+	t.Cleanup(func() { a.shutdown(context.Background()) })
 	projectID := "retry-project"
 	a.service.Mu.Lock()
 	if a.cfg.AutoSync == nil {

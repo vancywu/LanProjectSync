@@ -24,3 +24,17 @@ func TestContainedJoinRejectsTraversal(t *testing.T) {
 		t.Fatalf("safe path rejected: %q %v", path, err)
 	}
 }
+
+func TestFolderTargetsRejectCaseAliasesAcrossBatches(t *testing.T) {
+	paths := map[string]string{}
+	for _, name := range []string{"project", "project/Trace.bin", "project/Logs"} {
+		if err := addFolderPath(paths, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"project/trace.bin", "project/logs"} {
+		if err := addFolderPath(paths, name); err == nil {
+			t.Fatalf("accepted target alias %q", name)
+		}
+	}
+}

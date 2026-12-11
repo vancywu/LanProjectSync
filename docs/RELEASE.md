@@ -50,11 +50,11 @@ sequence = 61
 ### 启用自动更新的正式构建
 
 ```powershell
+. .\scripts\version.ps1
+$release = Read-VersionFile -RepoRoot (Get-Location).Path
 .\build.ps1 `
-  -Version 0.14.5 `
-  -ReleaseSequence 61 `
   -UpdatePublicKeyPath C:\keys\update-signing.public.pem `
-  -Destination ..\releases\0.14.5
+  -Destination "..\releases\$($release.Version)"
 ```
 
 发布目录通常放在仓库的上一级目录，与源码仓库分开；下面的签名/校验命令都按这个布局给出路径。
@@ -77,16 +77,19 @@ sequence = 61
 ### Windows：一键构建、打包、签名与验签
 
 ```powershell
+. .\scripts\version.ps1
+$release = Read-VersionFile -RepoRoot (Get-Location).Path
 .\scripts\release.ps1 `
-  -Version 0.14.6 `
-  -Sequence 62 `
-  -Destination ..\releases\0.14.6 `
+  -Destination "..\releases\$($release.Version)" `
   -PublicKeyPath C:\keys\update-signing.public.pem `
   -PrivateKeyPath C:\keys\update-signing.private.pem `
+  -CodeSignThumbprint "正式签名证书指纹" `
   -Notes "本次更新说明"
 ```
 
-脚本会在系统临时目录调用 `build.ps1` 构建并自检应用，随后调用 `package-installer.ps1` 将安装包输出至 `..\releases\<version>\GeneralStore-Setup.exe`，生成并校验 `update-manifest.json`，并在结束时自动清理临时构建目录与仓库外冗余文件。若 `GeneralStore-Setup.exe` 已存在并仅需重新签名清单，可加 `-SkipBuild`。
+`-CodeSignThumbprint` 选择已确认的 Windows 代码签名证书。脚本先签署并核对主程序和终端助手，再打包、签署与核对 `GeneralStore-Setup.exe`。安装器签名完成后生成并验签 Ed25519 更新清单，验收通过后将两个文件复制到发布目录。已有安装器可用 `-SkipBuild` 重签更新清单，此时脚本核对已有安装器的 Authenticode 身份。
+
+Windows 首发还需从安装后的 `GeneralStore.exe` 验证桌面和 `--mcp` 两个入口。复制「设置 → AI 接入」中的客户端配置，使用带空格的安装路径及自定义数据目录完成启动与更新重连验收。macOS 从 Finder 首次打开及更新后再次打开应用，同时核对应用签名与更新清单。 [Harness 验收计划](HARNESS-IMPLEMENTATION-PLAN.md)
 
 ### macOS (`darwin/arm64`)：构建、打包、签名与验签
 

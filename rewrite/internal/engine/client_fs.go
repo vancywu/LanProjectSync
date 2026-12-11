@@ -29,28 +29,34 @@ func (p *progressReader) Read(buf []byte) (int, error) {
 	return n, err
 }
 
-func (c *Client) DownloadFS(ctx context.Context, project, remotePath, localPath string, overwrite bool, progress ...func(done, total int64)) (int64, error) {
+func (c *Client) DownloadFS(ctx context.Context, project, remotePath, localPath string, overwrite, move bool, progress ...func(done, total int64)) (WriteResult, error) {
+	if move && !c.Info.Capabilities["files_checked_delete"] {
+		return WriteResult{}, fmt.Errorf("请升级对端后再剪切文件")
+	}
 	target, err := filepath.Abs(localPath)
 	if err != nil {
-		return 0, err
+		return WriteResult{}, err
 	}
 	if !overwrite {
 		if _, err := os.Lstat(target); err == nil {
-			return 0, fmt.Errorf("本地文件已存在")
+			return WriteResult{}, fmt.Errorf("本地文件已存在")
 		}
 	}
 	if err := asUser(func() error { return os.MkdirAll(filepath.Dir(target), 0700) }); err != nil {
-		return 0, err
+		return WriteResult{}, err
 	}
 	store, err := OpenFileStore(filepath.Dir(target))
 	if err != nil {
-		return 0, err
+		return WriteResult{}, err
 	}
 	defer store.Close()
 	route := "/fs/download?project=" + url.QueryEscape(project) + "&path=" + url.QueryEscape(remotePath)
+	if move {
+		route += "&move=1"
+	}
 	res, nonce, err := c.request(ctx, "GET", route, nil, 0, Digest(nil), "", "")
 	if err != nil {
-		return 0, err
+		return WriteResult{}, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
@@ -61,10 +67,14 @@ func (c *Client) DownloadFS(ctx context.Context, project, remotePath, localPath 
 		if reply.Error == "" {
 			reply.Error = fmt.Sprintf("下载失败（HTTP %d）", res.StatusCode)
 		}
-		return 0, fmt.Errorf("%s", reply.Error)
+		return WriteResult{}, fmt.Errorf("%s", reply.Error)
 	}
 	if len(res.TLS.PeerCertificates) == 0 {
-		return 0, fmt.Errorf("对端证书缺失")
+		return WriteResult{}, fmt.Errorf("对端证书缺失")
+	}
+	revision := res.Header.Get(headerFileRevision)
+	if move && revision == "" {
+		return WriteResult{}, fmt.Errorf("对端未提供源文件的版本信息")
 	}
 	fp := Digest(res.TLS.PeerCertificates[0].Raw)
 	opts := AtomicOptions{
@@ -80,10 +90,10 @@ func (c *Client) DownloadFS(ctx context.Context, project, remotePath, localPath 
 	}
 	file, err := store.Create(filepath.Base(target), opts)
 	if errors.Is(err, ErrFileExists) {
-		return 0, fmt.Errorf("本地文件已存在")
+		return WriteResult{}, fmt.Errorf("本地文件已存在")
 	}
 	if err != nil {
-		return 0, err
+		return WriteResult{}, err
 	}
 	defer file.Abort()
 	var reader io.Reader = res.Body
@@ -93,48 +103,54 @@ func (c *Client) DownloadFS(ctx context.Context, project, remotePath, localPath 
 	n, err := file.CopyFrom(ctx, io.LimitReader(reader, maxFileUpload+1))
 	if err != nil {
 		if errors.Is(err, ErrFileTooLarge) {
-			return 0, fmt.Errorf("文件超过 16 GiB 上限")
+			return WriteResult{}, fmt.Errorf("文件超过 16 GiB 上限")
 		}
-		return 0, fmt.Errorf("下载中断：%w", err)
+		return WriteResult{}, fmt.Errorf("下载中断：%w", err)
 	}
 	if n > maxFileUpload {
-		return 0, fmt.Errorf("文件超过 16 GiB 上限")
+		return WriteResult{}, fmt.Errorf("文件超过 16 GiB 上限")
 	}
 	if res.ContentLength >= 0 && n != res.ContentLength {
-		return 0, fmt.Errorf("下载内容长度不一致")
+		return WriteResult{}, fmt.Errorf("下载内容长度不一致")
 	}
 	result, err := file.Commit()
 	if errors.Is(err, ErrFileExists) {
-		return 0, fmt.Errorf("本地文件已存在")
+		return WriteResult{}, fmt.Errorf("本地文件已存在")
 	}
 	if err != nil {
-		return 0, err
+		return WriteResult{}, err
 	}
 	c.mu.Lock()
 	c.Fingerprint = fp
 	c.mu.Unlock()
-	return result.Size, nil
+	if move {
+		req := fileOpRequest{Project: project, Op: "delete-file", Path: remotePath, Revision: revision}
+		if err := c.Call(ctx, http.MethodPost, "/fs/op", req, nil, ""); err != nil {
+			return result, fmt.Errorf("文件已复制，删除源文件失败：%w", err)
+		}
+	}
+	return result, nil
 }
 
-func (c *Client) UploadFS(ctx context.Context, project, remotePath, localPath string, overwrite bool, progress ...func(done, total int64)) (int64, error) {
+func (c *Client) UploadFS(ctx context.Context, project, remotePath, localPath string, overwrite bool, progress ...func(done, total int64)) (WriteResult, error) {
 	file, err := os.Open(localPath)
 	if err != nil {
-		return 0, err
+		return WriteResult{}, err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || info.IsDir() {
-		return 0, fmt.Errorf("不是普通文件")
+		return WriteResult{}, fmt.Errorf("不是普通文件")
 	}
 	if info.Size() > maxFileUpload {
-		return 0, fmt.Errorf("文件超过 16 GiB 上限")
+		return WriteResult{}, fmt.Errorf("文件超过 16 GiB 上限")
 	}
 	hash := sha256.New()
 	if _, err := io.Copy(hash, &contextReader{ctx: ctx, r: file}); err != nil {
-		return 0, err
+		return WriteResult{}, err
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return 0, err
+		return WriteResult{}, err
 	}
 	digest := hex.EncodeToString(hash.Sum(nil))
 	route := "/fs/upload?project=" + url.QueryEscape(project) + "&path=" + url.QueryEscape(remotePath)
@@ -147,19 +163,17 @@ func (c *Client) UploadFS(ctx context.Context, project, remotePath, localPath st
 	}
 	res, nonce, err := c.request(ctx, "PUT", route, reader, info.Size(), digest, "", "")
 	if err != nil {
-		return 0, err
+		return WriteResult{}, err
 	}
-	var reply struct {
-		Size int64 `json:"size"`
-	}
+	var reply WriteResult
 	if err := c.response(res, nonce, &reply); err != nil {
-		return 0, err
+		return WriteResult{}, err
 	}
 	after, err := os.Stat(localPath)
-	if err != nil || after.Size() != info.Size() || after.ModTime() != info.ModTime() {
-		return 0, fmt.Errorf("发送期间文件发生变化")
+	if err != nil || !os.SameFile(info, after) || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+		return WriteResult{}, fmt.Errorf("发送期间文件发生变化")
 	}
-	return reply.Size, nil
+	return reply, nil
 }
 
 type TextFile struct {
@@ -170,9 +184,16 @@ type TextFile struct {
 }
 
 func (c *Client) ListFS(ctx context.Context, project, name string, offset int) (*FileListing, error) {
+	return c.ListFSPage(ctx, project, name, offset, 0)
+}
+
+func (c *Client) ListFSPage(ctx context.Context, project, name string, offset, limit int) (*FileListing, error) {
 	query := url.Values{"project": {project}, "path": {name}}
 	if offset > 0 {
 		query.Set("offset", strconv.Itoa(offset))
+	}
+	if limit > 0 {
+		query.Set("limit", strconv.Itoa(limit))
 	}
 	var listing FileListing
 	if err := c.Call(ctx, http.MethodGet, "/fs/list?"+query.Encode(), nil, &listing, ""); err != nil {

@@ -18,6 +18,9 @@ import (
 )
 
 const maxFileUpload = 16 << 30
+const filePageSize = 2000
+
+const headerFileRevision = "X-LPS-File-Revision"
 
 func sameOrDescendantPath(src, dst string) bool {
 	return strings.EqualFold(dst, src) || (len(dst) > len(src) && strings.EqualFold(dst[:len(src)], src) && dst[len(src)] == '/')
@@ -46,7 +49,10 @@ type FileListing struct {
 // ReadFilePage keeps only one page of visible entries. The offset counts
 // directory entries before filtering so the next page also sees hidden items.
 func ReadFilePage(dir *os.File, folder, name string, offset int, remote bool) (*FileListing, error) {
-	const pageSize = 2000
+	return readFilePage(dir, folder, name, offset, remote, filePageSize)
+}
+
+func readFilePage(dir *os.File, folder, name string, offset int, remote bool, pageSize int) (*FileListing, error) {
 	if offset < 0 {
 		return nil, fmt.Errorf("目录页位置无效")
 	}
@@ -133,6 +139,15 @@ func (s *Service) handleFileList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	pageSize := filePageSize
+	if rawLimit := r.URL.Query().Get("limit"); rawLimit != "" {
+		var err error
+		pageSize, err = strconv.Atoi(rawLimit)
+		if err != nil || pageSize < 1 || pageSize > filePageSize {
+			s.reply(w, r, 400, map[string]string{"error": "目录页大小无效"})
+			return
+		}
+	}
 	raw := strings.TrimSpace(r.URL.Query().Get("path"))
 	rel := ""
 	if raw != "" && raw != "." {
@@ -155,7 +170,11 @@ func (s *Service) handleFileList(w http.ResponseWriter, r *http.Request) {
 	defer root.Close()
 	name := "."
 	if rel != "" {
-		name = rel
+		name, err = RootSafe(root, rel)
+		if err != nil {
+			s.reply(w, r, 400, map[string]string{"error": "目录不可读"})
+			return
+		}
 	}
 	dir, err := root.Open(name)
 	if err != nil {
@@ -163,7 +182,7 @@ func (s *Service) handleFileList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer dir.Close()
-	listing, err := ReadFilePage(dir, filepath.Join(root.Name(), filepath.FromSlash(name)), rel, offset, true)
+	listing, err := readFilePage(dir, filepath.Join(root.Name(), name), rel, offset, true, pageSize)
 	if err != nil {
 		s.reply(w, r, 400, map[string]string{"error": err.Error()})
 		return
@@ -180,11 +199,20 @@ func (s *Service) handleFileList(w http.ResponseWriter, r *http.Request) {
 }
 
 type fileOpRequest struct {
-	Project string `json:"project"`
-	Op      string `json:"op"`
-	Path    string `json:"path"`
-	Target  string `json:"target"`
-	Name    string `json:"name"`
+	Project  string `json:"project"`
+	Op       string `json:"op"`
+	Path     string `json:"path"`
+	Target   string `json:"target"`
+	Name     string `json:"name"`
+	Revision string `json:"revision"`
+}
+
+func workspaceFileRevision(file *os.File, info os.FileInfo) string {
+	id := identityFile(file)
+	if id == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s/%d/%d", id, info.Size(), info.ModTime().UnixNano())
 }
 
 var errWriteDenied = errors.New("项目未允许对端写入")
@@ -307,6 +335,35 @@ func (s *Service) handleFileOp(w http.ResponseWriter, r *http.Request, body []by
 			return
 		}
 		if err := asUser(func() error { return renameRoot(root, rel, target) }); err != nil {
+			s.reply(w, r, 400, map[string]string{"error": err.Error()})
+			return
+		}
+	case "delete-file":
+		if rel == "" || req.Revision == "" {
+			s.reply(w, r, 400, map[string]string{"error": "剪切需要源文件的版本信息"})
+			return
+		}
+		local, err := RootSafe(root, rel)
+		if err != nil {
+			s.reply(w, r, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		file, err := root.Open(local)
+		if err != nil {
+			s.reply(w, r, 409, map[string]string{"error": "源文件已变化，已保留源路径"})
+			return
+		}
+		info, err := file.Stat()
+		same := err == nil && info.Mode().IsRegular() && workspaceFileRevision(file, info) == req.Revision
+		file.Close()
+		if !same {
+			s.reply(w, r, 409, map[string]string{"error": "源文件已变化，已保留源路径"})
+			return
+		}
+		if r.Context().Err() != nil {
+			return
+		}
+		if err := root.Remove(local); err != nil {
 			s.reply(w, r, 400, map[string]string{"error": err.Error()})
 			return
 		}
@@ -572,6 +629,11 @@ func (s *Service) handleFileDownload(w http.ResponseWriter, r *http.Request) err
 		s.reply(w, r, 404, map[string]string{"error": "项目不存在"})
 		return nil
 	}
+	move := r.URL.Query().Get("move") == "1"
+	if move && !project.FileWrite {
+		s.replyWriteDenied(w, r)
+		return nil
+	}
 	rel, err := Relative(strings.TrimSpace(r.URL.Query().Get("path")))
 	if err != nil {
 		s.reply(w, r, 400, map[string]string{"error": err.Error()})
@@ -587,6 +649,12 @@ func (s *Service) handleFileDownload(w http.ResponseWriter, r *http.Request) err
 		return nil
 	}
 	defer root.Close()
+	if move {
+		if _, err := RootSafe(root, rel); err != nil {
+			s.reply(w, r, 400, map[string]string{"error": err.Error()})
+			return nil
+		}
+	}
 	file, err := root.Open(rel)
 	if err != nil {
 		s.reply(w, r, 400, map[string]string{"error": "文件不可读"})
@@ -597,6 +665,14 @@ func (s *Service) handleFileDownload(w http.ResponseWriter, r *http.Request) err
 	if err != nil || !info.Mode().IsRegular() {
 		s.reply(w, r, 400, map[string]string{"error": "不是普通文件"})
 		return nil
+	}
+	var revision string
+	if move {
+		revision = workspaceFileRevision(file, info)
+		if revision == "" {
+			s.reply(w, r, 400, map[string]string{"error": "无法取得源文件的版本信息"})
+			return nil
+		}
 	}
 	hash := sha256.New()
 	if _, err := io.Copy(hash, file); err != nil {
@@ -609,6 +685,9 @@ func (s *Service) handleFileDownload(w http.ResponseWriter, r *http.Request) err
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	if revision != "" {
+		w.Header().Set(headerFileRevision, revision)
+	}
 	w.Header().Set(headerProof, responseProof(s.Key, r.Header.Get(headerNonce), 200, hex.EncodeToString(hash.Sum(nil)), s.Fingerprint))
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, file)
@@ -644,7 +723,7 @@ func (s *Service) handleFileUpload(w http.ResponseWriter, r *http.Request, expec
 		s.replyUploadError(w, r, err)
 		return nil
 	}
-	s.reply(w, r, 200, map[string]any{"ok": true, "path": rel, "size": result.Size, "sha256": result.SHA})
+	s.reply(w, r, 200, map[string]any{"ok": true, "path": rel, "size": result.Size, "sha256": result.SHA, "modified": result.Modified})
 	return nil
 }
 

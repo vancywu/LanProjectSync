@@ -337,7 +337,9 @@ func (m *Manager) discoverCandidates(ctx context.Context) ([]*candidate, *candid
 			return nil, nil, nil, ctx.Err()
 		case r := <-results:
 			if r.err != nil {
-				failures = append(failures, r.err.Error())
+				if r.source != UpdateSourceLAN || !errors.Is(r.err, errPlatformMismatch) {
+					failures = append(failures, r.err.Error())
+				}
 				continue
 			}
 			c := &candidate{verified: r.verified, assetURL: r.assetURL, source: r.source}
@@ -394,6 +396,7 @@ func (m *Manager) Check(parent context.Context) error {
 	}
 	best := chooseCandidate(lanCandidates, giteeCandidate, m.sequence)
 	if giteeCandidate != nil {
+		var installed *VerifiedManifest
 		m.mu.Lock()
 		m.gitee = giteeCandidate
 		if m.local == nil && giteeCandidate.verified.Manifest.Version == m.current &&
@@ -401,16 +404,15 @@ func (m *Manager) Check(parent context.Context) error {
 			if exe, err := os.Executable(); err == nil {
 				exe, _ = filepath.Abs(exe)
 				if manifestMatchesExecutable(exe, giteeCandidate.verified.Manifest) {
-					local := giteeCandidate.verified
-					m.local = &local
+					installed = &giteeCandidate.verified
+					m.local = installed
 					m.localPath = exe
 				}
 			}
 		}
-		local := m.local
 		m.mu.Unlock()
-		if local != nil {
-			m.persistShareManifest(*local)
+		if installed != nil {
+			m.persistShareManifest(*installed)
 		}
 	}
 	if best == nil {

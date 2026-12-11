@@ -13,6 +13,7 @@ import (
 
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"lanprojectsync/internal/agentapi"
 	"lanprojectsync/internal/engine"
 	netbirdclient "lanprojectsync/internal/netbird"
 	"lanprojectsync/internal/papilot"
@@ -64,20 +65,22 @@ type Pairing struct {
 }
 
 type TransferResume struct {
-	SchemaVersion int         `json:"schema_version,omitempty"`
-	ID            string      `json:"id"`
-	Kind          string      `json:"kind,omitempty"`
-	PeerID        string      `json:"peer_id"`
-	PeerAddress   string      `json:"peer_address"`
-	Project       string      `json:"project"`
-	Remote        string      `json:"remote"`
-	Direction     string      `json:"direction"`
-	Grant         string      `json:"grant"`
-	SourceRoot    string      `json:"source_root"`
-	Plan          engine.Plan `json:"plan"`
-	Rules         []string    `json:"rules,omitempty"`
-	Created       float64     `json:"created"`
-	Touched       float64     `json:"touched,omitempty"`
+	SchemaVersion      int             `json:"schema_version,omitempty"`
+	ID                 string          `json:"id"`
+	Kind               string          `json:"kind,omitempty"`
+	Initiator          string          `json:"initiator,omitempty"`
+	PeerID             string          `json:"peer_id"`
+	PeerAddress        string          `json:"peer_address"`
+	Project            string          `json:"project"`
+	Remote             string          `json:"remote"`
+	Direction          string          `json:"direction"`
+	Grant              string          `json:"grant"`
+	SourceRoot         string          `json:"source_root"`
+	Plan               engine.Plan     `json:"plan"`
+	DestinationSkipped []engine.Action `json:"destination_skipped,omitempty"`
+	Rules              []string        `json:"rules,omitempty"`
+	Created            float64         `json:"created"`
+	Touched            float64         `json:"touched,omitempty"`
 }
 
 type App struct {
@@ -168,6 +171,14 @@ type App struct {
 	resumeFile            string
 	netbird               *netbirdclient.Manager
 	papilot               *papilot.Manager
+	agentMu               sync.Mutex
+	agentServer           *agentapi.Server
+	agentError            string
+	agentLaunch           *agentLaunchConfig
+	agentPreviewMu        sync.Mutex
+	agentPreview          *agentPreviewJob
+	agentTransfers        map[*agentapi.Session]map[string]*agentTransferJob
+	activeAgentTransfer   *agentTransferJob
 }
 
 // Build 是构建期注入的版本信息。留在 main 包里是因为 -ldflags -X 只能改
@@ -248,6 +259,9 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	}
 	a := &App{outgoing: map[string]engine.JobView{}, data: data, legacy: legacy, cfg: cfg, cache: cache, notify: make(chan struct{}, 1), args: args, build: build, retries: []engine.RetryView{}, frontendAssets: assetFS, links: map[string]*peerLink{},
 		autoWatchers: map[string]*autoWatcher{}, autoPending: map[string]*time.Timer{}, autoSuppress: map[string]time.Time{}}
+	if executable, err := os.Executable(); err == nil {
+		a.agentLaunch = &agentLaunchConfig{Command: executable, Args: []string{"--mcp", "--data", data}}
+	}
 	a.papilot = papilot.NewManager(filepath.Join(data, "integrations", "papilot"))
 	if removed := cleanupLegacySnapshots(data); len(removed) > 0 {
 		a.Log("已清理旧版暂存副本记录：" + strings.Join(removed, "、"))
@@ -338,6 +352,9 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.loadUpdateNotice()
+	if err := a.refreshAgent(); err != nil {
+		a.Log(err.Error())
+	}
 	a.changed()
 }
 func (a *App) changed() {
@@ -502,6 +519,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.stopAgent()
 	if a.papilot != nil {
 		if err := a.papilot.Close(ctx); err != nil {
 			a.Log("停止 Papilot 服务失败：" + err.Error())

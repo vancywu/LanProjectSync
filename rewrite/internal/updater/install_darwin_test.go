@@ -216,6 +216,25 @@ func TestDarwinSwapAppBundleAndRollback(t *testing.T) {
 	}
 }
 
+func TestDarwinFinishInstallKeepsShareManifestInData(t *testing.T) {
+	data := t.TempDir()
+	updates := filepath.Join(data, "updates")
+	if err := os.Mkdir(updates, 0700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(updates, InstallManifestName)
+	if err := os.WriteFile(manifest, []byte("verified release"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(updates, "example-"+DefaultAssetName())
+	if err := finishInstall(filepath.Join(data, "update-install.json"), "", "", "", staged, manifest); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(updates, shareManifestName)); err != nil || string(raw) != "verified release" {
+		t.Fatalf("installed share manifest = %q, %v", raw, err)
+	}
+}
+
 func TestCrossPlatformManifestBuildAndSign(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

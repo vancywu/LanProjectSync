@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Spinner, makeStyles, tokens } from "@/ui/fluent";
-import type { Job, Preview, TransferResult } from "@/api";
+import type { TransferResult } from "@/api";
+import type { ReviewTarget } from "@/review/ReviewDialog";
 import { shallowEqual, useAppSelector, runCommand } from "@/app/state";
 import { jobRunning, jobWaiting } from "@/lib/jobs";
 import { buildDeviceViews } from "@/lib/devices";
@@ -50,7 +51,6 @@ const useStyles = makeStyles({
 });
 
 type QueueTab = "network" | "files";
-type ReviewTarget = { preview: Preview; incoming: false } | { preview: Job; incoming: true } | null;
 
 export default function App() {
   const styles = useStyles();
@@ -60,6 +60,7 @@ export default function App() {
     peer: s.peer,
     pairing: s.pairing,
     preview: s.preview,
+    agentConfirmation: s.agent?.confirmation,
     transfer_result: s.transfer_result,
     update: s.update,
     update_notice: s.update_notice,
@@ -89,6 +90,7 @@ export default function App() {
   const [updateOpen, setUpdateOpen] = useState(false);
 
   const previewSeen = useRef("");
+  const agentSeen = useRef("");
   const resultSeen = useRef("");
   const updateVersionSeen = useRef("");
   const updateNoticeSeen = useRef("");
@@ -116,6 +118,17 @@ export default function App() {
     previewSeen.current = preview.id;
     setReview({ preview, incoming: false });
   }, [state.preview]);
+
+  const confirmation = state.agentConfirmation;
+  const reviewedAgent = review && !review.incoming ? review.agent : undefined;
+  useEffect(() => {
+    if (reviewedAgent && reviewedAgent.job_id !== confirmation?.job_id) {
+      setReview(null);
+    } else if (!review && confirmation && agentSeen.current !== confirmation.job_id) {
+      agentSeen.current = confirmation.job_id;
+      setReview({ preview: confirmation.preview, incoming: false, agent: confirmation });
+    }
+  }, [confirmation, review, reviewedAgent]);
 
   useEffect(() => {
     const result = state.transfer_result;
@@ -302,7 +315,12 @@ export default function App() {
         </main>
       </div>
 
-      <StatusBar online={online} hosted={hosted} onHosted={() => setHostedOpen(true)} />
+      <StatusBar online={online} hosted={hosted} onHosted={() => setHostedOpen(true)} onAgentConfirm={() => {
+        if (confirmation) {
+          agentSeen.current = confirmation.job_id;
+          setReview({ preview: confirmation.preview, incoming: false, agent: confirmation });
+        }
+      }} />
       <Suspense fallback={null}>
         {state.pairing ? <PairingDialog /> : null}
         {addDeviceOpen ? <AddDeviceDialog open={addDeviceOpen} onClose={() => setAddDeviceOpen(false)} /> : null}

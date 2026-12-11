@@ -2,7 +2,7 @@ import type { Progress, SchedulingPath, SchedulingStatus } from "@/api";
 import { formatBytes } from "@/lib/format";
 
 const PHASES: Record<string, string> = {
-  connect: "连接设备", pair: "配对设备", walk: "扫描目录", plan: "整理文件清单",
+  connect: "连接设备", pair: "配对设备", walk: "扫描目录", plan: "整理文件清单", "agent-confirmation": "等待本机确认",
   "peer-wait": "等待对端检查", files: "检查文件", request: "提交申请", approval: "等待对端批准",
   backup: "备份旧文件", transfer: "传输与校验", verify: "校验文件", apply: "应用变更",
   "apply-wait": "等待对端应用", complete: "已完成", idle: "准备就绪",

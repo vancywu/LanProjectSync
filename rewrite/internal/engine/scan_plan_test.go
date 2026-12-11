@@ -414,6 +414,51 @@ func TestSkippedWindowsInvalidNamesDoNotFailSync(t *testing.T) {
 	}
 }
 
+func TestPlanSkipsCaseConflictsInProjectAndSelectedSubtrees(t *testing.T) {
+	source := Manifest{
+		"Reports":         {Kind: "dir"},
+		"Reports/new.txt": {Kind: "file", Size: 3},
+		"keep.txt":        {Kind: "file", Size: 4},
+	}
+	target := Manifest{
+		"reports":         {Kind: "dir"},
+		"reports/old.txt": {Kind: "file", Size: 2},
+		"remove.txt":      {Kind: "file", Size: 1},
+	}
+	for _, tc := range []struct {
+		name       string
+		selections []string
+		want       []string
+	}{
+		{name: "mirror", selections: []string{""}, want: []string{"keep.txt", "remove.txt"}},
+		{name: "selected", selections: []string{"Reports/new.txt", "keep.txt"}, want: []string{"keep.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := BuildPlanMode(source, target, tc.selections, true, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := ValidatePlan(p, false); err != nil {
+				t.Fatal(err)
+			}
+			if len(p.Skipped) != 2 || p.Skipped[0] != "Reports" || p.Skipped[1] != "reports" || len(p.Actions) != len(tc.want) {
+				t.Fatalf("skipped = %v, actions = %+v", p.Skipped, p.Actions)
+			}
+			for i, action := range p.Actions {
+				if action.Path != tc.want[i] {
+					t.Fatalf("action %d = %+v, want path %s", i, action, tc.want[i])
+				}
+			}
+			if _, err := BuildPlanModeSkipped(p.Source, p.Target, p.Selections, p.Mirror, p.Quick, p.Skipped, p.Skipped); err != nil {
+				t.Fatalf("compact plan reconstruction: %v", err)
+			}
+		})
+	}
+	if len(source) != 3 || len(target) != 3 {
+		t.Fatal("planning mutated cached scan results")
+	}
+}
+
 func TestSkippedReservedNameDoesNotInvalidatePlan(t *testing.T) {
 	skipped := "outputs/memory_fast_20261019/pilot/B0_seed42/validation/inference/aux"
 	plan, err := BuildPlanModeSkipped(Manifest{}, Manifest{}, []string{""}, false, false, []string{skipped}, nil)
