@@ -14,8 +14,9 @@ import (
 )
 
 type Message struct {
-	Role string `json:"role"`
-	Text string `json:"text"`
+	Role  string   `json:"role"`
+	Text  string   `json:"text"`
+	Files []string `json:"files,omitempty"`
 }
 
 type Approval struct {
@@ -26,17 +27,19 @@ type Approval struct {
 }
 
 type View struct {
-	SignedIn  bool             `json:"signedIn"`
-	Models    []taijiweb.Model `json:"models"`
-	Default   string           `json:"defaultModel"`
-	Model     string           `json:"model"`
-	Project   string           `json:"project"`
-	Operation string           `json:"operation"`
-	Status    string           `json:"status"`
-	Error     string           `json:"error"`
-	Messages  []Message        `json:"messages"`
-	Approval  *Approval        `json:"approval"`
-	Runtime   runtimeView      `json:"runtime"`
+	ConversationID string           `json:"conversationId"`
+	Conversations  []Conversation   `json:"conversations"`
+	SignedIn       bool             `json:"signedIn"`
+	Models         []taijiweb.Model `json:"models"`
+	Default        string           `json:"defaultModel"`
+	Model          string           `json:"model"`
+	Project        string           `json:"project"`
+	Operation      string           `json:"operation"`
+	Status         string           `json:"status"`
+	Error          string           `json:"error"`
+	Messages       []Message        `json:"messages"`
+	Approval       *Approval        `json:"approval"`
+	Runtime        runtimeView      `json:"runtime"`
 }
 
 type Workspace struct {
@@ -71,6 +74,7 @@ type Manager struct {
 	runner     *runner
 	answer     chan bool
 	modelError error
+	recent     []savedConversation
 }
 
 func New(parent context.Context, data string, changed func()) *Manager {
@@ -84,6 +88,14 @@ func (m *Manager) View() View {
 	view := m.view
 	view.Models = append([]taijiweb.Model{}, view.Models...)
 	view.Messages = append([]Message{}, view.Messages...)
+	view.ConversationID = m.sdkSession
+	view.Conversations = make([]Conversation, 0, len(m.recent)+1)
+	if m.sdkSession != "" {
+		view.Conversations = append(view.Conversations, m.currentConversationLocked())
+	}
+	for _, entry := range m.recent {
+		view.Conversations = append(view.Conversations, entry.Conversation)
+	}
 	return view
 }
 
@@ -119,6 +131,7 @@ func (m *Manager) SignIn(account, password, proxy string, agree bool) error {
 		m.mu.Lock()
 		if err == nil && ctx.Err() == nil {
 			m.resetLocked()
+			m.recent = nil
 			m.client = client
 			m.view.SignedIn = true
 			m.view.Models = models.Models
@@ -169,6 +182,7 @@ func (m *Manager) Open(model string, workspace Workspace) error {
 		m.mu.Unlock()
 		return errors.New("请先安装 DeepSeek Harness")
 	}
+	m.saveConversationLocked()
 	previous := m.resetLocked()
 	m.view.Runtime = state
 	m.view.Model = model
@@ -235,6 +249,7 @@ func (m *Manager) SignOut() error {
 		return errors.New("请先结束当前操作")
 	}
 	old := m.resetLocked()
+	m.recent = nil
 	m.client = nil
 	m.view.SignedIn = false
 	m.view.Models = nil
@@ -248,7 +263,14 @@ func (m *Manager) SignOut() error {
 }
 
 func (m *Manager) Send(text string) error {
+	return m.SendTurn(text, taijiweb.TurnOptions{})
+}
+
+func (m *Manager) SendTurn(text string, options taijiweb.TurnOptions) error {
 	text = strings.TrimSpace(text)
+	if text == "" && len(options.Files) > 0 {
+		text = "请查看附件。"
+	}
 	if text == "" || len(text) > 128<<10 {
 		return errors.New("请输入消息，单条消息最多 128 KiB")
 	}
@@ -257,16 +279,28 @@ func (m *Manager) Send(text string) error {
 		m.mu.Unlock()
 		return errors.New("请先开始对话")
 	}
+	var capabilities taijiweb.Capabilities
+	for _, model := range m.view.Models {
+		if model.ID == m.view.Model {
+			capabilities = model.Attr.Capabilities
+			break
+		}
+	}
+	names, err := validateTurn(options, capabilities)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
 	ctx, err := m.beginLocked("send")
 	if err != nil {
 		m.mu.Unlock()
 		return err
 	}
-	m.view.Messages = append(m.view.Messages, Message{Role: "user", Text: text}, Message{Role: "assistant"})
+	m.view.Messages = append(m.view.Messages, Message{Role: "user", Text: text, Files: names}, Message{Role: "assistant"})
 	client, model, workspace := m.client, m.view.Model, m.workspace
 	m.mu.Unlock()
 	m.changed()
-	go m.send(ctx, client, model, workspace, text)
+	go m.send(taijiweb.WithTurnOptions(ctx, options), client, model, workspace, text)
 	return nil
 }
 

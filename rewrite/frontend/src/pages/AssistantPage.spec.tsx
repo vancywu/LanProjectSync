@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { AssistantCommand, AssistantView } from "@/api";
@@ -32,7 +32,7 @@ describe("AssistantPage", () => {
         view.signedIn = true;
         view.models = [
           { value: "web-model", label: "测试模型 A" },
-          { value: "other", label: "测试模型 B" },
+          { value: "other", label: "测试模型 B", attr: { capabilities: { anyFile: true, reasoningEfforts: ["low", "high"] } } },
         ];
         view.defaultModel = "web-model";
       } else if (command.action === "open") {
@@ -66,9 +66,17 @@ describe("AssistantPage", () => {
     await user.selectOptions(models, "other");
     await user.click(screen.getByRole("button", { name: "新对话" }));
     expect(mock.command).toHaveBeenCalledWith({ action: "open", model: "other", project: "" });
+    await user.selectOptions(screen.getByRole("combobox", { name: "思考强度" }), "high");
+    fireEvent.drop(screen.getByRole("region", { name: "AI 工作台" }), {
+      dataTransfer: { files: [new File(["sample"], "notes.txt", { type: "text/plain" })] },
+    });
+    expect(screen.getByRole("button", { name: "移除 notes.txt" })).toBeInTheDocument();
     await user.type(await screen.findByRole("textbox", { name: "消息" }), "你好");
     await user.click(screen.getByRole("button", { name: "发送" }));
     expect(await screen.findByText("流式回复")).toBeInTheDocument();
+    expect(mock.command).toHaveBeenCalledWith({ action: "send", text: "你好", thinking: true, reasoningEffort: "high",
+      files: [{ name: "notes.txt", data: "data:text/plain;base64,c2FtcGxl" }],
+    });
     await user.click(screen.getByRole("button", { name: "停止" }));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("已停止"));
     expect(mock.command).toHaveBeenCalledWith({ action: "stop" });

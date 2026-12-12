@@ -51,11 +51,18 @@ func TestWebSessionModelSwitchKeepsHistory(t *testing.T) {
 			selected.Store(input.Model)
 			fmt.Fprint(w, `{"code":0,"data":{"id":32,"model":"alternate"}}`)
 		case "POST /api/chat/completions":
-			var input struct{ SessionID int64 }
+			var input struct {
+				SessionID int64
+				TurnOptions
+			}
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.SessionID != 32 {
 				t.Errorf("follow-up used the wrong session: %+v, %v", input, err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
+			}
+			if selected.Load() == "alternate" && (input.Effort != "high" || input.Thinking == nil || !*input.Thinking ||
+				len(input.Files) != 1 || input.Files[0].Name != "notes.txt" || input.Files[0].Data != "data:text/plain;base64,YQ==") {
+				t.Error("the web completion did not receive the selected effort and attachment")
 			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprintf(w, "data: {\"code\":0,\"data\":%q}\n\ndata: [DONE]\n\n", selected.Load())
@@ -70,13 +77,16 @@ func TestWebSessionModelSwitchKeepsHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"starter", "alternate"} {
+		ctx := t.Context()
 		if want == "alternate" {
 			if err := client.SetConversationModel(t.Context(), id, want); err != nil {
 				t.Fatal(err)
 			}
+			thinking := true
+			ctx = WithTurnOptions(ctx, TurnOptions{Effort: "high", Thinking: &thinking, Files: []File{{Name: "notes.txt", Data: "data:text/plain;base64,YQ=="}}})
 		}
 		var got string
-		err := client.Send(t.Context(), id, "", "Same conversation", func(part string) error {
+		err := client.Send(ctx, id, "", "Same conversation", func(part string) error {
 			got += part
 			return nil
 		})

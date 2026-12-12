@@ -78,6 +78,39 @@ func signIn(ctx context.Context, httpClient *http.Client, base, account, passwor
 type Model struct {
 	ID   string `json:"value"`
 	Name string `json:"label"`
+	Attr struct {
+		Capabilities Capabilities `json:"capabilities"`
+	} `json:"attr"`
+}
+
+type Capabilities struct {
+	Thinking               bool     `json:"thinking"`
+	ReasoningEfforts       []string `json:"reasoningEfforts"`
+	DefaultReasoningEffort string   `json:"defaultReasoningEffort"`
+	ImageInput             bool     `json:"imageInput"`
+	AnyFile                bool     `json:"anyFile"`
+}
+
+type File struct {
+	Name string `json:"name"`
+	Data string `json:"data"`
+}
+
+type TurnOptions struct {
+	Thinking *bool  `json:"thinking,omitempty"`
+	Effort   string `json:"reasoningEffort,omitempty"`
+	Files    []File `json:"files,omitempty"`
+}
+
+type turnOptionsKey struct{}
+
+func WithTurnOptions(ctx context.Context, options TurnOptions) context.Context {
+	return context.WithValue(ctx, turnOptionsKey{}, options)
+}
+
+func TurnOptionsFrom(ctx context.Context) TurnOptions {
+	options, _ := ctx.Value(turnOptionsKey{}).(TurnOptions)
+	return options
 }
 
 type Models struct {
@@ -167,7 +200,8 @@ func (c *Client) Send(ctx context.Context, id int64, system, prompt string, delt
 		SessionID    int64  `json:"sessionId"`
 		Text         string `json:"text"`
 		SystemPrompt string `json:"systemPrompt,omitempty"`
-	}{SessionID: id, Text: prompt, SystemPrompt: system}
+		TurnOptions
+	}{SessionID: id, Text: prompt, SystemPrompt: system, TurnOptions: TurnOptionsFrom(ctx)}
 	resp, err := c.request(ctx, http.MethodPost, "/chat/completions", input)
 	if err != nil {
 		return err

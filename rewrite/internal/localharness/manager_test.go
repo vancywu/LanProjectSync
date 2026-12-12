@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,6 +159,55 @@ func TestWebConversationReusesSessionAndStops(t *testing.T) {
 	}
 	if mock.opened.Load() != 1 {
 		t.Fatal("expected one upstream conversation")
+	}
+}
+
+func TestResumeWebConversationRestoresItsSession(t *testing.T) {
+	client := &fixtureWeb{send: func(_ context.Context, id int64, text string, delta func(string) error) error {
+		if id != 1 {
+			return errors.New("resuming opened a different web session")
+		}
+		return delta(text)
+	}}
+	m, changes := managerFixture(t, t.TempDir(), client)
+	if err := m.Open("fixture", Workspace{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Send("first question"); err != nil {
+		t.Fatal(err)
+	}
+	first := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
+	if err := m.Open("fixture", Workspace{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ResumeConversation(first.ConversationID); err != nil {
+		t.Fatal(err)
+	}
+	if resumed := m.View(); resumed.ConversationID != first.ConversationID || len(resumed.Messages) != 2 || lastReply(resumed) != "first question" {
+		t.Fatalf("lost the conversation: %+v", resumed)
+	}
+	if err := m.Send("follow-up"); err != nil {
+		t.Fatal(err)
+	}
+	finished := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
+	if finished.Error != "" || len(finished.Messages) != 4 || lastReply(finished) != "follow-up" || client.opened.Load() != 1 {
+		t.Fatalf("could not continue the web session: %+v", finished)
+	}
+}
+
+func TestProjectBridgeCarriesTurnOptions(t *testing.T) {
+	options := taijiweb.TurnOptions{Effort: "high", Files: []taijiweb.File{{Name: "notes.txt", Data: "data:text/plain;base64,YQ=="}}}
+	run := &runner{active: taijiweb.WithTurnOptions(t.Context(), options)}
+	w := httptest.NewRecorder()
+	run.serveTurn(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := taijiweb.TurnOptionsFrom(r.Context())
+		if got.Effort != options.Effort || len(got.Files) != 1 || got.Files[0] != options.Files[0] {
+			t.Fatalf("project bridge lost turn options: %+v", got)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("unexpected bridge status %d", w.Code)
 	}
 }
 

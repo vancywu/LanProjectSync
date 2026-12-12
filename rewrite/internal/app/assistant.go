@@ -7,19 +7,24 @@ import (
 
 	"lanprojectsync/internal/engine"
 	"lanprojectsync/internal/localharness"
+	"lanprojectsync/internal/taijiweb"
 )
 
 type AssistantCommand struct {
-	Action     string `json:"action"`
-	Account    string `json:"account"`
-	Password   string `json:"password"`
-	Proxy      string `json:"proxy"`
-	Agree      bool   `json:"agree"`
-	Model      string `json:"model"`
-	Project    string `json:"project"`
-	Text       string `json:"text"`
-	ApprovalID string `json:"approvalId"`
-	Allow      bool   `json:"allow"`
+	ConversationID string          `json:"conversationId"`
+	Action         string          `json:"action"`
+	Account        string          `json:"account"`
+	Password       string          `json:"password"`
+	Proxy          string          `json:"proxy"`
+	Agree          bool            `json:"agree"`
+	Model          string          `json:"model"`
+	Project        string          `json:"project"`
+	Text           string          `json:"text"`
+	Thinking       *bool           `json:"thinking"`
+	Effort         string          `json:"reasoningEffort"`
+	Files          []taijiweb.File `json:"files"`
+	ApprovalID     string          `json:"approvalId"`
+	Allow          bool            `json:"allow"`
 }
 
 func (a *App) AssistantState() localharness.View {
@@ -45,8 +50,10 @@ func (a *App) Assistant(cmd AssistantCommand) error {
 		return a.assistant.Open(cmd.Model, workspace)
 	case "switch-model":
 		return a.assistant.SwitchModel(cmd.Model)
+	case "resume":
+		return a.assistant.ResumeConversation(cmd.ConversationID)
 	case "send":
-		return a.assistant.Send(cmd.Text)
+		return a.assistant.SendTurn(cmd.Text, taijiweb.TurnOptions{Thinking: cmd.Thinking, Effort: cmd.Effort, Files: cmd.Files})
 	case "stop":
 		a.assistant.Stop()
 		return nil

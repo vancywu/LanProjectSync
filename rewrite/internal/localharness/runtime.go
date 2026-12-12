@@ -217,7 +217,7 @@ func (r *runner) serveTurn(w http.ResponseWriter, request *http.Request, gateway
 	stop := context.AfterFunc(active, cancel)
 	defer cancel()
 	defer stop()
-	gateway.ServeHTTP(w, request.WithContext(ctx))
+	gateway.ServeHTTP(w, request.WithContext(taijiweb.WithTurnOptions(ctx, taijiweb.TurnOptionsFrom(active))))
 }
 
 func (r *runner) turn(ctx context.Context, text string) (accepted, idle bool, err error) {

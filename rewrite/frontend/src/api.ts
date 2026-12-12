@@ -295,16 +295,28 @@ type FolderTransferResult = { completed?: FolderCheckpoint; error?: string };
 export type TextFile = { content: string; hash: string; size: number; modified: number };
 
 export type Command = { action: string; [key: string]: unknown };
+export type AssistantCapabilities = {
+  thinking?: boolean;
+  reasoningEfforts?: string[];
+  defaultReasoningEffort?: string;
+  imageInput?: boolean;
+  anyFile?: boolean;
+};
+
+export type AssistantFile = { name: string; data: string };
+
 export type AssistantView = {
+	conversationId?: string;
+	conversations?: { id: string; title: string }[];
   signedIn: boolean;
-  models: { value: string; label: string }[];
+  models: { value: string; label: string; attr?: { capabilities?: AssistantCapabilities } }[];
   defaultModel: string;
   model: string;
   project: string;
   operation: "" | "login" | "install" | "send" | "model";
   status: string;
   error: string;
-  messages: { role: "user" | "assistant"; text: string }[];
+  messages: { role: "user" | "assistant"; text: string; files?: string[] }[];
   approval: { id: string; tool: string; target: string; detail: string } | null;
   runtime: { node: boolean; installed: boolean; version: string };
 };
@@ -313,7 +325,8 @@ export type AssistantCommand =
   | { action: "login"; account: string; password: string; proxy: string; agree: boolean }
   | { action: "open"; model: string; project: string }
   | { action: "switch-model"; model: string }
-  | { action: "send"; text: string }
+  | { action: "resume"; conversationId: string }
+  | { action: "send"; text: string; thinking?: boolean; reasoningEffort?: string; files?: AssistantFile[] }
   | { action: "approve"; approvalId: string; allow: boolean }
   | { action: "logout" | "install" | "stop" };
 
