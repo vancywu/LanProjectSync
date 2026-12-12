@@ -26,6 +26,7 @@ const ReceivePage = lazy(() => import("@/pages/ReceivePage"));
 const HistoryPage = lazy(() => import("@/pages/HistoryPage"));
 const NetBirdPage = lazy(() => import("@/pages/NetBirdPage"));
 const PapilotPage = lazy(() => import("@/pages/PapilotPage"));
+const AssistantPage = lazy(() => import("@/pages/AssistantPage"));
 const ReviewDialog = lazy(() => import("@/review/ReviewDialog"));
 const ResultDialog = lazy(() => import("@/review/ResultDialog"));
 
@@ -308,6 +309,7 @@ export default function App() {
               />
             ) : null}
             {target === "papilot" ? <PapilotPage /> : null}
+            {target === "assistant" ? <AssistantPage /> : null}
             {target === "settings" ? (
               <SettingsPage initialSection={settingsSection} onSectionChange={setSettingsSection} />
             ) : null}

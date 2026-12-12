@@ -9,12 +9,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"lanprojectsync/internal/agentapi"
 	"lanprojectsync/internal/engine"
+	"lanprojectsync/internal/localharness"
 	netbirdclient "lanprojectsync/internal/netbird"
 	"lanprojectsync/internal/papilot"
 	"lanprojectsync/internal/terminal"
@@ -179,6 +181,8 @@ type App struct {
 	agentPreview          *agentPreviewJob
 	agentTransfers        map[*agentapi.Session]map[string]*agentTransferJob
 	activeAgentTransfer   *agentTransferJob
+	assistant             *localharness.Manager
+	assistantRevision     atomic.Uint64
 }
 
 // Build 是构建期注入的版本信息。留在 main 包里是因为 -ldflags -X 只能改
@@ -301,6 +305,10 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	s.SetTerminal(a.terminalManager())
 	s.SetMetrics(hostMetrics{})
 	a.netbird = netbirdclient.New(data, a.changed)
+	a.assistant = localharness.New(ctx, data, func() {
+		a.assistantRevision.Add(1)
+		a.changed()
+	})
 	peers := func() []updater.PeerSource {
 		a.mu.Lock()
 		svc := a.service
@@ -519,6 +527,9 @@ func (a *App) beforeClose(ctx context.Context) bool {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	if a.assistant != nil {
+		a.assistant.Close(ctx)
+	}
 	a.stopAgent()
 	if a.papilot != nil {
 		if err := a.papilot.Close(ctx); err != nil {

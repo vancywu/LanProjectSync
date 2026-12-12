@@ -1,0 +1,316 @@
+// Package taijiweb adapts the authenticated Tai Chi AI web chat to a local model endpoint.
+package taijiweb
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	webAPI            = "https://ai.zhuangxiuyunying.xyz/api"
+	webClientVersion  = "3.5.2"
+	maxWebMessageSize = 1 << 20
+)
+
+var ErrSignIn = errors.New("太极AI 网页登录失败或已失效")
+
+// Client holds the web session for one local process.
+type Client struct {
+	http  *http.Client
+	base  string
+	token string
+}
+
+func SignIn(ctx context.Context, account, password string) (*Client, error) {
+	return SignInWithProxy(ctx, account, password, "")
+}
+
+func SignInWithProxy(ctx context.Context, account, password, proxyURL string) (*Client, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	if proxyURL != "" {
+		proxy, err := url.Parse(proxyURL)
+		if err != nil || proxy.Host == "" || (proxy.Scheme != "http" && proxy.Scheme != "https") {
+			return nil, errors.New("HTTP 代理地址应以 http:// 或 https:// 开头")
+		}
+		transport.Proxy = http.ProxyURL(proxy)
+	}
+	httpClient := &http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return signIn(ctx, httpClient, webAPI, account, password)
+}
+
+func signIn(ctx context.Context, httpClient *http.Client, base, account, password string) (*Client, error) {
+	c := &Client{http: httpClient, base: base}
+	var session struct {
+		Token string `json:"token"`
+	}
+	input := struct {
+		Account   string `json:"account"`
+		Password  string `json:"password"`
+		Agreement bool   `json:"agreement"`
+	}{Account: account, Password: password, Agreement: true}
+	if err := c.call(ctx, http.MethodPost, "/user/login", input, &session); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrSignIn, err)
+	}
+	if session.Token == "" {
+		return nil, ErrSignIn
+	}
+	c.token = session.Token
+	return c, nil
+}
+
+type Model struct {
+	ID   string `json:"value"`
+	Name string `json:"label"`
+}
+
+type Models struct {
+	Default string  `json:"defModel"`
+	Models  []Model `json:"models"`
+}
+
+func (c *Client) Models(ctx context.Context) (Models, error) {
+	var template Models
+	if err := c.call(ctx, http.MethodGet, "/chat/tmpl", nil, &template); err != nil {
+		return template, err
+	}
+	if template.Default == "" {
+		if len(template.Models) == 0 {
+			return template, errors.New("太极AI 网页没有返回可用模型")
+		}
+		template.Default = template.Models[0].ID
+	}
+	return template, nil
+}
+
+func (c *Client) DefaultModel(ctx context.Context) (string, error) {
+	models, err := c.Models(ctx)
+	return models.Default, err
+}
+
+// Complete creates a new web conversation and forwards this request's history.
+func (c *Client) Complete(ctx context.Context, model, system, prompt string, delta func(string) error) error {
+	id, err := c.NewConversation(ctx, model)
+	if err != nil {
+		return err
+	}
+	return c.Send(ctx, id, system, prompt, delta)
+}
+
+func (c *Client) NewConversation(ctx context.Context, model string) (int64, error) {
+	var conversation struct {
+		ID int64 `json:"id"`
+	}
+	if err := c.call(ctx, http.MethodPost, "/chat/session", map[string]string{"model": model}, &conversation); err != nil {
+		return 0, err
+	}
+	if conversation.ID <= 0 {
+		return 0, errors.New("太极AI 网页没有返回会话编号")
+	}
+	return conversation.ID, nil
+}
+
+func (c *Client) SetConversationModel(ctx context.Context, id int64, model string) error {
+	sessionID := strconv.FormatInt(id, 10)
+	for page := 1; ; page++ {
+		var sessions struct {
+			Pages   int                          `json:"pages"`
+			Records []map[string]json.RawMessage `json:"records"`
+		}
+		path := "/chat/session?page=" + strconv.Itoa(page)
+		if err := c.call(ctx, http.MethodGet, path, nil, &sessions); err != nil {
+			return err
+		}
+		for _, session := range sessions.Records {
+			if string(session["id"]) != sessionID {
+				continue
+			}
+			// The website updates the existing session record, including its current settings.
+			session["model"], _ = json.Marshal(model)
+			session["nativeToolOptions"] = json.RawMessage(`{}`)
+			var updated struct {
+				ID    int64  `json:"id"`
+				Model string `json:"model"`
+			}
+			if err := c.call(ctx, http.MethodPut, "/chat/session/"+sessionID, session, &updated); err != nil {
+				return err
+			}
+			if updated.ID != id || updated.Model != model {
+				return errors.New("太极AI 网页没有确认切换模型")
+			}
+			return nil
+		}
+		if page >= sessions.Pages {
+			return errors.New("太极AI 网页会话已不存在，请开始新对话")
+		}
+	}
+}
+
+func (c *Client) Send(ctx context.Context, id int64, system, prompt string, delta func(string) error) error {
+	input := struct {
+		SessionID    int64  `json:"sessionId"`
+		Text         string `json:"text"`
+		SystemPrompt string `json:"systemPrompt,omitempty"`
+	}{SessionID: id, Text: prompt, SystemPrompt: system}
+	resp, err := c.request(ctx, http.MethodPost, "/chat/completions", input)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	switch contentType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); contentType {
+	case "text/event-stream":
+		return readStream(resp.Body, delta)
+	case "application/json":
+		if err := decodeEnvelope(resp.Body, nil); err != nil {
+			return err
+		}
+	}
+	return errors.New("太极AI 网页未返回对话流")
+}
+
+type envelope struct {
+	Code *int            `json:"code"`
+	Data json.RawMessage `json:"data"`
+}
+
+func (e envelope) check() error {
+	switch {
+	case e.Code == nil:
+		return errors.New("太极AI 网页响应缺少状态码")
+	case *e.Code == 2:
+		return ErrSignIn
+	case *e.Code != 0:
+		return fmt.Errorf("太极AI 网页请求失败（状态码 %d）", *e.Code)
+	default:
+		return nil
+	}
+}
+
+func decodeEnvelope(r io.Reader, output any) error {
+	var response envelope
+	if err := json.NewDecoder(io.LimitReader(r, maxWebMessageSize)).Decode(&response); err != nil {
+		return errors.New("无法解析太极AI 网页响应")
+	}
+	if err := response.check(); err != nil {
+		return err
+	}
+	if output != nil {
+		if err := json.Unmarshal(response.Data, output); err != nil {
+			return errors.New("太极AI 网页响应数据格式有误")
+		}
+	}
+	return nil
+}
+
+func (c *Client) call(ctx context.Context, method, path string, input, output any) error {
+	resp, err := c.request(ctx, method, path, input)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return decodeEnvelope(resp.Body, output)
+}
+
+func (c *Client) request(ctx context.Context, method, path string, input any) (*http.Response, error) {
+	var body io.Reader
+	if input != nil {
+		data, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-APP-VERSION", webClientVersion)
+	req.Header.Set("X-Locale", "zh-CN")
+	if path == "/chat/completions" {
+		req.Header.Set("Accept", "text/event-stream")
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", c.token)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		resp.Body.Close()
+		return nil, ErrSignIn
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		resp.Body.Close()
+		return nil, fmt.Errorf("太极AI 网页请求返回 HTTP %d", resp.StatusCode)
+	}
+	return resp, nil
+}
+
+func readStream(r io.Reader, delta func(string) error) error {
+	scan := bufio.NewScanner(r)
+	scan.Buffer(make([]byte, 8192), maxWebMessageSize)
+	var lines []string
+	hasText := false
+	for scan.Scan() {
+		line := scan.Text()
+		if value, ok := strings.CutPrefix(line, "data:"); ok {
+			lines = append(lines, strings.TrimPrefix(value, " "))
+		}
+		if line != "" || len(lines) == 0 {
+			continue
+		}
+		data := strings.Join(lines, "\n")
+		lines = lines[:0]
+		if data == "[DONE]" {
+			if !hasText {
+				break
+			}
+			return nil
+		}
+		var event envelope
+		if err := json.Unmarshal([]byte(data), &event); err != nil {
+			return errors.New("无法解析太极AI 网页对话流")
+		}
+		if err := event.check(); err != nil {
+			return err
+		}
+		if len(event.Data) != 0 && event.Data[0] == '"' {
+			var text string
+			if err := json.Unmarshal(event.Data, &text); err != nil {
+				return err
+			}
+			if err := delta(text); err != nil {
+				return err
+			}
+			hasText = hasText || text != ""
+		}
+	}
+	if err := scan.Err(); err != nil {
+		return fmt.Errorf("太极AI 网页对话流中断: %w", err)
+	}
+	// The web client also ends a reply when the server closes a complete HTTP body.
+	if hasText {
+		return nil
+	}
+	return errors.New("太极AI 网页对话流没有返回内容")
+}

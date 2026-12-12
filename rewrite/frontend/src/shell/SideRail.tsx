@@ -3,6 +3,7 @@ import { Badge, Button, Text, Tooltip, makeStyles, mergeClasses, tokens } from "
 import {
   Add20Regular,
   ArrowDownload24Regular,
+  Bot24Regular,
   DocumentEdit24Regular,
   Globe24Regular,
   History24Regular,
@@ -377,6 +378,7 @@ export default function SideRail({
 
         <div className={styles.toolsSection}>
           {!collapsed && <div className={styles.sectionHead}><span className={styles.sectionLabel}>工具</span></div>}
+          {navItem("assistant", "AI 工作台", <Bot24Regular />)}
           {navItem("papilot", "论文写作", <DocumentEdit24Regular />)}
           {navItem("receive", "接收审批", <ArrowDownload24Regular />, pending)}
           {navItem("history", "传输历史", <History24Regular />, historyBadge)}

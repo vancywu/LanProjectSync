@@ -14,6 +14,7 @@ export type SettingsSection =
 export type NavTarget =
   | "overview"
   | "papilot"
+  | "assistant"
   | "device"
   | "receive"
   | "history"

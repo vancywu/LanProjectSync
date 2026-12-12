@@ -207,6 +207,9 @@ func (a *App) actionUpdatePreferences(cmd Command) error {
 }
 
 func (a *App) canInstallUpdate() error {
+	if a.assistant != nil && a.assistant.Busy() {
+		return fmt.Errorf("请先结束 AI 工作台中的操作再安装更新")
+	}
 	if tm := a.terminalManager(); tm != nil && tm.HasInProcessRunning() {
 		return fmt.Errorf("请先结束本机托管的终端再安装更新")
 	}

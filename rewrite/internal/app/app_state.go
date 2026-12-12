@@ -55,6 +55,7 @@ func (a *App) events(ctx context.Context) {
 	}
 	defer timer.Stop()
 	var timerC <-chan time.Time
+	var assistantRevision uint64
 	for {
 		select {
 		case <-ctx.Done():
@@ -77,6 +78,10 @@ func (a *App) events(ctx context.Context) {
 			state := a.State()
 			if a.ctx != nil && !a.silent {
 				wr.EventsEmit(a.ctx, "state", state)
+				if next := a.assistantRevision.Load(); next != assistantRevision {
+					assistantRevision = next
+					wr.EventsEmit(a.ctx, "assistant:changed", next)
+				}
 			}
 		}
 	}

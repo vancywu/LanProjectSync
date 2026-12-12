@@ -1,0 +1,91 @@
+package app
+
+import (
+	"errors"
+	"path/filepath"
+	"slices"
+
+	"lanprojectsync/internal/engine"
+	"lanprojectsync/internal/localharness"
+)
+
+type AssistantCommand struct {
+	Action     string `json:"action"`
+	Account    string `json:"account"`
+	Password   string `json:"password"`
+	Proxy      string `json:"proxy"`
+	Agree      bool   `json:"agree"`
+	Model      string `json:"model"`
+	Project    string `json:"project"`
+	Text       string `json:"text"`
+	ApprovalID string `json:"approvalId"`
+	Allow      bool   `json:"allow"`
+}
+
+func (a *App) AssistantState() localharness.View {
+	return a.assistant.View()
+}
+
+func (a *App) Assistant(cmd AssistantCommand) error {
+	switch cmd.Action {
+	case "login":
+		return a.assistant.SignIn(cmd.Account, cmd.Password, cmd.Proxy, cmd.Agree)
+	case "logout":
+		return a.assistant.SignOut()
+	case "install":
+		return a.assistant.Install()
+	case "open":
+		if cmd.Project == "" {
+			return a.assistant.Open(cmd.Model, localharness.Workspace{})
+		}
+		workspace, err := a.assistantWorkspace(cmd.Project)
+		if err != nil {
+			return err
+		}
+		return a.assistant.Open(cmd.Model, workspace)
+	case "switch-model":
+		return a.assistant.SwitchModel(cmd.Model)
+	case "send":
+		return a.assistant.Send(cmd.Text)
+	case "stop":
+		a.assistant.Stop()
+		return nil
+	case "approve":
+		return a.assistant.Decide(cmd.ApprovalID, cmd.Allow)
+	default:
+		return errors.New("未知的 AI 工作台操作")
+	}
+}
+
+func (a *App) assistantProject(id string) (engine.Project, []string, bool) {
+	a.service.Mu.Lock()
+	defer a.service.Mu.Unlock()
+	project, ok := a.cfg.Projects[id]
+	excludes := append(slices.Clone(project.Excludes), a.cfg.Agent.Excludes...)
+	return project, excludes, ok
+}
+
+func (a *App) assistantWorkspace(id string) (localharness.Workspace, error) {
+	project, excludes, ok := a.assistantProject(id)
+	if !ok {
+		return localharness.Workspace{}, errors.New("请选择本机项目")
+	}
+	root, err := filepath.EvalSymlinks(project.Path)
+	if err != nil || !filepath.IsAbs(root) || a.overlapsData(root) {
+		return localharness.Workspace{}, errors.New("项目目录不可用")
+	}
+	a.agentMu.Lock()
+	var executable string
+	if a.agentServer != nil && a.agentLaunch != nil {
+		executable = a.agentLaunch.Command
+	}
+	a.agentMu.Unlock()
+	return localharness.Workspace{
+		ID: id, Name: project.Name, Root: root, MCPExecutable: executable,
+		Excluded: func(name string) bool { return agentExcludedPath(name, excludes) },
+		Current: func() bool {
+			current, currentExcludes, exists := a.assistantProject(id)
+			return exists && current.Path == project.Path && slices.Equal(excludes, currentExcludes)
+		},
+	}, nil
+}

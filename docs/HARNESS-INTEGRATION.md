@@ -1,6 +1,8 @@
 # GeneralStore 的 Harness 接入设计
 
-GeneralStore 让运行在同一台电脑上的 Harness 调用已配对设备的协作能力。首发交付设备与项目查询、目录与主机状态浏览、同步预览、推拉、独立发送、任务查询与取消。桌面端负责连接、权限、批准和任务。终端接入排在同步与发送通过双端验收之后。开发顺序见 [开发计划](HARNESS-IMPLEMENTATION-PLAN.md)。
+GeneralStore 让运行在同一台电脑上的 Harness 调用已配对设备的协作能力。首发交付设备与项目查询、目录与主机状态浏览、同步预览、推拉、独立发送、任务查询与取消。桌面端负责连接、权限、批准和任务。终端接入排在同步与发送通过双端验收之后。 [开发计划](HARNESS-IMPLEMENTATION-PLAN.md)
+
+内置助手复用本机 Harness 运行时，通过此处的 MCP 接口使用协作能力。 [内置 Harness 和网页桥接](LOCAL-HARNESS.md)
 
 ## 1. 实现位置
 

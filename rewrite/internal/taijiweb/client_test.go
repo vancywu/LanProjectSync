@@ -1,0 +1,90 @@
+package taijiweb
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+)
+
+func TestWebSessionModelSwitchKeepsHistory(t *testing.T) {
+	var created atomic.Int32
+	var selected atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/chat/session":
+			var input struct{ Model string }
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Model != "starter" {
+				t.Errorf("unexpected session creation: %+v, %v", input, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			created.Add(1)
+			selected.Store(input.Model)
+			fmt.Fprint(w, `{"code":0,"data":{"id":32}}`)
+		case "GET /api/chat/session":
+			switch r.URL.Query().Get("page") {
+			case "1":
+				fmt.Fprint(w, `{"code":0,"data":{"page":1,"pages":2,"records":[{"id":45,"model":"starter"}]}}`)
+			case "2":
+				fmt.Fprint(w, `{"code":0,"data":{"page":2,"pages":2,"records":[{"id":32,"name":"Prior dialogue","model":"starter","contextCount":12,"nativeToolOptions":null}]}}`)
+			default:
+				t.Errorf("unexpected session list query %s", r.URL.RawQuery)
+				w.WriteHeader(http.StatusBadRequest)
+			}
+		case "PUT /api/chat/session/32":
+			var input struct {
+				ID                int64
+				Name, Model       string
+				ContextCount      int
+				NativeToolOptions json.RawMessage
+			}
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.ID != 32 ||
+				input.Name != "Prior dialogue" || input.Model != "alternate" || input.ContextCount != 12 ||
+				string(input.NativeToolOptions) != "{}" {
+				t.Errorf("unexpected session settings: %+v, %v", input, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			selected.Store(input.Model)
+			fmt.Fprint(w, `{"code":0,"data":{"id":32,"model":"alternate"}}`)
+		case "POST /api/chat/completions":
+			var input struct{ SessionID int64 }
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.SessionID != 32 {
+				t.Errorf("follow-up used the wrong session: %+v, %v", input, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: {\"code\":0,\"data\":%q}\n\ndata: [DONE]\n\n", selected.Load())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	client := &Client{http: upstream.Client(), base: upstream.URL + "/api"}
+	id, err := client.NewConversation(t.Context(), "starter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"starter", "alternate"} {
+		if want == "alternate" {
+			if err := client.SetConversationModel(t.Context(), id, want); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var got string
+		err := client.Send(t.Context(), id, "", "Same conversation", func(part string) error {
+			got += part
+			return nil
+		})
+		if err != nil || got != want {
+			t.Fatalf("same session sent to %q, want %q: %v", got, want, err)
+		}
+	}
+	if created.Load() != 1 {
+		t.Fatal("changing model created another session")
+	}
+}

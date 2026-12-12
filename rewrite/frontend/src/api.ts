@@ -295,6 +295,28 @@ type FolderTransferResult = { completed?: FolderCheckpoint; error?: string };
 export type TextFile = { content: string; hash: string; size: number; modified: number };
 
 export type Command = { action: string; [key: string]: unknown };
+export type AssistantView = {
+  signedIn: boolean;
+  models: { value: string; label: string }[];
+  defaultModel: string;
+  model: string;
+  project: string;
+  operation: "" | "login" | "install" | "send" | "model";
+  status: string;
+  error: string;
+  messages: { role: "user" | "assistant"; text: string }[];
+  approval: { id: string; tool: string; target: string; detail: string } | null;
+  runtime: { node: boolean; installed: boolean; version: string };
+};
+
+export type AssistantCommand =
+  | { action: "login"; account: string; password: string; proxy: string; agree: boolean }
+  | { action: "open"; model: string; project: string }
+  | { action: "switch-model"; model: string }
+  | { action: "send"; text: string }
+  | { action: "approve"; approvalId: string; allow: boolean }
+  | { action: "logout" | "install" | "stop" };
+
 export type PapilotStatus = {
   installed: boolean;
   running: boolean;
@@ -337,6 +359,8 @@ declare global {
 		  HostMetrics(host: string): Promise<HostMetrics>;
 		  PingHost(host: string): Promise<number>;
           PapilotStatus(): Promise<PapilotStatus>;
+          AssistantState(): Promise<AssistantView>;
+          Assistant(command: AssistantCommand): Promise<void>;
           PapilotInstall(): Promise<void>;
           PapilotStart(): Promise<void>;
           PapilotStop(): Promise<void>;
@@ -527,6 +551,18 @@ export async function pingHost(host: string): Promise<number> {
 
 export async function papilotStatus(): Promise<PapilotStatus> {
   return window.go.main.App.PapilotStatus();
+}
+
+export function assistantState(): Promise<AssistantView> {
+  return window.go.main.App.AssistantState();
+}
+
+export function assistantCommand(command: AssistantCommand): Promise<void> {
+  return window.go.main.App.Assistant(command);
+}
+
+export function onAssistantChanged(callback: () => void): () => void {
+  return window.runtime.EventsOn("assistant:changed", callback);
 }
 
 export async function papilotInstall(): Promise<void> {
