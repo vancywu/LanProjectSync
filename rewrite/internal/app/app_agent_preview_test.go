@@ -177,6 +177,33 @@ func TestAgentPreviewMatchesDesktopAndPinsPeer(t *testing.T) {
 	}
 }
 
+func TestAgentForgetPeerCancelsItsPreview(t *testing.T) {
+	f := newAgentPushFixture(t)
+	a := f.sender
+	if err := a.Action(Command{Action: "agent-settings", Agent: &f.settings}); err != nil {
+		t.Fatal(err)
+	}
+	f.preview(t)
+	a.agentPreviewMu.Lock()
+	job := a.agentPreview
+	a.agentPreviewMu.Unlock()
+	a.cancelAgentTransferForPeer(engine.ID())
+	input := agentapi.JobInput{JobID: job.status.JobID}
+	var ready agentapi.JobOutput
+	if err := f.client.Call(t.Context(), agentapi.JobStatus, input, &ready); err != nil || ready.Preview == nil {
+		t.Fatalf("forgetting another peer affected the preview: %+v, %v", ready, err)
+	}
+	if err := a.Action(Command{Action: "forget-peer", Address: testAddress(f.receiver)}); err != nil {
+		t.Fatal(err)
+	}
+	requireAgentCode(t, f.client.Call(t.Context(), agentapi.JobStatus, input, new(agentapi.JobOutput)), "JOB_NOT_FOUND")
+	select {
+	case <-job.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("forgetting the peer did not stop its preview")
+	}
+}
+
 func TestAgentPreviewCancelsAndDisconnects(t *testing.T) {
 	a := newTestApp(t)
 	peer, peerID := connectAgentTestPeer(t, a, "remote", engine.Project{Name: "Remote", Path: t.TempDir()})

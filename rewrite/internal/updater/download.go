@@ -70,7 +70,8 @@ func (m *Manager) preparePartial(c *candidate) error {
 		return err
 	}
 	m.mu.Lock()
-	m.partialPath, m.statePath, m.chunkReady = partial, statePath, chunks
+	m.partialPath, m.statePath, m.readyPath, m.chunkReady = partial, statePath, "", chunks
+	m.view.Downloaded, m.view.CanInstall = false, false
 	m.view.Progress = 0
 	for i, ready := range chunks {
 		if ready {
@@ -105,7 +106,10 @@ func (m *Manager) Download(parent context.Context) error {
 		cancel()
 		m.mu.Lock()
 		m.cancel = nil
-		if err != nil && !errors.Is(err, context.Canceled) {
+		if errors.Is(err, context.Canceled) {
+			m.view.Status = "下载已停止，可继续"
+			m.view.Error = ""
+		} else if err != nil {
 			m.view.Status = "下载失败，可重试"
 			m.view.Error = err.Error()
 		}
@@ -122,6 +126,7 @@ func (m *Manager) download(ctx context.Context, c *candidate) error {
 	defer cancel()
 	m.mu.Lock()
 	readyPath := m.readyPath
+	partialPath, statePath := m.partialPath, m.statePath
 	alreadyReady := readyPath != "" && m.view.CanInstall && m.view.Downloaded
 	m.mu.Unlock()
 	if alreadyReady {
@@ -133,24 +138,25 @@ func (m *Manager) download(ctx context.Context, c *candidate) error {
 			return nil
 		}
 	}
-	if m.partialPath == "" || m.statePath == "" {
+	if alreadyReady || partialPath == "" || statePath == "" {
 		if err := m.preparePartial(c); err != nil {
 			return err
 		}
-	}
-	m.mu.Lock()
-	readyPath = m.readyPath
-	alreadyReady = readyPath != "" && m.view.CanInstall && m.view.Downloaded
-	partialPath := m.partialPath
-	m.mu.Unlock()
-	if alreadyReady {
 		m.mu.Lock()
-		m.view.Status = "更新已下载，可安装"
-		m.view.Error = ""
+		alreadyReady = m.view.Downloaded
+		partialPath, statePath = m.partialPath, m.statePath
 		m.mu.Unlock()
-		return nil
+		if alreadyReady {
+			return nil
+		}
 	}
 	f, err := os.OpenFile(partialPath, os.O_RDWR, 0600)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := m.preparePartial(c); err != nil {
+			return err
+		}
+		f, err = os.OpenFile(partialPath, os.O_RDWR, 0600)
+	}
 	if err != nil {
 		return err
 	}
@@ -231,18 +237,18 @@ waitChunks:
 	if err := f.Close(); err != nil {
 		return err
 	}
-	full, err := hashFile(m.partialPath)
+	full, err := hashFile(partialPath)
 	if err != nil {
 		return err
 	}
 	if !strings.EqualFold(full, c.verified.Manifest.SHA256) {
-		return errors.New("更新文件整体校验失败")
+		return errors.Join(errors.New("更新文件整体校验失败"), m.preparePartial(c))
 	}
 	ready := filepath.Join(m.data, c.verified.Digest+"-"+m.asset)
-	if err := os.Rename(m.partialPath, ready); err != nil {
+	if err := os.Rename(partialPath, ready); err != nil {
 		return err
 	}
-	_ = os.Remove(m.statePath)
+	_ = os.Remove(statePath)
 	m.mu.Lock()
 	m.readyPath = ready
 	m.view.Progress = c.verified.Manifest.Size
@@ -256,14 +262,11 @@ waitChunks:
 }
 
 func (m *Manager) downloadChunk(ctx context.Context, c *candidate, f *os.File, index int, peerClients map[string]*engine.Client) error {
-	m.mu.Lock()
-	chunks := append([]bool(nil), m.chunkReady...)
-	peers := append([]PeerSource(nil), c.peers...)
-	m.mu.Unlock()
-	if index < 0 || index >= len(chunks) {
-		return errors.New("更新分块序号无效")
+	length, err := chunkLength(c.verified.Manifest, index)
+	if err != nil {
+		return err
 	}
-	length, _ := chunkLength(c.verified.Manifest, index)
+	peers := c.peers
 	offset := int64(index) * ChunkSize
 	var data []byte
 	var lastErr error
@@ -331,16 +334,16 @@ func (m *Manager) recordChunk(c *candidate, index int, length int64) error {
 		m.mu.Unlock()
 		return nil
 	}
-	m.chunkReady[index] = true
 	ready := append([]bool(nil), m.chunkReady...)
-	statePath := m.statePath
-	m.view.Progress += length
-	m.view.Total = c.verified.Manifest.Size
-	m.view.Status = fmt.Sprintf("正在下载更新 %d/%d", countReady(ready), len(ready))
-	if err := engine.AtomicJSON(statePath, partialState{Digest: c.verified.Digest, Chunks: ready}); err != nil {
+	ready[index] = true
+	if err := engine.AtomicJSON(m.statePath, partialState{Digest: c.verified.Digest, Chunks: ready}); err != nil {
 		m.mu.Unlock()
 		return err
 	}
+	m.chunkReady = ready
+	m.view.Progress += length
+	m.view.Total = c.verified.Manifest.Size
+	m.view.Status = fmt.Sprintf("正在下载更新 %d/%d", countReady(ready), len(ready))
 	m.mu.Unlock()
 	m.notify()
 	return nil

@@ -102,7 +102,7 @@ Windows 使用 `build.ps1`，Apple Silicon macOS 使用 `build-macos.sh`。工�
 
 ### Windows 本地构建
 
-需要 Windows 10/11、WebView2、Go 1.27.3 或更高版本、Node.js 22 或更高版本，以及 PowerShell
+需要 Windows 10/11、WebView2、Go 1.27.5 或更高版本、Node.js 22 或更高版本，以及 PowerShell
 
 构建并验证多文件程序包（`GeneralStore.exe` + `frontend\dist`）：
 

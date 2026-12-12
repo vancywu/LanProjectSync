@@ -39,6 +39,7 @@ describe("AssistantPage", () => {
       defaultModel: "",
       model: "",
       project: "",
+      projectId: "",
       operation: "",
       status: "",
       error: "",
@@ -133,6 +134,7 @@ describe("AssistantPage", () => {
       defaultModel: "r1",
       model: "r1",
       project: "MyRepo",
+      projectId: "p1",
       operation: "send",
       status: "",
       error: "",
@@ -156,6 +158,7 @@ describe("AssistantPage", () => {
       ],
       todos: [{ id: "todo-1", content: "更新文档", status: "in_progress" }],
       approval: { id: "app-1", tool: "write", target: "README.md", detail: '{"file_path":"README.md"}' },
+      mcp: { status: "unavailable", detail: "桌面 MCP 暂不可用" },
       runtime: { node: false, installed: false, version: "builtin" },
     };
     mock.state.mockImplementation(async () => ({ ...view }));
@@ -164,6 +167,13 @@ describe("AssistantPage", () => {
       if (command.action === "approve") {
         view.approval = null;
         view.operation = "";
+      }
+      if (command.action === "check-mcp" && !command.jobId) {
+        view.mcp = {
+          status: "ready",
+          tools: ["gs_sync_preview"],
+          jobs: [{ id: "scan-1", tool: "gs_sync_preview", state: "completed", summary: "预览就绪 · 新建 1", previewId: "preview-1" }],
+        };
       }
     });
 
@@ -212,11 +222,19 @@ describe("AssistantPage", () => {
     // Session inspector opens and displays project tools
     await user.click(screen.getByRole("button", { name: "切换会话详情" }));
     expect(screen.getByRole("complementary", { name: "会话检查器" })).toBeInTheDocument();
-    expect(screen.getByText("gs_sync_preview")).toBeInTheDocument();
+    expect(screen.getByText("桌面 MCP 暂不可用")).toBeInTheDocument();
+    expect(screen.queryByText("gs_sync_preview")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "检查 MCP" }));
+    expect(await screen.findByText("gs_sync_preview")).toBeInTheDocument();
+    expect(screen.getByText("预览就绪 · 新建 1")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "刷新作业状态" }));
+    expect(mock.command).toHaveBeenCalledWith({ action: "check-mcp", jobId: "scan-1" });
+    await user.click(screen.getByRole("button", { name: "丢弃预览" }));
+    expect(mock.command).toHaveBeenCalledWith({ action: "cancel-mcp-job", jobId: "scan-1" });
   });
 
-  it("switches into local project mode without requiring external runtime installation", async () => {
-    mock.projects = [{ id: "p1", name: "LocalRepo" }];
+  it("opens the selected local project from an existing web conversation before sending a draft", async () => {
+    mock.projects = [{ id: "p1", name: "LocalRepo" }, { id: "p2", name: "LocalRepo" }];
     const view: AssistantView = {
       signedIn: true,
       conversationId: "conv-hero",
@@ -225,24 +243,38 @@ describe("AssistantPage", () => {
       defaultModel: "web-model",
       model: "web-model",
       project: "",
+      projectId: "",
       operation: "",
       status: "",
       error: "",
-      messages: [],
+      messages: [{ role: "user", text: "旧网页消息" }, { role: "assistant", text: "旧网页回复" }],
       approval: null,
       runtime: { node: false, installed: false, version: "builtin" },
     };
     mock.state.mockImplementation(async () => ({ ...view }));
     mock.subscribe.mockReturnValue(() => {});
-    mock.command.mockResolvedValue(undefined);
+    mock.command.mockImplementation(async (command) => {
+      if (command.action === "open") {
+        view.projectId = command.project;
+        view.project = "LocalRepo";
+        view.conversationId = "conv-project";
+        view.messages = [];
+      }
+    });
 
     const user = userEvent.setup();
     render(<AssistantPage />);
 
-    const workspaceBtn = await screen.findByRole("button", { name: "选择工作范围" });
+    const draft = await screen.findByRole("textbox", { name: "消息" });
+    await user.type(draft, "读取 README");
+    const workspaceBtn = screen.getByRole("button", { name: "选择工作范围" });
     await user.click(workspaceBtn);
-    await user.click(screen.getByRole("menuitemradio", { name: /LocalRepo/ }));
-    expect(mock.command).toHaveBeenCalledWith({ action: "open", model: "web-model", project: "p1" });
+    await user.click(screen.getAllByRole("menuitemradio", { name: /LocalRepo/ })[1]);
+    expect(mock.command).toHaveBeenNthCalledWith(1, { action: "open", model: "web-model", project: "p2" });
+    await waitFor(() => expect(screen.queryByText("旧网页回复")).not.toBeInTheDocument());
+    expect(screen.getByRole("textbox", { name: "消息" })).toHaveValue("读取 README");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    expect(mock.command).toHaveBeenNthCalledWith(2, { action: "send", text: "读取 README" });
     expect(screen.queryByRole("button", { name: /安装/ })).not.toBeInTheDocument();
   });
 

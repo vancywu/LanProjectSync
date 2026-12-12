@@ -65,13 +65,13 @@ interface ComposerBarProps {
 export function WorkspaceChipRow({
   projects,
   activeProjectId,
-  locked,
+  opensUp = false,
   busy,
   onSelectProject,
 }: {
   projects: readonly ProjectItem[];
   activeProjectId: string;
-  locked: boolean;
+  opensUp?: boolean;
   busy: boolean;
   onSelectProject: (id: string) => void;
 }) {
@@ -90,7 +90,7 @@ export function WorkspaceChipRow({
   }, [open]);
 
   const currentProject = projects.find((p) => p.id === activeProjectId);
-  const label = currentProject ? `项目助手 · ${currentProject.name}` : "网页对话";
+  const label = currentProject ? `项目助手 · ${currentProject.name}` : activeProjectId ? "当前项目已移除" : "网页对话";
 
   return (
     <div className="dsh-hero-workspace-row" ref={wrapRef}>
@@ -100,7 +100,8 @@ export function WorkspaceChipRow({
         aria-label="选择工作范围"
         aria-haspopup="menu"
         aria-expanded={open}
-        disabled={locked || busy}
+        disabled={busy}
+        title="切换工作范围会开启新对话"
         onClick={() => setOpen((prev) => !prev)}
       >
         {currentProject ? <FolderOpenIcon size={16} /> : <FolderClosedIcon size={16} />}
@@ -109,7 +110,10 @@ export function WorkspaceChipRow({
       </button>
 
       {open && (
-        <div className="dsh-menu-surface" style={{ top: "32px", left: "14px", minWidth: "240px" }} role="menu">
+        <div className="dsh-menu-surface" style={{
+          ...(opensUp ? { bottom: "calc(100% + 4px)" } : { top: "32px" }),
+          left: "14px", minWidth: "240px",
+        }} role="menu">
           <div className="dsh-menu-group-label">工作范围</div>
           <button
             type="button"
@@ -438,11 +442,11 @@ export default function ComposerBar({
               </button>
             ) : null}
 
-            {variant === "docked" && view.messages.length === 0 && (
+            {variant === "docked" && (
               <WorkspaceChipRow
                 projects={projects}
                 activeProjectId={activeProjectId}
-                locked={!!view.model && view.messages.length > 0}
+                opensUp
                 busy={busy}
                 onSelectProject={onSelectProject}
               />

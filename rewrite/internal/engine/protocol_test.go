@@ -488,6 +488,38 @@ func TestRequestIdempotencyWrongCodeAndProgress(t *testing.T) {
 	if e = c.Call(context.Background(), "GET", "/progress", nil, &value, ""); e != nil || value.Done != 2 {
 		t.Fatal("progress unavailable")
 	}
+	s.Cancel(id, false)
+	s.Mu.Lock()
+	delete(s.Config.Projects, "project")
+	s.Mu.Unlock()
+	if replay, err := s.Request(req); err != nil || replay != id {
+		t.Fatalf("replay of a known request was revalidated against current projects: %q, %v", replay, err)
+	}
+}
+
+func TestJobSubmissionStopsWhenLinkStalls(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("requires the actual submission idle timeout")
+	}
+	client := NewClient("127.0.0.1:1", "fixture code")
+	t.Cleanup(client.Close)
+	client.Info.Capabilities = map[string]bool{"compact_jobs": true}
+	client.HTTP.Transport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		if _, err := io.Copy(io.Discard, req.Body); err != nil {
+			return nil, err
+		}
+		_ = req.Body.Close()
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 51*time.Second)
+	defer cancel()
+	err := client.Call(ctx, http.MethodPost, "/jobs", Request{Project: "project", Direction: "push"}, nil, "")
+	var timeout stallTimeoutError
+	if !errors.As(err, &timeout) || !IsRetryableTransferError(err) {
+		t.Fatalf("stalled submission = %v, want retryable stall timeout", err)
+	}
 }
 
 func TestOperationJournalCanBeIndexedWithoutLoadingAllRecords(t *testing.T) {

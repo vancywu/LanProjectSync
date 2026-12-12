@@ -10,20 +10,20 @@ interface SessionInspectorProps {
   onClose: () => void;
   onExportMarkdown: () => void;
   onCopyTranscript: () => void;
+  busy: boolean;
+  confirmationJobId?: string;
+  onReviewTransfer?: () => void;
+  onCheckMCP: (jobId?: string) => void;
+  onCancelMCPJob: (jobId: string) => void;
 }
 
 const LOCAL_TOOLS = ["read", "list_dir", "glob", "grep", "write", "edit", "todo_write"];
-const MCP_TOOLS = [
-  "gs_list_peers",
-  "gs_list_projects",
-  "gs_list_remote_files",
-  "gs_host_metrics",
-  "gs_sync_preview",
-  "gs_sync_execute",
-  "gs_send",
-  "gs_job_status",
-  "gs_job_cancel",
-];
+const MCP_JOB_TITLES: Record<string, string> = {
+  gs_sync_preview: "同步预览",
+  gs_sync_execute: "同步传输",
+  gs_send: "发送文件",
+};
+const CANCELLABLE_MCP_JOB_STATES = new Set(["preparing", "pending_local_confirmation", "waiting_peer_approval", "transferring", "paused", "applying"]);
 
 export default function SessionInspector({
   view,
@@ -32,6 +32,11 @@ export default function SessionInspector({
   onClose,
   onExportMarkdown,
   onCopyTranscript,
+  busy,
+  confirmationJobId,
+  onReviewTransfer,
+  onCheckMCP,
+  onCancelMCPJob,
 }: SessionInspectorProps) {
   const modelObj = (view.models || []).find((m) => m.value === (view.model || view.defaultModel));
   const caps = modelObj?.attr?.capabilities;
@@ -47,7 +52,7 @@ export default function SessionInspector({
     return names;
   }, [view.messages]);
 
-  const isProjectMode = Boolean(activeProjectName);
+  const isProjectMode = Boolean(view.projectId);
 
   return (
     <aside className="dsh-inspector" aria-label="会话检查器">
@@ -86,33 +91,17 @@ export default function SessionInspector({
         </section>
 
         <section className="dsh-inspector-section">
-          <div className="dsh-inspector-title">本地协同引擎</div>
-          <div className="dsh-inspector-card">
-            <div>
-              <strong>运行方式：</strong>
-              <span style={{ color: "var(--dsw-alias-state-success-primary)" }}>内置本地工具与 MCP 引擎</span>
-            </div>
-            <div style={{ color: "var(--dsw-alias-label-secondary)" }}>
-              无需安装外部 Node.js 或第三方命令行运行时即可直接操作授权项目。
-            </div>
-          </div>
-        </section>
-
-        <section className="dsh-inspector-section">
           <div className="dsh-inspector-title">工具与安全边界</div>
           <div className="dsh-inspector-card">
             {isProjectMode ? (
               <>
                 <div style={{ color: "var(--dsw-alias-label-secondary)" }}>
                   {caps?.anyFile
-                    ? "文件读写受项目排除规则限制，修改操作需单次桌面确认；当前模型支持任意文件上传，首轮会自动上传项目核心文件并支持 read 上传完整文档供模型直接解析。"
-                    : "文件读写受项目排除规则限制，修改操作需单次桌面确认；当前模型在本地通过 read/list_dir/glob/grep 读取项目代码，仅图片附件或切换至支持全格式文件上传的模型时经中转站文件通道解析。"}
+                    ? "助手按任务需要读取文件。源码按行返回，图片和文档可作为附件发给网页模型。修改文件需单次确认。"
+                    : "助手按任务需要读取文本文件，支持的图片可发给网页模型。修改文件需单次确认。"}
                 </div>
                 <div className="dsh-tag-list">
                   {LOCAL_TOOLS.map((t) => (
-                    <span key={t} className="dsh-tag">{t}</span>
-                  ))}
-                  {MCP_TOOLS.map((t) => (
                     <span key={t} className="dsh-tag">{t}</span>
                   ))}
                 </div>
@@ -124,6 +113,45 @@ export default function SessionInspector({
             )}
           </div>
         </section>
+
+        {isProjectMode && (
+          <section className="dsh-inspector-section" aria-label="设备协同 MCP">
+            <div className="dsh-inspector-title">设备协同 MCP</div>
+            <div className="dsh-inspector-card">
+              <div>{view.mcp?.detail || "可检查桌面连接和当前项目的 MCP 工具。"}</div>
+              {!!view.mcp?.tools?.length && (
+                <div className="dsh-tag-list">
+                  {view.mcp.tools.map((name) => <span key={name} className="dsh-tag">{name}</span>)}
+                </div>
+              )}
+              <button type="button" className="dsh-btn" disabled={busy} onClick={() => onCheckMCP()}>
+                检查 MCP
+              </button>
+            </div>
+            {view.mcp?.jobs?.map((job) => (
+              <div key={job.id} className="dsh-inspector-card">
+                <div><strong>{MCP_JOB_TITLES[job.tool] || "协同作业"}</strong></div>
+                <div>{job.summary}</div>
+                {job.previewId && job.expiresAt && (
+                  <div>有效期至 {new Date(job.expiresAt).toLocaleTimeString()}</div>
+                )}
+                <div className="dsh-tag-list">
+                  {job.id === confirmationJobId && onReviewTransfer && (
+                    <button type="button" className="dsh-btn" onClick={onReviewTransfer}>查看并审批</button>
+                  )}
+                  <button type="button" className="dsh-btn" disabled={busy} onClick={() => onCheckMCP(job.id)}>
+                    刷新作业状态
+                  </button>
+                  {(job.previewId || CANCELLABLE_MCP_JOB_STATES.has(job.state)) && (
+                    <button type="button" className="dsh-btn" disabled={busy} onClick={() => onCancelMCPJob(job.id)}>
+                      {job.previewId ? "丢弃预览" : "取消作业"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
 
         <section className="dsh-inspector-section">
           <div className="dsh-inspector-title">会话统计与导出</div>

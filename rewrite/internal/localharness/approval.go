@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"lanprojectsync/internal/engine"
 )
@@ -20,7 +21,7 @@ func (w Workspace) file(name string) (string, error) {
 			return "", errors.New("文件位于项目目录之外")
 		}
 	}
-	rel, err := engine.Relative(filepath.ToSlash(name))
+	rel, err := engine.Relative(strings.TrimPrefix(filepath.ToSlash(name), "./"))
 	if err != nil || engine.InternalPath(rel) || w.Excluded != nil && w.Excluded(rel) {
 		return "", errors.New("文件不在当前项目的可访问范围内")
 	}
@@ -37,18 +38,17 @@ func (w Workspace) file(name string) (string, error) {
 
 func (w Workspace) dir(name string) (string, error) {
 	trimmed := filepath.ToSlash(name)
-	if trimmed == "" || trimmed == "." || trimmed == "./" {
-		return "", nil
-	}
 	if filepath.IsAbs(name) {
 		relPath, err := filepath.Rel(w.Root, name)
 		if err != nil {
 			return "", errors.New("目录位于项目目录之外")
 		}
 		trimmed = filepath.ToSlash(relPath)
-		if trimmed == "." {
-			return "", nil
-		}
+	} else {
+		trimmed = strings.TrimSuffix(strings.TrimPrefix(trimmed, "./"), "/")
+	}
+	if trimmed == "" || trimmed == "." {
+		return "", nil
 	}
 	rel, err := engine.Relative(trimmed)
 	if err != nil || engine.InternalPath(rel) || (w.Excluded != nil && w.Excluded(rel)) {
@@ -67,13 +67,14 @@ func (w Workspace) dir(name string) (string, error) {
 
 func (m *Manager) ask(ctx context.Context, tool, target, detail string) bool {
 	m.mu.Lock()
-	if m.view.Operation != "send" || m.view.Approval != nil {
+	if ctx.Err() != nil || m.view.Operation != "send" || m.view.Approval != nil {
 		m.mu.Unlock()
 		return false
 	}
 	req := &Approval{ID: rand.Text(), Tool: tool, Target: target, Detail: detail}
 	answer := make(chan bool, 1)
 	m.view.Approval, m.answer = req, answer
+	m.view.Status = "等待确认文件修改"
 	m.mu.Unlock()
 	m.changed()
 	var allowed bool

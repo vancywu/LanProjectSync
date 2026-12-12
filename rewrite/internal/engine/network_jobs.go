@@ -45,29 +45,25 @@ func (s *Service) request(ctx context.Context, req Request) (string, error) {
 	if req.RequestID != "" && (len(req.RequestID) != 32 || strings.Trim(req.RequestID, "0123456789abcdef") != "") {
 		return "", fmt.Errorf("申请编号无效")
 	}
-	if req.Initiator == InitiatorAgent {
-		s.Mu.Lock()
-		id, err := s.existingAgentRequestLocked(req)
-		s.Mu.Unlock()
-		if id != "" || err != nil {
-			return id, err
-		}
-	}
-	if e := normalizeWirePlan(&req.Plan); e != nil {
-		return "", e
-	}
 	incomingWeight := planEntryWeight(req.Plan)
 	if req.PlanFormat == "compact-v1" {
 		incomingWeight = int64(len(req.Plan.Source)+len(req.Plan.Target)) * 2
 	}
+	s.Mu.Lock()
+	existing, existingErr := s.existingRequestLocked(req)
+	preflightWeight := s.retainedPlanEntriesLocked()
+	s.Mu.Unlock()
+	if existing != "" || existingErr != nil {
+		return existing, existingErr
+	}
 	if incomingWeight > maxPendingPlanEntries {
 		return "", fmt.Errorf("待处理清单过大")
 	}
-	s.Mu.Lock()
-	preflightWeight := s.retainedPlanEntriesLocked()
-	s.Mu.Unlock()
 	if preflightWeight+incomingWeight > maxPendingPlanEntries {
 		return "", fmt.Errorf("待处理传输过多，请先完成或取消现有任务")
+	}
+	if e := normalizeWirePlan(&req.Plan); e != nil {
+		return "", e
 	}
 	if req.PlanFormat == "compact-v1" {
 		p, e := BuildPlanModeSkippedExcluded(req.Plan.Source, req.Plan.Target, req.Plan.Selections, req.Plan.Exclusions, req.Plan.Mirror, req.Plan.Quick, req.Plan.Skipped, req.Plan.Skipped)
@@ -133,11 +129,9 @@ func (s *Service) request(ctx context.Context, req Request) (string, error) {
 		req.Excludes = []string{}
 	}
 	s.Mu.Lock()
-	if req.Initiator == InitiatorAgent {
-		if id, err := s.existingAgentRequestLocked(req); id != "" || err != nil {
-			s.Mu.Unlock()
-			return id, err
-		}
+	if id, err := s.existingRequestLocked(req); id != "" || err != nil {
+		s.Mu.Unlock()
+		return id, err
 	}
 	if err := ContextError(ctx); err != nil {
 		s.Mu.Unlock()
@@ -146,12 +140,6 @@ func (s *Service) request(ctx context.Context, req Request) (string, error) {
 	if s.Reconfiguring {
 		s.Mu.Unlock()
 		return "", fmt.Errorf("设备正在配对，请稍后重试")
-	}
-	for _, j := range s.Jobs {
-		if req.RequestID != "" && req.RequestID == j.Req.RequestID && req.RequesterID == j.Req.RequesterID && req.Initiator == j.Req.Initiator {
-			s.Mu.Unlock()
-			return j.ID, nil
-		}
 	}
 	if s.retainedPlanEntriesLocked()+planEntryWeight(req.Plan) > maxPendingPlanEntries {
 		s.Mu.Unlock()
@@ -192,6 +180,20 @@ func (s *Service) request(ctx context.Context, req Request) (string, error) {
 	s.Report(Progress{Phase: "approval"})
 	s.emit("incoming", j.ID)
 	return j.ID, nil
+}
+
+func (s *Service) existingRequestLocked(req Request) (string, error) {
+	if req.Initiator == InitiatorAgent {
+		return s.existingAgentRequestLocked(req)
+	}
+	if req.RequestID != "" {
+		for _, job := range s.Jobs {
+			if job.Req.Initiator == req.Initiator && job.Req.RequestID == req.RequestID && job.Req.RequesterID == req.RequesterID {
+				return job.ID, nil
+			}
+		}
+	}
+	return "", nil
 }
 
 func (s *Service) existingAgentRequestLocked(req Request) (string, error) {

@@ -126,6 +126,7 @@ try {
     $frontendTarget = Join-Path $Destination 'frontend\dist'
     New-Item -ItemType Directory -Path $frontendTarget -Force | Out-Null
     Copy-Item -Path (Join-Path $frontendSource '*') -Destination $frontendTarget -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $rewriteRoot 'THIRD-PARTY-NOTICES.md') -Destination $frontendTarget -Force
     Set-Content -LiteralPath (Join-Path $Destination 'app-version.txt') -Value $Version -Encoding ascii
     Write-Host "Built multi-file app package in $Destination"
 } finally { Pop-Location }

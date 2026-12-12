@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const maxFileUpload = 16 << 30
@@ -742,14 +744,34 @@ func (s *Service) replyUploadError(w http.ResponseWriter, r *http.Request, err e
 	}
 }
 
-type textFile struct {
-	Content  string  `json:"content"`
-	Hash     string  `json:"hash"`
-	Size     int64   `json:"size"`
-	Modified float64 `json:"modified"`
-}
-
 const maxTextFile = 2 << 20
+
+var errTextTooLarge = errors.New("文本文件超过 2 MiB，请下载后编辑")
+
+// ReadEditorText reads a UTF-8 document without losing bytes in JSON encoding.
+func ReadEditorText(file *os.File) (TextFile, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return TextFile{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return TextFile{}, errors.New("文件不可读")
+	}
+	if info.Size() > maxTextFile {
+		return TextFile{}, errTextTooLarge
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, maxTextFile+1))
+	if err != nil {
+		return TextFile{}, err
+	}
+	if len(raw) > maxTextFile {
+		return TextFile{}, errTextTooLarge
+	}
+	if !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0 {
+		return TextFile{}, errors.New("在线编辑仅支持 UTF-8 文本，请用本机编辑器打开")
+	}
+	return TextFile{Content: string(raw), Hash: Digest(raw), Size: int64(len(raw)), Modified: float64(info.ModTime().UnixNano()) / 1e9}, nil
+}
 
 func (s *Service) handleFileReadText(w http.ResponseWriter, r *http.Request) {
 	projectID := r.URL.Query().Get("project")
@@ -775,27 +797,22 @@ func (s *Service) handleFileReadText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
-	info, err := root.Stat(rel)
-	if err != nil || info.IsDir() {
-		s.reply(w, r, 400, map[string]string{"error": "文件不可读"})
-		return
-	}
-	if info.Size() > maxTextFile {
-		s.reply(w, r, 413, map[string]string{"error": "文本文件超过 2 MiB，请下载后编辑"})
-		return
-	}
 	file, err := root.Open(rel)
 	if err != nil {
 		s.reply(w, r, 400, map[string]string{"error": "文件不可读"})
 		return
 	}
-	raw, err := io.ReadAll(io.LimitReader(file, maxTextFile+1))
-	file.Close()
-	if err != nil || len(raw) > maxTextFile {
-		s.reply(w, r, 413, map[string]string{"error": "文本文件超过 2 MiB，请下载后编辑"})
+	defer file.Close()
+	doc, err := ReadEditorText(file)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, errTextTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		s.reply(w, r, status, map[string]string{"error": err.Error()})
 		return
 	}
-	s.reply(w, r, 200, textFile{Content: string(raw), Hash: Digest(raw), Size: int64(len(raw)), Modified: float64(info.ModTime().UnixNano()) / 1e9})
+	s.reply(w, r, 200, doc)
 }
 
 func (s *Service) handleFileWriteText(w http.ResponseWriter, r *http.Request, body []byte) {
@@ -815,6 +832,10 @@ func (s *Service) handleFileWriteText(w http.ResponseWriter, r *http.Request, bo
 	}
 	if len(req.Content) > maxTextFile {
 		s.reply(w, r, 413, map[string]string{"error": "文本文件超过 2 MiB"})
+		return
+	}
+	if req.Hash == "" {
+		s.reply(w, r, 400, map[string]string{"error": "请先打开文件再保存"})
 		return
 	}
 	rel, err := Relative(strings.TrimSpace(req.Path))

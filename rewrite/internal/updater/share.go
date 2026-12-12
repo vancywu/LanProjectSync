@@ -2,6 +2,7 @@ package updater
 
 import (
 	"errors"
+	"os"
 	"sort"
 
 	"lanprojectsync/internal/engine"
@@ -87,30 +88,35 @@ func (m *Manager) Cancel() {
 }
 
 func (m *Manager) ReadyPath() (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !m.view.CanInstall || m.readyPath == "" {
-		return "", errors.New("更新文件尚未准备好")
-	}
-	return m.readyPath, nil
+	path, _, err := m.ReadyArtifact()
+	return path, err
 }
 
 func (m *Manager) ReadyInfo() (string, string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !m.view.CanInstall || m.readyPath == "" || m.candidate == nil {
-		return "", "", errors.New("更新文件尚未准备好")
-	}
-	return m.readyPath, m.candidate.verified.Manifest.SHA256, nil
+	path, verified, err := m.ReadyArtifact()
+	return path, verified.Manifest.SHA256, err
 }
 
 func (m *Manager) ReadyArtifact() (string, VerifiedManifest, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if !m.view.CanInstall || m.readyPath == "" || m.candidate == nil || m.candidate.verified.Manifest.Product != m.product {
+		m.mu.Unlock()
 		return "", VerifiedManifest{}, errors.New("更新文件尚未准备好")
 	}
-	return m.readyPath, m.candidate.verified, nil
+	path, verified := m.readyPath, m.candidate.verified
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && (!info.Mode().IsRegular() || info.Size() != verified.Manifest.Size)) {
+		m.selectCandidateLocked(m.candidate)
+		m.view.Status = "更新文件缺失或不完整，请重新下载"
+		m.mu.Unlock()
+		m.notify()
+		return "", VerifiedManifest{}, errors.New("更新文件缺失或不完整，请重新下载")
+	}
+	m.mu.Unlock()
+	if err != nil {
+		return "", VerifiedManifest{}, err
+	}
+	return path, verified, nil
 }
 
 func (m *Manager) MarkInstalled() {

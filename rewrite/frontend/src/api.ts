@@ -321,6 +321,15 @@ export type AssistantTodoItem = {
   status: "pending" | "in_progress" | "completed" | string;
 };
 
+export type AssistantMCPJob = {
+  id: string;
+  tool: string;
+  state: string;
+  summary: string;
+  previewId?: string;
+  expiresAt?: string;
+};
+
 export type AssistantView = {
 	conversationId?: string;
 	conversations?: { id: string; title: string }[];
@@ -329,12 +338,19 @@ export type AssistantView = {
   defaultModel: string;
   model: string;
   project: string;
-  operation: "" | "login" | "install" | "send" | "model";
+  projectId: string;
+  operation: "" | "login" | "install" | "send" | "model" | "mcp";
   status: string;
   error: string;
   messages: { role: "user" | "assistant"; text: string; files?: string[]; tools?: AssistantToolTrace[] }[];
   approval: { id: string; tool: string; target: string; detail: string } | null;
   todos?: AssistantTodoItem[];
+  mcp?: {
+    status?: "ready" | "disabled" | "unavailable";
+    detail?: string;
+    tools?: string[];
+    jobs?: AssistantMCPJob[];
+  };
   runtime: { node: boolean; installed: boolean; version: string };
 };
 
@@ -346,6 +362,8 @@ export type AssistantCommand =
   | { action: "delete"; conversationId: string }
   | { action: "send"; text: string; thinking?: boolean; reasoningEffort?: string; files?: AssistantFile[] }
   | { action: "approve"; approvalId: string; allow: boolean }
+  | { action: "check-mcp"; jobId?: string }
+  | { action: "cancel-mcp-job"; jobId: string }
   | { action: "logout" | "install" | "stop" };
 
 export type PapilotStatus = {

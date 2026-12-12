@@ -157,32 +157,50 @@ func (m *Manager) UseGitee(parent context.Context) error {
 	}
 	g.source = UpdateSourceGitee
 	g.sourceName = "Gitee"
-	m.candidate = &g
-	m.partialPath, m.statePath, m.readyPath, m.chunkReady = "", "", "", nil
-	m.view.Available = true
+	ctx, cancel := context.WithCancel(parent)
+	m.checkCancel = cancel
+	m.selectCandidateLocked(&g)
 	m.view.LatestVersion = g.verified.Manifest.Version
 	m.view.Notes = g.verified.Manifest.Notes
 	m.view.Source = UpdateSourceGitee
 	m.view.SourceName = "Gitee"
 	m.view.Downgrade = g.verified.Manifest.Sequence < m.sequence
-	m.view.Progress, m.view.Total = 0, g.verified.Manifest.Size
-	m.view.Downloaded, m.view.CanInstall = false, false
 	m.view.Status = "已选择 Gitee 正式版"
 	m.view.Error = ""
-	autoDownload := m.view.Preferences.AutoDownload
 	m.mu.Unlock()
-	if err := m.preparePartial(&g); err != nil {
-		m.setError("Gitee 更新缓存初始化失败", err)
+	err = m.preparePartial(&g)
+	if err == nil {
+		err = ctx.Err()
+	}
+	cancel()
+	m.mu.Lock()
+	m.checkCancel = nil
+	autoDownload := m.view.Preferences.AutoDownload && !m.view.Downloaded
+	if err != nil {
+		m.view.Status = "Gitee 更新缓存初始化失败"
+		m.view.Error = err.Error()
+	}
+	m.mu.Unlock()
+	m.notify()
+	defer m.checkAgainIfIdle(parent)
+	if err != nil {
 		return err
 	}
-	m.notify()
-	m.mu.Lock()
-	alreadyDownloaded := m.view.Downloaded
-	m.mu.Unlock()
-	if autoDownload && !alreadyDownloaded {
+	if autoDownload {
 		return m.Download(parent)
 	}
 	return nil
+}
+
+func (m *Manager) selectCandidateLocked(c *candidate) {
+	m.candidate = c
+	m.partialPath, m.statePath, m.readyPath, m.chunkReady = "", "", "", nil
+	m.view.Available = c != nil
+	m.view.Downloaded, m.view.CanInstall = false, false
+	m.view.Progress, m.view.Total = 0, 0
+	if c != nil {
+		m.view.Total = c.verified.Manifest.Size
+	}
 }
 
 func (m *Manager) View() View {
@@ -392,6 +410,7 @@ func (m *Manager) Check(parent context.Context) error {
 
 	lanCandidates, giteeCandidate, failures, discoverErr := m.discoverCandidates(ctx)
 	if discoverErr != nil {
+		m.setError("更新检查未完成", discoverErr)
 		return discoverErr
 	}
 	best := chooseCandidate(lanCandidates, giteeCandidate, m.sequence)
@@ -417,15 +436,12 @@ func (m *Manager) Check(parent context.Context) error {
 	}
 	if best == nil {
 		m.mu.Lock()
-		m.candidate = nil
-		m.view.Available = false
+		m.selectCandidateLocked(nil)
 		m.view.Downgrade = false
 		m.view.Source = ""
 		m.view.SourceName = ""
 		m.view.LatestVersion = ""
 		m.view.Notes = ""
-		m.view.Progress, m.view.Total = 0, 0
-		m.view.Downloaded, m.view.CanInstall = false, false
 		m.view.LastChecked = time.Now().Unix()
 		m.view.Status = "已是最新版本"
 		m.view.Error = ""
@@ -463,17 +479,12 @@ func (m *Manager) Check(parent context.Context) error {
 		return err
 	}
 	m.mu.Lock()
-	m.candidate = best
-	m.view.Available = true
+	m.selectCandidateLocked(best)
 	m.view.Downgrade = best.verified.Manifest.Sequence < m.sequence
 	m.view.Source = best.source
 	m.view.SourceName = best.sourceName
 	m.view.LatestVersion = best.verified.Manifest.Version
 	m.view.Notes = best.verified.Manifest.Notes
-	m.view.Total = best.verified.Manifest.Size
-	m.view.Progress = 0
-	m.view.Downloaded = false
-	m.view.CanInstall = false
 	m.view.Status = "发现新版本"
 	m.view.Error = ""
 	m.view.LastChecked = time.Now().Unix()

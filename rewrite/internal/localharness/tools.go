@@ -1,6 +1,7 @@
 package localharness
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -19,8 +20,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
-	"lanprojectsync/internal/agentapi"
 	"lanprojectsync/internal/engine"
 	"lanprojectsync/internal/taijiweb"
 )
@@ -28,7 +29,7 @@ import (
 const (
 	maxReadLines    = 400
 	defaultReadRows = 200
-	maxReadBytes    = 64 << 10
+	maxReadBytes    = 20 << 10
 	maxListEntries  = 200
 	maxGlobResults  = 200
 	maxGrepMatches  = 80
@@ -37,10 +38,13 @@ const (
 )
 
 type toolResult struct {
-	Target      string
-	Summary     string
-	Output      string
-	AttachFiles []taijiweb.File
+	Target           string
+	Summary          string
+	Output           string
+	StructuredOutput json.RawMessage
+	AttachFiles      []taijiweb.File
+	Changed          bool
+	Waiting          string
 }
 
 func (m *Manager) executeTool(ctx context.Context, workspace Workspace, capabilities taijiweb.Capabilities, name string, args json.RawMessage) (toolResult, error) {
@@ -63,10 +67,10 @@ func (m *Manager) executeTool(ctx context.Context, workspace Workspace, capabili
 		return m.toolEdit(ctx, workspace, args)
 	case "todo_write":
 		return m.toolTodoWrite(ctx, args)
-	case "gs_list_peers", "gs_list_projects", "gs_list_remote_files", "gs_host_metrics",
-		"gs_sync_preview", "gs_sync_execute", "gs_send", "gs_job_status", "gs_job_cancel":
-		return m.toolMCP(ctx, workspace, canonical, args)
 	default:
+		if strings.HasPrefix(canonical, "gs_") {
+			return m.toolMCP(ctx, workspace, canonical, args)
+		}
 		return toolResult{}, fmt.Errorf("不支持的工具 %q", name)
 	}
 }
@@ -103,9 +107,12 @@ func (m *Manager) toolRead(ctx context.Context, workspace Workspace, capabilitie
 	if info.IsDir() {
 		return toolResult{}, errors.New("目标是一个目录，请改用 list_dir")
 	}
+	if !info.Mode().IsRegular() {
+		return toolResult{}, errors.New("目标不是普通文件")
+	}
 
 	isUploadFormat, mimeType := detectUploadFileType(rel)
-	if input.Upload || isUploadFormat || (capabilities.AnyFile && info.Size() > maxReadBytes) {
+	if input.Upload || isUploadFormat || isBinaryDocument(rel) {
 		if info.Size() <= 0 || info.Size() > maxUploadSize {
 			return toolResult{}, errors.New("上传读取的文件必须非空且不超过 5 MiB")
 		}
@@ -118,17 +125,14 @@ func (m *Manager) toolRead(ctx context.Context, workspace Workspace, capabilitie
 			}
 			if mimeType == "" {
 				mimeType, _, _ = strings.Cut(http.DetectContentType(data), ";")
-				if mimeType == "" || mimeType == "application/octet-stream" {
-					mimeType = "text/plain"
-				}
 			}
 			encoded := "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data)
 			fileName := filepath.Base(rel)
-			summary := fmt.Sprintf("已上传 %s (%d bytes) 供模型读取", fileName, len(data))
+			summary := fmt.Sprintf("已准备附件 %s（%d 字节）", fileName, len(data))
 			return toolResult{
 				Target:      rel,
 				Summary:     summary,
-				Output:      summary + "。请直接结合上传的附件内容进行分析与回答。",
+				Output:      summary + "，请查看本次请求附带的文件。",
 				AttachFiles: []taijiweb.File{{Name: fileName, Data: encoded}},
 			}, nil
 		}
@@ -137,18 +141,20 @@ func (m *Manager) toolRead(ctx context.Context, workspace Workspace, capabilitie
 		}
 	}
 
-	data, err := readBoundedRootFile(root, local, maxGrepFileSize)
+	file, err := root.Open(local)
 	if err != nil {
 		return toolResult{}, err
 	}
-	if bytes.IndexByte(data, 0) >= 0 {
-		return toolResult{}, errors.New("目标为二进制文件，当前模型不支持上传读取")
+	defer file.Close()
+	reader := bufio.NewReader(file)
+	head, err := reader.Peek(512)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return toolResult{}, err
 	}
-	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
-	offset := input.Offset
-	if offset < 1 {
-		offset = 1
+	if bytes.IndexByte(head, 0) >= 0 {
+		return toolResult{}, errors.New("目标不是普通文本。如模型支持该类型的附件，可用 upload=true 读取")
 	}
+	offset := max(input.Offset, 1)
 	limit := input.Limit
 	if limit <= 0 {
 		limit = defaultReadRows
@@ -156,29 +162,17 @@ func (m *Manager) toolRead(ctx context.Context, workspace Workspace, capabilitie
 	if limit > maxReadLines {
 		limit = maxReadLines
 	}
-	startIdx := offset - 1
-	if startIdx >= len(lines) {
-		return toolResult{Target: rel, Summary: "超出文件末尾", Output: fmt.Sprintf("文件共 %d 行，起始行 %d 超出范围。", len(lines), offset)}, nil
+	output, last, err := readTextWindow(ctx, reader, offset, limit)
+	if err != nil {
+		return toolResult{}, err
 	}
-	endIdx := min(len(lines), startIdx+limit)
-	var b strings.Builder
-	written := 0
-	for i := startIdx; i < endIdx; i++ {
-		entry := fmt.Sprintf("%4d | %s\n", i+1, lines[i])
-		if written+len(entry) > maxReadBytes {
-			b.WriteString("...(内容已按字节上限截断，请指定 offset 继续读取)\n")
-			break
-		}
-		b.WriteString(entry)
-		written += len(entry)
-	}
-	if endIdx < len(lines) {
-		b.WriteString(fmt.Sprintf("...(第 %d-%d 行 / 共 %d 行)\n", offset, endIdx, len(lines)))
+	if last < offset {
+		return toolResult{Target: rel, Summary: "没有可读取的行", Output: fmt.Sprintf("文件共 %d 行，起始行 %d 超出范围。", last, offset)}, nil
 	}
 	return toolResult{
 		Target:  rel,
-		Summary: fmt.Sprintf("读取第 %d-%d 行（共 %d 行）", offset, endIdx, len(lines)),
-		Output:  b.String(),
+		Summary: fmt.Sprintf("读取第 %d-%d 行", offset, last),
+		Output:  output,
 	}, nil
 }
 
@@ -262,93 +256,6 @@ func listDirLines(workspace Workspace, relDir string, maxEntries int) ([]string,
 		}
 	}
 	return lines, nil
-}
-
-func collectProjectUploadSnapshot(workspace Workspace) ([]taijiweb.File, string) {
-	rootLines, err := listDirLines(workspace, "", 80)
-	if err != nil {
-		return nil, ""
-	}
-	var tree strings.Builder
-	tree.WriteString("Project: " + workspace.Name + "\n\nRoot entries:\n")
-	for _, line := range rootLines {
-		tree.WriteString(line + "\n")
-		if dirName, ok := strings.CutSuffix(line, "/"); ok && tree.Len() < 16*1024 {
-			if subLines, subErr := listDirLines(workspace, dirName, 25); subErr == nil && len(subLines) > 0 {
-				for _, sub := range subLines {
-					tree.WriteString("  " + dirName + "/" + sub + "\n")
-				}
-			}
-		}
-	}
-
-	files := []taijiweb.File{{
-		Name: "project-tree.txt",
-		Data: "data:text/plain;base64," + base64.StdEncoding.EncodeToString([]byte(tree.String())),
-	}}
-	totalBytes := tree.Len()
-	summaryLines := []string{fmt.Sprintf("project-tree.txt (%d B)", tree.Len())}
-
-	root, err := os.OpenRoot(workspace.Root)
-	if err != nil {
-		return files, strings.Join(summaryLines, "\n")
-	}
-	defer root.Close()
-
-	candidates := []string{
-		"README.md",
-		"README_zh.md",
-		"AGENTS.md",
-		"go.mod",
-		"rewrite/go.mod",
-		"package.json",
-		"rewrite/frontend/package.json",
-		"Cargo.toml",
-		"pyproject.toml",
-		"CHANGELOG.md",
-	}
-	const maxSnapshotFiles = 5
-	const maxSnapshotFileBytes = 256 << 10
-	const maxSnapshotTotalBytes = 3 << 20
-
-	for _, rel := range candidates {
-		if len(files) >= maxSnapshotFiles {
-			break
-		}
-		checkedRel, err := workspace.file(rel)
-		if err != nil {
-			continue
-		}
-		local, err := engine.RootSafe(root, checkedRel)
-		if err != nil {
-			continue
-		}
-		info, err := root.Stat(local)
-		if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxSnapshotFileBytes {
-			continue
-		}
-		if totalBytes+int(info.Size()) > maxSnapshotTotalBytes {
-			continue
-		}
-		data, err := readBoundedRootFile(root, local, maxSnapshotFileBytes)
-		if err != nil || bytes.IndexByte(data, 0) >= 0 {
-			continue
-		}
-		mimeType := "text/plain"
-		if strings.HasSuffix(strings.ToLower(checkedRel), ".md") {
-			mimeType = "text/markdown"
-		} else if strings.HasSuffix(strings.ToLower(checkedRel), ".json") {
-			mimeType = "application/json"
-		}
-		uploadName := strings.ReplaceAll(checkedRel, "/", "__")
-		files = append(files, taijiweb.File{
-			Name: uploadName,
-			Data: "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data),
-		})
-		totalBytes += len(data)
-		summaryLines = append(summaryLines, fmt.Sprintf("%s -> %s (%d B)", checkedRel, uploadName, len(data)))
-	}
-	return files, strings.Join(summaryLines, "\n")
 }
 
 func (m *Manager) toolGlob(ctx context.Context, workspace Workspace, raw json.RawMessage) (toolResult, error) {
@@ -487,41 +394,62 @@ done:
 
 func (m *Manager) toolWrite(ctx context.Context, workspace Workspace, raw json.RawMessage) (toolResult, error) {
 	var input struct {
-		FilePath string `json:"file_path"`
-		Content  string `json:"content"`
+		FilePath string  `json:"file_path"`
+		Content  *string `json:"content"`
 	}
-	if err := json.Unmarshal(raw, &input); err != nil || strings.TrimSpace(input.FilePath) == "" {
+	if err := json.Unmarshal(raw, &input); err != nil || strings.TrimSpace(input.FilePath) == "" || input.Content == nil {
 		return toolResult{}, errors.New("write 参数需要有效的 file_path 和 content")
 	}
 	rel, err := workspace.file(input.FilePath)
 	if err != nil {
 		return toolResult{}, err
 	}
-	preview := input.Content
-	if len(preview) > 2000 {
-		preview = preview[:2000] + "\n...(预览已截断)"
+	root, err := os.OpenRoot(workspace.Root)
+	if err != nil {
+		return toolResult{Target: rel}, err
 	}
-	if !m.ask(ctx, "write", rel, preview) {
-		return toolResult{}, errors.New("用户取消了文件修改，请勿重复尝试同一修改，直接回复用户")
+	defer root.Close()
+	local, err := engine.RootSafe(root, rel)
+	if err != nil {
+		return toolResult{Target: rel}, err
 	}
-	if workspace.Current != nil && !workspace.Current() {
-		return toolResult{}, errors.New("项目配置已变更，请重新选择项目")
+	before, err := projectFileInfo(root, local)
+	if err != nil {
+		return toolResult{Target: rel}, err
 	}
-	if err := writeProjectFile(workspace.Root, rel, []byte(input.Content)); err != nil {
-		return toolResult{}, err
+	action, mode := "创建新文件", fs.FileMode(0644)
+	if before != nil {
+		action, mode = "覆盖已有文件", before.Mode().Perm()
 	}
-	summary := fmt.Sprintf("已写入 %s（%d 字节）", rel, len(input.Content))
-	return toolResult{Target: rel, Summary: summary, Output: summary}, nil
+	if err := m.confirmFileChange(ctx, workspace, "write", rel, action+"\n"+truncatePreview(*input.Content, 2000)); err != nil {
+		return toolResult{Target: rel}, err
+	}
+	after, err := projectFileInfo(root, local)
+	if err != nil {
+		return toolResult{Target: rel}, err
+	}
+	if (before == nil) != (after == nil) || before != nil &&
+		(!os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) || before.Size() != after.Size()) {
+		return toolResult{Target: rel}, errors.New("文件在确认期间已发生变化，请重新读取后再提交改动")
+	}
+	if err := ctx.Err(); err != nil {
+		return toolResult{Target: rel}, err
+	}
+	if err := engine.RootWrite(ctx, root, rel, strings.NewReader(*input.Content), mode); err != nil {
+		return toolResult{Target: rel}, err
+	}
+	summary := fmt.Sprintf("已写入 %s（%d 字节）", rel, len(*input.Content))
+	return toolResult{Target: rel, Summary: summary, Output: summary, Changed: true}, nil
 }
 
 func (m *Manager) toolEdit(ctx context.Context, workspace Workspace, raw json.RawMessage) (toolResult, error) {
 	var input struct {
-		FilePath   string `json:"file_path"`
-		OldString  string `json:"old_string"`
-		NewString  string `json:"new_string"`
-		ReplaceAll bool   `json:"replace_all"`
+		FilePath   string  `json:"file_path"`
+		OldString  string  `json:"old_string"`
+		NewString  *string `json:"new_string"`
+		ReplaceAll bool    `json:"replace_all"`
 	}
-	if err := json.Unmarshal(raw, &input); err != nil || strings.TrimSpace(input.FilePath) == "" || input.OldString == "" {
+	if err := json.Unmarshal(raw, &input); err != nil || strings.TrimSpace(input.FilePath) == "" || input.OldString == "" || input.NewString == nil {
 		return toolResult{}, errors.New("edit 参数需要 file_path、old_string 和 new_string")
 	}
 	rel, err := workspace.file(input.FilePath)
@@ -537,12 +465,20 @@ func (m *Manager) toolEdit(ctx context.Context, workspace Workspace, raw json.Ra
 	if err != nil {
 		return toolResult{}, err
 	}
-	rawBytes, err := readBoundedRootFile(root, local, 4<<20)
+	const maxEditSize = 4 << 20
+	rawBytes, err := readBoundedRootFile(root, local, maxEditSize)
 	if err != nil {
 		return toolResult{}, err
 	}
 	current := string(rawBytes)
-	count := strings.Count(current, input.OldString)
+	oldText, newText := input.OldString, *input.NewString
+	if strings.Contains(current, "\r\n") && !strings.Contains(current, oldText) {
+		oldText = withCRLF(oldText)
+	}
+	if strings.Contains(oldText, "\r\n") || !strings.Contains(oldText, "\n") && strings.Count(current, "\r\n")*2 > strings.Count(current, "\n") {
+		newText = withCRLF(newText)
+	}
+	count := strings.Count(current, oldText)
 	if count == 0 {
 		return toolResult{}, errors.New("文件中未找到匹配的 old_string")
 	}
@@ -551,22 +487,36 @@ func (m *Manager) toolEdit(ctx context.Context, workspace Workspace, raw json.Ra
 	}
 	var updated string
 	if input.ReplaceAll {
-		updated = strings.ReplaceAll(current, input.OldString, input.NewString)
+		updated = strings.ReplaceAll(current, oldText, newText)
 	} else {
-		updated = strings.Replace(current, input.OldString, input.NewString, 1)
+		updated = strings.Replace(current, oldText, newText, 1)
 	}
-	detail := fmt.Sprintf("--- %s\n+++ %s\n- %s\n+ %s", rel, rel, truncatePreview(input.OldString, 800), truncatePreview(input.NewString, 800))
-	if !m.ask(ctx, "edit", rel, detail) {
-		return toolResult{}, errors.New("用户取消了文件修改，请勿重复尝试同一修改，直接回复用户")
+	if updated == current {
+		return toolResult{Target: rel, Summary: "文件内容已符合要求", Output: "替换内容与原文件相同。"}, nil
 	}
-	if workspace.Current != nil && !workspace.Current() {
-		return toolResult{}, errors.New("项目配置已变更，请重新选择项目")
+	detail := fmt.Sprintf("--- %s\n+++ %s\n- %s\n+ %s", rel, rel, truncatePreview(oldText, 800), truncatePreview(newText, 800))
+	if err := m.confirmFileChange(ctx, workspace, "edit", rel, detail); err != nil {
+		return toolResult{Target: rel}, err
 	}
-	if err := writeProjectFile(workspace.Root, rel, []byte(updated)); err != nil {
-		return toolResult{}, err
+	latest, err := readBoundedRootFile(root, local, maxEditSize)
+	if err != nil {
+		return toolResult{Target: rel}, err
+	}
+	if !bytes.Equal(latest, rawBytes) {
+		return toolResult{Target: rel}, errors.New("文件在确认期间已发生变化，请重新读取后再提交改动")
+	}
+	info, err := root.Stat(local)
+	if err != nil {
+		return toolResult{Target: rel}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return toolResult{Target: rel}, err
+	}
+	if err := engine.RootWrite(ctx, root, rel, strings.NewReader(updated), info.Mode().Perm()); err != nil {
+		return toolResult{Target: rel}, err
 	}
 	summary := fmt.Sprintf("已修改 %s（替换 %d 处）", rel, count)
-	return toolResult{Target: rel, Summary: summary, Output: summary}, nil
+	return toolResult{Target: rel, Summary: summary, Output: summary, Changed: true}, nil
 }
 
 func (m *Manager) toolTodoWrite(ctx context.Context, raw json.RawMessage) (toolResult, error) {
@@ -587,54 +537,6 @@ func (m *Manager) toolTodoWrite(ctx context.Context, raw json.RawMessage) (toolR
 	return toolResult{Target: "任务清单", Summary: summary, Output: summary}, nil
 }
 
-func (m *Manager) toolMCP(ctx context.Context, workspace Workspace, name string, raw json.RawMessage) (toolResult, error) {
-	methodMap := map[string]string{
-		"gs_list_peers":        agentapi.ListPeers,
-		"gs_list_projects":     agentapi.ListProjects,
-		"gs_list_remote_files": agentapi.ListRemoteFiles,
-		"gs_host_metrics":      agentapi.HostMetrics,
-		"gs_sync_preview":      agentapi.SyncPreview,
-		"gs_sync_execute":      agentapi.SyncExecute,
-		"gs_send":              agentapi.Send,
-		"gs_job_status":        agentapi.JobStatus,
-		"gs_job_cancel":        agentapi.JobCancel,
-	}
-	method := methodMap[name]
-	if name == "gs_send" || name == "gs_sync_preview" {
-		var input struct {
-			Project string `json:"local_project_id"`
-		}
-		if json.Unmarshal(raw, &input) != nil || input.Project != workspace.ID {
-			return toolResult{}, errors.New("请使用当前项目 ID 发起同步或发送")
-		}
-	}
-	m.setStatus(ctx, "调用协同工具 "+name)
-
-	m.mu.Lock()
-	client := m.mcpClient
-	if client == nil {
-		client = agentapi.NewClient(m.data)
-		m.mcpClient = client
-	}
-	m.mu.Unlock()
-
-	var payload any = map[string]any{}
-	if len(raw) > 0 && string(raw) != "null" {
-		if err := json.Unmarshal(raw, &payload); err != nil {
-			return toolResult{}, errors.New("协同工具参数 JSON 无效")
-		}
-	}
-	var out json.RawMessage
-	if err := client.Call(ctx, method, payload, &out); err != nil {
-		return toolResult{}, err
-	}
-	return toolResult{
-		Target:  name,
-		Summary: "调用成功",
-		Output:  string(out),
-	}, nil
-}
-
 var errStopWalk = errors.New("stop walk")
 
 func walkProjectFiles(ctx context.Context, workspace Workspace, baseRel string, visit func(rel string, d fs.DirEntry) error) error {
@@ -644,6 +546,9 @@ func walkProjectFiles(ctx context.Context, workspace Workspace, baseRel string, 
 	}
 	return filepath.WalkDir(startAbs, func(curr string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if curr == startAbs {
+				return err
+			}
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -673,11 +578,12 @@ func walkProjectFiles(ctx context.Context, workspace Workspace, baseRel string, 
 func compileGlobRegex(pattern string) (*regexp.Regexp, error) {
 	var b strings.Builder
 	b.WriteString("^")
-	for i := 0; i < len(pattern); i++ {
-		ch := pattern[i]
+	chars := []rune(pattern)
+	for i := 0; i < len(chars); i++ {
+		ch := chars[i]
 		if ch == '*' {
-			if i+1 < len(pattern) && pattern[i+1] == '*' {
-				if i+2 < len(pattern) && pattern[i+2] == '/' {
+			if i+1 < len(chars) && chars[i+1] == '*' {
+				if i+2 < len(chars) && chars[i+2] == '/' {
 					b.WriteString("(?:.*/)?")
 					i += 2
 				} else {
@@ -713,29 +619,32 @@ func readBoundedRootFile(root *os.Root, local string, limit int64) ([]byte, erro
 	return data, nil
 }
 
-func writeProjectFile(rootDir, rel string, data []byte) error {
-	root, err := os.OpenRoot(rootDir)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	local, err := engine.RootSafe(root, rel)
-	if err != nil {
-		return err
-	}
-	parent := filepath.Dir(local)
-	if parent != "." && parent != "" {
-		if err := root.MkdirAll(parent, 0755); err != nil {
+func withCRLF(text string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", "\r\n")
+}
+
+func (m *Manager) confirmFileChange(ctx context.Context, workspace Workspace, tool, rel, detail string) error {
+	if !m.ask(ctx, tool, rel, detail) {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
+		return errors.New("用户取消了文件修改，请勿重复尝试同一修改，直接回复用户")
 	}
-	file, err := root.OpenFile(local, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
-	if err != nil {
-		return err
+	if workspace.Current != nil && !workspace.Current() {
+		return errors.New("项目配置已变更，请重新选择项目")
 	}
-	_, writeErr := file.Write(data)
-	closeErr := file.Close()
-	return errors.Join(writeErr, closeErr)
+	return ctx.Err()
+}
+
+func projectFileInfo(root *os.Root, local string) (fs.FileInfo, error) {
+	info, err := root.Stat(local)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, errors.New("目标不是普通文件")
+	}
+	return info, err
 }
 
 func detectUploadFileType(rel string) (bool, string) {
@@ -778,5 +687,9 @@ func truncatePreview(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + "\n..." + strconv.Itoa(len(s)-max) + " bytes omitted"
+	end := max
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "\n...（省略 " + strconv.Itoa(len(s)-end) + " 字节）"
 }

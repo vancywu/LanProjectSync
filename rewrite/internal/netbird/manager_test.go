@@ -40,3 +40,38 @@ func TestStartRejectsInvalidPortOrServe(t *testing.T) {
 		t.Fatal("expected Start with nil serve callback to fail")
 	}
 }
+
+func TestServeExitReleasesOnlyItsOwnListener(t *testing.T) {
+	m := New(t.TempDir(), nil)
+	serve := func(listener net.Listener) error { return nil }
+	first, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = first.Close() })
+	if err := m.serveListener(first, serve); err != nil {
+		t.Fatal(err)
+	}
+	previous := m.listener
+	second, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = second.Close() })
+	if err := m.serveListener(second, serve); err != nil {
+		t.Fatal(err)
+	}
+	current := m.listener
+	if err := previous.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if m.listener != current {
+		t.Fatal("exit of the old accept loop cleared the new listener")
+	}
+	if err := current.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if m.listener != nil {
+		t.Fatal("closed listener still blocks restoration")
+	}
+}

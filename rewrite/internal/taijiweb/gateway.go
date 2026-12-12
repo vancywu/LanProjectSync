@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -286,8 +287,15 @@ func writeEvent(w http.ResponseWriter, value any) error {
 
 func writeUpstreamError(w http.ResponseWriter, err error) {
 	status := http.StatusBadGateway
+	var wait *relayWait
 	if errors.Is(err, ErrSignIn) {
 		status = http.StatusUnauthorized
+	} else if errors.As(err, &wait) {
+		status = wait.status
+		if status == 0 {
+			status = http.StatusTooManyRequests
+		}
+		w.Header().Set("Retry-After", strconv.FormatInt(wait.seconds(), 10))
 	}
 	writeError(w, status, err.Error())
 }

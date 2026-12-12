@@ -440,14 +440,12 @@ func (a *App) ReadLocalText(path string) (engine.TextFile, error) {
 	if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return engine.TextFile{}, fmt.Errorf("文件不可读")
 	}
-	if info.Size() > 2<<20 {
-		return engine.TextFile{}, fmt.Errorf("文本文件超过 2 MiB")
-	}
-	raw, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return engine.TextFile{}, err
 	}
-	return engine.TextFile{Content: string(raw), Hash: engine.Digest(raw), Size: int64(len(raw)), Modified: float64(info.ModTime().UnixNano()) / 1e9}, nil
+	defer file.Close()
+	return engine.ReadEditorText(file)
 }
 
 func (a *App) WriteLocalText(path, content, expectedHash string) error {
@@ -457,12 +455,18 @@ func (a *App) WriteLocalText(path, content, expectedHash string) error {
 	if internalLocalPath(path) {
 		return fmt.Errorf("内部文件不可写入")
 	}
+	if expectedHash == "" {
+		return fmt.Errorf("请先打开文件再保存")
+	}
 	if len(content) > 2<<20 {
 		return fmt.Errorf("文本文件超过 2 MiB")
 	}
 	info, err := os.Lstat(path)
 	if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("文件不可读")
+	}
+	if info.Size() > 2<<20 {
+		return fmt.Errorf("原文件超过 2 MiB，不能在线保存")
 	}
 	_, err = engine.WriteFileAtomic(context.Background(), filepath.Dir(path), filepath.Base(path), strings.NewReader(content), engine.AtomicOptions{
 		Overwrite:   true,

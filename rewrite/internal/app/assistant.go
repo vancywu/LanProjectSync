@@ -25,6 +25,7 @@ type AssistantCommand struct {
 	Files          []taijiweb.File `json:"files"`
 	ApprovalID     string          `json:"approvalId"`
 	Allow          bool            `json:"allow"`
+	JobID          string          `json:"jobId"`
 }
 
 func (a *App) AssistantState() localharness.View {
@@ -61,6 +62,10 @@ func (a *App) Assistant(cmd AssistantCommand) error {
 		return nil
 	case "approve":
 		return a.assistant.Decide(cmd.ApprovalID, cmd.Allow)
+	case "check-mcp":
+		return a.assistant.InspectMCP(cmd.JobID)
+	case "cancel-mcp-job":
+		return a.assistant.CancelMCPJob(cmd.JobID)
 	default:
 		return errors.New("未知的智能助手操作")
 	}
@@ -83,14 +88,14 @@ func (a *App) assistantWorkspace(id string) (localharness.Workspace, error) {
 	if err != nil || !filepath.IsAbs(root) || a.overlapsData(root) {
 		return localharness.Workspace{}, errors.New("项目目录不可用")
 	}
-	a.agentMu.Lock()
-	var executable string
-	if a.agentServer != nil && a.agentLaunch != nil {
-		executable = a.agentLaunch.Command
-	}
-	a.agentMu.Unlock()
 	return localharness.Workspace{
-		ID: id, Name: project.Name, Root: root, MCPExecutable: executable,
+		ID: id, Name: project.Name, Root: root,
+		MCPVersion: a.build.Version,
+		MCPEnabled: func() bool {
+			a.service.Mu.Lock()
+			defer a.service.Mu.Unlock()
+			return a.cfg.Agent.Enabled
+		},
 		Excluded: func(name string) bool { return agentExcludedPath(name, excludes) },
 		Current: func() bool {
 			current, currentExcludes, exists := a.assistantProject(id)

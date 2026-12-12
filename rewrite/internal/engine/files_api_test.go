@@ -241,12 +241,19 @@ func TestFileEditorRejectsStaleHash(t *testing.T) {
 	if err := client.WriteFS(context.Background(), "project", "edit.txt", "new", "bad-hash"); err == nil || !strings.Contains(err.Error(), "修改") {
 		t.Fatalf("stale hash was accepted: %v", err)
 	}
+	if err := client.WriteFS(context.Background(), "project", "edit.txt", "new", ""); err == nil {
+		t.Fatal("save without a read revision was accepted")
+	}
 	if err := client.WriteFS(context.Background(), "project", "edit.txt", "new", file.Hash); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(remote, "edit.txt"))
 	if err != nil || string(raw) != "new" {
 		t.Fatalf("editor save mismatch: %q %v", raw, err)
+	}
+	put(t, remote, "encoded.txt", string([]byte{0xd6, 0xd0}))
+	if _, err := client.ReadFS(context.Background(), "project", "encoded.txt"); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Fatalf("non-UTF-8 text entered the editor: %v", err)
 	}
 }
 

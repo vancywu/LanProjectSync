@@ -229,6 +229,10 @@ func (a *App) cancelAgentTransferForPeer(peerID string) {
 	if job := a.activeAgentTransfer; job != nil && job.scope.peerID == peerID {
 		job.cancel()
 	}
+	if preview := a.agentPreview; preview != nil && preview.input.PeerID == peerID {
+		preview.cancel()
+		a.agentPreview = nil
+	}
 }
 
 func (a *App) agentJobStatus(owner *agentapi.Session, input agentapi.JobInput, cancel bool) (agentapi.JobOutput, error) {

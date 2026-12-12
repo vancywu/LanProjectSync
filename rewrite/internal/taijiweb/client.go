@@ -27,9 +27,10 @@ var ErrSignIn = errors.New("太极AI 网页登录失败或已失效")
 
 // Client holds the web session for one local process.
 type Client struct {
-	http  *http.Client
-	base  string
-	token string
+	http   *http.Client
+	base   string
+	token  string
+	pacing completionPacing
 }
 
 func SignIn(ctx context.Context, account, password string) (*Client, error) {
@@ -54,10 +55,11 @@ func SignInWithProxy(ctx context.Context, account, password, proxyURL string) (*
 			return http.ErrUseLastResponse
 		},
 	}
-	return signIn(ctx, httpClient, webAPI, account, password)
+	return SignInHTTP(ctx, httpClient, webAPI, account, password)
 }
 
-func signIn(ctx context.Context, httpClient *http.Client, base, account, password string) (*Client, error) {
+// SignInHTTP logs in through the given web endpoint and transport.
+func SignInHTTP(ctx context.Context, httpClient *http.Client, base, account, password string) (*Client, error) {
 	c := &Client{http: httpClient, base: base}
 	var session struct {
 		Token string `json:"token"`
@@ -140,12 +142,16 @@ func (c *Client) DefaultModel(ctx context.Context) (string, error) {
 }
 
 // Complete creates a new web conversation and forwards this request's history.
-func (c *Client) Complete(ctx context.Context, model, system, prompt string, delta func(string) error) error {
+func (c *Client) Complete(ctx context.Context, model, system, prompt string, delta func(string) error) (err error) {
+	if err = c.pacing.begin(ctx); err != nil {
+		return err
+	}
+	defer func() { c.pacing.finish(err == nil) }()
 	id, err := c.NewConversation(ctx, model)
 	if err != nil {
 		return err
 	}
-	return c.Send(ctx, id, system, prompt, delta)
+	return c.send(ctx, id, system, prompt, delta)
 }
 
 func (c *Client) NewConversation(ctx context.Context, model string) (int64, error) {
@@ -197,7 +203,15 @@ func (c *Client) SetConversationModel(ctx context.Context, id int64, model strin
 	}
 }
 
-func (c *Client) Send(ctx context.Context, id int64, system, prompt string, delta func(string) error) error {
+func (c *Client) Send(ctx context.Context, id int64, system, prompt string, delta func(string) error) (err error) {
+	if err = c.pacing.begin(ctx); err != nil {
+		return err
+	}
+	defer func() { c.pacing.finish(err == nil) }()
+	return c.send(ctx, id, system, prompt, delta)
+}
+
+func (c *Client) send(ctx context.Context, id int64, system, prompt string, delta func(string) error) error {
 	combinedText := prompt
 	if system != "" {
 		if combinedText != "" {
@@ -223,6 +237,11 @@ func (c *Client) Send(ctx context.Context, id int64, system, prompt string, delt
 	case "application/json":
 		if err := decodeEnvelope(resp.Body, nil); err != nil {
 			return err
+		}
+	case "text/plain":
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 512))
+		if err == nil && strings.TrimSpace(string(body)) != "" {
+			return fmt.Errorf("太极AI 网页返回：%s", strings.TrimSpace(string(body)))
 		}
 	}
 	return errors.New("太极AI 网页未返回对话流")
@@ -280,6 +299,9 @@ func (c *Client) call(ctx context.Context, method, path string, input, output an
 }
 
 func (c *Client) request(ctx context.Context, method, path string, input any) (*http.Response, error) {
+	if err := c.pacing.checkCooldown(); err != nil {
+		return nil, err
+	}
 	var body io.Reader
 	if input != nil {
 		data, err := json.Marshal(input)
@@ -307,6 +329,10 @@ func (c *Client) request(ctx context.Context, method, path string, input any) (*
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+		resp.Body.Close()
+		return nil, c.pacing.pause(resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		resp.Body.Close()
 		return nil, ErrSignIn
@@ -322,7 +348,47 @@ func readStream(r io.Reader, delta func(string) error) error {
 	scan := bufio.NewScanner(r)
 	scan.Buffer(make([]byte, 8192), maxWebMessageSize)
 	var lines []string
-	hasText := false
+	var streamed strings.Builder
+	var snapshot string
+	finish := func() error {
+		// An aiText object is a snapshot. Use it only for content not supplied by string deltas.
+		if suffix, ok := strings.CutPrefix(snapshot, streamed.String()); ok && suffix != "" {
+			return delta(suffix)
+		}
+		if streamed.Len() > 0 {
+			return nil
+		}
+		return errors.New("太极AI 网页对话流没有返回内容")
+	}
+	consume := func(data string) error {
+		var event envelope
+		if err := json.Unmarshal([]byte(data), &event); err != nil {
+			return errors.New("无法解析太极AI 网页对话流")
+		}
+		if err := event.check(); err != nil {
+			return err
+		}
+		if len(event.Data) == 0 {
+			return nil
+		}
+		switch event.Data[0] {
+		case '"':
+			var text string
+			if err := json.Unmarshal(event.Data, &text); err != nil {
+				return err
+			}
+			streamed.WriteString(text)
+			return delta(text)
+		case '{':
+			var record struct {
+				AIText string `json:"aiText"`
+			}
+			if json.Unmarshal(event.Data, &record) == nil && record.AIText != "" {
+				snapshot = record.AIText
+			}
+		}
+		return nil
+	}
 	for scan.Scan() {
 		line := scan.Text()
 		if value, ok := strings.CutPrefix(line, "data:"); ok {
@@ -334,45 +400,22 @@ func readStream(r io.Reader, delta func(string) error) error {
 		data := strings.Join(lines, "\n")
 		lines = lines[:0]
 		if data == "[DONE]" {
-			if !hasText {
-				break
-			}
-			return nil
+			return finish()
 		}
-		var event envelope
-		if err := json.Unmarshal([]byte(data), &event); err != nil {
-			return errors.New("无法解析太极AI 网页对话流")
-		}
-		if err := event.check(); err != nil {
+		if err := consume(data); err != nil {
 			return err
-		}
-		if len(event.Data) != 0 && event.Data[0] == '"' {
-			var text string
-			if err := json.Unmarshal(event.Data, &text); err != nil {
-				return err
-			}
-			if err := delta(text); err != nil {
-				return err
-			}
-			hasText = hasText || text != ""
-		} else if !hasText && len(event.Data) != 0 && event.Data[0] == '{' {
-			var record struct {
-				AIText string `json:"aiText"`
-			}
-			if json.Unmarshal(event.Data, &record) == nil && record.AIText != "" {
-				if err := delta(record.AIText); err != nil {
-					return err
-				}
-				hasText = true
-			}
 		}
 	}
 	if err := scan.Err(); err != nil {
 		return fmt.Errorf("太极AI 网页对话流中断: %w", err)
 	}
 	// The web client also ends a reply when the server closes a complete HTTP body.
-	if hasText {
-		return nil
+	if len(lines) > 0 {
+		if data := strings.Join(lines, "\n"); data != "[DONE]" {
+			if err := consume(data); err != nil {
+				return err
+			}
+		}
 	}
-	return errors.New("太极AI 网页对话流没有返回内容")
+	return finish()
 }

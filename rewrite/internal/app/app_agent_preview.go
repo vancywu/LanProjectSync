@@ -174,6 +174,10 @@ func (a *App) runAgentPreview(ctx context.Context, job *agentPreviewJob) {
 	a.endTask(agentPreviewLabel, err)
 
 	a.agentPreviewMu.Lock()
+	if a.agentPreview != job {
+		a.agentPreviewMu.Unlock()
+		return
+	}
 	if job.owner.Err() != nil {
 		a.agentPreview = nil
 		a.agentPreviewMu.Unlock()

@@ -18,12 +18,14 @@ import (
 
 type fixtureWeb struct {
 	opened   atomic.Int32
+	model    atomic.Value
 	setModel func(context.Context, int64, string) error
 	send     func(context.Context, int64, string, func(string) error) error
 	reply    func(context.Context, string, string, string, func(string) error) error
 }
 
-func (f *fixtureWeb) NewConversation(context.Context, string) (int64, error) {
+func (f *fixtureWeb) NewConversation(_ context.Context, model string) (int64, error) {
+	f.model.Store(model)
 	return int64(f.opened.Add(1)), nil
 }
 
@@ -31,12 +33,11 @@ func (f *fixtureWeb) SetConversationModel(ctx context.Context, id int64, model s
 	return f.setModel(ctx, id, model)
 }
 
-func (f *fixtureWeb) Send(ctx context.Context, id int64, _, prompt string, delta func(string) error) error {
+func (f *fixtureWeb) Send(ctx context.Context, id int64, system, prompt string, delta func(string) error) error {
+	if f.reply != nil {
+		return f.reply(ctx, f.model.Load().(string), system, prompt, delta)
+	}
 	return f.send(ctx, id, prompt, delta)
-}
-
-func (f *fixtureWeb) Complete(ctx context.Context, model, system, prompt string, delta func(string) error) error {
-	return f.reply(ctx, model, system, prompt, delta)
 }
 
 func managerFixture(t *testing.T, data string, client webChat) (*Manager, <-chan struct{}) {
@@ -229,6 +230,9 @@ func TestBuiltinProjectToolsWithoutExternalRuntime(t *testing.T) {
 
 	modelStarted := make(chan struct{}, 1)
 	mock := &fixtureWeb{reply: func(ctx context.Context, model, system, prompt string, delta func(string) error) error {
+		if idx := strings.LastIndex(prompt, "本轮任务："); idx >= 0 {
+			prompt = prompt[idx:]
+		}
 		if !strings.Contains(system, "list_dir") || !strings.Contains(system, "grep") || !strings.Contains(system, "edit") {
 			return errors.New("missing built-in tool catalog in system prompt")
 		}
@@ -410,74 +414,173 @@ func TestBuiltinProjectReadUploadsBinaryFileToWebModel(t *testing.T) {
 
 func TestBuiltinProjectCallsGeneralStoreMCP(t *testing.T) {
 	data := t.TempDir()
-	server, err := agentapi.Listen(data, func(_ context.Context, _ *agentapi.Session, method string, _ json.RawMessage) (any, error) {
-		if method != agentapi.ListProjects {
+	const previewID = "65fe84b5a265401eb3058d145d012f73"
+	var enabled, allowed, cancelled atomic.Bool
+	var scans, statusReads, executionCalls, modelCalls atomic.Int32
+	var owner atomic.Pointer[agentapi.Session]
+	server, err := agentapi.Listen(data, func(_ context.Context, session *agentapi.Session, method string, raw json.RawMessage) (any, error) {
+		switch method {
+		case agentapi.ListProjects:
+			var input agentapi.ProjectsInput
+			if err := json.Unmarshal(raw, &input); err != nil {
+				return nil, err
+			}
+			if input.Cursor == 0 {
+				return agentapi.ProjectsOutput{NextCursor: 1}, nil
+			}
+			if !allowed.Load() {
+				return agentapi.ProjectsOutput{}, nil
+			}
+			return agentapi.ProjectsOutput{Projects: []agentapi.Project{{ID: "fixture", Name: "Test project", Side: "local"}}}, nil
+		case agentapi.SyncPreview:
+			scans.Add(1)
+			var input agentapi.SyncPreviewInput
+			if err := json.Unmarshal(raw, &input); err != nil || input.LocalProjectID != "fixture" || input.Direction != "push" {
+				t.Errorf("bad preview input: %s", raw)
+				return nil, errors.New("bad preview")
+			}
+			owner.Store(session)
+			return agentapi.JobAccepted{JobID: "scan-1"}, nil
+		case agentapi.JobStatus:
+			if session != owner.Load() {
+				return nil, &agentapi.Error{Code: "JOB_NOT_FOUND", Message: "incorrect job owner"}
+			}
+			var input agentapi.JobInput
+			if err := json.Unmarshal(raw, &input); err != nil {
+				return nil, err
+			}
+			if input.JobID == "scan-1" {
+				if statusReads.Add(1) == 1 {
+					return agentapi.JobOutput{JobID: "scan-1", State: agentapi.JobPreparing}, nil
+				}
+				return agentapi.JobOutput{JobID: "scan-1", State: agentapi.JobCompleted,
+					Preview: &agentapi.SyncPreviewResult{PreviewID: previewID, Summary: agentapi.PreviewSummary{New: 1}}}, nil
+			}
+			if input.JobID == "send-1" {
+				state := agentapi.JobLocalConfirm
+				if cancelled.Load() {
+					state = agentapi.JobCancelled
+				}
+				return agentapi.JobOutput{JobID: "send-1", State: state}, nil
+			}
+			return nil, &agentapi.Error{Code: "JOB_NOT_FOUND", Message: "unknown test job"}
+		case agentapi.JobCancel:
+			var input agentapi.JobInput
+			if err := json.Unmarshal(raw, &input); err != nil || input.JobID != "send-1" || session != owner.Load() {
+				return nil, errors.New("invalid cancel target")
+			}
+			cancelled.Store(true)
+			return agentapi.JobOutput{JobID: "send-1", State: agentapi.JobCancelled}, nil
+		case agentapi.SyncExecute:
+			executionCalls.Add(1)
+			var input agentapi.SyncExecuteInput
+			if err := json.Unmarshal(raw, &input); err != nil || input.PreviewID != previewID || input.RequestID != previewID || session != owner.Load() {
+				t.Errorf("bad execution input or lost preview owner: %s", raw)
+				return nil, errors.New("bad execution")
+			}
+			return agentapi.JobOutput{JobID: "send-1", RequestID: input.RequestID, State: agentapi.JobLocalConfirm}, nil
+		default:
 			return nil, errors.New("unexpected desktop MCP method")
 		}
-		return agentapi.ProjectsOutput{Projects: []agentapi.Project{{ID: "fixture", Name: "DESKTOP-MCP-FIXTURE", Side: "local"}}}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(server.Close)
 
-	root := t.TempDir()
-	mock := &fixtureWeb{reply: func(_ context.Context, _, _, prompt string, delta func(string) error) error {
-		if strings.Contains(prompt, "DESKTOP-MCP-FIXTURE") {
-			return delta("DESKTOP_MCP_OK")
+	mock := &fixtureWeb{reply: func(_ context.Context, _, system, prompt string, delta func(string) error) error {
+		switch modelCalls.Add(1) {
+		case 1:
+			if !strings.Contains(system, `"enum":["push","pull"]`) || !strings.Contains(system, `"remote_project_id"`) ||
+				strings.Contains(system, `"local_project_id"`) || strings.Contains(system, `"request_id"`) {
+				t.Errorf("unexpected discovered schema: %s", system)
+			}
+			return delta("GENERALSTORE_TOOL_CALL\n" + `{"name":"mcp__generalstore__gs_sync_preview","arguments":{"peer_id":"peer","remote_project_id":"remote","direction":"wrong"}}`)
+		case 2:
+			if !strings.Contains(prompt, `"status":"error"`) || scans.Load() != 0 {
+				t.Errorf("invalid MCP arguments reached the desktop or error was hidden: %s", prompt)
+			}
+			return delta("GENERALSTORE_TOOL_CALL\n" + `{"name":"gs_sync_preview","arguments":{"peer_id":"peer","remote_project_id":"remote","direction":"push"}}`)
+		case 3:
+			if !strings.Contains(prompt, previewID) || !strings.Contains(prompt, "completed") {
+				t.Errorf("ready preview was not returned: %s", prompt)
+			}
+			return delta("已生成预览。")
+		case 4, 5:
+			if !strings.Contains(prompt, "scan-1") {
+				t.Errorf("resumed conversation lost the previous job: %s", prompt)
+			}
+			return delta("GENERALSTORE_TOOL_CALL\n" + `{"name":"gs_sync_execute","arguments":{"preview_id":"` + previewID + `","request_id":"ignore-model-id"}}`)
+		default:
+			t.Error("MCP wait spent an extra model request")
+			return errors.New("unexpected model request")
 		}
-		return delta("GENERALSTORE_TOOL_CALL\n{\"name\":\"gs_list_projects\",\"arguments\":{}}")
 	}}
 	m, changes := managerFixture(t, data, mock)
-	if err := m.Open("fixture", Workspace{ID: "fixture", Name: "Test project", Root: root}); err != nil {
+	if err := m.Open("fixture", Workspace{ID: "fixture", Name: "Test project", Root: t.TempDir(), MCPEnabled: enabled.Load}); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Send("List local projects using GeneralStore."); err != nil {
-		t.Fatal(err)
-	}
-	view := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
-	if view.Error != "" || lastReply(view) != "DESKTOP_MCP_OK" {
-		t.Fatalf("desktop MCP result was not returned to the model: %+v", view)
-	}
-}
-
-func TestBuiltinProjectAnyFileUploadsSnapshotOnFirstTurn(t *testing.T) {
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# SampleProject\nCore Go & React app\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/sample\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	var uploaded []taijiweb.File
-	mock := &fixtureWeb{reply: func(ctx context.Context, _, system, prompt string, delta func(string) error) error {
-		if !strings.Contains(system, "README.md") {
-			return errors.New("expected root listing in system instructions")
+	inspect := func(id string) View {
+		t.Helper()
+		if err := m.InspectMCP(id); err != nil {
+			t.Fatal(err)
 		}
-		uploaded = taijiweb.TurnOptionsFrom(ctx).Files
-		return delta("SNAPSHOT_ANALYZED")
-	}}
-
-	m, changes := managerFixture(t, t.TempDir(), mock)
-	m.view.Models = []taijiweb.Model{{ID: "file-model", Attr: struct {
-		Capabilities taijiweb.Capabilities `json:"capabilities"`
-	}{Capabilities: taijiweb.Capabilities{AnyFile: true}}}}
-
-	if err := m.Open("file-model", Workspace{ID: "p1", Name: "SampleProject", Root: root}); err != nil {
+		return waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
+	}
+	view := inspect("")
+	if view.MCP.Status != "disabled" || len(view.MCP.Tools) != 0 {
+		t.Fatalf("disabled MCP = %+v", view.MCP)
+	}
+	enabled.Store(true)
+	view = inspect("")
+	if view.MCP.Status != "ready" || len(view.MCP.Tools) != 6 {
+		t.Fatalf("MCP for an unauthorized project = %+v", view.MCP)
+	}
+	allowed.Store(true)
+	view = inspect("")
+	if view.MCP.Status != "ready" || len(view.MCP.Tools) != 9 || mock.opened.Load() != 0 {
+		t.Fatalf("MCP discovery or local-only check failed: %+v", view.MCP)
+	}
+	if err := m.Send("预览将当前项目推送到对端"); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Send("分析当前项目"); err != nil {
+	view = waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
+	if view.Error != "" || lastReply(view) != "已生成预览。" || scans.Load() != 1 || len(view.MCP.Jobs) != 1 || view.MCP.Jobs[0].PreviewID != previewID {
+		t.Fatalf("unexpected MCP preview: %+v", view)
+	}
+	if err := m.Open("fixture", Workspace{}); err != nil {
 		t.Fatal(err)
 	}
-	view := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
-	if view.Error != "" || lastReply(view) != "SNAPSHOT_ANALYZED" {
-		t.Fatalf("unexpected reply: %+v", view)
+	if err := m.ResumeConversation(view.ConversationID); err != nil {
+		t.Fatal(err)
 	}
-	if len(uploaded) < 3 {
-		t.Fatalf("expected project-tree.txt + README.md + go.mod uploaded, got %+v", uploaded)
+	for range 2 {
+		if err := m.Send("执行此预览"); err != nil {
+			t.Fatal(err)
+		}
+		view = waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
+		if view.Error != "" || !strings.Contains(lastReply(view), "等待本机审批") || len(view.MCP.Jobs) != 2 || view.MCP.Jobs[0].ID != "send-1" {
+			t.Fatalf("unexpected MCP execution: %+v", view)
+		}
 	}
-	if len(view.Messages[len(view.Messages)-1].Tools) == 0 || view.Messages[len(view.Messages)-1].Tools[0].Name != "upload_context" {
-		t.Fatalf("expected upload_context trace, got %+v", view.Messages[len(view.Messages)-1].Tools)
+	view = inspect("send-1")
+	if view.MCP.Jobs[0].State != agentapi.JobLocalConfirm {
+		t.Fatalf("refresh lost the active job: %+v", view)
+	}
+	if err := m.CancelMCPJob("send-1"); err != nil {
+		t.Fatal(err)
+	}
+	waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
+	view = inspect("send-1")
+	if executionCalls.Load() != 2 || modelCalls.Load() != 5 || mock.opened.Load() != 3 || !cancelled.Load() || view.MCP.Jobs[0].State != agentapi.JobCancelled {
+		t.Fatalf("MCP cancellation and refresh should use the same desktop job without a model call: %+v", view)
+	}
+	if err := m.DeleteConversation(view.ConversationID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-owner.Load().Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("deleting the conversation did not close the desktop session")
 	}
 }

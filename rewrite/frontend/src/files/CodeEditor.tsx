@@ -22,6 +22,7 @@ export default function CodeEditor({ value, readOnly = false, dark = false, onCh
   const save = useRef(onSave);
   save.current = onSave;
   const latestDoc = useRef(value);
+  const lineBreak = useRef(value.includes("\r\n") ? "\r\n" : "\n");
 
   useEffect(() => {
     if (!host.current) return;
@@ -37,7 +38,7 @@ export default function CodeEditor({ value, readOnly = false, dark = false, onCh
         }),
         EditorView.updateListener.of((update) => {
           if (!update.docChanged) return;
-          const nextText = update.state.doc.toString();
+          const nextText = update.state.doc.sliceString(0, update.state.doc.length, lineBreak.current);
           latestDoc.current = nextText;
           change.current(nextText);
         }),
@@ -56,7 +57,7 @@ export default function CodeEditor({ value, readOnly = false, dark = false, onCh
     const instance = new EditorView({ state, parent: host.current });
     view.current = instance;
     return () => {
-      latestDoc.current = instance.state.doc.toString();
+      latestDoc.current = instance.state.doc.sliceString(0, instance.state.doc.length, lineBreak.current);
       instance.destroy();
       view.current = null;
     };
@@ -65,7 +66,7 @@ export default function CodeEditor({ value, readOnly = false, dark = false, onCh
   useEffect(() => {
     latestDoc.current = value;
     const instance = view.current;
-    if (!instance || instance.state.doc.toString() === value) return;
+    if (!instance || instance.state.doc.sliceString(0, instance.state.doc.length, lineBreak.current) === value) return;
     instance.dispatch({ changes: { from: 0, to: instance.state.doc.length, insert: value } });
   }, [value]);
 

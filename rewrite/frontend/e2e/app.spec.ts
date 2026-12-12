@@ -107,6 +107,40 @@ test("设备远程终端空状态可打开新建终端对话框", async ({ page 
   await expect(page.getByRole("dialog").getByText("设备")).toBeVisible();
 });
 
+test("文件编辑忽略已关闭文件的读取结果，读取失败时禁止保存", async ({ page }) => {
+  await page.evaluate(() => {
+    const bridge = window.go.main.App;
+    const originalList = bridge.LocalFiles;
+    bridge.LocalFiles = async (path) => {
+      const listing = await originalList(path);
+      return {
+        ...listing,
+        entries: [...listing.entries, { ...listing.entries[1], name: "SECOND.txt", path: path + "\\SECOND.txt" }],
+      };
+    };
+    bridge.ReadLocalText = async (path) => {
+      if (path.endsWith("README.md")) {
+        return new Promise((resolve) => {
+          (window as any).__finishFirstRead = () => resolve({ content: "first file", hash: "first-hash", size: 10, modified: 0 });
+        });
+      }
+      throw new Error("文件读取失败");
+    };
+  });
+  await page.locator('nav[aria-label="主导航"]').getByRole("button", { name: "书房主机" }).click();
+  await page.getByRole("tab", { name: "文件管理" }).click();
+  const localFiles = page.getByRole("listbox", { name: /本机/ });
+  await localFiles.getByRole("option").filter({ hasText: "README.md" }).dblclick();
+  await expect(page.getByText("正在读取文件", { exact: true })).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", { name: "关闭", exact: true }).last().click();
+  await localFiles.getByRole("option").filter({ hasText: "SECOND.txt" }).dblclick();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText(/文件读取失败/)).toBeVisible();
+  await page.evaluate(() => (window as any).__finishFirstRead());
+  await expect(dialog.getByRole("button", { name: "保存" })).toBeDisabled();
+  await expect(dialog.getByText("first file", { exact: true })).toHaveCount(0);
+});
+
 test("Ctrl+K 命令面板可搜索并跳转页面", async ({ page }) => {
   await page.keyboard.press("Control+k");
   const search = page.getByLabel("命令面板搜索");

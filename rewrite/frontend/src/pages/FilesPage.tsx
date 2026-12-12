@@ -150,9 +150,9 @@ const useStyles = makeStyles({
 type Side = "local" | "remote";
 type Clip = { side: Side; entries: FileEntry[]; mode: "copy" | "cut"; project?: string; hostId?: string };
 type MenuState = { x: number; y: number; side: Side; entry: FileEntry | null } | null;
-type Prompt = { side: Side; kind: "folder" | "rename"; path?: string; name?: string; project?: string } | null;
+type Prompt = { side: Side; kind: "folder" | "rename"; path: string; name?: string; project?: string; hostId?: string } | null;
 type EditorState = {
-  open: boolean; side: Side; project: string; entry: FileEntry | null; content: string; hash: string; size: number;
+  request: number; open: boolean; side: Side; project: string; hostId: string; entry: FileEntry | null; content: string; hash: string; size: number;
   loading: boolean; saving: boolean; error: string;
 };
 type PathHistory = { items: string[]; index: number };
@@ -255,12 +255,13 @@ export default function FilesPage({
   const [clip, setClip] = useState<Clip | null>(null);
   const [dropTarget, setDropTarget] = useState("");
   const [queueExpanded, setQueueExpanded] = useState(false);
-  const [editor, setEditor] = useState<EditorState>({ open: false, side: "local", project: "", entry: null, content: "", hash: "", size: 0, loading: false, saving: false, error: "" });
+  const [editor, setEditor] = useState<EditorState>({ request: 0, open: false, side: "local", project: "", hostId: "", entry: null, content: "", hash: "", size: 0, loading: false, saving: false, error: "" });
 
   const drag = useRef<{ side: Side; entries: FileEntry[]; project?: string; hostId?: string; copy: boolean } | null>(null);
   const last = useRef<Record<Side, string | null>>({ local: null, remote: null });
   const seqLocal = useRef(0);
   const seqRemote = useRef(0);
+  const seqEditor = useRef(0);
 
   const peerReady = device ? device.activePeer && !!state.peer : !!state.peer;
   const routeRef = useRef({ localPath, remotePath, remoteProject, peerId: peerReady ? state.peer?.id || "" : "" });
@@ -317,16 +318,18 @@ export default function FilesPage({
   }, []);
 
   useEffect(() => {
+    seqRemote.current += 1;
+    setLoadingRemote(false);
+    setMenu(null);
+    setRemoteListing(null);
+    setRemotePath("");
+    setRemoteError("");
+    resetSelection("remote");
+    setHistory((current) => ({ ...current, remote: { items: [], index: -1 } }));
+    setEditor((current) => current.side === "remote" ? { ...current, open: false } : current);
+    setPrompt((current) => current?.side === "remote" ? null : current);
     if (!peerReady || !state.peer) {
-      seqRemote.current += 1;
-      setMenu(null);
-      setRemoteListing(null);
-      setRemotePath("");
       setRemoteProject("");
-      setRemoteError("");
-      setSelection((current) => ({ ...current, remote: [] }));
-      setHistory((current) => ({ ...current, remote: { items: [], index: -1 } }));
-      setEditor((current) => current.side === "remote" ? { ...current, open: false } : current);
       return;
     }
     setSelectedDevice(state.peer.id);
@@ -334,12 +337,6 @@ export default function FilesPage({
       ? preferredRemoteProject
       : (state.peer.projects[0]?.id || "");
     setRemoteProject(chosen);
-    setRemotePath("");
-    setRemoteListing(null);
-    setRemoteError("");
-    setMenu(null);
-    setSelection((current) => ({ ...current, remote: [] }));
-    setHistory((current) => ({ ...current, remote: { items: [], index: -1 } }));
     if (chosen) void loadRemote(chosen, "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [peerReady, state.peer?.id, preferredRemoteProject]);
@@ -463,28 +460,37 @@ export default function FilesPage({
     if (!isTextFile(entry)) { notify("不支持预览该文件类型，请下载后打开"); return; }
     if (entry.size > 2 * 1024 * 1024) { notify("文本文件超过 2 MiB，请下载后编辑"); return; }
     const project = side === "remote" ? remoteProject : "";
-    setEditor({ open: true, side, project, entry, content: "", hash: "", size: entry.size, loading: true, saving: false, error: "" });
+    const hostId = side === "remote" ? routeRef.current.peerId : "";
+    const request = ++seqEditor.current;
+    setEditor({ request, open: true, side, project, hostId, entry, content: "", hash: "", size: entry.size, loading: true, saving: false, error: "" });
     try {
       const file = side === "local" ? await api.readLocalText(entry.path) : await api.readRemoteText(project, entry.path);
-      setEditor((current) => ({ ...current, content: file.content, hash: file.hash, loading: false }));
+      setEditor((current) => current.open && current.request === request
+        ? { ...current, content: file.content, hash: file.hash, size: file.size, loading: false } : current);
     } catch (error) {
-      setEditor((current) => ({ ...current, loading: false, error: String(error) }));
+      setEditor((current) => current.open && current.request === request ? { ...current, loading: false, error: String(error) } : current);
     }
   }
 
+  const editorWritable = !!editor.hash && (editor.side === "local" || (editor.hostId === routeRef.current.peerId && remoteWritable));
+
   async function saveEditor() {
     const current = editor;
-    if (!current.entry) return;
+    if (!current.open || !current.entry || !editorWritable || current.loading || current.saving) return;
+    if (current.side === "remote" && getAppState().peer?.id !== current.hostId) return;
     setEditor({ ...current, saving: true, error: "" });
     try {
       if (current.side === "local") await api.writeLocalText(current.entry.path, current.content, current.hash);
       else await api.writeRemoteText(current.project, current.entry.path, current.content, current.hash);
       notify("已保存 " + current.entry.name, "success");
-      setEditor({ ...current, saving: false, open: false });
-      if (current.side === "local") void loadLocal(localPath, false);
-      else if (current.project === routeRef.current.remoteProject) void loadRemote(current.project, remotePath, false);
+      setEditor((latest) => latest.request === current.request ? { ...latest, saving: false, open: false } : latest);
+      const route = routeRef.current;
+      if (current.side === "local" && localPath === route.localPath) void loadLocal(route.localPath, false);
+      else if (current.side === "remote" && current.hostId === route.peerId && current.project === route.remoteProject && remotePath === route.remotePath) {
+        void loadRemote(current.project, route.remotePath, false);
+      }
     } catch (error) {
-      setEditor({ ...current, saving: false, error: String(error) });
+      setEditor((latest) => latest.request === current.request ? { ...latest, saving: false, error: String(error) } : latest);
     }
   }
 
@@ -501,18 +507,25 @@ export default function FilesPage({
     setPrompt(null);
     if (!current) return;
     const side = current.side;
-    const project = current.project || remoteProject;
+    const project = current.project || "";
+    if (side === "remote" && getAppState().peer?.id !== current.hostId) {
+      notify("设备已切换，请在目标设备重新发起操作", "error");
+      return;
+    }
     try {
-      if (current.kind === "rename" && current.path) {
+      if (current.kind === "rename") {
         if (side === "local") await api.localRename(current.path, value);
         else await api.remoteFileOp(project, "rename", current.path, value);
       } else {
-        const base = side === "local" ? localPath : remotePath;
+        const base = current.path;
         if (side === "local") await api.localMkdir(base, value);
         else await api.remoteFileOp(project, "mkdir", base ? base + "/" + value : value);
       }
-      if (side === "local") void loadLocal(localPath, false);
-      else if (project === routeRef.current.remoteProject) void loadRemote(project, remotePath, false);
+      const route = routeRef.current;
+      if (side === "local" && route.localPath === localPath) void loadLocal(route.localPath, false);
+      else if (side === "remote" && current.hostId === route.peerId && project === route.remoteProject && remotePath === route.remotePath) {
+        void loadRemote(project, route.remotePath, false);
+      }
     } catch (error) {
       notify(String(error).includes("Access is denied") ? "操作失败：文件被占用或没有权限" : String(error), "error");
     }
@@ -521,13 +534,13 @@ export default function FilesPage({
   function startRename(side: Side, entry: FileEntry) {
     if (!canWrite(side)) { notify("该共享目录为只读"); return; }
     setMenu(null);
-    setPrompt({ side, kind: "rename", path: entry.path, name: entry.name, project: side === "remote" ? remoteProject : undefined });
+    setPrompt({ side, kind: "rename", path: entry.path, name: entry.name, project: side === "remote" ? remoteProject : undefined, hostId: side === "remote" ? routeRef.current.peerId : undefined });
   }
 
   function createFolder(side: Side) {
     if (!canWrite(side)) { notify("该共享目录为只读"); return; }
     setMenu(null);
-    setPrompt({ side, kind: "folder", project: side === "remote" ? remoteProject : undefined });
+    setPrompt({ side, kind: "folder", path: side === "local" ? localPath : remotePath, project: side === "remote" ? remoteProject : undefined, hostId: side === "remote" ? routeRef.current.peerId : undefined });
   }
 
   function deleteSelected(side: Side) {
@@ -535,16 +548,23 @@ export default function FilesPage({
     if (!entries.length) return;
     if (!canWrite(side)) { notify("该共享目录为只读"); return; }
     const project = remoteProject;
+    const hostId = routeRef.current.peerId;
     const message = side === "local" ? `将 ${entries.length} 项移到${isMac ? "废纸篓" : "回收站"}？` : "永久删除对端的 " + entries.length + " 项？此操作不可撤销";
     ask("删除", message, () => {
       void (async () => {
         try {
           for (const entry of entries) {
             if (side === "local") await api.localDelete(entry.path);
-            else await api.remoteFileOp(project, "delete", entry.path);
+            else {
+              if (getAppState().peer?.id !== hostId) throw new Error("设备已切换，请在原设备重新选择文件");
+              await api.remoteFileOp(project, "delete", entry.path);
+            }
           }
-          if (side === "local") void loadLocal(localPath, false);
-          else if (project === routeRef.current.remoteProject) void loadRemote(project, remotePath, false);
+          const route = routeRef.current;
+          if (side === "local" && localPath === route.localPath) void loadLocal(route.localPath, false);
+          else if (side === "remote" && hostId === route.peerId && project === route.remoteProject && remotePath === route.remotePath) {
+            void loadRemote(project, route.remotePath, false);
+          }
           notify("已删除 " + entries.length + " 项", "success");
         } catch (error) { notify(String(error), "error"); }
       })();
@@ -582,13 +602,13 @@ export default function FilesPage({
     }
   }
 
-  function refreshAfterTransfer(sourceSide: Side, mode: "copy" | "cut", sourceProject: string, sourcePath: string, targetSide: Side, targetProject: string, targetPath: string) {
+  function refreshAfterTransfer(sourceSide: Side, mode: "copy" | "cut", sourceProject: string, sourcePath: string, targetSide: Side, targetProject: string, targetPath: string, peerId: string) {
     const route = routeRef.current;
     if ((sourceSide === "local" && (mode === "cut" || targetSide === "local") && route.localPath === sourcePath) || (targetSide === "local" && route.localPath === targetPath)) {
       void loadLocal(route.localPath, false);
     }
-    if ((sourceSide === "remote" && (mode === "cut" || targetSide === "remote") && sourceProject === route.remoteProject && route.remotePath === sourcePath)
-      || (targetSide === "remote" && targetProject === route.remoteProject && route.remotePath === targetPath)) {
+    if (route.peerId === peerId && ((sourceSide === "remote" && (mode === "cut" || targetSide === "remote") && sourceProject === route.remoteProject && route.remotePath === sourcePath)
+      || (targetSide === "remote" && targetProject === route.remoteProject && route.remotePath === targetPath))) {
       void loadRemote(route.remoteProject, route.remotePath, false);
     }
   }
@@ -622,7 +642,7 @@ export default function FilesPage({
         } else {
           await runTransferEntry(sourceSide, mode, entry, targetSide, targetDir, targetProject, sourceProject, overwrite);
         }
-        refreshAfterTransfer(sourceSide, mode, sourceProject, sourcePath, targetSide, targetProject, targetDir);
+        refreshAfterTransfer(sourceSide, mode, sourceProject, sourcePath, targetSide, targetProject, targetDir, peerId);
       }, folder ? (resume) => {
         if (allowOverwrite || (!folderError.includes("文件已存在") && !(mode === "cut" && Object.keys(completed).length > 0))) {
           resume();
@@ -974,11 +994,11 @@ export default function FilesPage({
         size="xlarge" footer={<>
           <Text className={styles.editorMeta}>{formatBytes(editor.size)} · {isMac ? "⌘S" : "Ctrl+S"} 保存</Text><span className={styles.grow} />
           <Button appearance="secondary" onClick={() => setEditor({ ...editor, open: false })}>关闭</Button>
-          <Button appearance="primary" icon={<Save24Regular />} disabled={editor.loading || editor.saving || (editor.side === "remote" && !remoteWritable)} onClick={() => void saveEditor()}>保存</Button>
+          <Button appearance="primary" icon={<Save24Regular />} disabled={editor.loading || editor.saving || !editorWritable} onClick={() => void saveEditor()}>保存</Button>
         </>}>
         {editor.loading ? <Spinner label="正在读取文件" /> : editor.open ? <div className={styles.editor}>
           <Suspense fallback={<Spinner label="正在加载编辑器…" />}>
-            <CodeEditor value={editor.content} readOnly={editor.side === "remote" && !remoteWritable} dark={document.documentElement.dataset.theme === "dark"}
+            <CodeEditor key={editor.request} value={editor.content} readOnly={!editorWritable || editor.saving} dark={document.documentElement.dataset.theme === "dark"}
               onChange={(value) => setEditor((current) => ({ ...current, content: value }))} onSave={() => void saveEditor()} />
           </Suspense>
         </div> : null}

@@ -15,6 +15,21 @@ func Serve(ctx context.Context, version string, client *agentapi.Client) error {
 	return newServer(version, client).Run(ctx, &mcp.StdioTransport{MaxLineLength: 256 << 10})
 }
 
+// ConnectEmbedded connects the workbench to the same MCP tools as the stdio server.
+func ConnectEmbedded(ctx context.Context, version string, control *agentapi.Client) (*mcp.ClientSession, error) {
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	server, err := newServer(version, control).Connect(ctx, serverTransport, nil)
+	if err != nil {
+		return nil, err
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "generalstore-workbench", Version: version}, nil)
+	session, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		_ = server.Close()
+	}
+	return session, err
+}
+
 func newServer(version string, client *agentapi.Client) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "generalstore", Title: "GeneralStore", Version: version}, nil)
 	addQuery[agentapi.PeersInput, agentapi.PeersOutput](server, client, "gs_list_peers", agentapi.ListPeers, "List the paired devices allowed for Harness access.")

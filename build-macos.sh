@@ -325,6 +325,7 @@ RESOURCES_DIST="$APP_BUNDLE/Contents/Resources/frontend/dist"
 rm -rf "$RESOURCES_DIST"
 mkdir -p "$RESOURCES_DIST"
 cp -R "$REWRITE_ROOT/frontend/dist/." "$RESOURCES_DIST/"
+cp "$REWRITE_ROOT/THIRD-PARTY-NOTICES.md" "$APP_BUNDLE/Contents/Resources/THIRD-PARTY-NOTICES.md"
 
 CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -ldflags "-s -w" -o "$APP_BUNDLE/Contents/MacOS/GeneralStore-TermHost" ./cmd/termhost
 

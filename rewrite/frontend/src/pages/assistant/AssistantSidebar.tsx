@@ -57,7 +57,6 @@ interface AssistantSidebarProps {
   onNewConversation: (projectId?: string) => void;
   onResumeConversation: (conversationId: string) => void;
   onDeleteConversation: (conversationId: string) => void;
-  onSelectProject: (projectId: string) => void;
   onUpdatePrefs: (patch: Partial<AssistantPreferences>) => void;
   onUpdateSessionMeta: (id: string, patch: Partial<SessionMetadataMap[string]>) => void;
   onOpenSettings: () => void;
@@ -77,7 +76,6 @@ export default function AssistantSidebar({
   onNewConversation,
   onResumeConversation,
   onDeleteConversation,
-  onSelectProject,
   onUpdatePrefs,
   onUpdateSessionMeta,
   onOpenSettings,
@@ -602,13 +600,10 @@ export default function AssistantSidebar({
                           className="dsh-row-action-btn dsh-project-add"
                           title={`在「${group.label}」新建对话`}
                           aria-label={`在「${group.label}」新建对话`}
-                          disabled={busy}
+                          disabled={!canStartNew}
                           onClick={(e) => {
                             e.stopPropagation();
-                            onSelectProject(group.projectId);
-                            if (selectedModel) {
-                              onNewConversation(group.projectId);
-                            }
+                            onNewConversation(group.projectId);
                           }}
                         >
                           <PlusIcon size={12} />

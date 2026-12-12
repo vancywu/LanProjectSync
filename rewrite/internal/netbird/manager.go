@@ -43,6 +43,17 @@ type Manager struct {
 	changed       func()
 }
 
+type managedListener struct {
+	net.Listener
+	onClose func()
+}
+
+func (l *managedListener) Close() error {
+	err := l.Listener.Close()
+	l.onClose()
+	return err
+}
+
 func New(dataDir string, changed func()) *Manager {
 	dir := filepath.Join(dataDir, "integrations", "netbird")
 	m := &Manager{
@@ -253,15 +264,13 @@ func (m *Manager) Start(ctx context.Context, managementURL, deviceName, setupKey
 		_ = stopClient(client)
 		return fmt.Errorf("开启异地同步入口失败：%w", err)
 	}
-	if err := serve(listener); err != nil {
-		_ = listener.Close()
+	if err := m.serveListener(listener, serve); err != nil {
 		_ = stopClient(client)
 		return err
 	}
 
 	m.mu.Lock()
 	m.client = client
-	m.listener = listener
 	m.listenerPort = port
 	m.listenerServe = serve
 	m.settings.IdentityManagementURL = managementURL
@@ -402,6 +411,9 @@ func (m *Manager) refreshStatus(client *embed.Client) {
 	}
 	m.mu.Lock()
 	if m.client == client && m.view.Active {
+		if m.listener == nil && status == "已连接" {
+			status = "正在恢复同步入口"
+		}
 		m.view.ManagementConnected = full.ManagementState.Connected
 		m.view.SignalConnected = full.SignalState.Connected
 		m.view.IP = strings.TrimSpace(full.LocalPeerState.IP)
@@ -508,18 +520,40 @@ func (m *Manager) attachListener(client *embed.Client, port int, serve ServeFunc
 		m.setError("异地同步入口重建失败：" + err.Error())
 		return err
 	}
-	if err := serve(listener); err != nil {
-		_ = listener.Close()
+	if err := m.serveListener(listener, serve); err != nil {
 		m.setError("异地同步入口重建失败：" + err.Error())
 		return err
 	}
 	m.mu.Lock()
-	if m.client == client {
-		m.listener = listener
+	if m.client == client && m.listener != nil {
 		m.view.Error = ""
+		if m.view.ManagementConnected && m.view.SignalConnected {
+			m.view.Status = "已连接"
+		}
 	}
 	m.mu.Unlock()
 	m.signal()
+	return nil
+}
+
+// Serve closes the listener when its accept loop exits. Clear the matching
+// listener so the status loop can attach a replacement.
+func (m *Manager) serveListener(listener net.Listener, serve ServeFunc) error {
+	tracked := &managedListener{Listener: listener}
+	tracked.onClose = func() {
+		m.mu.Lock()
+		if m.listener == tracked {
+			m.listener = nil
+		}
+		m.mu.Unlock()
+	}
+	m.mu.Lock()
+	m.listener = tracked
+	m.mu.Unlock()
+	if err := serve(tracked); err != nil {
+		_ = tracked.Close()
+		return err
+	}
 	return nil
 }
 

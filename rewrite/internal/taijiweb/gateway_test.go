@@ -64,7 +64,7 @@ func TestGatewayTranslatesWebChat(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	client, err := signIn(context.Background(), upstream.Client(), upstream.URL+"/api", "fixture", "fixture-password")
+	client, err := SignInHTTP(context.Background(), upstream.Client(), upstream.URL+"/api", "fixture", "fixture-password")
 	if err != nil {
 		t.Fatal(err)
 	}

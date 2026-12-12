@@ -31,7 +31,11 @@ func TestHarnessMCPDesktopLifecycle(t *testing.T) {
 		}
 		os.Exit(0)
 	}
+	t.Run("stdio", func(t *testing.T) { verifyMCPDesktopLifecycle(t, childData) })
+	t.Run("embedded", func(t *testing.T) { verifyMCPDesktopLifecycle(t, "") })
+}
 
+func verifyMCPDesktopLifecycle(t *testing.T, childData string) {
 	f := newAgentPushFixture(t)
 	a, b := f.sender, f.receiver
 	local := a.cfg.Projects["local"].Path
@@ -49,9 +53,17 @@ func TestHarnessMCPDesktopLifecycle(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
-	child := exec.CommandContext(ctx, launch.Command, "-test.run=^TestHarnessMCPDesktopLifecycle$")
-	child.Env = append(os.Environ(), childData+"="+launch.Args[2])
-	client, err := mcp.NewClient(&mcp.Implementation{Name: "desktop-loopback", Version: "1"}, nil).Connect(ctx, &mcp.CommandTransport{Command: child}, nil)
+	var client *mcp.ClientSession
+	var err error
+	if childData == "" {
+		control := agentapi.NewClient(a.data)
+		defer control.Close()
+		client, err = mcpserver.ConnectEmbedded(ctx, "desktop-loopback", control)
+	} else {
+		child := exec.CommandContext(ctx, launch.Command, "-test.run=^TestHarnessMCPDesktopLifecycle$")
+		child.Env = append(os.Environ(), childData+"="+launch.Args[2])
+		client, err = mcp.NewClient(&mcp.Implementation{Name: "desktop-loopback", Version: "1"}, nil).Connect(ctx, &mcp.CommandTransport{Command: child}, nil)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

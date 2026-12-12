@@ -19,6 +19,8 @@ type savedConversation struct {
 	messages   []Message
 	history    []agentMessage
 	todos      []TodoItem
+	mcp        *desktopMCP
+	mcpView    MCPView
 }
 
 func (m *Manager) currentConversationLocked() Conversation {
@@ -58,7 +60,10 @@ func (m *Manager) saveConversationLocked() {
 		messages:     msgs,
 		history:      slices.Clone(m.history),
 		todos:        slices.Clone(m.todos),
+		mcp:          m.mcp,
+		mcpView:      m.view.MCP,
 	})
+	m.mcp = nil
 }
 
 func (m *Manager) ResumeConversation(id string) error {
@@ -86,10 +91,9 @@ func (m *Manager) ResumeConversation(id string) error {
 	m.view.Messages = conversation.messages
 	m.history = slices.Clone(conversation.history)
 	m.todos = slices.Clone(conversation.todos)
+	m.mcp, m.view.MCP = conversation.mcp, conversation.mcpView
 	m.mu.Unlock()
-	if oldMCP != nil {
-		oldMCP.Close()
-	}
+	oldMCP.close()
 	m.changed()
 	return nil
 }
@@ -107,9 +111,7 @@ func (m *Manager) DeleteConversation(id string) error {
 	if id == m.sdkSession {
 		oldMCP := m.resetLocked()
 		m.mu.Unlock()
-		if oldMCP != nil {
-			oldMCP.Close()
-		}
+		oldMCP.close()
 		m.changed()
 		return nil
 	}
@@ -118,8 +120,19 @@ func (m *Manager) DeleteConversation(id string) error {
 		m.mu.Unlock()
 		return errors.New("会话已不可用")
 	}
+	oldMCP := m.recent[index].mcp
 	m.recent = slices.Delete(m.recent, index, index+1)
 	m.mu.Unlock()
+	oldMCP.close()
 	m.changed()
 	return nil
+}
+
+func (m *Manager) takeConversationsMCPLocked() []*desktopMCP {
+	links := []*desktopMCP{m.mcp}
+	for _, conversation := range m.recent {
+		links = append(links, conversation.mcp)
+	}
+	m.mcp, m.recent = nil, nil
+	return links
 }

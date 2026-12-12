@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"lanprojectsync/internal/agentapi"
 	"lanprojectsync/internal/taijiweb"
 )
 
@@ -57,33 +56,34 @@ type View struct {
 	Default        string           `json:"defaultModel"`
 	Model          string           `json:"model"`
 	Project        string           `json:"project"`
+	ProjectID      string           `json:"projectId"`
 	Operation      string           `json:"operation"`
 	Status         string           `json:"status"`
 	Error          string           `json:"error"`
 	Messages       []Message        `json:"messages"`
 	Approval       *Approval        `json:"approval"`
 	Todos          []TodoItem       `json:"todos,omitempty"`
+	MCP            MCPView          `json:"mcp"`
 	Runtime        runtimeView      `json:"runtime"`
 }
 
 type Workspace struct {
-	ID, Name, Root, MCPExecutable string
-	Excluded                      func(string) bool
-	Current                       func() bool
+	ID, Name, Root string
+	Excluded       func(string) bool
+	Current        func() bool
+	MCPEnabled     func() bool
+	MCPVersion     string
 }
 
 type webChat interface {
-	taijiweb.Completer
 	NewConversation(ctx context.Context, model string) (int64, error)
 	SetConversationModel(ctx context.Context, id int64, model string) error
 	Send(ctx context.Context, id int64, system, prompt string, delta func(string) error) error
 }
 
 type agentMessage struct {
-	Role       string `json:"role"`
-	Content    string `json:"content"`
-	ToolName   string `json:"toolName,omitempty"`
-	ToolCallID string `json:"toolCallId,omitempty"`
+	Role    string
+	Content string
 }
 
 type Manager struct {
@@ -103,7 +103,7 @@ type Manager struct {
 	sdkSession string
 	history    []agentMessage
 	todos      []TodoItem
-	mcpClient  *agentapi.Client
+	mcp        *desktopMCP
 	answer     chan bool
 	recent     []savedConversation
 }
@@ -121,6 +121,7 @@ func (m *Manager) View() View {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	view := m.view
+	view.ProjectID = m.workspace.ID
 	view.Models = append([]taijiweb.Model{}, view.Models...)
 	view.Messages = make([]Message, len(m.view.Messages))
 	for i, msg := range m.view.Messages {
@@ -133,6 +134,8 @@ func (m *Manager) View() View {
 		}
 	}
 	view.Todos = append([]TodoItem{}, m.todos...)
+	view.MCP.Tools = slices.Clone(view.MCP.Tools)
+	view.MCP.Jobs = slices.Clone(view.MCP.Jobs)
 	view.ConversationID = m.sdkSession
 	view.Conversations = make([]Conversation, 0, len(m.recent)+1)
 	if m.sdkSession != "" {
@@ -174,19 +177,20 @@ func (m *Manager) SignIn(account, password, proxy string, agree bool) error {
 			models, err = client.Models(request)
 		}
 		m.mu.Lock()
+		var oldMCP []*desktopMCP
 		if err == nil && ctx.Err() == nil {
-			oldMCP := m.resetLocked()
-			m.recent = nil
+			oldMCP = m.takeConversationsMCPLocked()
+			m.resetLocked()
 			m.client = client
 			m.view.SignedIn = true
 			m.view.Models = models.Models
 			m.view.Default = models.Default
-			if oldMCP != nil {
-				go oldMCP.Close()
-			}
 		}
 		m.finishLocked(ctx, err)
 		m.mu.Unlock()
+		for _, link := range oldMCP {
+			link.close()
+		}
 		m.changed()
 	}()
 	return nil
@@ -225,9 +229,7 @@ func (m *Manager) Open(model string, workspace Workspace) error {
 	m.workspace = workspace
 	m.sdkSession = rand.Text()
 	m.mu.Unlock()
-	if oldMCP != nil {
-		oldMCP.Close()
-	}
+	oldMCP.close()
 	m.changed()
 	return nil
 }
@@ -283,15 +285,15 @@ func (m *Manager) SignOut() error {
 		m.mu.Unlock()
 		return errors.New("请先结束当前操作")
 	}
-	oldMCP := m.resetLocked()
-	m.recent = nil
+	oldMCP := m.takeConversationsMCPLocked()
+	m.resetLocked()
 	m.client = nil
 	m.view.SignedIn = false
 	m.view.Models = nil
 	m.view.Default = ""
 	m.mu.Unlock()
-	if oldMCP != nil {
-		oldMCP.Close()
+	for _, link := range oldMCP {
+		link.close()
 	}
 	m.changed()
 	return nil
@@ -344,7 +346,7 @@ func (m *Manager) send(ctx context.Context, client webChat, model string, capabi
 	if workspace.Root == "" {
 		err = m.sendWeb(taijiweb.WithTurnOptions(ctx, options), client, model, text)
 	} else {
-		err = m.sendBuiltinAgent(ctx, client, capabilities, workspace, text, options)
+		err = m.sendProjectTurn(ctx, client, model, capabilities, workspace, text, options)
 	}
 
 	m.mu.Lock()
@@ -379,12 +381,6 @@ func (m *Manager) sendWeb(ctx context.Context, client webChat, model, text strin
 	})
 }
 
-func (m *Manager) selectedModel() string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.view.Model
-}
-
 func (m *Manager) setStatus(ctx context.Context, status string) {
 	m.mu.Lock()
 	if ctx.Err() == nil && m.view.Operation == "send" {
@@ -408,7 +404,7 @@ func (m *Manager) addText(ctx context.Context, fragment string) {
 
 func (m *Manager) upsertToolTrace(ctx context.Context, trace ToolTrace) {
 	m.mu.Lock()
-	if ctx.Err() == nil && len(m.view.Messages) > 0 && m.view.Operation == "send" {
+	if (ctx.Err() == nil || trace.Status != "running") && len(m.view.Messages) > 0 && m.view.Operation == "send" {
 		last := &m.view.Messages[len(m.view.Messages)-1]
 		idx := slices.IndexFunc(last.Tools, func(item ToolTrace) bool { return item.ID == trace.ID })
 		if idx >= 0 {
@@ -449,11 +445,10 @@ func (m *Manager) Close(ctx context.Context) {
 		}
 	}
 	m.mu.Lock()
-	mcpClient := m.mcpClient
-	m.mcpClient = nil
+	links := m.takeConversationsMCPLocked()
 	m.mu.Unlock()
-	if mcpClient != nil {
-		mcpClient.Close()
+	for _, link := range links {
+		link.close()
 	}
 }
 
@@ -489,9 +484,10 @@ func (m *Manager) finishLocked(ctx context.Context, err error) {
 	m.view.Operation = ""
 }
 
-func (m *Manager) resetLocked() *agentapi.Client {
-	oldMCP := m.mcpClient
-	m.mcpClient = nil
+func (m *Manager) resetLocked() *desktopMCP {
+	oldMCP := m.mcp
+	m.mcp = nil
+	m.view.MCP = MCPView{}
 	m.workspace = Workspace{}
 	m.webSession = 0
 	m.sdkSession = ""

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"time"
 )
 
 func (c *Client) request(ctx context.Context, method, route string, body io.Reader, length int64, digest, grant, encoding string) (*http.Response, string, error) {
@@ -260,11 +261,7 @@ func (c *Client) callRaw(ctx context.Context, method, route string, obj, out any
 	if int64(len(body)) > maxJSONBody {
 		return fmt.Errorf("申请清单过大")
 	}
-	res, nonce, e := c.request(ctx, method, route, bytes.NewReader(body), int64(len(body)), Digest(body), grant, encoding)
-	if e != nil {
-		return e
-	}
-	return c.response(res, nonce, out)
+	return c.callBody(ctx, method, route, bytes.NewReader(body), int64(len(body)), Digest(body), grant, encoding, out)
 }
 
 func (c *Client) callCompactJob(ctx context.Context, method string, req Request, out any, grant string) error {
@@ -277,8 +274,21 @@ func (c *Client) callCompactJob(ctx context.Context, method string, req Request,
 	if err != nil {
 		return err
 	}
-	res, nonce, err := c.request(ctx, method, "/jobs", body, length, digest, grant, encoding)
-	_ = body.Close()
+	defer body.Close()
+	return c.callBody(ctx, method, "/jobs", body, length, digest, grant, encoding, out)
+}
+
+func (c *Client) callBody(ctx context.Context, method, route string, body io.Reader, length int64, digest, grant, encoding string, out any) (err error) {
+	if method == http.MethodPost && route == "/jobs" {
+		watchdog := newActivityWatchdog(ctx, 45*time.Second)
+		defer func() {
+			watchdog.stop()
+			err = watchdog.err(err)
+		}()
+		ctx = watchdog.ctx
+		body = &countedReader{ctx: ctx, r: body, tick: func(int64) { watchdog.touch() }}
+	}
+	res, nonce, err := c.request(ctx, method, route, body, length, digest, grant, encoding)
 	if err != nil {
 		return err
 	}

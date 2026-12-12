@@ -58,6 +58,65 @@ func testDownloadServer(t *testing.T, handler http.HandlerFunc) *httptest.Server
 	t.Cleanup(func() { updateHTTPClient = old; s.Close() })
 	return s
 }
+
+func TestDownloadRecreatesRemovedCache(t *testing.T) {
+	data := []byte("verified update")
+	m, c := downloadFixture(t, data)
+	m.candidate, m.view.Available = c, true
+	server := testDownloadServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "asset", time.Time{}, bytes.NewReader(data))
+	})
+	c.assetURL = server.URL + "/asset"
+	if err := os.Remove(m.partialPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.download(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	ready := m.readyPath
+	if err := os.Remove(ready); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.ReadyArtifact(); err == nil || m.View().CanInstall {
+		t.Fatal("a removed artifact remained installable")
+	}
+	if err := m.download(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	if actual, err := os.ReadFile(ready); err != nil || !bytes.Equal(actual, data) || !m.View().CanInstall {
+		t.Fatalf("restored artifact = %q (%v), state %+v", actual, err, m.View())
+	}
+}
+
+func TestDownloadRechecksPartialAfterWholeFileHashFails(t *testing.T) {
+	data := []byte("verified update")
+	m, c := downloadFixture(t, data)
+	if err := os.WriteFile(m.partialPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.recordChunk(c, 0, int64(len(data))); err != nil {
+		t.Fatal(err)
+	}
+	corrupt := bytes.Clone(data)
+	corrupt[0] ^= 0xff
+	if err := os.WriteFile(m.partialPath, corrupt, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.download(t.Context(), c); err == nil || m.chunkReady[0] {
+		t.Fatalf("corrupt chunk remained marked complete: chunks %v, err %v", m.chunkReady, err)
+	}
+	server := testDownloadServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "asset", time.Time{}, bytes.NewReader(data))
+	})
+	c.assetURL = server.URL + "/asset"
+	if err := m.download(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	if actual, err := os.ReadFile(m.readyPath); err != nil || !bytes.Equal(actual, data) {
+		t.Fatalf("retry produced %q, %v", actual, err)
+	}
+}
+
 func TestDownloadRangeIgnoredFallsBackOnceAndResumes(t *testing.T) {
 	data := bytes.Repeat([]byte("signed update"), int(ChunkSize)/3)
 	m, c := downloadFixture(t, data)

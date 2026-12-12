@@ -55,7 +55,10 @@ const HERO_PROJECT_SUGGESTIONS = [
   "总结最近一次改动并给出验证清单",
 ];
 
-export default function AssistantPage() {
+export default function AssistantPage({
+  confirmationJobId,
+  onReviewTransfer,
+}: { confirmationJobId?: string; onReviewTransfer?: () => void } = {}) {
   const projects = useAppSelector((state) => state.projects);
   const [view, setView] = useState<AssistantView>();
   const [error, setError] = useState("");
@@ -69,7 +72,7 @@ export default function AssistantPage() {
 
   // Conversation & composer state
   const [model, setModel] = useState("");
-  const [project, setProject] = useState("");
+  const [draftProject, setProject] = useState("");
   const [draft, setDraft] = useState("");
   const [effort, setEffort] = useState("");
   const [thinking, setThinking] = useState(true);
@@ -132,9 +135,8 @@ export default function AssistantPage() {
   // Keep local project selection synced when resuming or opening a session.
   useEffect(() => {
     if (!view?.conversationId) return;
-    const matched = view.project ? projects.find((p) => p.name === view.project)?.id || "" : "";
+    const matched = view.projectId;
     if (view.messages.length > 0 || view.model) {
-      setProject(matched);
       setSessionMeta((prev) => {
         const existing = prev[view.conversationId!];
         if (existing?.projectId === matched && existing?.model === view.model) return prev;
@@ -151,7 +153,7 @@ export default function AssistantPage() {
         return next;
       });
     }
-  }, [view?.conversationId, view?.project, view?.model, view?.messages.length, projects]);
+  }, [view?.conversationId, view?.projectId, view?.model, view?.messages.length]);
 
   const command = useCallback(async (input: AssistantCommand) => {
     setPending(true);
@@ -175,12 +177,14 @@ export default function AssistantPage() {
   }
 
   const changeConversation = useCallback(
-    async (action: Extract<AssistantCommand, { action: "open" | "resume" }>) => {
+    async (action: Extract<AssistantCommand, { action: "open" | "resume" }>, preserveDraft = false) => {
       if (!(await command(action))) return;
-      setDraft("");
-      setFiles([]);
-      setEffort("");
-      setThinking(true);
+      if (!preserveDraft) {
+        setDraft("");
+        setFiles([]);
+        setEffort("");
+        setThinking(true);
+      }
       setFindOpen(false);
       setFindQuery("");
       if (action.action === "resume") setModel("");
@@ -190,6 +194,7 @@ export default function AssistantPage() {
   );
 
   const busy = pending || encoding || !!view?.operation;
+  const project = view?.model ? view.projectId : draftProject;
   const modelList = view?.models || [];
   const selectedModel = modelList.some((item) => item.value === model)
     ? model
@@ -256,11 +261,12 @@ export default function AssistantPage() {
   }
 
   function handleSelectProject(nextProjectId: string) {
-    setProject(nextProjectId);
-    // On a blank opened session, move the blank session to the newly chosen workspace.
-    if (view?.model && view.messages.length === 0 && !busy) {
-      void changeConversation({ action: "open", model: selectedModel, project: nextProjectId });
+    if (busy || nextProjectId === project) return;
+    if (view?.model) {
+      void changeConversation({ action: "open", model: selectedModel, project: nextProjectId }, true);
+      return;
     }
+    setProject(nextProjectId);
   }
 
   async function handleDeleteConversation(id: string) {
@@ -288,7 +294,7 @@ export default function AssistantPage() {
 
   const activeConv = view?.conversations?.find((c) => c.id === view.conversationId);
   const currentTitle = (view?.conversationId && sessionMeta[view.conversationId]?.customTitle) || activeConv?.title || "新对话";
-  const currentProjectName = view?.project || projects.find((p) => p.id === project)?.name || "";
+  const currentProjectName = view?.model ? view.project : projects.find((p) => p.id === project)?.name || "";
   const activeModelLabel = modelList.find((m) => m.value === (view?.model || selectedModel))?.label || view?.model || selectedModel;
 
   function exportMarkdown() {
@@ -352,7 +358,7 @@ export default function AssistantPage() {
     updatePrefs,
   ]);
 
-  const operations: Record<string, string> = { send: "正在生成…", model: "正在切换模型…" };
+  const operations: Record<string, string> = { send: "正在生成…", model: "正在切换模型…", mcp: "正在检查桌面 MCP…" };
   const statusText = view?.approval
     ? "等待操作确认"
     : view?.status || (view?.operation && operations[view.operation]) || "";
@@ -438,7 +444,6 @@ export default function AssistantPage() {
           }}
           onResumeConversation={(id) => void changeConversation({ action: "resume", conversationId: id })}
           onDeleteConversation={(id) => void handleDeleteConversation(id)}
-          onSelectProject={handleSelectProject}
           onUpdatePrefs={updatePrefs}
           onUpdateSessionMeta={updateSessionMeta}
           onOpenSettings={() => setSettingsOpen(true)}
@@ -577,7 +582,6 @@ export default function AssistantPage() {
                   <WorkspaceChipRow
                     projects={projects}
                     activeProjectId={project}
-                    locked={false}
                     busy={busy}
                     onSelectProject={handleSelectProject}
                   />
@@ -677,6 +681,11 @@ export default function AssistantPage() {
               onClose={() => updatePrefs({ inspectorOpen: false })}
               onExportMarkdown={exportMarkdown}
               onCopyTranscript={copyTranscript}
+              busy={busy}
+              confirmationJobId={confirmationJobId}
+              onReviewTransfer={onReviewTransfer}
+              onCheckMCP={(jobId) => void command(jobId ? { action: "check-mcp", jobId } : { action: "check-mcp" })}
+              onCancelMCPJob={(jobId) => void command({ action: "cancel-mcp-job", jobId })}
             />
           )}
         </div>

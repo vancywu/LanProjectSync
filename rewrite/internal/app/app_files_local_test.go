@@ -159,6 +159,9 @@ func TestLocalListingAndTextEditing(t *testing.T) {
 	if text.Content != "alpha" || text.Hash != engine.Digest([]byte("alpha")) || text.Size != 5 {
 		t.Fatalf("text = %+v", text)
 	}
+	if err := a.WriteLocalText(file, "missing revision", ""); err == nil {
+		t.Fatal("save without a read revision was accepted")
+	}
 	if err := a.WriteLocalText(file, "changed", text.Hash); err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +180,13 @@ func TestLocalListingAndTextEditing(t *testing.T) {
 	}
 	if _, err := a.ReadLocalText(filepath.Join(root, "big.txt")); err == nil {
 		t.Fatal("oversized text file accepted")
+	}
+	encoded := filepath.Join(root, "encoded.txt")
+	if err := os.WriteFile(encoded, []byte{0xd6, 0xd0, 0xce, 0xc4}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ReadLocalText(encoded); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Fatalf("non-UTF-8 text entered the editor: %v", err)
 	}
 }
 

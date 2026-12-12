@@ -121,6 +121,12 @@ export default function App() {
   }, [state.preview]);
 
   const confirmation = state.agentConfirmation;
+  function reviewAgentTransfer() {
+    if (confirmation) {
+      agentSeen.current = confirmation.job_id;
+      setReview({ preview: confirmation.preview, incoming: false, agent: confirmation });
+    }
+  }
   const reviewedAgent = review && !review.incoming ? review.agent : undefined;
   useEffect(() => {
     if (reviewedAgent && reviewedAgent.job_id !== confirmation?.job_id) {
@@ -309,7 +315,7 @@ export default function App() {
               />
             ) : null}
             {target === "papilot" ? <PapilotPage /> : null}
-            {target === "assistant" ? <AssistantPage /> : null}
+            {target === "assistant" ? <AssistantPage confirmationJobId={confirmation?.job_id} onReviewTransfer={reviewAgentTransfer} /> : null}
             {target === "settings" ? (
               <SettingsPage initialSection={settingsSection} onSectionChange={setSettingsSection} />
             ) : null}
@@ -317,12 +323,7 @@ export default function App() {
         </main>
       </div>
 
-      <StatusBar online={online} hosted={hosted} onHosted={() => setHostedOpen(true)} onAgentConfirm={() => {
-        if (confirmation) {
-          agentSeen.current = confirmation.job_id;
-          setReview({ preview: confirmation.preview, incoming: false, agent: confirmation });
-        }
-      }} />
+      <StatusBar online={online} hosted={hosted} onHosted={() => setHostedOpen(true)} onAgentConfirm={reviewAgentTransfer} />
       <Suspense fallback={null}>
         {state.pairing ? <PairingDialog /> : null}
         {addDeviceOpen ? <AddDeviceDialog open={addDeviceOpen} onClose={() => setAddDeviceOpen(false)} /> : null}

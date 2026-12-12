@@ -976,7 +976,7 @@ func (a *App) transferPreview(ctx context.Context, p *Preview, req engine.Reques
 				case "cancel_requested":
 					out.State, out.Message = "failed", "已请求取消，等待对端确认"
 				default:
-					out.State, out.Message = "failed", "传输未完成"
+					out.State, out.Message = "failed", transferFailureMessage(result.Message, err)
 				}
 			} else if cancelled || ctx.Err() != nil || errors.Is(ctx.Err(), context.Canceled) {
 				out.State = "cancelled"
@@ -984,8 +984,7 @@ func (a *App) transferPreview(ctx context.Context, p *Preview, req engine.Reques
 			} else if resumeSaved && errors.Is(err, engine.ErrPeerDisconnected) {
 				out.State, out.Message = "interrupted", "与对端连接已断开，可从历史继续"
 			} else {
-				out.State = "failed"
-				out.Message = "传输未完成"
+				out.State, out.Message = "failed", transferFailureMessage(result.Message, err)
 			}
 		}
 		counts := engine.CountResults(result.Results, len(resultPlan.Actions), out.State == "complete")
@@ -1110,6 +1109,16 @@ func (a *App) transferPreview(ctx context.Context, p *Preview, req engine.Reques
 		}
 	}
 	return result, e
+}
+
+func transferFailureMessage(message string, err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	if message = strings.TrimSpace(message); message != "" {
+		return message
+	}
+	return "传输未完成"
 }
 
 func appendDestinationSkips(results []engine.ActionResult, skipped []engine.Action) []engine.ActionResult {
