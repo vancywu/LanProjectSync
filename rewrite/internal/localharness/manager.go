@@ -3,20 +3,37 @@ package localharness
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"lanprojectsync/internal/agentapi"
 	"lanprojectsync/internal/taijiweb"
 )
 
+type ToolTrace struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Target  string `json:"target,omitempty"`
+	Status  string `json:"status"`
+	Summary string `json:"summary,omitempty"`
+	Input   string `json:"input,omitempty"`
+	Output  string `json:"output,omitempty"`
+}
+
+type TodoItem struct {
+	ID      string `json:"id"`
+	Content string `json:"content"`
+	Status  string `json:"status"`
+}
+
 type Message struct {
-	Role  string   `json:"role"`
-	Text  string   `json:"text"`
-	Files []string `json:"files,omitempty"`
+	Role  string      `json:"role"`
+	Text  string      `json:"text"`
+	Files []string    `json:"files,omitempty"`
+	Tools []ToolTrace `json:"tools,omitempty"`
 }
 
 type Approval struct {
@@ -24,6 +41,12 @@ type Approval struct {
 	Tool   string `json:"tool"`
 	Target string `json:"target"`
 	Detail string `json:"detail"`
+}
+
+type runtimeView struct {
+	Node      bool   `json:"node"`
+	Installed bool   `json:"installed"`
+	Version   string `json:"version"`
 }
 
 type View struct {
@@ -39,6 +62,7 @@ type View struct {
 	Error          string           `json:"error"`
 	Messages       []Message        `json:"messages"`
 	Approval       *Approval        `json:"approval"`
+	Todos          []TodoItem       `json:"todos,omitempty"`
 	Runtime        runtimeView      `json:"runtime"`
 }
 
@@ -53,6 +77,13 @@ type webChat interface {
 	NewConversation(ctx context.Context, model string) (int64, error)
 	SetConversationModel(ctx context.Context, id int64, model string) error
 	Send(ctx context.Context, id int64, system, prompt string, delta func(string) error) error
+}
+
+type agentMessage struct {
+	Role       string `json:"role"`
+	Content    string `json:"content"`
+	ToolName   string `json:"toolName,omitempty"`
+	ToolCallID string `json:"toolCallId,omitempty"`
 }
 
 type Manager struct {
@@ -70,16 +101,20 @@ type Manager struct {
 	workspace  Workspace
 	webSession int64
 	sdkSession string
-	resumable  bool
-	runner     *runner
+	history    []agentMessage
+	todos      []TodoItem
+	mcpClient  *agentapi.Client
 	answer     chan bool
-	modelError error
 	recent     []savedConversation
+}
+
+func inspectRuntime() runtimeView {
+	return runtimeView{Node: true, Installed: true, Version: "builtin"}
 }
 
 func New(parent context.Context, data string, changed func()) *Manager {
 	ctx, stop := context.WithCancel(parent)
-	return &Manager{ctx: ctx, stop: stop, data: data, changed: changed, view: View{Runtime: inspectRuntime(data)}}
+	return &Manager{ctx: ctx, stop: stop, data: data, changed: changed, view: View{Runtime: inspectRuntime()}}
 }
 
 func (m *Manager) View() View {
@@ -87,7 +122,17 @@ func (m *Manager) View() View {
 	defer m.mu.Unlock()
 	view := m.view
 	view.Models = append([]taijiweb.Model{}, view.Models...)
-	view.Messages = append([]Message{}, view.Messages...)
+	view.Messages = make([]Message, len(m.view.Messages))
+	for i, msg := range m.view.Messages {
+		view.Messages[i] = msg
+		if len(msg.Files) > 0 {
+			view.Messages[i].Files = append([]string{}, msg.Files...)
+		}
+		if len(msg.Tools) > 0 {
+			view.Messages[i].Tools = append([]ToolTrace{}, msg.Tools...)
+		}
+	}
+	view.Todos = append([]TodoItem{}, m.todos...)
 	view.ConversationID = m.sdkSession
 	view.Conversations = make([]Conversation, 0, len(m.recent)+1)
 	if m.sdkSession != "" {
@@ -130,12 +175,15 @@ func (m *Manager) SignIn(account, password, proxy string, agree bool) error {
 		}
 		m.mu.Lock()
 		if err == nil && ctx.Err() == nil {
-			m.resetLocked()
+			oldMCP := m.resetLocked()
 			m.recent = nil
 			m.client = client
 			m.view.SignedIn = true
 			m.view.Models = models.Models
 			m.view.Default = models.Default
+			if oldMCP != nil {
+				go oldMCP.Close()
+			}
 		}
 		m.finishLocked(ctx, err)
 		m.mu.Unlock()
@@ -146,26 +194,17 @@ func (m *Manager) SignIn(account, password, proxy string, agree bool) error {
 
 func (m *Manager) Install() error {
 	m.mu.Lock()
-	ctx, err := m.beginLocked("install")
-	m.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	m.changed()
-	go func() {
-		err := installRuntime(ctx, m.data)
-		state := inspectRuntime(m.data)
-		m.mu.Lock()
-		m.view.Runtime = state
-		m.finishLocked(ctx, err)
+	if m.closed || m.ctx.Err() != nil {
 		m.mu.Unlock()
-		m.changed()
-	}()
+		return errors.New("工作台已关闭")
+	}
+	m.view.Runtime = inspectRuntime()
+	m.mu.Unlock()
+	m.changed()
 	return nil
 }
 
 func (m *Manager) Open(model string, workspace Workspace) error {
-	state := inspectRuntime(m.data)
 	m.mu.Lock()
 	if m.closed || m.ctx.Err() != nil || m.view.Operation != "" || m.client == nil {
 		m.mu.Unlock()
@@ -178,20 +217,16 @@ func (m *Manager) Open(model string, workspace Workspace) error {
 		m.mu.Unlock()
 		return errors.New("请选择网页账号可用的模型")
 	}
-	if workspace.Root != "" && (!state.Node || !state.Installed) {
-		m.mu.Unlock()
-		return errors.New("请先安装 DeepSeek Harness")
-	}
 	m.saveConversationLocked()
-	previous := m.resetLocked()
-	m.view.Runtime = state
+	oldMCP := m.resetLocked()
+	m.view.Runtime = inspectRuntime()
 	m.view.Model = model
 	m.view.Project = workspace.Name
 	m.workspace = workspace
 	m.sdkSession = rand.Text()
 	m.mu.Unlock()
-	if previous != nil {
-		previous.close()
+	if oldMCP != nil {
+		oldMCP.Close()
 	}
 	m.changed()
 	return nil
@@ -205,7 +240,7 @@ func (m *Manager) modelAvailableLocked(model string) bool {
 
 func (m *Manager) SwitchModel(model string) error {
 	m.mu.Lock()
-	client, id := m.client, m.webSession
+	client, id, isProject := m.client, m.webSession, m.workspace.Root != ""
 	if client == nil || m.view.Model == "" {
 		m.mu.Unlock()
 		return errors.New("请先开始对话")
@@ -226,7 +261,7 @@ func (m *Manager) SwitchModel(model string) error {
 	m.changed()
 	go func() {
 		var err error
-		if id != 0 {
+		if !isProject && id != 0 {
 			request, cancel := context.WithTimeout(ctx, 40*time.Second)
 			err = client.SetConversationModel(request, id, model)
 			cancel()
@@ -248,15 +283,15 @@ func (m *Manager) SignOut() error {
 		m.mu.Unlock()
 		return errors.New("请先结束当前操作")
 	}
-	old := m.resetLocked()
+	oldMCP := m.resetLocked()
 	m.recent = nil
 	m.client = nil
 	m.view.SignedIn = false
 	m.view.Models = nil
 	m.view.Default = ""
 	m.mu.Unlock()
-	if old != nil {
-		old.close()
+	if oldMCP != nil {
+		oldMCP.Close()
 	}
 	m.changed()
 	return nil
@@ -300,21 +335,24 @@ func (m *Manager) SendTurn(text string, options taijiweb.TurnOptions) error {
 	client, model, workspace := m.client, m.view.Model, m.workspace
 	m.mu.Unlock()
 	m.changed()
-	go m.send(taijiweb.WithTurnOptions(ctx, options), client, model, workspace, text)
+	go m.send(ctx, client, model, capabilities, workspace, text, options)
 	return nil
 }
 
-func (m *Manager) send(ctx context.Context, client webChat, model string, workspace Workspace, text string) {
+func (m *Manager) send(ctx context.Context, client webChat, model string, capabilities taijiweb.Capabilities, workspace Workspace, text string, options taijiweb.TurnOptions) {
 	var err error
 	if workspace.Root == "" {
-		err = m.sendWeb(ctx, client, model, text)
+		err = m.sendWeb(taijiweb.WithTurnOptions(ctx, options), client, model, text)
 	} else {
-		err = m.sendAgent(ctx, client, workspace, text)
+		err = m.sendBuiltinAgent(ctx, client, capabilities, workspace, text, options)
 	}
 
 	m.mu.Lock()
-	if messages := m.view.Messages; len(messages) > 0 && messages[len(messages)-1].Text == "" {
-		m.view.Messages = messages[:len(messages)-1]
+	if messages := m.view.Messages; len(messages) > 0 {
+		last := messages[len(messages)-1]
+		if last.Role == "assistant" && last.Text == "" && len(last.Tools) == 0 {
+			m.view.Messages = messages[:len(messages)-1]
+		}
 	}
 	m.finishLocked(ctx, err)
 	m.mu.Unlock()
@@ -341,85 +379,43 @@ func (m *Manager) sendWeb(ctx context.Context, client webChat, model, text strin
 	})
 }
 
-func (m *Manager) sendAgent(ctx context.Context, client webChat, workspace Workspace, text string) error {
-	m.mu.Lock()
-	active, session, resume := m.runner, m.sdkSession, m.resumable
-	m.mu.Unlock()
-	if active != nil {
-		select {
-		case <-active.sdk.done:
-			active.close()
-			m.mu.Lock()
-			m.runner = nil
-			m.mu.Unlock()
-			active = nil
-		default:
-		}
-	}
-	if active == nil {
-		readyCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
-		defer cancel()
-		bridge := taijiweb.ToolBridge{
-			ProjectID: workspace.ID,
-			Allows:    func(name string) bool { return workspace.allows(name) },
-			Authorize: func(toolCtx context.Context, name string, args json.RawMessage) error {
-				return m.authorizeTool(toolCtx, workspace, name, args)
-			},
-			Text: m.addText,
-			OnError: func(err error) {
-				m.mu.Lock()
-				defer m.mu.Unlock()
-				m.modelError = err
-				if errors.Is(err, taijiweb.ErrSignIn) {
-					m.client = nil
-					m.view.SignedIn = false
-				}
-			},
-		}
-		var err error
-		active, err = startRunner(m.ctx, readyCtx, runnerConfig{
-			Data: m.data, Project: workspace.Root, MCPExecutable: workspace.MCPExecutable,
-		}, client, m.selectedModel, session, resume, bridge, func(toolCtx context.Context, tool, reason string) bool {
-			return workspace.allows(tool) && m.ask(toolCtx, tool, workspace.Name, reason)
-		})
-		if err != nil {
-			return err
-		}
-		m.mu.Lock()
-		m.runner = active
-		m.mu.Unlock()
-	}
-	accepted, idle, err := active.turn(ctx, text)
-	m.mu.Lock()
-	m.resumable = m.resumable || accepted
-	expired := m.client == nil
-	modelError := m.modelError
-	if !idle || expired {
-		m.runner = nil
-	}
-	m.mu.Unlock()
-	if !idle || expired {
-		active.close()
-	}
-	if expired {
-		return taijiweb.ErrSignIn
-	}
-	if modelError != nil {
-		return modelError
-	}
-	return err
-}
-
 func (m *Manager) selectedModel() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.view.Model
 }
 
+func (m *Manager) setStatus(ctx context.Context, status string) {
+	m.mu.Lock()
+	if ctx.Err() == nil && m.view.Operation == "send" {
+		m.view.Status = status
+	}
+	m.mu.Unlock()
+	m.changed()
+}
+
 func (m *Manager) addText(ctx context.Context, fragment string) {
+	if fragment == "" {
+		return
+	}
 	m.mu.Lock()
 	if ctx.Err() == nil && len(m.view.Messages) > 0 && m.view.Operation == "send" {
 		m.view.Messages[len(m.view.Messages)-1].Text += fragment
+	}
+	m.mu.Unlock()
+	m.changed()
+}
+
+func (m *Manager) upsertToolTrace(ctx context.Context, trace ToolTrace) {
+	m.mu.Lock()
+	if ctx.Err() == nil && len(m.view.Messages) > 0 && m.view.Operation == "send" {
+		last := &m.view.Messages[len(m.view.Messages)-1]
+		idx := slices.IndexFunc(last.Tools, func(item ToolTrace) bool { return item.ID == trace.ID })
+		if idx >= 0 {
+			last.Tools[idx] = trace
+		} else {
+			last.Tools = append(last.Tools, trace)
+		}
 	}
 	m.mu.Unlock()
 	m.changed()
@@ -453,24 +449,23 @@ func (m *Manager) Close(ctx context.Context) {
 		}
 	}
 	m.mu.Lock()
-	active := m.runner
-	m.runner = nil
+	mcpClient := m.mcpClient
+	m.mcpClient = nil
 	m.mu.Unlock()
-	if active != nil {
-		active.close()
+	if mcpClient != nil {
+		mcpClient.Close()
 	}
 }
 
 func (m *Manager) beginLocked(operation string) (context.Context, error) {
 	if m.closed || m.ctx.Err() != nil || m.view.Operation != "" {
-		return nil, errors.New("AI 工作台正在处理其他操作")
+		return nil, errors.New("智能助手正在处理其他操作")
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.active = cancel
 	m.done = make(chan struct{})
 	m.view.Operation = operation
 	m.view.Error, m.view.Status = "", ""
-	m.modelError = nil
 	return ctx, nil
 }
 
@@ -483,6 +478,8 @@ func (m *Manager) finishLocked(ctx context.Context, err error) {
 		m.view.Status = "已停止"
 	} else if err != nil {
 		m.view.Error = err.Error()
+	} else {
+		m.view.Status = ""
 	}
 	m.active()
 	m.active = nil
@@ -491,15 +488,17 @@ func (m *Manager) finishLocked(ctx context.Context, err error) {
 	m.view.Operation = ""
 }
 
-func (m *Manager) resetLocked() *runner {
-	old := m.runner
-	m.runner = nil
+func (m *Manager) resetLocked() *agentapi.Client {
+	oldMCP := m.mcpClient
+	m.mcpClient = nil
 	m.workspace = Workspace{}
 	m.webSession = 0
 	m.sdkSession = ""
-	m.resumable = false
+	m.history = nil
+	m.todos = nil
 	m.view.Model, m.view.Project = "", ""
 	m.view.Messages = nil
+	m.view.Todos = nil
 	m.view.Status, m.view.Error = "", ""
-	return old
+	return oldMCP
 }

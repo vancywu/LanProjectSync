@@ -1,15 +1,15 @@
-/* DeepSeek Harness (MIT) inspired UI tokens, layout, and component styling. */
+/* Assistant workbench design tokens, layout, and component styling. */
 
 .dsh-root {
   /* Static palette */
-  --dsw-static-deepseek-50: rgb(237, 243, 254);
-  --dsw-static-deepseek-100: rgb(228, 237, 253);
-  --dsw-static-deepseek-200: rgb(211, 226, 255);
-  --dsw-static-deepseek-300: rgb(183, 200, 254);
-  --dsw-static-deepseek-400: rgb(122, 170, 255);
-  --dsw-static-deepseek-450: rgb(86, 134, 254);
-  --dsw-static-deepseek-500: rgb(65, 118, 230);
-  --dsw-static-deepseek-800: rgb(52, 65, 91);
+  --dsw-static-accent-50: rgb(237, 243, 254);
+  --dsw-static-accent-100: rgb(228, 237, 253);
+  --dsw-static-accent-200: rgb(211, 226, 255);
+  --dsw-static-accent-300: rgb(183, 200, 254);
+  --dsw-static-accent-400: rgb(122, 170, 255);
+  --dsw-static-accent-450: rgb(86, 134, 254);
+  --dsw-static-accent-500: rgb(65, 118, 230);
+  --dsw-static-accent-800: rgb(52, 65, 91);
 
   --dsw-static-neutral-bluish-00: rgb(255, 255, 255);
   --dsw-static-neutral-bluish-50: rgb(249, 250, 251);
@@ -64,21 +64,21 @@
   --dsw-alias-label-caption: var(--dsw-static-neutral-bluish-400);
   --dsw-alias-label-dimmed: var(--dsw-static-neutral-bluish-200);
   --dsw-alias-label-on-color: var(--dsw-static-neutral-bluish-00);
-  --dsw-alias-label-deep-diving: color-mix(in srgb, var(--dsw-static-deepseek-500) 70%, rgb(23, 37, 84));
-  --dsw-alias-label-deep-diving-shimmer: color-mix(in srgb, var(--dsw-static-deepseek-500) 30%, rgb(23, 37, 84));
+  --dsw-alias-label-deep-diving: color-mix(in srgb, var(--dsw-static-accent-500) 70%, rgb(23, 37, 84));
+  --dsw-alias-label-deep-diving-shimmer: color-mix(in srgb, var(--dsw-static-accent-500) 30%, rgb(23, 37, 84));
 
   --dsw-alias-interactive-bg-hover: rgba(38, 49, 72, 0.06);
   --dsw-alias-interactive-bg-hover-solid: var(--dsw-static-neutral-bluish-75);
   --dsw-alias-interactive-bg-active: rgba(38, 49, 72, 0.1);
   --dsw-alias-interactive-bg-hover-danger: rgba(236, 19, 19, 0.08);
 
-  --dsw-alias-button-info-fill: var(--dsw-static-deepseek-500);
-  --dsw-alias-button-info-hover: var(--dsw-static-deepseek-400);
+  --dsw-alias-button-info-fill: var(--dsw-static-accent-500);
+  --dsw-alias-button-info-hover: var(--dsw-static-accent-400);
   --dsw-alias-button-contrast-fill: var(--dsw-static-neutral-bluish-700);
   --dsw-alias-button-elevated-fill: var(--dsw-static-neutral-bluish-00);
 
-  --dsw-alias-state-business-primary: var(--dsw-static-deepseek-500);
-  --dsw-alias-state-business-tertiary: var(--dsw-static-deepseek-100);
+  --dsw-alias-state-business-primary: var(--dsw-static-accent-500);
+  --dsw-alias-state-business-tertiary: var(--dsw-static-accent-100);
   --dsw-alias-state-success-primary: var(--dsw-static-green-500);
   --dsw-alias-state-success-tertiary: var(--dsw-static-green-100);
   --dsw-alias-state-warn-primary: var(--dsw-static-amber-500);
@@ -98,7 +98,7 @@
   --dsw-alias-markdown-code-block-banner: var(--dsw-static-neutral-bluish-75);
 
   --dsw-specific-sidebar-fill: var(--dsw-static-neutral-bluish-50);
-  --dsw-specific-bubble: var(--dsw-static-deepseek-50);
+  --dsw-specific-bubble: var(--dsw-static-accent-50);
   --dsw-specific-input-major: var(--dsw-static-neutral-bluish-00);
   --dsw-specific-selector: var(--dsw-static-neutral-bluish-60);
   --dsw-specific-menu: rgba(252, 253, 255, 0.96);
@@ -162,21 +162,21 @@
   --dsw-alias-label-tertiary: var(--dsw-static-neutral-bluish-400);
   --dsw-alias-label-caption: var(--dsw-static-neutral-bluish-600);
   --dsw-alias-label-dimmed: var(--dsw-static-neutral-bluish-750);
-  --dsw-alias-label-deep-diving: color-mix(in srgb, var(--dsw-static-deepseek-450) 58%, var(--dsw-static-neutral-bluish-300));
-  --dsw-alias-label-deep-diving-shimmer: color-mix(in srgb, rgb(147, 197, 253) 65%, var(--dsw-static-deepseek-400));
+  --dsw-alias-label-deep-diving: color-mix(in srgb, var(--dsw-static-accent-450) 58%, var(--dsw-static-neutral-bluish-300));
+  --dsw-alias-label-deep-diving-shimmer: color-mix(in srgb, rgb(147, 197, 253) 65%, var(--dsw-static-accent-400));
 
   --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.08);
   --dsw-alias-interactive-bg-hover-solid: var(--dsw-static-neutral-bluish-800);
   --dsw-alias-interactive-bg-active: rgba(255, 255, 255, 0.14);
   --dsw-alias-interactive-bg-hover-danger: rgba(242, 90, 90, 0.15);
 
-  --dsw-alias-button-info-fill: var(--dsw-static-deepseek-400);
-  --dsw-alias-button-info-hover: var(--dsw-static-deepseek-500);
+  --dsw-alias-button-info-fill: var(--dsw-static-accent-400);
+  --dsw-alias-button-info-hover: var(--dsw-static-accent-500);
   --dsw-alias-button-contrast-fill: var(--dsw-static-neutral-bluish-50);
   --dsw-alias-button-elevated-fill: var(--dsw-static-neutral-bluish-750);
 
-  --dsw-alias-state-business-primary: var(--dsw-static-deepseek-400);
-  --dsw-alias-state-business-tertiary: var(--dsw-static-deepseek-800);
+  --dsw-alias-state-business-primary: var(--dsw-static-accent-400);
+  --dsw-alias-state-business-tertiary: var(--dsw-static-accent-800);
   --dsw-alias-state-success-tertiary: var(--dsw-static-green-900);
   --dsw-alias-state-warn-tertiary: var(--dsw-static-amber-900);
   --dsw-alias-state-error-primary: var(--dsw-static-red-400);
@@ -428,7 +428,7 @@
   display: none;
 }
 
-.dsh-sidebar.collapsed .dsh-rail-toggle:hover .dsh-rail-fish-glyph {
+.dsh-sidebar.collapsed .dsh-rail-toggle:hover .dsh-rail-brand-glyph {
   display: none;
 }
 
@@ -956,27 +956,21 @@
   color: var(--dsw-alias-label-primary);
 }
 
-.dsh-fish-hitbox {
+.dsh-brand-hitbox {
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 
-.dsh-fish {
+.dsh-brand-hitbox svg {
   display: block;
   overflow: visible;
-  transform-origin: 50% 60%;
   color: var(--dsw-alias-label-primary);
+  transition: transform var(--dsh-motion-fast) var(--dsh-ease-out);
 }
 
-@keyframes dsh-fish-swim {
-  0%, 100% { transform: none; }
-  35% { transform: rotate(-4deg) translate(-0.4px, -0.9px); }
-  70% { transform: rotate(1.6deg) translate(0.3px, 0.2px); }
-}
-
-.dsh-fish-hitbox:hover .dsh-fish {
-  animation: dsh-fish-swim 1.6s ease-in-out infinite;
+.dsh-brand-hitbox:hover svg {
+  transform: scale(1.06);
 }
 
 .dsh-hero-badge {
@@ -2035,6 +2029,126 @@
   display: block;
   font-size: 11.5px;
   color: var(--dsw-alias-label-tertiary);
+}
+
+.dsh-menu-option.danger {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.dsh-menu-option.danger:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+}
+
+/* Tool Execution Trace Rows */
+.dsh-tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dsh-tool-row {
+  display: flex;
+  flex-direction: column;
+}
+
+.dsh-tool-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: calc(24px + var(--dsh-content-font-delta));
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: var(--dsh-content-font-size-secondary);
+  cursor: pointer;
+  text-align: left;
+  transition: color 100ms ease;
+}
+
+.dsh-tool-header:hover {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dsh-tool-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-success-primary);
+}
+
+.dsh-tool-dot[data-status="running"] {
+  background: var(--dsw-alias-state-business-primary);
+  animation: dsh-pulse 1.1s ease-in-out infinite;
+}
+
+.dsh-tool-dot[data-status="error"] {
+  background: var(--dsw-alias-state-error-primary);
+}
+
+.dsh-tool-name {
+  font-family: var(--dsh-font-code);
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dsh-tool-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.dsh-tool-detail {
+  margin: 4px 0 6px 22px;
+  padding: 8px 10px;
+  border-radius: var(--dsw-radius-sm);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-markdown-code-block);
+  font-family: var(--dsh-font-code);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+/* Todo Bar above Composer */
+.dsh-todo-bar {
+  width: 100%;
+  max-width: var(--dsh-composer-card-max-width);
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border-radius: var(--dsw-radius-md);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-specific-sidebar-fill);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 12px;
+}
+
+.dsh-todo-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dsh-todo-item[data-status="completed"] {
+  color: var(--dsw-alias-label-tertiary);
+  text-decoration: line-through;
+}
+
+.dsh-todo-item[data-status="in_progress"] {
+  color: var(--dsw-alias-state-business-primary);
+  font-weight: 500;
 }
 
 /* ==================== DropOverlay ==================== */

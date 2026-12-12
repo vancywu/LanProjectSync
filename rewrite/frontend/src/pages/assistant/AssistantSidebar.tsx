@@ -4,11 +4,10 @@ import type { AssistantView } from "@/api";
 import {
   CheckIcon,
   CloseIcon,
-  DownloadIcon,
   EditIcon,
-  FishLogo,
   FolderClosedIcon,
   FolderOpenIcon,
+  HarnessLogo,
   MoreDotsIcon,
   NewChatIcon,
   PanelLeftIcon,
@@ -17,6 +16,7 @@ import {
   SearchIcon,
   SettingsGearIcon,
   SlidersIcon,
+  TrashIcon,
   TriangleArrowIcon,
 } from "./icons";
 import type {
@@ -56,11 +56,10 @@ interface AssistantSidebarProps {
   onResizeWidth: (width: number) => void;
   onNewConversation: (projectId?: string) => void;
   onResumeConversation: (conversationId: string) => void;
+  onDeleteConversation: (conversationId: string) => void;
   onSelectProject: (projectId: string) => void;
   onUpdatePrefs: (patch: Partial<AssistantPreferences>) => void;
   onUpdateSessionMeta: (id: string, patch: Partial<SessionMetadataMap[string]>) => void;
-  onInstallRuntime: () => void;
-  onCancelInstall: () => void;
   onOpenSettings: () => void;
   onLogout: () => void;
 }
@@ -77,11 +76,10 @@ export default function AssistantSidebar({
   onResizeWidth,
   onNewConversation,
   onResumeConversation,
+  onDeleteConversation,
   onSelectProject,
   onUpdatePrefs,
   onUpdateSessionMeta,
-  onInstallRuntime,
-  onCancelInstall,
   onOpenSettings,
   onLogout,
 }: AssistantSidebarProps) {
@@ -98,7 +96,7 @@ export default function AssistantSidebar({
   const rowMenuRef = useRef<HTMLDivElement>(null);
 
   const collapsed = prefs.sidebarCollapsed;
-  const canStartNew = !busy && !!selectedModel && (!activeProjectId || view.runtime.installed);
+  const canStartNew = !busy && !!selectedModel;
 
   useEffect(() => {
     if (!viewMenuOpen && !openMenuId) return;
@@ -333,6 +331,18 @@ export default function AssistantSidebar({
             >
               <span>{entry.archived ? "取消归档" : "归档"}</span>
             </button>
+            <button
+              type="button"
+              className="dsh-menu-option danger"
+              disabled={busy}
+              onClick={() => {
+                setOpenMenuId(null);
+                onDeleteConversation(entry.id);
+              }}
+            >
+              <span>删除对话</span>
+              <TrashIcon size={13} />
+            </button>
           </div>
         )}
       </div>
@@ -352,8 +362,8 @@ export default function AssistantSidebar({
               title="展开会话栏 (Ctrl+B)"
               onClick={onToggleCollapse}
             >
-              <span className="dsh-rail-fish-glyph">
-                <FishLogo size={22} />
+              <span className="dsh-rail-brand-glyph">
+                <HarnessLogo size={20} />
               </span>
               <span className="dsh-rail-expand-glyph">
                 <PanelLeftIcon size={18} />
@@ -368,9 +378,9 @@ export default function AssistantSidebar({
                 disabled={!canStartNew}
                 onClick={() => onNewConversation()}
               >
-                <FishLogo size={22} />
-                <span className="dsh-brand-name">DeepSeek</span>
-                <span className="dsh-brand-pill">Harness</span>
+                <HarnessLogo size={20} />
+                <span className="dsh-brand-name">智能助手</span>
+                <span className="dsh-brand-pill">Local</span>
               </button>
               <button
                 type="button"
@@ -596,7 +606,7 @@ export default function AssistantSidebar({
                           onClick={(e) => {
                             e.stopPropagation();
                             onSelectProject(group.projectId);
-                            if (selectedModel && (!group.projectId || view.runtime.installed)) {
+                            if (selectedModel) {
                               onNewConversation(group.projectId);
                             }
                           }}
@@ -613,27 +623,8 @@ export default function AssistantSidebar({
           </div>
         )}
 
-        {/* Sidebar Footer: Runtime + Settings + Logout */}
+        {/* Sidebar Footer: Settings + Logout */}
         <div className="dsh-sidebar-foot" style={collapsed ? { marginTop: "auto", alignItems: "center" } : undefined}>
-          {!collapsed && activeProjectId && !view.runtime.installed && (
-            <div className="dsh-runtime-card">
-              <div className="dsh-foot-row">
-                <span>DeepSeek Harness {view.runtime.version}</span>
-              </div>
-              {!view.runtime.node ? (
-                <span style={{ color: "var(--dsw-alias-state-warn-primary)" }}>需要 Node.js 24.9 或更新版本。</span>
-              ) : view.operation === "install" ? (
-                <button type="button" className="dsh-btn" onClick={onCancelInstall}>
-                  取消安装
-                </button>
-              ) : (
-                <button type="button" className="dsh-btn primary" disabled={busy} onClick={onInstallRuntime}>
-                  <DownloadIcon size={13} />
-                  <span>安装 DeepSeek Harness</span>
-                </button>
-              )}
-            </div>
-          )}
           {collapsed ? (
             <>
               <button

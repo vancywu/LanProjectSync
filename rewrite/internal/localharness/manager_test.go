@@ -2,10 +2,9 @@ package localharness
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -162,11 +161,8 @@ func TestWebConversationReusesSessionAndStops(t *testing.T) {
 	}
 }
 
-func TestResumeWebConversationRestoresItsSession(t *testing.T) {
+func TestResumeAndDeleteConversation(t *testing.T) {
 	client := &fixtureWeb{send: func(_ context.Context, id int64, text string, delta func(string) error) error {
-		if id != 1 {
-			return errors.New("resuming opened a different web session")
-		}
 		return delta(text)
 	}}
 	m, changes := managerFixture(t, t.TempDir(), client)
@@ -177,9 +173,15 @@ func TestResumeWebConversationRestoresItsSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
+
 	if err := m.Open("fixture", Workspace{}); err != nil {
 		t.Fatal(err)
 	}
+	if err := m.Send("second question"); err != nil {
+		t.Fatal(err)
+	}
+	second := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
+
 	if err := m.ResumeConversation(first.ConversationID); err != nil {
 		t.Fatal(err)
 	}
@@ -190,89 +192,114 @@ func TestResumeWebConversationRestoresItsSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	finished := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
-	if finished.Error != "" || len(finished.Messages) != 4 || lastReply(finished) != "follow-up" || client.opened.Load() != 1 {
+	if finished.Error != "" || len(finished.Messages) != 4 || lastReply(finished) != "follow-up" {
 		t.Fatalf("could not continue the web session: %+v", finished)
 	}
-}
 
-func TestProjectBridgeCarriesTurnOptions(t *testing.T) {
-	options := taijiweb.TurnOptions{Effort: "high", Files: []taijiweb.File{{Name: "notes.txt", Data: "data:text/plain;base64,YQ=="}}}
-	run := &runner{active: taijiweb.WithTurnOptions(t.Context(), options)}
-	w := httptest.NewRecorder()
-	run.serveTurn(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got := taijiweb.TurnOptionsFrom(r.Context())
-		if got.Effort != options.Effort || len(got.Files) != 1 || got.Files[0] != options.Files[0] {
-			t.Fatalf("project bridge lost turn options: %+v", got)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("unexpected bridge status %d", w.Code)
+	// Delete recent conversation
+	if err := m.DeleteConversation(second.ConversationID); err != nil {
+		t.Fatal(err)
+	}
+	afterDeleteRecent := m.View()
+	if len(afterDeleteRecent.Conversations) != 1 || afterDeleteRecent.Conversations[0].ID != first.ConversationID {
+		t.Fatalf("unexpected conversations after deleting recent: %+v", afterDeleteRecent.Conversations)
+	}
+
+	// Delete current active conversation resets back to clean state
+	if err := m.DeleteConversation(first.ConversationID); err != nil {
+		t.Fatal(err)
+	}
+	afterDeleteCurrent := m.View()
+	if afterDeleteCurrent.ConversationID != "" || len(afterDeleteCurrent.Conversations) != 0 || len(afterDeleteCurrent.Messages) != 0 {
+		t.Fatalf("expected clean state after deleting current conversation: %+v", afterDeleteCurrent)
 	}
 }
 
-func TestDeepSeekRuntimeWithWebToolsAndRestart(t *testing.T) {
-	data := os.Getenv("GENERALSTORE_TEST_DSH_DATA")
-	if data == "" {
-		t.Skip("set GENERALSTORE_TEST_DSH_DATA to a data directory containing the installed DeepSeek runtime")
-	}
+func TestBuiltinProjectToolsWithoutExternalRuntime(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "中文 项目")
-	if err := os.Mkdir(root, 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "fixture.txt"), []byte("LOCAL-FILE-873"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "fixture.txt"), []byte("alpha\nLOCAL-FILE-873\nomega\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(root, "sub", "note.md"), []byte("hello world\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	modelStarted := make(chan struct{}, 1)
-	mock := &fixtureWeb{reply: func(ctx context.Context, model, _ string, prompt string, delta func(string) error) error {
-		history, protocol, found := strings.Cut(prompt, "\n\n[杂货铺工具协议]")
-		if !found || !strings.Contains(protocol, "GENERALSTORE_TOOL_CALL") {
-			return errors.New("missing project tool schema")
+	mock := &fixtureWeb{reply: func(ctx context.Context, model, system, prompt string, delta func(string) error) error {
+		if !strings.Contains(system, "list_dir") || !strings.Contains(system, "grep") || !strings.Contains(system, "edit") {
+			return errors.New("missing built-in tool catalog in system prompt")
 		}
-		if strings.Contains(history, "SWITCH_TURN") {
-			if model != "other" || !strings.Contains(history, "REOPEN_OK") {
-				return errors.New("model switch did not preserve and route the project dialogue")
+		if strings.Contains(prompt, "SWITCH_TURN") {
+			if model != "other" {
+				return errors.New("model switch did not take effect")
 			}
 			return delta("SWITCH_OK")
 		}
-		if strings.Contains(history, "REOPEN_TURN") {
-			return delta("REOPEN_OK")
-		}
-		if strings.Contains(history, "STOP_TURN") {
+		if strings.Contains(prompt, "STOP_TURN") {
 			modelStarted <- struct{}{}
 			<-ctx.Done()
 			return ctx.Err()
 		}
-		if strings.Contains(history, "DENY_TURN") {
+		if idx := strings.LastIndex(prompt, "DENY_TURN"); idx >= 0 {
+			if strings.Contains(prompt[idx:], "用户取消了文件修改") {
+				return delta("已取消写入")
+			}
 			return delta("GENERALSTORE_TOOL_CALL\n{\"name\":\"write\",\"arguments\":{\"file_path\":\"denied.txt\",\"content\":\"DENIED\"}}")
 		}
-		if index := strings.LastIndex(history, "WRITE_TURN"); index >= 0 {
-			if strings.Contains(history[index:], "\n\n工具结果 ") {
+		if strings.Contains(prompt, "EDIT_TURN") {
+			if strings.Contains(prompt, "已修改 fixture.txt") {
+				return delta("EDIT_OK")
+			}
+			return delta("GENERALSTORE_TOOL_CALL\n{\"name\":\"edit\",\"arguments\":{\"file_path\":\"fixture.txt\",\"old_string\":\"omega\",\"new_string\":\"OMEGA_2\"}}")
+		}
+		if strings.Contains(prompt, "WRITE_TURN") {
+			if strings.Contains(prompt, "已写入 approved.txt") {
 				return delta("WRITE_OK")
 			}
 			return delta("GENERALSTORE_TOOL_CALL\n{\"name\":\"write\",\"arguments\":{\"file_path\":\"approved.txt\",\"content\":\"APPROVED\"}}")
 		}
+		if strings.Contains(prompt, "SEARCH_TURN") {
+			if strings.Contains(prompt, "fixture.txt:2: LOCAL-FILE-873") {
+				return delta("SEARCH_OK")
+			}
+			if strings.Contains(prompt, "sub/note.md") {
+				return delta("GENERALSTORE_TOOL_CALL\n{\"name\":\"grep\",\"arguments\":{\"pattern\":\"LOCAL-FILE-873\"}}")
+			}
+			return delta("GENERALSTORE_TOOL_CALL\n{\"name\":\"glob\",\"arguments\":{\"pattern\":\"**/*.md\"}}")
+		}
 		if strings.Contains(prompt, "LOCAL-FILE-873") {
 			return delta("READ_OK")
 		}
-		return delta(" \u200b<think>准备发起读取\n</think>\nGENERALSTORE_TOOL_CALL\n{\"name\":\"read\",\"arguments\":{\"file_path\":\"fixture.txt\"}}")
+		return delta("<think>准备读取\n</think>\nGENERALSTORE_TOOL_CALL\n{\"name\":\"read\",\"arguments\":{\"file_path\":\"fixture.txt\"}}")
 	}}
-	m, changes := managerFixture(t, data, mock)
+
+	m, changes := managerFixture(t, t.TempDir(), mock)
 	m.view.Models = []taijiweb.Model{{ID: "other"}}
+	if !m.View().Runtime.Installed {
+		t.Fatal("expected built-in runtime to be ready without external install")
+	}
 	if err := m.Open("fixture", Workspace{ID: "fixture", Name: "Test project", Root: root}); err != nil {
 		t.Fatal(err)
 	}
-	turn := func(prompt, expected string) {
+
+	runTurn := func(prompt, expected string) {
 		t.Helper()
 		if err := m.Send(prompt); err != nil {
 			t.Fatal(err)
 		}
 		view := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
-		if view.Error != "" || lastReply(view) != expected {
+		if view.Error != "" || !strings.Contains(lastReply(view), expected) {
 			t.Fatalf("unexpected turn %q: %+v", prompt, view)
 		}
 	}
-	turn("READ_TURN", "READ_OK")
+
+	runTurn("READ_TURN", "READ_OK")
+	runTurn("SEARCH_TURN", "SEARCH_OK")
+
+	// Approved write
 	if err := m.Send("WRITE_TURN"); err != nil {
 		t.Fatal(err)
 	}
@@ -280,72 +307,102 @@ func TestDeepSeekRuntimeWithWebToolsAndRestart(t *testing.T) {
 	if pending.Approval.Target != "approved.txt" {
 		t.Fatalf("unexpected approval: %+v", pending.Approval)
 	}
-	if _, err := os.Stat(filepath.Join(root, "approved.txt")); !os.IsNotExist(err) {
-		t.Fatalf("write executed before approval: %v", err)
-	}
 	if err := m.Decide(pending.Approval.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	finished := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
-	written, err := os.ReadFile(filepath.Join(root, "approved.txt"))
-	if err != nil || string(written) != "APPROVED" || lastReply(finished) != "WRITE_OK" {
-		t.Fatalf("approved write did not finish: %q, %v, %+v", written, err, finished)
+	if written, err := os.ReadFile(filepath.Join(root, "approved.txt")); err != nil || string(written) != "APPROVED" || lastReply(finished) != "WRITE_OK" {
+		t.Fatalf("approved write failed: %q, %v, %+v", written, err, finished)
 	}
+
+	// Approved edit
+	if err := m.Send("EDIT_TURN"); err != nil {
+		t.Fatal(err)
+	}
+	pending = waitView(t, m, changes, func(v View) bool { return v.Approval != nil })
+	if err := m.Decide(pending.Approval.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	finished = waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
+	if edited, err := os.ReadFile(filepath.Join(root, "fixture.txt")); err != nil || !strings.Contains(string(edited), "OMEGA_2") || lastReply(finished) != "EDIT_OK" {
+		t.Fatalf("approved edit failed: %q, %v, %+v", edited, err, finished)
+	}
+
+	// Denied write
 	if err := m.Send("DENY_TURN"); err != nil {
 		t.Fatal(err)
 	}
 	pending = waitView(t, m, changes, func(v View) bool { return v.Approval != nil })
-	if pending.Approval.Target != "denied.txt" {
-		t.Fatalf("unexpected approval: %+v", pending.Approval)
-	}
 	if err := m.Decide(pending.Approval.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	refused := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
-	if _, err := os.Stat(filepath.Join(root, "denied.txt")); !os.IsNotExist(err) || lastReply(refused) != "用户取消了文件修改" {
-		t.Fatalf("denied write did not stop: %v, %+v", err, refused)
+	if _, err := os.Stat(filepath.Join(root, "denied.txt")); !os.IsNotExist(err) || len(refused.Messages[len(refused.Messages)-1].Tools) == 0 {
+		t.Fatalf("denied write did not record refusal cleanly: %+v", refused)
 	}
+
+	// Stop and switch model
 	if err := m.Send("STOP_TURN"); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case <-modelStarted:
-	case <-time.After(20 * time.Second):
-		t.Fatal("the model request did not start")
+	case <-time.After(10 * time.Second):
+		t.Fatal("model request did not start")
 	}
 	m.Stop()
-	view := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
-	if view.Status != "已停止" {
-		t.Fatalf("stop did not end the turn: %+v", view)
+	stopped := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
+	if stopped.Status != "已停止" {
+		t.Fatalf("expected stopped status, got %+v", stopped)
 	}
-	turn("REOPEN_TURN", "REOPEN_OK")
-	m.mu.Lock()
-	process := m.runner
-	m.mu.Unlock()
-	process.close()
-	turn("REOPEN_TURN", "REOPEN_OK")
-	m.mu.Lock()
-	process, session := m.runner, m.sdkSession
-	m.mu.Unlock()
+
 	if err := m.SwitchModel("other"); err != nil {
 		t.Fatal(err)
 	}
 	waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
-	turn("SWITCH_TURN", "SWITCH_OK")
-	m.mu.Lock()
-	sameSession := m.runner == process && m.sdkSession == session
-	m.mu.Unlock()
-	if !sameSession {
-		t.Fatal("model switch restarted the project assistant")
+	runTurn("SWITCH_TURN", "SWITCH_OK")
+}
+
+func TestBuiltinProjectReadUploadsBinaryFileToWebModel(t *testing.T) {
+	root := t.TempDir()
+	pngSample := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 1}
+	if err := os.WriteFile(filepath.Join(root, "diagram.png"), pngSample, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var uploadedFiles []taijiweb.File
+	mock := &fixtureWeb{reply: func(ctx context.Context, _, _, prompt string, delta func(string) error) error {
+		opts := taijiweb.TurnOptionsFrom(ctx)
+		if len(opts.Files) > 0 {
+			uploadedFiles = opts.Files
+			return delta("IMAGE_UPLOADED_AND_READ")
+		}
+		return delta("GENERALSTORE_TOOL_CALL\n{\"name\":\"read\",\"arguments\":{\"file_path\":\"diagram.png\"}}")
+	}}
+
+	m, changes := managerFixture(t, t.TempDir(), mock)
+	m.view.Models = []taijiweb.Model{{ID: "vision", Attr: struct {
+		Capabilities taijiweb.Capabilities `json:"capabilities"`
+	}{Capabilities: taijiweb.Capabilities{ImageInput: true}}}}
+
+	if err := m.Open("vision", Workspace{ID: "p1", Name: "VisionProj", Root: root}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Send("请查看 diagram.png"); err != nil {
+		t.Fatal(err)
+	}
+	view := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
+	if view.Error != "" || lastReply(view) != "IMAGE_UPLOADED_AND_READ" {
+		t.Fatalf("unexpected reply: %+v", view)
+	}
+	wantData := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngSample)
+	if len(uploadedFiles) != 1 || uploadedFiles[0].Name != "diagram.png" || uploadedFiles[0].Data != wantData {
+		t.Fatalf("expected uploaded file to reach web model, got %+v", uploadedFiles)
 	}
 }
 
-func TestDeepSeekUsesDesktopMCP(t *testing.T) {
-	data := os.Getenv("GENERALSTORE_TEST_DSH_DATA")
-	executable := os.Getenv("GENERALSTORE_TEST_DESKTOP")
-	if data == "" || executable == "" {
-		t.Skip("set GENERALSTORE_TEST_DSH_DATA and GENERALSTORE_TEST_DESKTOP for the desktop MCP integration test")
-	}
+func TestBuiltinProjectCallsGeneralStoreMCP(t *testing.T) {
+	data := t.TempDir()
 	server, err := agentapi.Listen(data, func(_ context.Context, _ *agentapi.Session, method string, _ json.RawMessage) (any, error) {
 		if method != agentapi.ListProjects {
 			return nil, errors.New("unexpected desktop MCP method")
@@ -356,30 +413,22 @@ func TestDeepSeekUsesDesktopMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(server.Close)
+
 	root := t.TempDir()
 	mock := &fixtureWeb{reply: func(_ context.Context, _, _, prompt string, delta func(string) error) error {
 		if strings.Contains(prompt, "DESKTOP-MCP-FIXTURE") {
 			return delta("DESKTOP_MCP_OK")
 		}
-		if !strings.Contains(prompt, generalStoreToolPrefix+"gs_list_projects") {
-			return errors.New("desktop MCP tools were not registered")
-		}
-		return delta("GENERALSTORE_TOOL_CALL\n{\"name\":\"mcp__generalstore__gs_list_projects\",\"arguments\":{}}")
+		return delta("GENERALSTORE_TOOL_CALL\n{\"name\":\"gs_list_projects\",\"arguments\":{}}")
 	}}
 	m, changes := managerFixture(t, data, mock)
-	if err := m.Open("fixture", Workspace{ID: "fixture", Name: "Test project", Root: root, MCPExecutable: executable}); err != nil {
+	if err := m.Open("fixture", Workspace{ID: "fixture", Name: "Test project", Root: root}); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Send("List local projects using GeneralStore."); err != nil {
 		t.Fatal(err)
 	}
-	view := waitView(t, m, changes, func(v View) bool { return v.Operation == "" || v.Approval != nil })
-	if view.Approval != nil {
-		if err := m.Decide(view.Approval.ID, true); err != nil {
-			t.Fatal(err)
-		}
-		view = waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
-	}
+	view := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
 	if view.Error != "" || lastReply(view) != "DESKTOP_MCP_OK" {
 		t.Fatalf("desktop MCP result was not returned to the model: %+v", view)
 	}

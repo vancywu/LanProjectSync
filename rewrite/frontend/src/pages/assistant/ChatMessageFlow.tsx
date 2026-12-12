@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import Markdown from "react-markdown";
-import type { AssistantView } from "@/api";
+import type { AssistantToolTrace, AssistantView } from "@/api";
 import { copyText } from "@/lib/clipboard";
 import {
   BrainThinkIcon,
@@ -10,7 +10,8 @@ import {
   CopyIcon,
   FileDocIcon,
   RetryIcon,
-  RunningWhaleTail,
+  RunningStatusOrb,
+  ToolWrenchIcon,
 } from "./icons";
 import {
   buildTurnSummaries,
@@ -125,8 +126,58 @@ const ReasoningSection = memo(function ReasoningSection({
   );
 });
 
+const TOOL_DISPLAY_NAMES: Record<string, string> = {
+  read: "读取文件",
+  list_dir: "浏览目录",
+  glob: "匹配文件",
+  grep: "搜索内容",
+  write: "写入文件",
+  edit: "修改文件",
+  todo_write: "更新任务",
+  gs_list_peers: "查询设备",
+  gs_list_projects: "查询项目",
+  gs_list_remote_files: "浏览远端",
+  gs_host_metrics: "主机状态",
+  gs_sync_preview: "同步预览",
+  gs_sync_execute: "执行同步",
+  gs_send: "发送文件",
+  gs_job_status: "作业状态",
+  gs_job_cancel: "取消作业",
+};
+
+const ToolTraceRow = memo(function ToolTraceRow({ trace }: { trace: AssistantToolTrace }) {
+  const [expanded, setExpanded] = useState(false);
+  const label = TOOL_DISPLAY_NAMES[trace.name] || trace.name;
+  const hasDetail = Boolean(trace.input || trace.output);
+
+  return (
+    <div className="dsh-tool-row">
+      <button
+        type="button"
+        className="dsh-tool-header"
+        aria-expanded={hasDetail ? expanded : undefined}
+        onClick={() => hasDetail && setExpanded((prev) => !prev)}
+      >
+        <span className="dsh-tool-dot" data-status={trace.status} />
+        <ToolWrenchIcon size={13} />
+        <span className="dsh-tool-name">{label}</span>
+        {trace.target && <span className="dsh-tool-name">· {trace.target}</span>}
+        {trace.summary && <span className="dsh-tool-summary">— {trace.summary}</span>}
+      </button>
+      {expanded && hasDetail && (
+        <pre className="dsh-tool-detail dsh-scrollable">
+          {trace.input ? `参数：${trace.input}` : ""}
+          {trace.input && trace.output ? "\n\n" : ""}
+          {trace.output ? `结果：\n${trace.output}` : ""}
+        </pre>
+      )}
+    </div>
+  );
+});
+
 const AssistantMessageItem = memo(function AssistantMessageItem({
   text,
+  tools,
   isLast,
   isStreaming,
   isStopped,
@@ -140,6 +191,7 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
   onError,
 }: {
   text: string;
+  tools?: AssistantToolTrace[];
   isLast: boolean;
   isStreaming: boolean;
   isStopped: boolean;
@@ -175,6 +227,13 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
             autoExpand={autoExpandThinking}
           />
         )}
+        {tools && tools.length > 0 && (
+          <div className="dsh-tool-list" aria-label="工具执行记录">
+            {tools.map((trace) => (
+              <ToolTraceRow key={trace.id} trace={trace} />
+            ))}
+          </div>
+        )}
         <div className="dsh-markdown">
           <Markdown
             skipHtml
@@ -193,13 +252,13 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
               ),
             }}
           >
-            {parsed.answerText || (parsed.hasThought ? "" : isLast && isStreaming ? "" : "…")}
+            {parsed.answerText || (parsed.hasThought || tools?.length ? "" : isLast && isStreaming ? "" : "…")}
           </Markdown>
         </div>
 
         {isLast && isStreaming && (
           <div className="dsh-running-row">
-            <RunningWhaleTail className="dsh-running-whale" />
+            <RunningStatusOrb className="dsh-running-whale" />
             <span className="dsh-shimmer-text">{statusText || "正在生成…"}</span>
           </div>
         )}
@@ -462,6 +521,7 @@ export default function ChatMessageFlow({
               <AssistantMessageItem
                 key={idx}
                 text={msg.text}
+                tools={msg.tools}
                 isLast={isLast}
                 isStreaming={isStreaming}
                 isStopped={isStopped}

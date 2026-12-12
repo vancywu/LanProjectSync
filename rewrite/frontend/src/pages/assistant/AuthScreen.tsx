@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { FishLogo } from "./icons";
+import { HarnessLogo } from "./icons";
 
 interface AuthScreenProps {
   account: string;
@@ -40,8 +40,8 @@ export default function AuthScreen({
       <div className="dsh-auth-stage">
         <form className="dsh-auth-card" onSubmit={onSubmit} autoComplete="off">
           <div className="dsh-auth-brand">
-            <FishLogo size={36} />
-            <h1>智能助手 · DeepSeek Harness</h1>
+            <HarnessLogo size={36} />
+            <h1>智能助手</h1>
             <p>登录太极AI 网页账号以开启对话与本地项目协同</p>
           </div>
 

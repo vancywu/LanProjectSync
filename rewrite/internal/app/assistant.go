@@ -52,6 +52,8 @@ func (a *App) Assistant(cmd AssistantCommand) error {
 		return a.assistant.SwitchModel(cmd.Model)
 	case "resume":
 		return a.assistant.ResumeConversation(cmd.ConversationID)
+	case "delete":
+		return a.assistant.DeleteConversation(cmd.ConversationID)
 	case "send":
 		return a.assistant.SendTurn(cmd.Text, taijiweb.TurnOptions{Thinking: cmd.Thinking, Effort: cmd.Effort, Files: cmd.Files})
 	case "stop":
@@ -60,7 +62,7 @@ func (a *App) Assistant(cmd AssistantCommand) error {
 	case "approve":
 		return a.assistant.Decide(cmd.ApprovalID, cmd.Allow)
 	default:
-		return errors.New("未知的 AI 工作台操作")
+		return errors.New("未知的智能助手操作")
 	}
 }
 

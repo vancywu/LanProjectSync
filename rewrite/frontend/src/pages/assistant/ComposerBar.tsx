@@ -34,7 +34,6 @@ interface ComposerBarProps {
   selectedModel: string;
   activeProjectId: string;
   canSwitchModel: boolean;
-  needsRuntime: boolean;
   busy: boolean;
   pending: boolean;
   encoding: boolean;
@@ -61,25 +60,20 @@ interface ComposerBarProps {
   onApprove: (approvalId: string, allow: boolean) => void;
   onNewConversation: () => void;
   onExportMarkdown: () => void;
-  onInstallRuntime: () => void;
 }
 
 export function WorkspaceChipRow({
   projects,
   activeProjectId,
   locked,
-  view,
   busy,
   onSelectProject,
-  onInstallRuntime,
 }: {
   projects: readonly ProjectItem[];
   activeProjectId: string;
   locked: boolean;
-  view: AssistantView;
   busy: boolean;
   onSelectProject: (id: string) => void;
-  onInstallRuntime: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -113,18 +107,6 @@ export function WorkspaceChipRow({
         <span className="dsh-workspace-chip-label">{label}</span>
         <ChevronDownIcon size={12} />
       </button>
-
-      {activeProjectId && !view.runtime.installed && (
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px" }}>
-          {!view.runtime.node ? (
-            <span style={{ color: "var(--dsw-alias-state-warn-primary)" }}>需要 Node.js 24.9+</span>
-          ) : (
-            <button type="button" className="dsh-btn primary" disabled={busy} onClick={onInstallRuntime}>
-              安装 DeepSeek Harness
-            </button>
-          )}
-        </div>
-      )}
 
       {open && (
         <div className="dsh-menu-surface" style={{ top: "32px", left: "14px", minWidth: "240px" }} role="menu">
@@ -176,7 +158,6 @@ export default function ComposerBar({
   selectedModel,
   activeProjectId,
   canSwitchModel,
-  needsRuntime,
   busy,
   pending,
   encoding,
@@ -203,7 +184,6 @@ export default function ComposerBar({
   onApprove,
   onNewConversation,
   onExportMarkdown,
-  onInstallRuntime,
 }: ComposerBarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
@@ -258,12 +238,24 @@ export default function ComposerBar({
     }
   }
 
-  const canSend = !busy && !canSwitchModel && !needsRuntime && !!selectedModel && (!!draft.trim() || files.length > 0);
+  const canSend = !busy && !canSwitchModel && !!selectedModel && (!!draft.trim() || files.length > 0);
   const approxTokens = useMemo(() => estimateTokens(view.messages), [view.messages]);
 
   return (
     <div className="dsh-composer-seat" style={variant === "hero" ? { padding: 0, background: "none" } : undefined}>
-      {/* Tool Approval Card (DSH ApprovalPanel style) */}
+      {/* Session Todo List */}
+      {view.todos && view.todos.length > 0 && (
+        <div className="dsh-todo-bar" aria-label="任务清单">
+          {view.todos.map((item) => (
+            <span key={item.id} className="dsh-todo-item" data-status={item.status}>
+              <span>{item.status === "completed" ? "✓" : item.status === "in_progress" ? "●" : "○"}</span>
+              <span>{item.content}</span>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Tool Approval Card (ApprovalPanel) */}
       {view.approval && (
         <div className="dsh-approval-card" role="region" aria-label="确认工具操作">
           <div className="dsh-approval-strip">
@@ -451,10 +443,8 @@ export default function ComposerBar({
                 projects={projects}
                 activeProjectId={activeProjectId}
                 locked={!!view.model && view.messages.length > 0}
-                view={view}
                 busy={busy}
                 onSelectProject={onSelectProject}
-                onInstallRuntime={onInstallRuntime}
               />
             )}
           </div>
@@ -532,7 +522,7 @@ export default function ComposerBar({
         ) : (
           <span className="dsh-dock-pill">
             {activeProjectId
-              ? "项目模式使用本机 DeepSeek Harness 运行时与项目文件授权"
+              ? "项目模式使用内置本地工具与 MCP 协同，支持文件上传读取"
               : "网页对话模式直接连接太极AI 模型流"}
           </span>
         )}

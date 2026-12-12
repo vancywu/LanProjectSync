@@ -305,6 +305,22 @@ export type AssistantCapabilities = {
 
 export type AssistantFile = { name: string; data: string };
 
+export type AssistantToolTrace = {
+  id: string;
+  name: string;
+  target?: string;
+  status: "running" | "pending_approval" | "done" | "error" | string;
+  summary?: string;
+  input?: string;
+  output?: string;
+};
+
+export type AssistantTodoItem = {
+  id: string;
+  content: string;
+  status: "pending" | "in_progress" | "completed" | string;
+};
+
 export type AssistantView = {
 	conversationId?: string;
 	conversations?: { id: string; title: string }[];
@@ -316,8 +332,9 @@ export type AssistantView = {
   operation: "" | "login" | "install" | "send" | "model";
   status: string;
   error: string;
-  messages: { role: "user" | "assistant"; text: string; files?: string[] }[];
+  messages: { role: "user" | "assistant"; text: string; files?: string[]; tools?: AssistantToolTrace[] }[];
   approval: { id: string; tool: string; target: string; detail: string } | null;
+  todos?: AssistantTodoItem[];
   runtime: { node: boolean; installed: boolean; version: string };
 };
 
@@ -326,6 +343,7 @@ export type AssistantCommand =
   | { action: "open"; model: string; project: string }
   | { action: "switch-model"; model: string }
   | { action: "resume"; conversationId: string }
+  | { action: "delete"; conversationId: string }
   | { action: "send"; text: string; thinking?: boolean; reasoningEffort?: string; files?: AssistantFile[] }
   | { action: "approve"; approvalId: string; allow: boolean }
   | { action: "logout" | "install" | "stop" };

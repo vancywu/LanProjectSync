@@ -15,7 +15,7 @@ import {
   CloseIcon,
   DownloadIcon,
   DropFileIllustration,
-  FishLogo,
+  HarnessLogo,
   NewChatIcon,
   PanelLeftIcon,
   PanelRightIcon,
@@ -77,7 +77,7 @@ export default function AssistantPage() {
   const [dragging, setDragging] = useState(false);
   const [encoding, setEncoding] = useState(false);
 
-  // DSH UI preferences & local session metadata
+  // Workbench UI preferences & local session metadata
   const [prefs, setPrefs] = useState<AssistantPreferences>(loadPreferences);
   const [sessionMeta, setSessionMeta] = useState<SessionMetadataMap>(loadSessionMetadata);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -190,7 +190,6 @@ export default function AssistantPage() {
     ? model
     : view?.model || view?.defaultModel || "";
   const canSwitch = !!view?.model && !!selectedModel && view.model !== selectedModel;
-  const needsRuntime = !view?.model && !!project && (!view?.runtime.installed || !view.runtime.node);
   const capabilities = modelList.find((item) => item.value === selectedModel)?.attr?.capabilities;
   const efforts = capabilities?.reasoningEfforts || [];
   const activeEffort =
@@ -222,7 +221,7 @@ export default function AssistantPage() {
     event?.preventDefault();
     const body = overrideText !== undefined ? overrideText : draft;
     const filesToSend = overrideText !== undefined ? [] : files;
-    if (busy || canSwitch || needsRuntime || !selectedModel || (!body.trim() && !filesToSend.length)) return;
+    if (busy || canSwitch || !selectedModel || (!body.trim() && !filesToSend.length)) return;
     setEncoding(true);
     try {
       const attachments = await Promise.all(filesToSend.map(encodeFile));
@@ -254,8 +253,25 @@ export default function AssistantPage() {
   function handleSelectProject(nextProjectId: string) {
     setProject(nextProjectId);
     // On a blank opened session, move the blank session to the newly chosen workspace.
-    if (view?.model && view.messages.length === 0 && !busy && (!nextProjectId || view.runtime.installed)) {
+    if (view?.model && view.messages.length === 0 && !busy) {
       void changeConversation({ action: "open", model: selectedModel, project: nextProjectId });
+    }
+  }
+
+  async function handleDeleteConversation(id: string) {
+    if (!(await command({ action: "delete", conversationId: id }))) return;
+    setSessionMeta((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      saveSessionMetadata(next);
+      return next;
+    });
+    if (id === view?.conversationId) {
+      setDraft("");
+      setFiles([]);
+      setFindOpen(false);
+      setFindQuery("");
     }
   }
 
@@ -288,13 +304,13 @@ export default function AssistantPage() {
     void copyText(md).catch((e) => setError(errorText(e)));
   }
 
-  // Global DSH shortcuts inside the workbench
+  // Global workbench shortcuts
   useEffect(() => {
     if (!view?.signedIn) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "n") {
         e.preventDefault();
-        if (!busy && selectedModel && (!project || view?.runtime.installed)) {
+        if (!busy && selectedModel) {
           void changeConversation({ action: "open", model: selectedModel, project });
         }
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "b") {
@@ -321,7 +337,6 @@ export default function AssistantPage() {
     view?.signedIn,
     view?.messages.length,
     view?.operation,
-    view?.runtime.installed,
     busy,
     selectedModel,
     project,
@@ -332,7 +347,7 @@ export default function AssistantPage() {
     updatePrefs,
   ]);
 
-  const operations: Record<string, string> = { send: "正在生成…", model: "正在切换模型…", install: "正在安装 DeepSeek Harness…" };
+  const operations: Record<string, string> = { send: "正在生成…", model: "正在切换模型…" };
   const statusText = view?.approval
     ? "等待操作确认"
     : view?.status || (view?.operation && operations[view.operation]) || "";
@@ -417,11 +432,10 @@ export default function AssistantPage() {
             void changeConversation({ action: "open", model: selectedModel, project: nextProj });
           }}
           onResumeConversation={(id) => void changeConversation({ action: "resume", conversationId: id })}
+          onDeleteConversation={(id) => void handleDeleteConversation(id)}
           onSelectProject={handleSelectProject}
           onUpdatePrefs={updatePrefs}
           onUpdateSessionMeta={updateSessionMeta}
-          onInstallRuntime={() => void command({ action: "install" })}
-          onCancelInstall={() => void command({ action: "stop" })}
           onOpenSettings={() => setSettingsOpen(true)}
           onLogout={() => void command({ action: "logout" })}
         />
@@ -445,7 +459,7 @@ export default function AssistantPage() {
                       type="button"
                       className="dsh-icon-btn"
                       aria-label="新对话"
-                      disabled={busy || !selectedModel || (!!project && !view.runtime.installed)}
+                      disabled={busy || !selectedModel}
                       onClick={() => void changeConversation({ action: "open", model: selectedModel, project })}
                     >
                       <NewChatIcon size={15} />
@@ -548,23 +562,19 @@ export default function AssistantPage() {
               {isHero ? (
                 <div className="dsh-hero-stack">
                   <div className="dsh-hero-headline">
-                    <span className="dsh-fish-hitbox">
-                      <FishLogo size={28} className="dsh-fish" />
+                    <span className="dsh-brand-hitbox">
+                      <HarnessLogo size={26} />
                     </span>
                     <span>开始对话</span>
-                    <span className="dsh-hero-badge">
-                      {view.runtime.installed ? `DSH v${view.runtime.version}` : "Harness"}
-                    </span>
+                    <span className="dsh-hero-badge">本地协同</span>
                   </div>
 
                   <WorkspaceChipRow
                     projects={projects}
                     activeProjectId={project}
                     locked={false}
-                    view={view}
                     busy={busy}
                     onSelectProject={handleSelectProject}
-                    onInstallRuntime={() => void command({ action: "install" })}
                   />
                 </div>
               ) : (
@@ -590,7 +600,7 @@ export default function AssistantPage() {
                     textareaRef.current?.focus();
                   }}
                   onRegenerate={(promptText) => void sendText(promptText)}
-                  canRegenerate={!busy && !canSwitch && !needsRuntime && !!selectedModel}
+                  canRegenerate={!busy && !canSwitch && !!selectedModel}
                 />
               )}
 
@@ -601,7 +611,6 @@ export default function AssistantPage() {
                 selectedModel={selectedModel}
                 activeProjectId={project}
                 canSwitchModel={canSwitch}
-                needsRuntime={needsRuntime}
                 busy={busy}
                 pending={pending}
                 encoding={encoding}
@@ -632,7 +641,6 @@ export default function AssistantPage() {
                 onApprove={(id, allow) => void command({ action: "approve", approvalId: id, allow })}
                 onNewConversation={() => void changeConversation({ action: "open", model: selectedModel, project })}
                 onExportMarkdown={exportMarkdown}
-                onInstallRuntime={() => void command({ action: "install" })}
               />
 
               {isHero && (
@@ -661,12 +669,9 @@ export default function AssistantPage() {
               view={view}
               activeProjectName={currentProjectName}
               activeModelLabel={activeModelLabel}
-              busy={busy}
               onClose={() => updatePrefs({ inspectorOpen: false })}
               onExportMarkdown={exportMarkdown}
               onCopyTranscript={copyTranscript}
-              onInstallRuntime={() => void command({ action: "install" })}
-              onCancelInstall={() => void command({ action: "stop" })}
             />
           )}
         </div>

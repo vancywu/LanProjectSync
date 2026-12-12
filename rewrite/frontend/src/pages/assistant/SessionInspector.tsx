@@ -7,15 +7,12 @@ interface SessionInspectorProps {
   view: AssistantView;
   activeProjectName: string;
   activeModelLabel: string;
-  busy: boolean;
   onClose: () => void;
   onExportMarkdown: () => void;
   onCopyTranscript: () => void;
-  onInstallRuntime: () => void;
-  onCancelInstall: () => void;
 }
 
-const LOCAL_TOOLS = ["read", "write", "edit"];
+const LOCAL_TOOLS = ["read", "list_dir", "glob", "grep", "write", "edit", "todo_write"];
 const MCP_TOOLS = [
   "gs_list_peers",
   "gs_list_projects",
@@ -32,12 +29,9 @@ export default function SessionInspector({
   view,
   activeProjectName,
   activeModelLabel,
-  busy,
   onClose,
   onExportMarkdown,
   onCopyTranscript,
-  onInstallRuntime,
-  onCancelInstall,
 }: SessionInspectorProps) {
   const modelObj = (view.models || []).find((m) => m.value === (view.model || view.defaultModel));
   const caps = modelObj?.attr?.capabilities;
@@ -82,9 +76,9 @@ export default function SessionInspector({
                 <span className="dsh-tag">推理强度 ({caps.reasoningEfforts.length})</span>
               ) : null}
               {caps?.anyFile ? (
-                <span className="dsh-tag">任意文件</span>
+                <span className="dsh-tag">任意文件上传</span>
               ) : caps?.imageInput ? (
-                <span className="dsh-tag">图片输入</span>
+                <span className="dsh-tag">图片上传</span>
               ) : null}
               {!caps && <span className="dsh-tag">文本对话</span>}
             </div>
@@ -92,33 +86,15 @@ export default function SessionInspector({
         </section>
 
         <section className="dsh-inspector-section">
-          <div className="dsh-inspector-title">DeepSeek Harness 运行时</div>
+          <div className="dsh-inspector-title">本地协同引擎</div>
           <div className="dsh-inspector-card">
             <div>
-              <strong>SDK 版本：</strong>
-              <span>{view.runtime.version || "未检测"}</span>
+              <strong>运行方式：</strong>
+              <span style={{ color: "var(--dsw-alias-state-success-primary)" }}>内置本地工具与 MCP 引擎</span>
             </div>
-            <div>
-              <strong>Node.js 环境：</strong>
-              <span style={{ color: view.runtime.node ? "var(--dsw-alias-state-success-primary)" : "var(--dsw-alias-state-warn-primary)" }}>
-                {view.runtime.node ? "已就绪" : "缺失 (需 ≥ 24.9)"}
-              </span>
+            <div style={{ color: "var(--dsw-alias-label-secondary)" }}>
+              无需安装外部 Node.js 或第三方命令行运行时即可直接操作授权项目。
             </div>
-            <div>
-              <strong>安装状态：</strong>
-              <span>{view.runtime.installed ? "已安装" : "未安装"}</span>
-            </div>
-            {!view.runtime.installed && view.runtime.node && (
-              view.operation === "install" ? (
-                <button type="button" className="dsh-btn" onClick={onCancelInstall}>
-                  取消安装
-                </button>
-              ) : (
-                <button type="button" className="dsh-btn primary" disabled={busy} onClick={onInstallRuntime}>
-                  安装运行时
-                </button>
-              )
-            )}
           </div>
         </section>
 
@@ -128,7 +104,7 @@ export default function SessionInspector({
             {isProjectMode ? (
               <>
                 <div style={{ color: "var(--dsw-alias-label-secondary)" }}>
-                  文件读写受项目排除规则限制，修改操作需单次桌面确认；网页反代模型下部分工具依赖模型遵循文本协议。
+                  文件读写受项目排除规则限制，修改操作需单次桌面确认；在支持附件的模型下，`read` 可通过中转站文件上传通道直接上传图片或文档给模型读取。
                 </div>
                 <div className="dsh-tag-list">
                   {LOCAL_TOOLS.map((t) => (

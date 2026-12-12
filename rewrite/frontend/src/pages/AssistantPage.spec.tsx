@@ -122,25 +122,40 @@ describe("AssistantPage", () => {
     expect(screen.getByText("流式回复")).toBeInTheDocument();
   });
 
-  it("renders DSH thinking disclosure, code blocks, approval card, sidebar collapse, and inspector", async () => {
+  it("renders thinking disclosure, code blocks, tool traces, approval card, sidebar collapse, and inspector", async () => {
     mock.projects = [{ id: "p1", name: "MyRepo" }];
     const view: AssistantView = {
       signedIn: true,
       conversationId: "conv-1",
       conversations: [{ id: "conv-1", title: "测试会话" }],
-      models: [{ value: "ds-r1", label: "DeepSeek-R1", attr: { capabilities: { thinking: true } } }],
-      defaultModel: "ds-r1",
-      model: "ds-r1",
+      models: [{ value: "r1", label: "推理模型 R1", attr: { capabilities: { thinking: true } } }],
+      defaultModel: "r1",
+      model: "r1",
       project: "MyRepo",
       operation: "send",
       status: "",
       error: "",
       messages: [
         { role: "user", text: "请修改 README" },
-        { role: "assistant", text: "<think>先分析仓库结构</think>\n\n```ts\nconst ok = true;\n```" },
+        {
+          role: "assistant",
+          text: "<think>先分析仓库结构</think>\n\n```ts\nconst ok = true;\n```",
+          tools: [
+            {
+              id: "t1",
+              name: "read",
+              target: "README.md",
+              status: "done",
+              summary: "读取 1-10 行",
+              input: '{"file_path":"README.md"}',
+              output: "1 | # MyRepo",
+            },
+          ],
+        },
       ],
+      todos: [{ id: "todo-1", content: "更新文档", status: "in_progress" }],
       approval: { id: "app-1", tool: "write", target: "README.md", detail: '{"file_path":"README.md"}' },
-      runtime: { node: true, installed: true, version: "0.2.2-rc.5" },
+      runtime: { node: false, installed: false, version: "builtin" },
     };
     mock.state.mockImplementation(async () => ({ ...view }));
     mock.subscribe.mockReturnValue(() => {});
@@ -161,6 +176,20 @@ describe("AssistantPage", () => {
     expect(thoughtBtn).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("先分析仓库结构")).toBeInTheDocument();
 
+    // Tool execution trace disclosure starts collapsed and expands on click
+    const toolTraceBtn = screen.getByRole("button", { name: /读取文件.*README\.md/ });
+    expect(toolTraceBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("· README.md")).toBeInTheDocument();
+    await user.click(toolTraceBtn);
+    expect(toolTraceBtn).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/1 \| # MyRepo/)).toBeInTheDocument();
+
+    // Todo bar renders active todo items
+    expect(screen.getByLabelText("任务清单")).toHaveTextContent("更新文档");
+
+    // Verify no DeepSeek / DSH commercial branding leaks in rendered DOM
+    expect(document.body.textContent).not.toMatch(/deepseek|\bDSH\b/i);
+
     // Code block banner renders language and copy button
     expect(screen.getByText("ts")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "复制代码" })).toBeInTheDocument();
@@ -170,6 +199,11 @@ describe("AssistantPage", () => {
     await user.click(screen.getByRole("button", { name: "允许一次" }));
     expect(mock.command).toHaveBeenCalledWith({ action: "approve", approvalId: "app-1", allow: true });
 
+    // Session delete via sidebar row menu dispatches delete command
+    await user.click(screen.getAllByRole("button", { name: "更多操作" })[0]);
+    await user.click(screen.getByRole("button", { name: "删除对话" }));
+    expect(mock.command).toHaveBeenCalledWith({ action: "delete", conversationId: "conv-1" });
+
     // Sidebar collapse & expand
     await user.click(screen.getByRole("button", { name: "收起会话栏" }));
     expect(screen.getAllByRole("button", { name: "展开会话栏" }).length).toBeGreaterThan(0);
@@ -178,5 +212,36 @@ describe("AssistantPage", () => {
     await user.click(screen.getByRole("button", { name: "切换会话详情" }));
     expect(screen.getByRole("complementary", { name: "会话检查器" })).toBeInTheDocument();
     expect(screen.getByText("gs_sync_preview")).toBeInTheDocument();
+  });
+
+  it("switches into local project mode without requiring external runtime installation", async () => {
+    mock.projects = [{ id: "p1", name: "LocalRepo" }];
+    const view: AssistantView = {
+      signedIn: true,
+      conversationId: "conv-hero",
+      conversations: [],
+      models: [{ value: "web-model", label: "通用模型" }],
+      defaultModel: "web-model",
+      model: "web-model",
+      project: "",
+      operation: "",
+      status: "",
+      error: "",
+      messages: [],
+      approval: null,
+      runtime: { node: false, installed: false, version: "builtin" },
+    };
+    mock.state.mockImplementation(async () => ({ ...view }));
+    mock.subscribe.mockReturnValue(() => {});
+    mock.command.mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    render(<AssistantPage />);
+
+    const workspaceBtn = await screen.findByRole("button", { name: "选择工作范围" });
+    await user.click(workspaceBtn);
+    await user.click(screen.getByRole("menuitemradio", { name: /LocalRepo/ }));
+    expect(mock.command).toHaveBeenCalledWith({ action: "open", model: "web-model", project: "p1" });
+    expect(screen.queryByRole("button", { name: /安装/ })).not.toBeInTheDocument();
   });
 });

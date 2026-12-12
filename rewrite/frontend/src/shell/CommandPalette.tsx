@@ -214,7 +214,7 @@ export default function CommandPalette({
     items.push(
       { id: "nav-overview", group: "页面导航", title: "设备总览", subtitle: "查看所有局域网与异地设备", keywords: "设备总览 首页 home overview", icon: <Home24Regular />, run: () => onSelectGlobal("overview") },
       { id: "nav-papilot", group: "页面导航", title: "论文写作", subtitle: "打开本机 LaTeX 写作工作区", keywords: "论文 写作 latex tex papilot", icon: <DocumentEdit24Regular />, run: () => onSelectGlobal("papilot") },
-      { id: "nav-assistant", group: "页面导航", title: "智能助手", subtitle: "DeepSeek Harness 工作台与本机项目助手", keywords: "对话 AI assistant harness 智能助手 AI 工作台", icon: <Bot24Regular />, run: () => onSelectGlobal("assistant") },
+      { id: "nav-assistant", group: "页面导航", title: "智能助手", subtitle: "本地智能对话、项目工具与协同助手", keywords: "对话 AI assistant harness 智能助手 AI 工作台", icon: <Bot24Regular />, run: () => onSelectGlobal("assistant") },
       { id: "nav-receive", group: "页面导航", title: "接收审批", subtitle: "处理同步请求与终端访问申请", keywords: "接收 审批 inbox receive", icon: <ArrowDownload24Regular />, run: () => onSelectGlobal("receive") },
       { id: "nav-history", group: "页面导航", title: "传输历史", subtitle: "历史记录、断点续传、冲突与备份", keywords: "历史 记录 备份 history", icon: <History24Regular />, run: () => onSelectGlobal("history") },
       { id: "nav-netbird", group: "页面导航", title: "异地组网", subtitle: "管理 NetBird 加密隧道", keywords: "异地组网 netbird vpn", icon: <Globe24Regular />, run: () => onSelectGlobal("netbird") },
