@@ -1,47 +1,38 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import Markdown from "react-markdown";
-import { ArrowDownload24Regular, Attach24Regular, Send24Regular, Stop24Regular } from "@fluentui/react-icons";
 import { assistantCommand, assistantState, onAssistantChanged } from "@/api";
 import type { AssistantCommand, AssistantFile, AssistantView } from "@/api";
-import { copyText } from "@/lib/clipboard";
 import { useAppSelector } from "@/app/state";
-import PageShell from "@/app/PageShell";
-import Panel from "@/ui/Panel";
-import "./AssistantWorkbench.css";
+import { copyText } from "@/lib/clipboard";
+import { Spinner } from "@/ui/fluent";
+import AssistantSidebar from "./assistant/AssistantSidebar";
+import AuthScreen from "./assistant/AuthScreen";
+import ChatMessageFlow from "./assistant/ChatMessageFlow";
+import ComposerBar, { WorkspaceChipRow } from "./assistant/ComposerBar";
+import SessionInspector from "./assistant/SessionInspector";
+import SettingsModal from "./assistant/SettingsModal";
 import {
-  Button, Checkbox, Field, Input, MessageBar, MessageBarBody, Select, Spinner, Text,
-  makeStyles, tokens,
-} from "@/ui/fluent";
-
-const useStyles = makeStyles({
-  canvas: { maxWidth: "1020px" },
-  form: { display: "grid", gap: "12px", maxWidth: "460px" },
-  row: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" },
-  chat: { display: "grid", gap: "12px", minWidth: 0 },
-  detail: {
-    whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "160px", overflowY: "auto",
-    color: tokens.colorNeutralForeground2,
-  },
-  hint: { color: tokens.colorNeutralForeground3 },
-});
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-const effortLabels: Record<string, string> = { none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高" };
-
-function AssistantReply({ text }: { text: string }) {
-  const content = text.replace(/^[\s\u200b]+/, "");
-  const hasThought = content.startsWith("<think>");
-  const end = hasThought ? content.indexOf("</think>") : -1;
-  const answer = !hasThought ? text : end < 0 ? "" : content.slice(end + 8).trimStart();
-  return <>
-    {hasThought ? <details className="assistant-thought"><summary>思考过程</summary>{content.slice(7, end < 0 ? undefined : end)}</details> : null}
-    <div className="assistant-markdown"><Markdown skipHtml components={{ img: ({ alt }) => <span>{alt}</span> }}>{answer || (hasThought ? "" : "…")}</Markdown></div>
-  </>;
-}
+  CloseIcon,
+  DownloadIcon,
+  DropFileIllustration,
+  FishLogo,
+  NewChatIcon,
+  PanelLeftIcon,
+  PanelRightIcon,
+  SearchIcon,
+} from "./assistant/icons";
+import {
+  buildMarkdownTranscript,
+  errorText,
+  loadPreferences,
+  loadSessionMetadata,
+  savePreferences,
+  saveSessionMetadata,
+  type AssistantPreferences,
+  type SessionMetadata,
+  type SessionMetadataMap,
+} from "./assistant/types";
+import "./assistant/dsh.css";
 
 function encodeFile(file: File): Promise<AssistantFile> {
   return new Promise((resolve, reject) => {
@@ -52,16 +43,31 @@ function encodeFile(file: File): Promise<AssistantFile> {
   });
 }
 
+const HERO_WEB_SUGGESTIONS = [
+  "总结这段技术文档的核心要点",
+  "帮我设计一个清晰的代码重构方案",
+  "分析这个报错的原因并给出修复步骤",
+];
+
+const HERO_PROJECT_SUGGESTIONS = [
+  "梳理当前项目的目录结构与核心入口",
+  "检查当前模块中潜在的边界条件问题",
+  "总结最近一次改动并给出验证清单",
+];
+
 export default function AssistantPage() {
-  const styles = useStyles();
   const projects = useAppSelector((state) => state.projects);
   const [view, setView] = useState<AssistantView>();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+
+  // Login form state
   const [account, setAccount] = useState("");
   const [password, setPassword] = useState("");
   const [proxy, setProxy] = useState("");
   const [agree, setAgree] = useState(false);
+
+  // Conversation & composer state
   const [model, setModel] = useState("");
   const [project, setProject] = useState("");
   const [draft, setDraft] = useState("");
@@ -70,10 +76,34 @@ export default function AssistantPage() {
   const [files, setFiles] = useState<File[]>([]);
   const [dragging, setDragging] = useState(false);
   const [encoding, setEncoding] = useState(false);
-  const inputFiles = useRef<HTMLInputElement>(null);
-  const followTail = useRef(true);
+
+  // DSH UI preferences & local session metadata
+  const [prefs, setPrefs] = useState<AssistantPreferences>(loadPreferences);
+  const [sessionMeta, setSessionMeta] = useState<SessionMetadataMap>(loadSessionMetadata);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [animatingSidebar, setAnimatingSidebar] = useState(false);
+
   const sequence = useRef(0);
-  const transcript = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
+
+  const updatePrefs = useCallback((patch: Partial<AssistantPreferences>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      savePreferences(next);
+      return next;
+    });
+  }, []);
+
+  const updateSessionMeta = useCallback((id: string, patch: Partial<SessionMetadata>) => {
+    setSessionMeta((prev) => {
+      const next = { ...prev, [id]: { ...prev[id], ...patch } };
+      saveSessionMetadata(next);
+      return next;
+    });
+  }, []);
 
   const reload = useCallback(async () => {
     const call = ++sequence.current;
@@ -88,17 +118,37 @@ export default function AssistantPage() {
   useEffect(() => {
     const unsubscribe = onAssistantChanged(() => void reload());
     void reload();
-    return () => { unsubscribe(); sequence.current++; };
+    return () => {
+      unsubscribe();
+      sequence.current++;
+    };
   }, [reload]);
 
+  // Keep local project selection synced when resuming or opening a session.
   useEffect(() => {
-    const scrolling = transcript.current;
-    if (scrolling && followTail.current) {
-      scrolling.scrollTop = scrolling.scrollHeight;
+    if (!view?.conversationId) return;
+    const matched = view.project ? projects.find((p) => p.name === view.project)?.id || "" : "";
+    if (view.messages.length > 0 || view.model) {
+      setProject(matched);
+      setSessionMeta((prev) => {
+        const existing = prev[view.conversationId!];
+        if (existing?.projectId === matched && existing?.model === view.model) return prev;
+        const next = {
+          ...prev,
+          [view.conversationId!]: {
+            ...existing,
+            projectId: matched,
+            model: view.model || existing?.model,
+            updatedAt: Date.now(),
+          },
+        };
+        saveSessionMetadata(next);
+        return next;
+      });
     }
-  }, [view?.messages]);
+  }, [view?.conversationId, view?.project, view?.model, view?.messages.length, projects]);
 
-  async function command(input: AssistantCommand) {
+  const command = useCallback(async (input: AssistantCommand) => {
     setPending(true);
     setError("");
     try {
@@ -111,7 +161,7 @@ export default function AssistantPage() {
     } finally {
       setPending(false);
     }
-  }
+  }, [reload]);
 
   function signIn(event: FormEvent) {
     event.preventDefault();
@@ -119,30 +169,80 @@ export default function AssistantPage() {
     setPassword("");
   }
 
-  async function changeConversation(action: Extract<AssistantCommand, { action: "open" | "resume" }>) {
-    if (!await command(action)) return;
-    followTail.current = true;
-    setDraft("");
-    setFiles([]);
-    setEffort("");
-    setThinking(true);
-    if (action.action === "resume") setModel("");
+  const changeConversation = useCallback(
+    async (action: Extract<AssistantCommand, { action: "open" | "resume" }>) => {
+      if (!(await command(action))) return;
+      setDraft("");
+      setFiles([]);
+      setEffort("");
+      setThinking(true);
+      setFindOpen(false);
+      setFindQuery("");
+      if (action.action === "resume") setModel("");
+      window.setTimeout(() => textareaRef.current?.focus(), 40);
+    },
+    [command],
+  );
+
+  const busy = pending || encoding || !!view?.operation;
+  const modelList = view?.models || [];
+  const selectedModel = modelList.some((item) => item.value === model)
+    ? model
+    : view?.model || view?.defaultModel || "";
+  const canSwitch = !!view?.model && !!selectedModel && view.model !== selectedModel;
+  const needsRuntime = !view?.model && !!project && (!view?.runtime.installed || !view.runtime.node);
+  const capabilities = modelList.find((item) => item.value === selectedModel)?.attr?.capabilities;
+  const efforts = capabilities?.reasoningEfforts || [];
+  const activeEffort =
+    efforts.includes(effort)
+      ? effort
+      : efforts.find((value) => value === capabilities?.defaultReasoningEffort) || efforts[0] || "";
+  const acceptsFiles = Boolean(capabilities?.anyFile || capabilities?.imageInput);
+
+  function addFiles(incoming: FileList | readonly File[]) {
+    if (busy || !incoming.length) return;
+    const next = [...files, ...Array.from(incoming)];
+    if (!acceptsFiles || next.some((file) => !capabilities?.anyFile && !file.type.startsWith("image/"))) {
+      setError(acceptsFiles ? "当前模型仅支持图片附件" : "当前模型不支持附件");
+      return;
+    }
+    if (
+      next.length > 5 ||
+      next.reduce((size, file) => size + file.size, 0) > 8 * 1024 * 1024 ||
+      next.some((file) => !file.size)
+    ) {
+      setError("每条消息可添加最多 5 个非空文件，合计不超过 8 MiB");
+      return;
+    }
+    setError("");
+    setFiles(next);
   }
 
-  async function send(event?: FormEvent) {
+  async function sendText(overrideText?: string, event?: FormEvent) {
     event?.preventDefault();
-    if (busy || canSwitch || needsRuntime || !selectedModel || (!draft.trim() && !files.length)) return;
+    const body = overrideText !== undefined ? overrideText : draft;
+    const filesToSend = overrideText !== undefined ? [] : files;
+    if (busy || canSwitch || needsRuntime || !selectedModel || (!body.trim() && !filesToSend.length)) return;
     setEncoding(true);
     try {
-      const attachments = await Promise.all(files.map(encodeFile));
-      if (!view?.model && !await command({ action: "open", model: selectedModel, project })) return;
-      followTail.current = true;
-      if (await command({ action: "send", text: draft,
-        ...(activeEffort ? { reasoningEffort: activeEffort, thinking: activeEffort !== "none" } : capabilities?.thinking ? { thinking } : {}),
-        ...(attachments.length ? { files: attachments } : {}),
-      })) {
-        setDraft("");
-        setFiles([]);
+      const attachments = await Promise.all(filesToSend.map(encodeFile));
+      if (!view?.model && !(await command({ action: "open", model: selectedModel, project }))) return;
+      if (
+        await command({
+          action: "send",
+          text: body,
+          ...(activeEffort
+            ? { reasoningEffort: activeEffort, thinking: activeEffort !== "none" }
+            : capabilities?.thinking
+              ? { thinking }
+              : {}),
+          ...(attachments.length ? { files: attachments } : {}),
+        })
+      ) {
+        if (overrideText === undefined) {
+          setDraft("");
+          setFiles([]);
+        }
       }
     } catch (e) {
       setError(errorText(e));
@@ -151,157 +251,443 @@ export default function AssistantPage() {
     }
   }
 
-  const busy = pending || encoding || !!view?.operation;
-  const modelList = view?.models || [];
-  const selectedModel = modelList.some((item) => item.value === model) ? model : view?.model || view?.defaultModel || "";
-  const canSwitch = !!view?.model && !!selectedModel && view.model !== selectedModel;
-  const needsRuntime = !view?.model && !!project && (!view?.runtime.installed || !view.runtime.node);
-  const capabilities = modelList.find((item) => item.value === selectedModel)?.attr?.capabilities;
-  const efforts = capabilities?.reasoningEfforts || [];
-  const activeEffort = efforts.includes(effort) ? effort : efforts.find((value) => value === capabilities?.defaultReasoningEffort) || efforts[0];
-  const acceptsFiles = capabilities?.anyFile || capabilities?.imageInput;
-  function addFiles(incoming: FileList | readonly File[]) {
-    if (busy || !incoming.length) return;
-    const next = [...files, ...Array.from(incoming)];
-    if (!acceptsFiles || next.some((file) => !capabilities?.anyFile && !file.type.startsWith("image/"))) {
-      setError(acceptsFiles ? "当前模型仅支持图片附件" : "当前模型不支持附件");
-      return;
+  function handleSelectProject(nextProjectId: string) {
+    setProject(nextProjectId);
+    // On a blank opened session, move the blank session to the newly chosen workspace.
+    if (view?.model && view.messages.length === 0 && !busy && (!nextProjectId || view.runtime.installed)) {
+      void changeConversation({ action: "open", model: selectedModel, project: nextProjectId });
     }
-    if (next.length > 5 || next.reduce((size, file) => size + file.size, 0) > 8 * 1024 * 1024 || next.some((file) => !file.size)) {
-      setError("每条消息可添加最多 5 个非空文件，合计不超过 8 MiB");
-      return;
-    }
-    setError("");
-    setFiles(next);
   }
-  const operations = { send: "正在生成…", model: "正在切换模型…" };
-  const status = view?.approval ? "等待操作确认" : view?.status ||
-    (view?.operation === "send" || view?.operation === "model" ? operations[view.operation] : "");
 
-  if (view?.signedIn) return (
-    <section className="assistant-workbench" aria-label="AI 工作台"
-      onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragging(true); } }}
-      onDragLeave={(event) => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false); }}
-      onDrop={(event) => { event.preventDefault(); setDragging(false); addFiles(event.dataTransfer.files); }}>
-      <aside className="assistant-sidebar">
-        <h1>AI 工作台</h1>
-        <Button appearance="subtle" disabled={busy || !selectedModel || (!!project && !view.runtime.installed)}
-          onClick={() => void changeConversation({ action: "open", model: selectedModel, project })}>新对话</Button>
-        <Field label="工作范围">
-          <Select value={project} disabled={busy} onChange={(_, data) => setProject(data.value)}>
-            <option value="">网页对话</option>
-            {projects.map((item) => <option key={item.id} value={item.id}>项目助手 · {item.name}</option>)}
-          </Select>
-        </Field>
-        {project && !view.runtime.installed ? <Button disabled={busy || !view.runtime.node} icon={<ArrowDownload24Regular />}
-          onClick={() => void command({ action: "install" })}>安装 DeepSeek Harness</Button> : null}
-        {project && !view.runtime.node ? <Text size={200}>需要 Node.js 24.9 或更新版本。</Text> : null}
-        {view.operation === "install" ? <Button onClick={() => void command({ action: "stop" })}>取消安装</Button> : null}
-        {view.conversations?.length ? <nav className="assistant-sessions" aria-label="会话">
-          {view.conversations.map((item) => <button type="button" key={item.id} title={item.title} disabled={busy}
-            aria-current={view.conversationId === item.id ? "true" : undefined}
-            onClick={() => { if (view.conversationId !== item.id) void changeConversation({ action: "resume", conversationId: item.id }); }}>{item.title}</button>)}
-        </nav> : null}
-        <Button className="assistant-logout" appearance="subtle" disabled={busy} onClick={() => void command({ action: "logout" })}>退出网页登录</Button>
-      </aside>
-      <div className="assistant-conversation" data-empty={view.messages.length === 0}>
-        <header className="assistant-conversation-header">
-          <strong>{view.project || "网页对话"}</strong>
-          {view.model ? <span>当前模型 · {modelList.find((item) => item.value === view.model)?.label || view.model}</span> : null}
-        </header>
-        {error || view.error ? <MessageBar intent="error"><MessageBarBody>{error || view.error}</MessageBarBody></MessageBar> : null}
-        <div className="assistant-transcript" aria-label="对话记录" ref={transcript} onScroll={(event) => {
-          const node = event.currentTarget;
-          followTail.current = node.scrollHeight - node.clientHeight - node.scrollTop < 80;
-        }}>
-          <div className="assistant-column">
-            {view.messages.map((message, index) => (
-              <article className="assistant-message" data-role={message.role} key={index}>
-                <div className="assistant-message-body">
-                  {message.files?.map((name, i) => <span key={i} className="assistant-file">{name}</span>)}
-                  {message.role === "assistant" ? <AssistantReply text={message.text} /> : <div>{message.text}</div>}
-                </div>
-                {message.text ? <Button appearance="subtle" size="small" onClick={() => void copyText(message.text).catch((e) => setError(errorText(e)))}>复制</Button> : null}
-              </article>
-            ))}
-          </div>
-        </div>
-        <div className="assistant-composer-area">
-          {view.messages.length === 0 ? <h2>开始对话</h2> : null}
-          {view.approval ? <Panel title="确认工具操作">
-            <Text>{view.approval.tool} · {view.approval.target}</Text>
-            {view.approval.detail ? <pre className={styles.detail}>{view.approval.detail}</pre> : null}
-            <div className={styles.row}>
-              <Button appearance="primary" disabled={pending} onClick={() => view.approval && void command({ action: "approve", approvalId: view.approval.id, allow: true })}>允许一次</Button>
-              <Button disabled={pending} onClick={() => view.approval && void command({ action: "approve", approvalId: view.approval.id, allow: false })}>拒绝</Button>
-            </div>
-          </Panel> : null}
-          {status ? <Text role="status" size={200} className={styles.hint}>{status}</Text> : null}
-          <form className="assistant-composer" data-dragging={dragging} onSubmit={(event) => void send(event)}>
-            {dragging ? <div className="assistant-drop-hint">将文件拖到这里</div> : null}
-            {files.length ? <div className="assistant-files">{files.map((file, index) => (
-              <span className="assistant-file" key={index}>{file.name}<Button size="small" appearance="subtle" disabled={busy}
-                aria-label={`移除 ${file.name}`} onClick={() => setFiles(files.filter((_, i) => i !== index))}>×</Button></span>
-            ))}</div> : null}
-            <textarea aria-label="消息" value={draft} rows={3} placeholder="发送消息…" disabled={busy}
-              onChange={(event) => setDraft(event.currentTarget.value)} onPaste={(event) => {
-                if (event.clipboardData.files.length) addFiles(event.clipboardData.files);
-              }} onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
-              }} />
-            <div className="assistant-toolbar">
-              <input hidden type="file" ref={inputFiles} multiple accept={capabilities?.anyFile ? undefined : "image/*"}
-                onChange={(event) => { if (event.currentTarget.files) addFiles(event.currentTarget.files); event.currentTarget.value = ""; }} />
-              <Button appearance="subtle" size="small" type="button" icon={<Attach24Regular />} aria-label="添加附件" disabled={busy || !acceptsFiles}
-                title={!acceptsFiles ? "当前模型不支持附件" : "添加附件"} onClick={() => inputFiles.current?.click()} />
-              <Select aria-label="网页模型" value={selectedModel} disabled={busy} onChange={(_, data) => { setModel(data.value); setEffort(""); setThinking(true); }}>
-                {!modelList.some((item) => item.value === selectedModel) && selectedModel ? <option value={selectedModel}>{selectedModel}</option> : null}
-                {modelList.map((item) => <option key={item.value} value={item.value}>{item.label || item.value}</option>)}
-              </Select>
-              {efforts.length ? <Select aria-label="思考强度" disabled={busy} value={activeEffort} onChange={(_, data) => setEffort(data.value)}>
-                {efforts.map((value) => <option key={value} value={value}>{effortLabels[value] || value}</option>)}
-              </Select> : capabilities?.thinking ? <Checkbox label="思考" checked={thinking} disabled={busy} onChange={(_, data) => setThinking(data.checked === true)} /> : null}
-              {canSwitch ? <Button disabled={busy} onClick={() => void command({ action: "switch-model", model: selectedModel })}>切换当前模型</Button> : null}
-              <span className="assistant-toolbar-spacer" />
-              {view.operation === "send" ? <Button icon={<Stop24Regular />} type="button" onClick={() => void command({ action: "stop" })}>停止</Button> :
-                <Button appearance="primary" type="submit" icon={<Send24Regular />} disabled={busy || canSwitch || needsRuntime || !selectedModel || (!draft.trim() && !files.length)}>发送</Button>}
-            </div>
-          </form>
-        </div>
+  function toggleSidebar() {
+    setAnimatingSidebar(true);
+    updatePrefs({ sidebarCollapsed: !prefs.sidebarCollapsed });
+    window.setTimeout(() => setAnimatingSidebar(false), 300);
+  }
+
+  const activeConv = view?.conversations?.find((c) => c.id === view.conversationId);
+  const currentTitle = (view?.conversationId && sessionMeta[view.conversationId]?.customTitle) || activeConv?.title || "新对话";
+  const currentProjectName = view?.project || projects.find((p) => p.id === project)?.name || "";
+  const activeModelLabel = modelList.find((m) => m.value === (view?.model || selectedModel))?.label || view?.model || selectedModel;
+
+  function exportMarkdown() {
+    if (!view || view.messages.length === 0) return;
+    const md = buildMarkdownTranscript(currentTitle, activeModelLabel, currentProjectName, view.messages);
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${(currentTitle || "conversation").replace(/[\\/:*?"<>|]/g, "_")}.md`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function copyTranscript() {
+    if (!view || view.messages.length === 0) return;
+    const md = buildMarkdownTranscript(currentTitle, activeModelLabel, currentProjectName, view.messages);
+    void copyText(md).catch((e) => setError(errorText(e)));
+  }
+
+  // Global DSH shortcuts inside the workbench
+  useEffect(() => {
+    if (!view?.signedIn) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        if (!busy && selectedModel && (!project || view?.runtime.installed)) {
+          void changeConversation({ action: "open", model: selectedModel, project });
+        }
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setAnimatingSidebar(true);
+        updatePrefs({ sidebarCollapsed: !prefs.sidebarCollapsed });
+        window.setTimeout(() => setAnimatingSidebar(false), 300);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && (view?.messages.length ?? 0) > 0) {
+        e.preventDefault();
+        setFindOpen(true);
+        window.setTimeout(() => findInputRef.current?.focus(), 30);
+      } else if (e.key === "Escape") {
+        if (findOpen) {
+          setFindOpen(false);
+          setFindQuery("");
+        } else if (view?.operation === "send") {
+          void command({ action: "stop" });
+        }
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    view?.signedIn,
+    view?.messages.length,
+    view?.operation,
+    view?.runtime.installed,
+    busy,
+    selectedModel,
+    project,
+    prefs.sidebarCollapsed,
+    findOpen,
+    changeConversation,
+    command,
+    updatePrefs,
+  ]);
+
+  const operations: Record<string, string> = { send: "正在生成…", model: "正在切换模型…", install: "正在安装 DeepSeek Harness…" };
+  const statusText = view?.approval
+    ? "等待操作确认"
+    : view?.status || (view?.operation && operations[view.operation]) || "";
+
+  if (!view) {
+    return (
+      <div className="dsh-root" style={{ display: "grid", placeItems: "center" }}>
+        {error ? (
+          <div className="dsh-error-banner" role="alert">{error}</div>
+        ) : (
+          <Spinner label="正在打开智能助手…" />
+        )}
       </div>
-    </section>
-  );
+    );
+  }
+
+  if (!view.signedIn) {
+    return (
+      <AuthScreen
+        account={account}
+        password={password}
+        proxy={proxy}
+        agree={agree}
+        busy={busy}
+        loggingIn={view.operation === "login"}
+        error={error || view.error}
+        onAccountChange={setAccount}
+        onPasswordChange={setPassword}
+        onProxyChange={setProxy}
+        onAgreeChange={setAgree}
+        onSubmit={signIn}
+        onCancelLogin={() => void command({ action: "stop" })}
+      />
+    );
+  }
+
+  const isHero = view.messages.length === 0;
+  const sidebarTrack = prefs.sidebarCollapsed ? "56px" : `${prefs.sidebarWidth}px`;
+  const suggestions = project ? HERO_PROJECT_SUGGESTIONS : HERO_WEB_SUGGESTIONS;
 
   return (
-    <PageShell title="AI 工作台" subtitle="太极AI 网页对话" className={styles.canvas}>
-      {error || view?.error ? <MessageBar intent="error"><MessageBarBody>{error || view?.error}</MessageBarBody></MessageBar> : null}
-      {!view && !error ? <Spinner label="正在打开工作台…" /> : null}
-      {view && !view.signedIn ? (
-        <Panel title="登录太极AI">
-          <form className={styles.form} onSubmit={signIn} autoComplete="off">
-            <Field label="网页账号" required>
-              <Input value={account} disabled={busy} onChange={(_, data) => setAccount(data.value)} />
-            </Field>
-            <Field label="网页密码" required>
-              <Input type="password" value={password} disabled={busy} onChange={(_, data) => setPassword(data.value)} />
-            </Field>
-            <Checkbox label="我已阅读并同意太极AI 网页的用户协议和隐私政策" checked={agree} disabled={busy}
-              onChange={(_, data) => setAgree(data.checked === true)} />
-            <details>
-              <summary>网络设置</summary>
-              <Field label="HTTP 代理地址" hint="可选，留空时使用应用的网络环境">
-                <Input value={proxy} placeholder="http://127.0.0.1:端口" disabled={busy} onChange={(_, data) => setProxy(data.value)} />
-              </Field>
-            </details>
-            <div className={styles.row}>
-              <Button type="submit" appearance="primary" disabled={busy || !account.trim() || !password || !agree}>
-                {view.operation === "login" ? "正在登录…" : "登录网页账号"}
-              </Button>
-              {view.operation === "login" ? <Button onClick={() => void command({ action: "stop" })}>取消</Button> : null}
+    <section
+      className="dsh-root"
+      aria-label="智能助手"
+      data-font-size={String(prefs.fontSize)}
+      data-column-width={prefs.columnWidth}
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes("Files")) {
+          event.preventDefault();
+          setDragging(true);
+        }
+      }}
+      onDragLeave={(event) => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+          setDragging(false);
+        }
+      }}
+      onDrop={(event) => {
+        event.preventDefault();
+        setDragging(false);
+        addFiles(event.dataTransfer.files);
+      }}
+    >
+      <div
+        className="dsh-frame"
+        data-animating={animatingSidebar ? "true" : undefined}
+        style={{ gridTemplateColumns: `${sidebarTrack} minmax(0, 1fr)` }}
+      >
+        <AssistantSidebar
+          view={view}
+          projects={projects}
+          selectedModel={selectedModel}
+          activeProjectId={project}
+          busy={busy}
+          prefs={prefs}
+          sessionMeta={sessionMeta}
+          onToggleCollapse={toggleSidebar}
+          onResizeWidth={(w) => updatePrefs({ sidebarWidth: w })}
+          onNewConversation={(targetProjectId) => {
+            const nextProj = targetProjectId !== undefined ? targetProjectId : project;
+            if (targetProjectId !== undefined) setProject(targetProjectId);
+            void changeConversation({ action: "open", model: selectedModel, project: nextProj });
+          }}
+          onResumeConversation={(id) => void changeConversation({ action: "resume", conversationId: id })}
+          onSelectProject={handleSelectProject}
+          onUpdatePrefs={updatePrefs}
+          onUpdateSessionMeta={updateSessionMeta}
+          onInstallRuntime={() => void command({ action: "install" })}
+          onCancelInstall={() => void command({ action: "stop" })}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onLogout={() => void command({ action: "logout" })}
+        />
+
+        <div className="dsh-center-col">
+          <div className="dsh-main-panel">
+            {/* Persistent Conversation Header */}
+            <header className="dsh-header" data-blank={isHero ? "true" : undefined}>
+              <div className="dsh-header-leading">
+                {prefs.sidebarCollapsed && (
+                  <>
+                    <button
+                      type="button"
+                      className="dsh-icon-btn"
+                      aria-label="展开会话栏"
+                      onClick={toggleSidebar}
+                    >
+                      <PanelLeftIcon size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="dsh-icon-btn"
+                      aria-label="新对话"
+                      disabled={busy || !selectedModel || (!!project && !view.runtime.installed)}
+                      onClick={() => void changeConversation({ action: "open", model: selectedModel, project })}
+                    >
+                      <NewChatIcon size={15} />
+                    </button>
+                  </>
+                )}
+
+                {!isHero && (
+                  <div className="dsh-crumbs">
+                    <span className="dsh-crumb-workspace">
+                      <strong>{currentProjectName || "网页对话"}</strong>
+                    </span>
+                    <span className="dsh-crumb-sep">/</span>
+                    <span className="dsh-crumb-title" title={currentTitle}>
+                      {currentTitle}
+                    </span>
+                    {view.model && (
+                      <span className="dsh-model-pill">当前模型 · {activeModelLabel}</span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="dsh-header-utilities">
+                {!isHero && (
+                  <>
+                    <button
+                      type="button"
+                      className="dsh-icon-btn"
+                      aria-label="会话内查找"
+                      title="会话内查找 (Ctrl+F)"
+                      onClick={() => {
+                        setFindOpen((prev) => !prev);
+                        window.setTimeout(() => findInputRef.current?.focus(), 30);
+                      }}
+                    >
+                      <SearchIcon size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className="dsh-icon-btn"
+                      aria-label="导出 Markdown"
+                      title="导出 Markdown"
+                      onClick={exportMarkdown}
+                    >
+                      <DownloadIcon size={15} />
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="dsh-icon-btn"
+                  aria-label="切换会话详情"
+                  title="会话详情与工具检查器"
+                  aria-pressed={prefs.inspectorOpen}
+                  onClick={() => updatePrefs({ inspectorOpen: !prefs.inspectorOpen })}
+                >
+                  <PanelRightIcon size={16} />
+                </button>
+              </div>
+            </header>
+
+            {findOpen && !isHero && (
+              <div className="dsh-find-bar">
+                <SearchIcon size={14} />
+                <input
+                  ref={findInputRef}
+                  value={findQuery}
+                  placeholder="在当前对话中查找关键字…"
+                  aria-label="会话内查找输入"
+                  onChange={(e) => setFindQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setFindOpen(false);
+                      setFindQuery("");
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="dsh-icon-btn"
+                  aria-label="关闭查找"
+                  onClick={() => {
+                    setFindOpen(false);
+                    setFindQuery("");
+                  }}
+                >
+                  <CloseIcon size={12} />
+                </button>
+              </div>
+            )}
+
+            {(error || view.error) && (
+              <div className="dsh-error-banner" role="alert">
+                {error || view.error}
+              </div>
+            )}
+
+            <div className="dsh-stage" data-hero={isHero ? "true" : undefined}>
+              {isHero ? (
+                <div className="dsh-hero-stack">
+                  <div className="dsh-hero-headline">
+                    <span className="dsh-fish-hitbox">
+                      <FishLogo size={28} className="dsh-fish" />
+                    </span>
+                    <span>开始对话</span>
+                    <span className="dsh-hero-badge">
+                      {view.runtime.installed ? `DSH v${view.runtime.version}` : "Harness"}
+                    </span>
+                  </div>
+
+                  <WorkspaceChipRow
+                    projects={projects}
+                    activeProjectId={project}
+                    locked={false}
+                    view={view}
+                    busy={busy}
+                    onSelectProject={handleSelectProject}
+                    onInstallRuntime={() => void command({ action: "install" })}
+                  />
+                </div>
+              ) : (
+                <ChatMessageFlow
+                  messages={view.messages}
+                  isStreaming={view.operation === "send"}
+                  isStopped={view.status === "已停止"}
+                  statusText={statusText}
+                  autoExpandThinking={prefs.autoExpandThinking}
+                  findQuery={findQuery}
+                  onError={setError}
+                  onQuoteToDraft={(quoted) => {
+                    const snippet = quoted
+                      .split("\n")
+                      .slice(0, 6)
+                      .map((line) => `> ${line}`)
+                      .join("\n");
+                    setDraft((prev) => (prev ? `${prev}\n\n${snippet}\n\n` : `${snippet}\n\n`));
+                    textareaRef.current?.focus();
+                  }}
+                  onEditResend={(text) => {
+                    setDraft(text);
+                    textareaRef.current?.focus();
+                  }}
+                  onRegenerate={(promptText) => void sendText(promptText)}
+                  canRegenerate={!busy && !canSwitch && !needsRuntime && !!selectedModel}
+                />
+              )}
+
+              <ComposerBar
+                variant={isHero ? "hero" : "docked"}
+                view={view}
+                projects={projects}
+                selectedModel={selectedModel}
+                activeProjectId={project}
+                canSwitchModel={canSwitch}
+                needsRuntime={needsRuntime}
+                busy={busy}
+                pending={pending}
+                encoding={encoding}
+                capabilities={capabilities}
+                efforts={efforts}
+                activeEffort={activeEffort}
+                thinking={thinking}
+                acceptsFiles={acceptsFiles}
+                draft={draft}
+                files={files}
+                sendShortcut={prefs.sendShortcut}
+                statusText={statusText}
+                textareaRef={textareaRef}
+                onDraftChange={setDraft}
+                onAddFiles={addFiles}
+                onRemoveFile={(index) => setFiles(files.filter((_, i) => i !== index))}
+                onSelectModel={(value) => {
+                  setModel(value);
+                  setEffort("");
+                  setThinking(true);
+                }}
+                onSwitchModel={() => void command({ action: "switch-model", model: selectedModel })}
+                onSelectEffort={setEffort}
+                onToggleThinking={setThinking}
+                onSelectProject={handleSelectProject}
+                onSend={(e) => void sendText(undefined, e)}
+                onStop={() => void command({ action: "stop" })}
+                onApprove={(id, allow) => void command({ action: "approve", approvalId: id, allow })}
+                onNewConversation={() => void changeConversation({ action: "open", model: selectedModel, project })}
+                onExportMarkdown={exportMarkdown}
+                onInstallRuntime={() => void command({ action: "install" })}
+              />
+
+              {isHero && (
+                <div className="dsh-hero-suggestions">
+                  {suggestions.map((text) => (
+                    <button
+                      key={text}
+                      type="button"
+                      className="dsh-suggestion-pill"
+                      disabled={busy}
+                      onClick={() => {
+                        setDraft(text);
+                        textareaRef.current?.focus();
+                      }}
+                    >
+                      {text}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
-          </form>
-        </Panel>
-      ) : null}
-    </PageShell>
+          </div>
+
+          {prefs.inspectorOpen && (
+            <SessionInspector
+              view={view}
+              activeProjectName={currentProjectName}
+              activeModelLabel={activeModelLabel}
+              busy={busy}
+              onClose={() => updatePrefs({ inspectorOpen: false })}
+              onExportMarkdown={exportMarkdown}
+              onCopyTranscript={copyTranscript}
+              onInstallRuntime={() => void command({ action: "install" })}
+              onCancelInstall={() => void command({ action: "stop" })}
+            />
+          )}
+        </div>
+      </div>
+
+      {dragging && (
+        <div className="dsh-drop-overlay" role="status">
+          <DropFileIllustration />
+          <div className="dsh-drop-title">松开以添加附件</div>
+          <div className="dsh-drop-desc">
+            {acceptsFiles ? "支持拖拽或粘贴，最多 5 个文件，合计不超过 8 MiB" : "当前所选模型暂不支持附件"}
+          </div>
+        </div>
+      )}
+
+      <SettingsModal
+        open={settingsOpen}
+        prefs={prefs}
+        onUpdatePrefs={updatePrefs}
+        onClose={() => setSettingsOpen(false)}
+      />
+    </section>
   );
 }
