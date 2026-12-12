@@ -33,285 +33,14 @@ const (
 	maxGlobResults  = 200
 	maxGrepMatches  = 80
 	maxGrepFileSize = 1 << 20
-	maxUploadSize   = 8 << 20
+	maxUploadSize   = 5 << 20
 )
-
-type toolSpec struct {
-	Type     string       `json:"type"`
-	Function toolFunction `json:"function"`
-}
-
-type toolFunction struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	Parameters  map[string]any `json:"parameters"`
-}
 
 type toolResult struct {
 	Target      string
 	Summary     string
 	Output      string
 	AttachFiles []taijiweb.File
-}
-
-func toolCatalog() []toolSpec {
-	return []toolSpec{
-		{
-			Type: "function",
-			Function: toolFunction{
-				Name:        "read",
-				Description: "读取当前项目内的文件内容。文本文件返回带行号内容；图片/文档或设置 upload=true 时，在当前模型支持的情况下通过文件上传通道直接传给模型读取。",
-				Parameters: map[string]any{
-					"type":     "object",
-					"required": []string{"file_path"},
-					"properties": map[string]any{
-						"file_path": map[string]any{"type": "string", "description": "项目内相对路径"},
-						"offset":    map[string]any{"type": "integer", "description": "起始行号（从 1 开始）"},
-						"limit":     map[string]any{"type": "integer", "description": "最大读取行数（默认 200，上限 400）"},
-						"upload":    map[string]any{"type": "boolean", "description": "设为 true 时尝试通过中转站文件上传接口直接上传给模型阅读"},
-					},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: toolFunction{
-				Name:        "list_dir",
-				Description: "列出当前项目指定目录下的子目录与文件（遵循项目排除规则）。",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"path": map[string]any{"type": "string", "description": "项目内目录相对路径，留空表示项目根目录"},
-					},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: toolFunction{
-				Name:        "glob",
-				Description: "按通配符模式搜索当前项目中的文件路径（支持 *、**、?）。",
-				Parameters: map[string]any{
-					"type":     "object",
-					"required": []string{"pattern"},
-					"properties": map[string]any{
-						"pattern": map[string]any{"type": "string", "description": "匹配模式，如 **/*.go 或 src/*.ts"},
-						"path":    map[string]any{"type": "string", "description": "限定搜索的项目内子目录"},
-					},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: toolFunction{
-				Name:        "grep",
-				Description: "在当前项目文本文件中搜索正则表达式或关键字，返回文件路径、行号与匹配行内容。",
-				Parameters: map[string]any{
-					"type":     "object",
-					"required": []string{"pattern"},
-					"properties": map[string]any{
-						"pattern":          map[string]any{"type": "string", "description": "正则表达式或文本关键字"},
-						"path":             map[string]any{"type": "string", "description": "限定搜索的文件或目录相对路径"},
-						"glob":             map[string]any{"type": "string", "description": "文件名过滤模式，如 *.go"},
-						"case_insensitive": map[string]any{"type": "boolean", "description": "是否忽略大小写"},
-					},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: toolFunction{
-				Name:        "write",
-				Description: "在当前项目内创建或覆盖文件（需桌面端单次确认）。",
-				Parameters: map[string]any{
-					"type":     "object",
-					"required": []string{"file_path", "content"},
-					"properties": map[string]any{
-						"file_path": map[string]any{"type": "string", "description": "项目内相对路径"},
-						"content":   map[string]any{"type": "string", "description": "完整文件内容"},
-					},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: toolFunction{
-				Name:        "edit",
-				Description: "对当前项目内已有文件执行精确文本替换（需桌面端单次确认）。",
-				Parameters: map[string]any{
-					"type":     "object",
-					"required": []string{"file_path", "old_string", "new_string"},
-					"properties": map[string]any{
-						"file_path":   map[string]any{"type": "string", "description": "项目内相对路径"},
-						"old_string":  map[string]any{"type": "string", "description": "待替换的原文片段"},
-						"new_string":  map[string]any{"type": "string", "description": "替换后的文本"},
-						"replace_all": map[string]any{"type": "boolean", "description": "是否替换全部匹配项"},
-					},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: toolFunction{
-				Name:        "todo_write",
-				Description: "更新当前会话的任务清单，向界面展示任务执行进度。",
-				Parameters: map[string]any{
-					"type":     "object",
-					"required": []string{"todos"},
-					"properties": map[string]any{
-						"todos": map[string]any{
-							"type": "array",
-							"items": map[string]any{
-								"type":     "object",
-								"required": []string{"id", "content", "status"},
-								"properties": map[string]any{
-									"id":      map[string]any{"type": "string"},
-									"content": map[string]any{"type": "string"},
-									"status":  map[string]any{"type": "string", "enum": []string{"pending", "in_progress", "completed"}},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: toolFunction{
-				Name:        "gs_list_peers",
-				Description: "查询已授权给 AI 接入的配对设备列表与在线状态。",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"online": map[string]any{"type": "boolean"},
-						"cursor": map[string]any{"type": "integer"},
-					},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: toolFunction{
-				Name:        "gs_list_projects",
-				Description: "查询授权的本机与对端共享项目及映射关系。",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"peer_id": map[string]any{"type": "string"},
-						"cursor":  map[string]any{"type": "integer"},
-					},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: toolFunction{
-				Name:        "gs_list_remote_files",
-				Description: "浏览已授权对端共享项目中的目录元数据。",
-				Parameters: map[string]any{
-					"type":     "object",
-					"required": []string{"peer_id", "remote_project_id"},
-					"properties": map[string]any{
-						"peer_id":           map[string]any{"type": "string"},
-						"remote_project_id": map[string]any{"type": "string"},
-						"path":              map[string]any{"type": "string"},
-						"cursor":            map[string]any{"type": "integer"},
-					},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: toolFunction{
-				Name:        "gs_host_metrics",
-				Description: "读取已授权设备的聚合主机指标（CPU、内存、磁盘、网络）。",
-				Parameters: map[string]any{
-					"type":       "object",
-					"required":   []string{"peer_id"},
-					"properties": map[string]any{"peer_id": map[string]any{"type": "string"}},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: toolFunction{
-				Name:        "gs_sync_preview",
-				Description: "生成授权项目同步差异预览任务（需使用当前 local_project_id）。",
-				Parameters: map[string]any{
-					"type":     "object",
-					"required": []string{"peer_id", "local_project_id", "remote_project_id", "direction"},
-					"properties": map[string]any{
-						"peer_id":           map[string]any{"type": "string"},
-						"local_project_id":  map[string]any{"type": "string"},
-						"remote_project_id": map[string]any{"type": "string"},
-						"direction":         map[string]any{"type": "string", "enum": []string{"push", "pull"}},
-						"selections":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-						"exclusions":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-						"mirror":            map[string]any{"type": "boolean"},
-					},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: toolFunction{
-				Name:        "gs_sync_execute",
-				Description: "提交已生成的同步预览（将触发展示与桌面/对端确认）。",
-				Parameters: map[string]any{
-					"type":     "object",
-					"required": []string{"preview_id", "request_id"},
-					"properties": map[string]any{
-						"preview_id": map[string]any{"type": "string"},
-						"request_id": map[string]any{"type": "string"},
-					},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: toolFunction{
-				Name:        "gs_send",
-				Description: "发送当前项目内的文件或目录到对端设备（需桌面与对端确认）。",
-				Parameters: map[string]any{
-					"type":     "object",
-					"required": []string{"peer_id", "local_project_id", "path", "request_id"},
-					"properties": map[string]any{
-						"peer_id":          map[string]any{"type": "string"},
-						"local_project_id": map[string]any{"type": "string"},
-						"path":             map[string]any{"type": "string"},
-						"request_id":       map[string]any{"type": "string"},
-					},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: toolFunction{
-				Name:        "gs_job_status",
-				Description: "查询同步/扫描/发送任务进度与结果。",
-				Parameters: map[string]any{
-					"type":     "object",
-					"required": []string{"job_id"},
-					"properties": map[string]any{
-						"job_id": map[string]any{"type": "string"},
-						"cursor": map[string]any{"type": "integer"},
-					},
-				},
-			},
-		},
-		{
-			Type: "function",
-			Function: toolFunction{
-				Name:        "gs_job_cancel",
-				Description: "取消进行中的任务或作废预览。",
-				Parameters: map[string]any{
-					"type":       "object",
-					"required":   []string{"job_id"},
-					"properties": map[string]any{"job_id": map[string]any{"type": "string"}},
-				},
-			},
-		},
-	}
 }
 
 func (m *Manager) executeTool(ctx context.Context, workspace Workspace, capabilities taijiweb.Capabilities, name string, args json.RawMessage) (toolResult, error) {
@@ -376,9 +105,9 @@ func (m *Manager) toolRead(ctx context.Context, workspace Workspace, capabilitie
 	}
 
 	isUploadFormat, mimeType := detectUploadFileType(rel)
-	if input.Upload || isUploadFormat {
+	if input.Upload || isUploadFormat || (capabilities.AnyFile && info.Size() > maxReadBytes) {
 		if info.Size() <= 0 || info.Size() > maxUploadSize {
-			return toolResult{}, errors.New("上传读取的文件必须非空且不超过 8 MiB")
+			return toolResult{}, errors.New("上传读取的文件必须非空且不超过 5 MiB")
 		}
 		isImage := strings.HasPrefix(mimeType, "image/")
 		canUpload := capabilities.AnyFile || (isImage && capabilities.ImageInput)
@@ -388,7 +117,10 @@ func (m *Manager) toolRead(ctx context.Context, workspace Workspace, capabilitie
 				return toolResult{}, err
 			}
 			if mimeType == "" {
-				mimeType = http.DetectContentType(data)
+				mimeType, _, _ = strings.Cut(http.DetectContentType(data), ";")
+				if mimeType == "" || mimeType == "application/octet-stream" {
+					mimeType = "text/plain"
+				}
 			}
 			encoded := "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data)
 			fileName := filepath.Base(rel)
@@ -469,13 +201,31 @@ func (m *Manager) toolListDir(ctx context.Context, workspace Workspace, raw json
 	}
 	m.setStatus(ctx, "浏览目录 "+targetLabel)
 
+	lines, err := listDirLines(workspace, relDir, maxListEntries)
+	if err != nil {
+		return toolResult{}, err
+	}
+	if len(lines) == 0 {
+		return toolResult{Target: targetLabel, Summary: "空目录", Output: "(空目录)"}, nil
+	}
+	return toolResult{
+		Target:  targetLabel,
+		Summary: fmt.Sprintf("列出 %d 项", len(lines)),
+		Output:  strings.Join(lines, "\n"),
+	}, nil
+}
+
+func listDirLines(workspace Workspace, relDir string, maxEntries int) ([]string, error) {
+	if workspace.Root == "" {
+		return nil, errors.New("未选择本机项目")
+	}
 	absDir := workspace.Root
 	if relDir != "" {
 		absDir = filepath.Join(workspace.Root, filepath.FromSlash(relDir))
 	}
 	entries, err := os.ReadDir(absDir)
 	if err != nil {
-		return toolResult{}, err
+		return nil, err
 	}
 	sort.Slice(entries, func(i, j int) bool {
 		di, dj := entries[i].IsDir(), entries[j].IsDir()
@@ -506,19 +256,99 @@ func (m *Manager) toolListDir(ctx context.Context, workspace Workspace, raw json
 			}
 			lines = append(lines, fmt.Sprintf("%s (%d B)", entry.Name(), size))
 		}
-		if len(lines) >= maxListEntries {
+		if maxEntries > 0 && len(lines) >= maxEntries {
 			lines = append(lines, "...(条目过多，已截断)")
 			break
 		}
 	}
-	if len(lines) == 0 {
-		return toolResult{Target: targetLabel, Summary: "空目录", Output: "(空目录)"}, nil
+	return lines, nil
+}
+
+func collectProjectUploadSnapshot(workspace Workspace) ([]taijiweb.File, string) {
+	rootLines, err := listDirLines(workspace, "", 80)
+	if err != nil {
+		return nil, ""
 	}
-	return toolResult{
-		Target:  targetLabel,
-		Summary: fmt.Sprintf("列出 %d 项", len(lines)),
-		Output:  strings.Join(lines, "\n"),
-	}, nil
+	var tree strings.Builder
+	tree.WriteString("Project: " + workspace.Name + "\n\nRoot entries:\n")
+	for _, line := range rootLines {
+		tree.WriteString(line + "\n")
+		if dirName, ok := strings.CutSuffix(line, "/"); ok && tree.Len() < 16*1024 {
+			if subLines, subErr := listDirLines(workspace, dirName, 25); subErr == nil && len(subLines) > 0 {
+				for _, sub := range subLines {
+					tree.WriteString("  " + dirName + "/" + sub + "\n")
+				}
+			}
+		}
+	}
+
+	files := []taijiweb.File{{
+		Name: "project-tree.txt",
+		Data: "data:text/plain;base64," + base64.StdEncoding.EncodeToString([]byte(tree.String())),
+	}}
+	totalBytes := tree.Len()
+	summaryLines := []string{fmt.Sprintf("project-tree.txt (%d B)", tree.Len())}
+
+	root, err := os.OpenRoot(workspace.Root)
+	if err != nil {
+		return files, strings.Join(summaryLines, "\n")
+	}
+	defer root.Close()
+
+	candidates := []string{
+		"README.md",
+		"README_zh.md",
+		"AGENTS.md",
+		"go.mod",
+		"rewrite/go.mod",
+		"package.json",
+		"rewrite/frontend/package.json",
+		"Cargo.toml",
+		"pyproject.toml",
+		"CHANGELOG.md",
+	}
+	const maxSnapshotFiles = 5
+	const maxSnapshotFileBytes = 256 << 10
+	const maxSnapshotTotalBytes = 3 << 20
+
+	for _, rel := range candidates {
+		if len(files) >= maxSnapshotFiles {
+			break
+		}
+		checkedRel, err := workspace.file(rel)
+		if err != nil {
+			continue
+		}
+		local, err := engine.RootSafe(root, checkedRel)
+		if err != nil {
+			continue
+		}
+		info, err := root.Stat(local)
+		if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxSnapshotFileBytes {
+			continue
+		}
+		if totalBytes+int(info.Size()) > maxSnapshotTotalBytes {
+			continue
+		}
+		data, err := readBoundedRootFile(root, local, maxSnapshotFileBytes)
+		if err != nil || bytes.IndexByte(data, 0) >= 0 {
+			continue
+		}
+		mimeType := "text/plain"
+		if strings.HasSuffix(strings.ToLower(checkedRel), ".md") {
+			mimeType = "text/markdown"
+		} else if strings.HasSuffix(strings.ToLower(checkedRel), ".json") {
+			mimeType = "application/json"
+		}
+		uploadName := strings.ReplaceAll(checkedRel, "/", "__")
+		files = append(files, taijiweb.File{
+			Name: uploadName,
+			Data: "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data),
+		})
+		totalBytes += len(data)
+		summaryLines = append(summaryLines, fmt.Sprintf("%s -> %s (%d B)", checkedRel, uploadName, len(data)))
+	}
+	return files, strings.Join(summaryLines, "\n")
 }
 
 func (m *Manager) toolGlob(ctx context.Context, workspace Workspace, raw json.RawMessage) (toolResult, error) {

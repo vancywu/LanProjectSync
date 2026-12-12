@@ -270,6 +270,12 @@ func TestBuiltinProjectToolsWithoutExternalRuntime(t *testing.T) {
 			}
 			return delta("GENERALSTORE_TOOL_CALL\n{\"name\":\"glob\",\"arguments\":{\"pattern\":\"**/*.md\"}}")
 		}
+		if strings.Contains(prompt, "REPEATED_TOOL_TURN") {
+			if strings.Contains(prompt, "fixture.txt (") {
+				return delta("REPEATED_OK")
+			}
+			return delta(" \u200b<think>查看目录\n</think>\nGENERALSTORE_TOOL_CALL\n{\"name\":\"list_dir\",\"arguments\":{\"path\":\"\"}}GENERALSTORE_TOOL_CALL\n{\"name\":\"list_dir\",\"arguments\":{\"path\":\"\"}}")
+		}
 		if strings.Contains(prompt, "LOCAL-FILE-873") {
 			return delta("READ_OK")
 		}
@@ -297,6 +303,7 @@ func TestBuiltinProjectToolsWithoutExternalRuntime(t *testing.T) {
 	}
 
 	runTurn("READ_TURN", "READ_OK")
+	runTurn("REPEATED_TOOL_TURN", "REPEATED_OK")
 	runTurn("SEARCH_TURN", "SEARCH_OK")
 
 	// Approved write
@@ -431,5 +438,46 @@ func TestBuiltinProjectCallsGeneralStoreMCP(t *testing.T) {
 	view := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
 	if view.Error != "" || lastReply(view) != "DESKTOP_MCP_OK" {
 		t.Fatalf("desktop MCP result was not returned to the model: %+v", view)
+	}
+}
+
+func TestBuiltinProjectAnyFileUploadsSnapshotOnFirstTurn(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# SampleProject\nCore Go & React app\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/sample\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var uploaded []taijiweb.File
+	mock := &fixtureWeb{reply: func(ctx context.Context, _, system, prompt string, delta func(string) error) error {
+		if !strings.Contains(system, "README.md") {
+			return errors.New("expected root listing in system instructions")
+		}
+		uploaded = taijiweb.TurnOptionsFrom(ctx).Files
+		return delta("SNAPSHOT_ANALYZED")
+	}}
+
+	m, changes := managerFixture(t, t.TempDir(), mock)
+	m.view.Models = []taijiweb.Model{{ID: "file-model", Attr: struct {
+		Capabilities taijiweb.Capabilities `json:"capabilities"`
+	}{Capabilities: taijiweb.Capabilities{AnyFile: true}}}}
+
+	if err := m.Open("file-model", Workspace{ID: "p1", Name: "SampleProject", Root: root}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Send("分析当前项目"); err != nil {
+		t.Fatal(err)
+	}
+	view := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
+	if view.Error != "" || lastReply(view) != "SNAPSHOT_ANALYZED" {
+		t.Fatalf("unexpected reply: %+v", view)
+	}
+	if len(uploaded) < 3 {
+		t.Fatalf("expected project-tree.txt + README.md + go.mod uploaded, got %+v", uploaded)
+	}
+	if len(view.Messages[len(view.Messages)-1].Tools) == 0 || view.Messages[len(view.Messages)-1].Tools[0].Name != "upload_context" {
+		t.Fatalf("expected upload_context trace, got %+v", view.Messages[len(view.Messages)-1].Tools)
 	}
 }

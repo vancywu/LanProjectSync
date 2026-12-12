@@ -48,7 +48,7 @@ func TestGatewayTranslatesWebChat(t *testing.T) {
 				SystemPrompt string
 			}
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.SessionID != created.Load() ||
-				request.Text != "相连" || request.SystemPrompt != "用中文回复" {
+				!strings.Contains(request.Text, "相连") || !strings.Contains(request.Text, "用中文回复") || request.SystemPrompt != "用中文回复" {
 				t.Error("incorrect web conversation payload")
 			}
 			w.Header().Set("Content-Type", "text/event-stream")

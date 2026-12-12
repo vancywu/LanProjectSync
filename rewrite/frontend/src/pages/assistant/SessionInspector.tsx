@@ -104,7 +104,9 @@ export default function SessionInspector({
             {isProjectMode ? (
               <>
                 <div style={{ color: "var(--dsw-alias-label-secondary)" }}>
-                  文件读写受项目排除规则限制，修改操作需单次桌面确认；在支持附件的模型下，`read` 可通过中转站文件上传通道直接上传图片或文档给模型读取。
+                  {caps?.anyFile
+                    ? "文件读写受项目排除规则限制，修改操作需单次桌面确认；当前模型支持任意文件上传，首轮会自动上传项目核心文件并支持 read 上传完整文档供模型直接解析。"
+                    : "文件读写受项目排除规则限制，修改操作需单次桌面确认；当前模型在本地通过 read/list_dir/glob/grep 读取项目代码，仅图片附件或切换至支持全格式文件上传的模型时经中转站文件通道解析。"}
                 </div>
                 <div className="dsh-tag-list">
                   {LOCAL_TOOLS.map((t) => (

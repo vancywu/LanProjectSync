@@ -31,6 +31,21 @@ func (m *Manager) sendBuiltinAgent(
 	m.mu.Unlock()
 
 	pendingFiles := options.Files
+	uploadedSnapshot := false
+	if capabilities.AnyFile && len(pendingFiles) == 0 && len(historySnapshot) == 1 {
+		if snapshotFiles, snapshotSummary := collectProjectUploadSnapshot(workspace); len(snapshotFiles) > 0 {
+			pendingFiles = snapshotFiles
+			uploadedSnapshot = true
+			m.upsertToolTrace(ctx, ToolTrace{
+				ID:      "upload_" + rand.Text(),
+				Name:    "upload_context",
+				Target:  "项目核心文件",
+				Status:  "done",
+				Summary: fmt.Sprintf("已通过中转站上传 %d 个项目文件", len(snapshotFiles)),
+				Output:  snapshotSummary,
+			})
+		}
+	}
 	for step := 0; step < maxAgentSteps; step++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -38,9 +53,13 @@ func (m *Manager) sendBuiltinAgent(
 		m.mu.Lock()
 		model := m.view.Model
 		todos := append([]TodoItem{}, m.todos...)
+		preText := ""
+		if n := len(m.view.Messages); n > 0 {
+			preText = m.view.Messages[n-1].Text
+		}
 		m.mu.Unlock()
 
-		systemPrompt, prompt := buildAgentPrompts(workspace, capabilities, todos, historySnapshot)
+		systemPrompt, prompt := buildAgentPrompts(workspace, capabilities, uploadedSnapshot && step == 0, todos, historySnapshot)
 		stepOpts := taijiweb.TurnOptions{
 			Thinking: options.Thinking,
 			Effort:   options.Effort,
@@ -65,10 +84,17 @@ func (m *Manager) sendBuiltinAgent(
 			return nil
 		}
 
-		// Surface any <think> block that preceded the tool decision.
-		if thought != "" {
-			m.addText(ctx, thought+"\n")
+		// Ensure raw tool protocol payload never remains in the visible assistant bubble.
+		m.mu.Lock()
+		if n := len(m.view.Messages); n > 0 {
+			nextText := preText
+			if thought != "" {
+				nextText += thought + "\n"
+			}
+			m.view.Messages[n-1].Text = nextText
 		}
+		m.mu.Unlock()
+		m.changed()
 
 		callID := "call_" + rand.Text()
 		argsStr := string(decision.Arguments)
@@ -149,14 +175,17 @@ func (m *Manager) completeStep(ctx context.Context, client webChat, model, syste
 				thinkClosed = true
 				thoughtPart := cur[:idx+8] + "\n"
 				rest := strings.TrimLeftFunc(cur[idx+8:], func(r rune) bool { return unicode.IsSpace(r) || r == '\u200b' })
+				m.addText(ctx, thoughtPart)
+				buffered.Reset()
 				if rest == "" {
 					return ctx.Err()
 				}
+				buffered.WriteString(rest)
 				if couldBeToolCall(rest) {
 					return ctx.Err()
 				}
 				decidedStream = true
-				m.addText(ctx, thoughtPart+rest)
+				m.addText(ctx, rest)
 				buffered.Reset()
 			}
 			return ctx.Err()
@@ -222,8 +251,8 @@ func parseModelStep(reply string) (thought string, decision parsedToolDecision, 
 		}
 	}
 
-	first, payload, hasPayload := strings.Cut(cleaned, "\n")
-	if strings.TrimSpace(first) != toolMarker || !hasPayload {
+	payload, found := extractToolCallPayload(cleaned)
+	if !found {
 		return thought, parsedToolDecision{}, false, nil
 	}
 
@@ -234,7 +263,8 @@ func parseModelStep(reply string) (thought string, decision parsedToolDecision, 
 			payload = strings.TrimSpace(strings.TrimSuffix(payload, "```"))
 		}
 	}
-	if json.Unmarshal([]byte(payload), &decision) != nil || strings.TrimSpace(decision.Name) == "" {
+	dec := json.NewDecoder(strings.NewReader(payload))
+	if dec.Decode(&decision) != nil || strings.TrimSpace(decision.Name) == "" {
 		return thought, parsedToolDecision{}, false, errors.New("模型返回了无法解析的工具调用参数")
 	}
 	if len(decision.Arguments) == 0 {
@@ -243,28 +273,58 @@ func parseModelStep(reply string) (thought string, decision parsedToolDecision, 
 	return thought, decision, true, nil
 }
 
-func buildAgentPrompts(workspace Workspace, capabilities taijiweb.Capabilities, todos []TodoItem, history []agentMessage) (string, string) {
-	catalog, _ := json.Marshal(toolCatalog())
+func extractToolCallPayload(cleaned string) (string, bool) {
+	first, payload, hasPayload := strings.Cut(cleaned, "\n")
+	if strings.TrimSpace(first) == toolMarker && hasPayload {
+		return payload, true
+	}
+	if idx := strings.Index(cleaned, "\n"+toolMarker+"\n"); idx >= 0 {
+		return cleaned[idx+len("\n"+toolMarker+"\n"):], true
+	}
+	if idx := strings.Index(cleaned, "\n"+toolMarker+"\r\n"); idx >= 0 {
+		return cleaned[idx+len("\n"+toolMarker+"\r\n"):], true
+	}
+	return "", false
+}
+
+func buildAgentPrompts(workspace Workspace, capabilities taijiweb.Capabilities, uploadedSnapshot bool, todos []TodoItem, history []agentMessage) (string, string) {
 	var sys strings.Builder
-	sys.WriteString("你是集成在 GeneralStore 中的智能项目助手。")
+	sys.WriteString("你是集成在 GeneralStore 桌面端中的本机项目助手运行时。")
 	sys.WriteString(fmt.Sprintf("当前工作区为本机项目「%s」（项目 ID：%s）。\n", workspace.Name, workspace.ID))
-	sys.WriteString("文件读写严格受限于当前项目目录与排除规则；修改与写入操作会等待用户单次桌面确认。\n")
-	if capabilities.AnyFile || capabilities.ImageInput {
-		sys.WriteString("当前模型支持通过文件上传通道读取附件；当使用 read 读取图片或文档（或设置 upload=true）时，文件内容会自动上传供你直接查阅。\n")
+
+	if uploadedSnapshot && capabilities.AnyFile {
+		sys.WriteString("本轮已通过附件上传当前项目的目录树（project-tree.txt）与核心文件（如 README.md、go.mod、package.json 等）。")
+		sys.WriteString("请直接结合已上传的附件内容深入分析并回答，不要启动文件生成任务，也不要说无法访问项目。")
+	} else {
+		sys.WriteString("本机客户端会自动拦截并执行你输出的结构化工具指令，然后把真实文件内容或执行结果作为下一条消息传回给你。\n")
+		sys.WriteString("【核心规则】禁止凭项目名或目录名猜测项目技术栈！分析项目或回答代码问题前，务必先调用工具读取 README.md、go.mod、package.json 或相关源码。\n")
+		sys.WriteString("修改与写入操作受项目排除规则限制，并会等待用户单次桌面确认。\n")
+		if capabilities.AnyFile {
+			sys.WriteString("当前模型支持附件解析；需要读取较大文件、PDF、Word 或图片时，可在 read 中设置 upload=true。\n")
+		} else if capabilities.ImageInput {
+			sys.WriteString("当前模型仅在附件通道支持图片；源码与文本请使用 read、list_dir、glob、grep 读取文本行，图片可用 read 上传。\n")
+		}
+		if len(todos) > 0 {
+			todoJSON, _ := json.Marshal(todos)
+			sys.WriteString("当前任务清单：")
+			sys.Write(todoJSON)
+			sys.WriteString("\n")
+		}
+		sys.WriteString("\n[工具调用协议]\n")
+		sys.WriteString("需要调用工具时，请直接输出精确两行（可置于 <think>...</think> 之后，禁止代码围栏和额外前缀）：\n")
+		sys.WriteString(toolMarker + "\n")
+		sys.WriteString("{\"name\":\"工具名\",\"arguments\":{...}}\n")
+		sys.WriteString("每次只调用一个工具；已掌握足够信息时直接用自然语言回答。\n")
+		sys.WriteString("可用工具：\n")
+		sys.WriteString("- list_dir: {\"path\":\"\"} 列出项目目录（留空为根目录）\n")
+		sys.WriteString("- read: {\"file_path\":\"README.md\",\"offset\":1,\"limit\":200,\"upload\":false} 读取文件或上传图片/文档\n")
+		sys.WriteString("- glob: {\"pattern\":\"**/*.go\",\"path\":\"\"} 按通配符查找文件\n")
+		sys.WriteString("- grep: {\"pattern\":\"关键字\",\"path\":\"\",\"glob\":\"*.go\",\"case_insensitive\":false} 搜索文本\n")
+		sys.WriteString("- write: {\"file_path\":\"...\",\"content\":\"...\"} 写入新文件（需用户确认）\n")
+		sys.WriteString("- edit: {\"file_path\":\"...\",\"old_string\":\"...\",\"new_string\":\"...\"} 精确替换文件片段（需用户确认）\n")
+		sys.WriteString("- todo_write: {\"todos\":[{\"id\":\"1\",\"content\":\"...\",\"status\":\"pending|in_progress|completed\"}]} 更新任务清单\n")
+		sys.WriteString("- GeneralStore MCP: gs_list_peers, gs_list_projects, gs_list_remote_files, gs_host_metrics, gs_sync_preview, gs_sync_execute, gs_send, gs_job_status, gs_job_cancel\n")
 	}
-	if len(todos) > 0 {
-		todoJSON, _ := json.Marshal(todos)
-		sys.WriteString("当前会话任务清单：")
-		sys.Write(todoJSON)
-		sys.WriteString("\n")
-	}
-	sys.WriteString("\n[工具调用协议]\n")
-	sys.WriteString("本机负责执行工具。如果需要调用工具，请只输出两行（可放在可选 <think>...</think> 之后）：\n")
-	sys.WriteString("第一行写：" + toolMarker + "\n")
-	sys.WriteString("第二行写 JSON 对象：{\"name\":\"工具名\",\"arguments\":{...}}\n")
-	sys.WriteString("每次只请求一个工具，请勿在工具调用前后添加额外解释或代码围栏。无需工具时直接用自然语言回答。\n")
-	sys.WriteString("可用工具列表：\n")
-	sys.Write(catalog)
 
 	var conv []string
 	for _, item := range history {

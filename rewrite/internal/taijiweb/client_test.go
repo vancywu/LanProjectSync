@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -96,5 +97,37 @@ func TestWebSessionModelSwitchKeepsHistory(t *testing.T) {
 	}
 	if created.Load() != 1 {
 		t.Fatal("changing model created another session")
+	}
+}
+
+func TestSendIncludesSystemInstructionsAndSurfacesServerError(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/chat/session":
+			fmt.Fprint(w, `{"code":0,"data":{"id":9}}`)
+		case "/api/chat/completions":
+			var req struct {
+				SessionID    int64  `json:"sessionId"`
+				Text         string `json:"text"`
+				SystemPrompt string `json:"systemPrompt"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(req.Text, "SYSTEM_RULE") || !strings.Contains(req.Text, "USER_MSG") || req.SystemPrompt != "SYSTEM_RULE" {
+				t.Errorf("unexpected payload: %+v", req)
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"code\":1,\"err\":\"模型未开启文件输入，不支持附件【info.txt】\"}\n\ndata: [DONE]\n\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	client := &Client{http: upstream.Client(), base: upstream.URL + "/api"}
+	err := client.Complete(t.Context(), "m", "SYSTEM_RULE", "USER_MSG", func(string) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "模型未开启文件输入") {
+		t.Fatalf("expected server err message, got %v", err)
 	}
 }

@@ -196,12 +196,20 @@ func (c *Client) SetConversationModel(ctx context.Context, id int64, model strin
 }
 
 func (c *Client) Send(ctx context.Context, id int64, system, prompt string, delta func(string) error) error {
+	combinedText := prompt
+	if system != "" {
+		if combinedText != "" {
+			combinedText = "<system_instructions>\n" + system + "\n</system_instructions>\n\n" + combinedText
+		} else {
+			combinedText = "<system_instructions>\n" + system + "\n</system_instructions>"
+		}
+	}
 	input := struct {
 		SessionID    int64  `json:"sessionId"`
 		Text         string `json:"text"`
 		SystemPrompt string `json:"systemPrompt,omitempty"`
 		TurnOptions
-	}{SessionID: id, Text: prompt, SystemPrompt: system, TurnOptions: TurnOptionsFrom(ctx)}
+	}{SessionID: id, Text: combinedText, SystemPrompt: system, TurnOptions: TurnOptionsFrom(ctx)}
 	resp, err := c.request(ctx, http.MethodPost, "/chat/completions", input)
 	if err != nil {
 		return err
@@ -221,6 +229,8 @@ func (c *Client) Send(ctx context.Context, id int64, system, prompt string, delt
 type envelope struct {
 	Code *int            `json:"code"`
 	Data json.RawMessage `json:"data"`
+	Err  string          `json:"err"`
+	Msg  string          `json:"msg"`
 }
 
 func (e envelope) check() error {
@@ -230,6 +240,12 @@ func (e envelope) check() error {
 	case *e.Code == 2:
 		return ErrSignIn
 	case *e.Code != 0:
+		if msg := strings.TrimSpace(e.Err); msg != "" {
+			return errors.New(msg)
+		}
+		if msg := strings.TrimSpace(e.Msg); msg != "" {
+			return errors.New(msg)
+		}
 		return fmt.Errorf("太极AI 网页请求失败（状态码 %d）", *e.Code)
 	default:
 		return nil

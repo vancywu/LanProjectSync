@@ -127,6 +127,7 @@ const ReasoningSection = memo(function ReasoningSection({
 });
 
 const TOOL_DISPLAY_NAMES: Record<string, string> = {
+  upload_context: "上传项目上下文",
   read: "读取文件",
   list_dir: "浏览目录",
   glob: "匹配文件",
