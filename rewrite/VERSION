@@ -1,4 +1,4 @@
 # 杂货铺版本单一来源。build.ps1 / release.ps1 / verify.ps1 都从这里读取默认值。
 # 发布序号必须严格递增：客户端按序号判断是否有更新。
-version = 0.17.4
-sequence = 72
+version = 0.17.5
+sequence = 73

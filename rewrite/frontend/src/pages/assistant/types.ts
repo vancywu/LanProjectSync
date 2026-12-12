@@ -127,30 +127,93 @@ export function saveSessionMetadata(meta: SessionMetadataMap): void {
   }
 }
 
+const THINK_TAG_NAMES = ["think", "thinking", "thought", "reasoning", "analysis", "scratchpad", "draft"] as const;
+const INTERNAL_PREFIX_TAGS = [...THINK_TAG_NAMES, "web-search"];
+
+function isPartialInternalTagPrefix(s: string): boolean {
+  if (!s.startsWith("<") || s.includes(">")) return false;
+  const body = s.slice(1).toLowerCase();
+  if (!body) return true;
+  if (body.startsWith("/")) {
+    const closeName = body.slice(1);
+    return INTERNAL_PREFIX_TAGS.some((tag) => tag.startsWith(closeName));
+  }
+  const tagPart = body.split(/[\s>/]/, 1)[0];
+  return INTERNAL_PREFIX_TAGS.some((tag) => tag.startsWith(tagPart) || tagPart.startsWith(tag));
+}
+
+function stripTrailingPartialTag(s: string): string {
+  const lastLt = s.lastIndexOf("<");
+  if (lastLt < 0) return s;
+  const tail = s.slice(lastLt);
+  if (tail.includes(">")) return s;
+  return isPartialInternalTagPrefix(tail) ? s.slice(0, lastLt) : s;
+}
+
 export function parseThinkingContent(text: string): ParsedAssistantText {
-  const trimmed = text.replace(/^[\s\u200b]+/, "");
-  if (!trimmed.startsWith("<think>")) {
-    return {
-      hasThought: false,
-      thoughtText: "",
-      thoughtClosed: true,
-      answerText: text,
-    };
+  const invisible = /^[\s\u200b-\u200d\u2060\ufeff]+/;
+  const strippedInvisible = text.replace(/[\u200b-\u200d\u2060\ufeff]/g, "");
+
+  const tagUnion = THINK_TAG_NAMES.join("|");
+  const tagRegex = new RegExp(
+    "(```[\\s\\S]*?```|~~~[\\s\\S]*?~~~)|<web-search\\b[^>]*>[\\s\\S]*?<\\/web-search>|<(" +
+      tagUnion +
+      ")\\b[^>]*>([\\s\\S]*?)<\\/\\2>",
+    "gi",
+  );
+
+  const thoughts: string[] = [];
+  let answer = strippedInvisible.replace(tagRegex, (full, fence: string | undefined, _tagName: string | undefined, inner: string | undefined) => {
+    if (fence) return fence;
+    if (typeof inner === "string") {
+      const cleanedThought = inner.trim();
+      if (cleanedThought) thoughts.push(cleanedThought);
+    }
+    return "";
+  });
+
+  // Handle an unclosed trailing opening thinking/web-search tag outside code fences.
+  let thoughtClosed = true;
+  const fenceCount = (answer.match(/^(?:```|~~~)/gm) || []).length;
+  const inOpenFence = fenceCount % 2 === 1;
+  if (!inOpenFence) {
+    let lastFenceEnd = 0;
+    const closedFenceRe = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
+    let fm: RegExpExecArray | null;
+    while ((fm = closedFenceRe.exec(answer)) !== null) {
+      lastFenceEnd = fm.index + fm[0].length;
+    }
+    const tail = answer.slice(lastFenceEnd);
+    const prefix = answer.slice(0, lastFenceEnd);
+    const openThinkMatch = new RegExp("<(" + tagUnion + ")\\b[^>]*>([\\s\\S]*)$", "i").exec(tail);
+    if (openThinkMatch && openThinkMatch.index !== undefined) {
+      const rawThought = stripTrailingPartialTag(openThinkMatch[2]).trimStart();
+      if (rawThought) thoughts.push(rawThought);
+      answer = prefix + tail.slice(0, openThinkMatch.index);
+      thoughtClosed = false;
+    } else {
+      const openWebSearch = /<web-search\b[^>]*>[\s\S]*$/i.exec(tail);
+      if (openWebSearch && openWebSearch.index !== undefined) {
+        answer = prefix + tail.slice(0, openWebSearch.index);
+      } else {
+        const trimmedAnswer = tail.replace(invisible, "");
+        if (!prefix && isPartialInternalTagPrefix(trimmedAnswer)) {
+          answer = "";
+          thoughtClosed = false;
+        } else {
+          answer = prefix + stripTrailingPartialTag(tail);
+        }
+      }
+    }
   }
-  const endIdx = trimmed.indexOf("</think>");
-  if (endIdx < 0) {
-    return {
-      hasThought: true,
-      thoughtText: trimmed.slice(7).trimStart(),
-      thoughtClosed: false,
-      answerText: "",
-    };
-  }
+
+  const thoughtText = thoughts.join("\n\n").trim();
+  const answerText = answer.replace(invisible, "");
   return {
-    hasThought: true,
-    thoughtText: trimmed.slice(7, endIdx).trim(),
-    thoughtClosed: true,
-    answerText: trimmed.slice(endIdx + 8).trimStart(),
+    hasThought: thoughts.length > 0 || !thoughtClosed,
+    thoughtText,
+    thoughtClosed,
+    answerText,
   };
 }
 

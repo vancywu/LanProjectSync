@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssistantCommand, AssistantView } from "@/api";
 import AssistantPage from "./AssistantPage";
+import { parseThinkingContent } from "./assistant/types";
 
 const mock = vi.hoisted(() => ({
   command: vi.fn<(command: AssistantCommand) => Promise<void>>(),
@@ -243,5 +244,29 @@ describe("AssistantPage", () => {
     await user.click(screen.getByRole("menuitemradio", { name: /LocalRepo/ }));
     expect(mock.command).toHaveBeenCalledWith({ action: "open", model: "web-model", project: "p1" });
     expect(screen.queryByRole("button", { name: /安装/ })).not.toBeInTheDocument();
+  });
+
+  it("filters zero-width prefixes, partial tags, multiple thoughts, and draft tags without leaking into answer text", () => {
+    const partial = parseThinkingContent(" \u200b<th");
+    expect(partial.hasThought).toBe(true);
+    expect(partial.thoughtClosed).toBe(false);
+    expect(partial.answerText).toBe("");
+
+    const unclosed = parseThinkingContent(" \u200b<think> **正在核对图中奶龙**</th");
+    expect(unclosed.hasThought).toBe(true);
+    expect(unclosed.thoughtClosed).toBe(false);
+    expect(unclosed.thoughtText).toBe("**正在核对图中奶龙**");
+    expect(unclosed.answerText).toBe("");
+
+    const multi = parseThinkingContent(
+      " \ufeff\u200b<thought>草稿一</thought>\n<web-search status=\"done\">{}</web-search>\n<think>草稿二</think>\n看得到！这是奶龙。\n```xml\n<think>代码示例保留</think>\n```",
+    );
+    expect(multi.hasThought).toBe(true);
+    expect(multi.thoughtClosed).toBe(true);
+    expect(multi.thoughtText).toBe("草稿一\n\n草稿二");
+    expect(multi.answerText).toContain("看得到！这是奶龙。");
+    expect(multi.answerText).toContain("<think>代码示例保留</think>");
+    expect(multi.answerText).not.toContain("草稿一");
+    expect(multi.answerText).not.toContain("<web-search");
   });
 });

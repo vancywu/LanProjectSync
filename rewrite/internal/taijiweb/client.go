@@ -38,7 +38,9 @@ func SignIn(ctx context.Context, account, password string) (*Client, error) {
 
 func SignInWithProxy(ctx context.Context, account, password, proxyURL string) (*Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.ResponseHeaderTimeout = 30 * time.Second
+	// Image/file uploads, multi-step tool turns, and high-effort reasoning on the relay can wait well over 30s before headers flush.
+	transport.ResponseHeaderTimeout = 240 * time.Second
+	transport.IdleConnTimeout = 60 * time.Second
 	if proxyURL != "" {
 		proxy, err := url.Parse(proxyURL)
 		if err != nil || proxy.Host == "" || (proxy.Scheme != "http" && proxy.Scheme != "https") {
@@ -353,6 +355,16 @@ func readStream(r io.Reader, delta func(string) error) error {
 				return err
 			}
 			hasText = hasText || text != ""
+		} else if !hasText && len(event.Data) != 0 && event.Data[0] == '{' {
+			var record struct {
+				AIText string `json:"aiText"`
+			}
+			if json.Unmarshal(event.Data, &record) == nil && record.AIText != "" {
+				if err := delta(record.AIText); err != nil {
+					return err
+				}
+				hasText = true
+			}
 		}
 	}
 	if err := scan.Err(); err != nil {

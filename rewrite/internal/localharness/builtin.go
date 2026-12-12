@@ -150,8 +150,6 @@ func (m *Manager) completeStep(ctx context.Context, client webChat, model, syste
 	var raw strings.Builder
 	var buffered strings.Builder
 	decidedStream := false
-	inThink := false
-	thinkClosed := false
 
 	err := client.Complete(ctx, model, system, prompt, func(fragment string) error {
 		if fragment == "" {
@@ -164,36 +162,27 @@ func (m *Manager) completeStep(ctx context.Context, client webChat, model, syste
 		}
 
 		buffered.WriteString(fragment)
-		cur := strings.TrimLeftFunc(buffered.String(), func(r rune) bool { return unicode.IsSpace(r) || r == '\u200b' })
+		cur := trimLeadingInvisible(buffered.String())
 		if cur == "" {
 			return ctx.Err()
 		}
-		if strings.HasPrefix(cur, "<think>") && !thinkClosed {
-			inThink = true
-			if idx := strings.Index(cur, "</think>"); idx >= 0 {
-				inThink = false
-				thinkClosed = true
-				thoughtPart := cur[:idx+8] + "\n"
-				rest := strings.TrimLeftFunc(cur[idx+8:], func(r rune) bool { return unicode.IsSpace(r) || r == '\u200b' })
-				m.addText(ctx, thoughtPart)
-				buffered.Reset()
-				if rest == "" {
-					return ctx.Err()
-				}
-				buffered.WriteString(rest)
-				if couldBeToolCall(rest) {
-					return ctx.Err()
-				}
-				decidedStream = true
-				m.addText(ctx, rest)
-				buffered.Reset()
+		for {
+			tag, rest, closed, ok := consumeLeadingThought(cur)
+			if !ok {
+				break
 			}
-			return ctx.Err()
+			if !closed {
+				return ctx.Err()
+			}
+			m.addText(ctx, tag+"\n")
+			buffered.Reset()
+			if rest == "" {
+				return ctx.Err()
+			}
+			buffered.WriteString(rest)
+			cur = rest
 		}
-		if inThink {
-			return ctx.Err()
-		}
-		if couldBeToolCall(cur) {
+		if couldBeThoughtOpening(cur) || couldBeToolCall(cur) {
 			return ctx.Err()
 		}
 		decidedStream = true
@@ -206,13 +195,71 @@ func (m *Manager) completeStep(ctx context.Context, client webChat, model, syste
 	}
 	if !decidedStream && buffered.Len() > 0 {
 		// If it turns out not to be a valid tool call, parseModelStep will handle it or flush it.
-		cur := strings.TrimLeftFunc(buffered.String(), func(r rune) bool { return unicode.IsSpace(r) || r == '\u200b' })
+		cur := trimLeadingInvisible(buffered.String())
 		_, _, isTool, _ := parseModelStep(cur)
 		if !isTool {
 			m.addText(ctx, buffered.String())
 		}
 	}
 	return raw.String(), nil
+}
+
+var thoughtTagNames = []string{"think", "thinking", "thought", "reasoning", "analysis", "scratchpad", "draft"}
+
+func isInvisibleLeading(r rune) bool {
+	return unicode.IsSpace(r) || r == '\u200b' || r == '\u200c' || r == '\u200d' || r == '\u2060' || r == '\ufeff'
+}
+
+func trimLeadingInvisible(s string) string {
+	return strings.TrimLeftFunc(s, isInvisibleLeading)
+}
+
+func couldBeThoughtOpening(s string) bool {
+	if !strings.HasPrefix(s, "<") || strings.Contains(s, ">") {
+		return false
+	}
+	lower := strings.ToLower(s[1:])
+	if lower == "" {
+		return true
+	}
+	for _, name := range thoughtTagNames {
+		if strings.HasPrefix(name, lower) || strings.HasPrefix(lower, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func consumeLeadingThought(s string) (tagBlock, rest string, closed, matched bool) {
+	if !strings.HasPrefix(s, "<") {
+		return "", s, true, false
+	}
+	gt := strings.IndexByte(s, '>')
+	if gt < 0 {
+		return "", s, true, false
+	}
+	openTag := s[1:gt]
+	tagName, _, _ := strings.Cut(openTag, " ")
+	tagName = strings.ToLower(strings.TrimSpace(tagName))
+	isThought := false
+	for _, candidate := range thoughtTagNames {
+		if tagName == candidate {
+			isThought = true
+			break
+		}
+	}
+	if !isThought {
+		return "", s, true, false
+	}
+	closeMarker := "</" + tagName + ">"
+	lowerBody := strings.ToLower(s[gt+1:])
+	end := strings.Index(lowerBody, closeMarker)
+	if end < 0 {
+		return s, "", false, true
+	}
+	endPos := gt + 1 + end + len(closeMarker)
+	normalized := "<think>" + strings.TrimSpace(s[gt+1:gt+1+end]) + "</think>"
+	return normalized, trimLeadingInvisible(s[endPos:]), true, true
 }
 
 func couldBeToolCall(s string) bool {
@@ -228,16 +275,18 @@ type parsedToolDecision struct {
 }
 
 func parseModelStep(reply string) (thought string, decision parsedToolDecision, isTool bool, err error) {
-	trimPrefix := func(r rune) bool { return unicode.IsSpace(r) || r == '\u200b' }
-	text := strings.TrimLeftFunc(reply, trimPrefix)
+	text := trimLeadingInvisible(reply)
 	var thoughtParts []string
-	for strings.HasPrefix(text, "<think>") {
-		end := strings.Index(text, "</think>")
-		if end < 0 {
+	for {
+		block, rest, closed, ok := consumeLeadingThought(text)
+		if !ok {
+			break
+		}
+		if !closed {
 			return strings.Join(thoughtParts, "\n"), parsedToolDecision{}, false, nil
 		}
-		thoughtParts = append(thoughtParts, text[:end+8])
-		text = strings.TrimLeftFunc(text[end+8:], trimPrefix)
+		thoughtParts = append(thoughtParts, block)
+		text = rest
 	}
 	thought = strings.Join(thoughtParts, "\n")
 

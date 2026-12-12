@@ -109,7 +109,12 @@ export default function AssistantPage() {
     const call = ++sequence.current;
     try {
       const state = await assistantState();
-      if (call === sequence.current) setView(state);
+      if (call === sequence.current) {
+        setView(state);
+        if (!state.error && state.operation === "send") {
+          setError("");
+        }
+      }
     } catch (e) {
       if (call === sequence.current) setError(errorText(e));
     }

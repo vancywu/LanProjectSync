@@ -131,3 +131,17 @@ func TestSendIncludesSystemInstructionsAndSurfacesServerError(t *testing.T) {
 		t.Fatalf("expected server err message, got %v", err)
 	}
 }
+
+func TestReadStreamExtractsFallbackObjectAIText(t *testing.T) {
+	body := strings.NewReader("data: {\"code\":0,\"type\":\"object\",\"data\":{\"aiText\":\"最终结果\"}}\n\ndata: [DONE]\n\n")
+	var got string
+	if err := readStream(body, func(s string) error {
+		got += s
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got != "最终结果" {
+		t.Fatalf("expected fallback aiText, got %q", got)
+	}
+}

@@ -477,6 +477,7 @@ func (m *Manager) finishLocked(ctx context.Context, err error) {
 	if ctx.Err() != nil {
 		m.view.Status = "已停止"
 	} else if err != nil {
+		m.view.Status = ""
 		m.view.Error = err.Error()
 	} else {
 		m.view.Status = ""

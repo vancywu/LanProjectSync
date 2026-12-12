@@ -6,6 +6,12 @@
 
 （暂无：发布时本小节会自动归档到下面的版本标题）
 
+## 0.17.5（序号 73，2026-12-12）
+
+- 将 `taijiweb` 的 `ResponseHeaderTimeout` 从 30 秒提升至 240 秒，解决图片上传识别、工具多轮调用与高推理强度（`max`）下出现 `http2: timeout awaiting response headers` 的问题，并支持仅返回 `object` 事件的 `aiText` 兜底提取。
+- 重写前端 `parseThinkingContent` 与后端流式思考解析器（`consumeLeadingThought` / `couldBeThoughtOpening`），过滤零宽字符、半截开闭标签、多段 `<think>`/`<thought>`/`<thinking>`/`<reasoning>`/`<draft>`/`<scratchpad>` 及 `<web-search>` 标记，同时完整保留代码块内的标签示例。
+- 修复发送请求出错后底部仍残留“思考与分析中...”状态文本及新建成功发送后旧错误横幅未清除的问题。
+
 ## 0.17.4（序号 72，2026-12-12）
 
 - 修复太极AI 中转站忽略 `systemPrompt` 导致项目助手未触发工具调用的问题，`taijiweb` 将系统指令随正文通道透传，并解析服务端 `err`/`msg` 字段展示具体报错。
