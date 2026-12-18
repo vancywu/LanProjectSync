@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,10 +13,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"lanprojectsync/internal/webchat"
 )
 
 func TestDeepSeekProjectTurn(t *testing.T) {
 	root := t.TempDir()
+	data := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "fixture.txt"), []byte("LOCAL_FIXTURE_29\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -51,13 +55,23 @@ func TestDeepSeekProjectTurn(t *testing.T) {
 			reply.ToolCalls = []deepSeekCall{nativeFixtureCall("write-id", "write", `{"file_path":"output.txt","content":"LOCAL_FIXTURE_29"}`)}
 		case 3:
 			checkDeepSeekResult(t, request.Messages, "write-id", "已写入 output.txt")
+			raw, err := os.ReadFile(filepath.Join(data, "assistant-conversations.json"))
+			var history conversationHistory
+			if err != nil || json.Unmarshal(raw, &history) != nil || history.Active == nil ||
+				!strings.Contains(string(raw), "已写入 output.txt") {
+				t.Error("写入已生效，后续模型请求发出前本地会话应保存工具结果")
+			}
 			command := `{"program":"/bin/echo","args":["COMMAND_FIXTURE"]}`
 			if runtime.GOOS == "windows" {
 				command = `{"program":"cmd.exe","args":["/d","/c","echo COMMAND_FIXTURE"]}`
 			}
-			reply.ToolCalls = []deepSeekCall{nativeFixtureCall("command-id", "run_command", command)}
+			reply.ToolCalls = []deepSeekCall{
+				nativeFixtureCall("command-id", "run_command", command),
+				nativeFixtureCall("duplicate-id", "run_command", command),
+			}
 		case 4:
-			checkDeepSeekResult(t, request.Messages, "command-id", "COMMAND_FIXTURE")
+			checkDeepSeekResult(t, request.Messages[:len(request.Messages)-1], "command-id", "COMMAND_FIXTURE")
+			checkDeepSeekResult(t, request.Messages, "duplicate-id", "该操作已处理")
 			reply.Content, finish = "项目文件已写入，命令验证成功。", "stop"
 		default:
 			t.Error("多余的执行请求")
@@ -66,7 +80,7 @@ func TestDeepSeekProjectTurn(t *testing.T) {
 	}))
 	defer server.Close()
 
-	m, updates := managerFixture(t, t.TempDir(), planner)
+	m, updates := managerFixture(t, data, planner)
 	if err := m.ConfigureDeepSeek("fixture-key"); err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +103,185 @@ func TestDeepSeekProjectTurn(t *testing.T) {
 		t.Fatalf("执行结果不符：%+v", final)
 	}
 	checkDeepSeekOutputFile(t, root)
+}
+
+func TestDeepSeekAnalysisSummarizesAfterToolMarkup(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("PROJECT_FACT_29\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const markup = `<｜｜DSML｜｜ calls> <｜｜DSML｜｜ invoke name="run_command"> <｜｜DSML｜｜ parameter name="program" string="true">powershell.exe</｜｜DSML｜｜ parameter> </｜｜DSML｜｜ invoke> </｜｜DSML｜｜ calls>`
+	var steps atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Messages []deepSeekMessage
+			Tools    []deepSeekTool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		for _, item := range input.Messages {
+			if deepSeekToolMarkup.MatchString(item.Content) {
+				t.Error("工具协议正文被回传到模型")
+			}
+		}
+		for _, tool := range input.Tools {
+			switch tool.Function.Name {
+			case "list_dir", "read", "glob", "grep":
+			default:
+				t.Errorf("只读分析注册了 %s", tool.Function.Name)
+			}
+		}
+		reply, finish := deepSeekMessage{Role: "assistant"}, "stop"
+		switch steps.Add(1) {
+		case 1:
+			finish = "tool_calls"
+			reply.ToolCalls = []deepSeekCall{
+				nativeFixtureCall("read-id", "read", `{"file_path":"README.md"}`),
+				nativeFixtureCall("blocked-id", "write", `{"file_path":"output.txt","content":"forbidden"}`),
+			}
+		case 2:
+			checkDeepSeekResult(t, input.Messages[:len(input.Messages)-1], "read-id", "PROJECT_FACT_29")
+			checkDeepSeekResult(t, input.Messages, "blocked-id", "当前项目没有这个工具")
+			reply.Content = "现在开始实际验证。\n" + markup
+		case 3:
+			if len(input.Tools) != 0 || len(input.Messages) != 2 ||
+				!strings.Contains(input.Messages[1].Content, "PROJECT_FACT_29") {
+				t.Error("最后的汇总没有复用实际读取结果或仍开放工具调用")
+			}
+			reply.Content = "已读取 README，标记为 PROJECT_FACT_29。"
+		default:
+			t.Error("异常响应导致了额外请求")
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": reply, "finish_reason": finish}}})
+	}))
+	defer server.Close()
+
+	planner := &fixtureWeb{send: func(context.Context, int64, string, func(string) error) error {
+		t.Error("无附件的自动分析请求了网页规划")
+		return errors.New("unexpected planner request")
+	}}
+	m, updates := managerFixture(t, t.TempDir(), planner)
+	if err := m.ConfigureDeepSeek("fixture-key"); err != nil {
+		t.Fatal(err)
+	}
+	m.executor.endpoint, m.executor.http = server.URL, server.Client()
+	if err := m.Open("", Workspace{ID: "project", Root: root, MCPEnabled: func() bool {
+		t.Error("只读分析连接了设备协同")
+		return false
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	m.history = []agentMessage{{Role: "assistant", Content: markup}}
+	if err := m.SendTurn("分析当前项目", webchat.TurnOptions{}, true); err != nil {
+		t.Fatal(err)
+	}
+	final := waitView(t, m, updates, func(v View) bool { return v.Operation == "" || v.Approval != nil })
+	if final.Approval != nil || final.Error != "" || steps.Load() != 3 || planner.opened.Load() != 0 ||
+		!strings.Contains(lastReply(final), "已读取 README") || strings.Contains(lastReply(final), "DSML") {
+		t.Fatalf("异常工具响应没有正确收尾：%+v", final)
+	}
+	if _, err := os.Stat(filepath.Join(root, "output.txt")); !os.IsNotExist(err) {
+		t.Fatalf("只读分析写入了文件：%v", err)
+	}
+}
+
+func TestDeepSeekSummarizesAtToolBudget(t *testing.T) {
+	var steps atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Messages []deepSeekMessage
+			Tools    []deepSeekTool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		step := int(steps.Add(1))
+		reply, finish := deepSeekMessage{Role: "assistant"}, "stop"
+		if step <= maxProjectTools/maxToolBatch {
+			finish = "tool_calls"
+			for i := range maxToolBatch {
+				id := fmt.Sprintf("list-%d-%d", step, i)
+				reply.ToolCalls = append(reply.ToolCalls, nativeFixtureCall(id, "list_dir", fmt.Sprintf(`{"path":%q}`, id)))
+			}
+		} else {
+			if step != maxProjectTools/maxToolBatch+1 || len(input.Tools) != 0 || len(input.Messages) != 2 ||
+				strings.Count(input.Messages[1].Content, `"name":"list_dir"`) != maxProjectTools {
+				t.Error("达到额度时没有用纯文本汇总已完成的工具")
+			}
+			reply.Content = "已完成目录检查。"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": reply, "finish_reason": finish}}})
+	}))
+	defer server.Close()
+
+	m, updates := managerFixture(t, t.TempDir(), nil)
+	if err := m.ConfigureDeepSeek("fixture-key"); err != nil {
+		t.Fatal(err)
+	}
+	m.executor.endpoint, m.executor.http = server.URL, server.Client()
+	root := t.TempDir()
+	for step := 1; step <= maxProjectTools/maxToolBatch; step++ {
+		for i := range maxToolBatch {
+			if err := os.Mkdir(filepath.Join(root, fmt.Sprintf("list-%d-%d", step, i)), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	openDeepSeekFixture(t, m, root, "检查项目目录")
+	final := waitView(t, m, updates, func(v View) bool { return v.Operation == "" })
+	if final.Error != "" || lastReply(final) != "已完成目录检查。" ||
+		len(final.Messages[len(final.Messages)-1].Tools) != maxProjectTools {
+		t.Fatalf("工具额度汇总失败：%+v", final)
+	}
+}
+
+func TestDeepSeekSummarizesRepeatedRead(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("PROJECT_REPEAT_FIXTURE"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Messages []deepSeekMessage
+			Tools    []deepSeekTool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		step := requests.Add(1)
+		reply, finish := deepSeekMessage{Role: "assistant"}, "stop"
+		if step <= 2 {
+			finish = "tool_calls"
+			reply.ToolCalls = []deepSeekCall{nativeFixtureCall(fmt.Sprintf("read-%d", step), "read", `{"file_path":"README.md"}`)}
+		} else {
+			if step != 3 || len(input.Tools) != 0 || len(input.Messages) != 2 ||
+				!strings.Contains(input.Messages[1].Content, "PROJECT_REPEAT_FIXTURE") {
+				t.Error("模型重复读取后没有直接使用已有结果汇总")
+			}
+			reply.Content = "已检查 README。"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": reply, "finish_reason": finish}}})
+	}))
+	defer server.Close()
+
+	m, updates := managerFixture(t, t.TempDir(), nil)
+	if err := m.ConfigureDeepSeek("fixture-key"); err != nil {
+		t.Fatal(err)
+	}
+	m.executor.endpoint, m.executor.http = server.URL, server.Client()
+	openDeepSeekFixture(t, m, root, "分析项目")
+	final := waitView(t, m, updates, func(v View) bool { return v.Operation == "" })
+	if final.Error != "" || requests.Load() != 3 || len(final.Messages[len(final.Messages)-1].Tools) != 1 {
+		t.Fatalf("重复读取占用了额外工具次数：%+v", final)
+	}
 }
 
 func TestDeepSeekLiveProjectReadWrite(t *testing.T) {

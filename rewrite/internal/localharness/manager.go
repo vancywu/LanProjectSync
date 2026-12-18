@@ -346,10 +346,10 @@ func (m *Manager) SignOut() error {
 }
 
 func (m *Manager) Send(text string) error {
-	return m.SendTurn(text, webchat.TurnOptions{})
+	return m.SendTurn(text, webchat.TurnOptions{}, false)
 }
 
-func (m *Manager) SendTurn(text string, options webchat.TurnOptions) error {
+func (m *Manager) SendTurn(text string, options webchat.TurnOptions, analysisOnly bool) error {
 	text = strings.TrimSpace(text)
 	if text == "" && len(options.Files) > 0 {
 		text = "请查看附件。"
@@ -363,6 +363,10 @@ func (m *Manager) SendTurn(text string, options webchat.TurnOptions) error {
 		return errors.New("此会话关联的本机项目不可用，请重新选择项目")
 	}
 	executor := m.executor
+	if analysisOnly && (executor == nil || m.workspace.Root == "") {
+		m.mu.Unlock()
+		return errors.New("自动分析需要为本机项目配置 DeepSeek")
+	}
 	if m.sdkSession == "" || (m.client == nil && (m.workspace.Root == "" || executor == nil)) {
 		m.mu.Unlock()
 		return errors.New("请登录网页账号或为本机项目配置 DeepSeek")
@@ -389,16 +393,16 @@ func (m *Manager) SendTurn(text string, options webchat.TurnOptions) error {
 	client, model, workspace := m.client, m.view.Model, m.workspace
 	m.mu.Unlock()
 	m.changed()
-	go m.send(ctx, client, executor, model, capabilities, workspace, text, options)
+	go m.send(ctx, client, executor, model, capabilities, workspace, text, options, analysisOnly)
 	return nil
 }
 
-func (m *Manager) send(ctx context.Context, client webChat, executor *deepSeekClient, model string, capabilities webchat.Capabilities, workspace Workspace, text string, options webchat.TurnOptions) {
+func (m *Manager) send(ctx context.Context, client webChat, executor *deepSeekClient, model string, capabilities webchat.Capabilities, workspace Workspace, text string, options webchat.TurnOptions, analysisOnly bool) {
 	var err error
 	if workspace.Root == "" {
 		err = m.sendWeb(webchat.WithTurnOptions(ctx, options), client, model, text)
 	} else if executor != nil {
-		err = m.sendDeepSeekTurn(ctx, executor, client, model, workspace, text, options)
+		err = m.sendDeepSeekTurn(ctx, executor, client, model, workspace, text, options, analysisOnly)
 	} else {
 		err = m.sendProjectTurn(ctx, client, model, capabilities, workspace, text, options)
 	}
@@ -465,7 +469,7 @@ func (m *Manager) addText(ctx context.Context, fragment string) {
 	m.changed()
 }
 
-func (m *Manager) upsertToolTrace(ctx context.Context, trace ToolTrace) {
+func (m *Manager) upsertToolTrace(ctx context.Context, trace ToolTrace, saveHistory bool) {
 	m.mu.Lock()
 	if (ctx.Err() == nil || trace.Status != "running") && len(m.view.Messages) > 0 && m.view.Operation == "send" {
 		last := &m.view.Messages[len(m.view.Messages)-1]
@@ -474,6 +478,9 @@ func (m *Manager) upsertToolTrace(ctx context.Context, trace ToolTrace) {
 			last.Tools[idx] = trace
 		} else {
 			last.Tools = append(last.Tools, trace)
+		}
+		if saveHistory {
+			m.saveHistoryLocked()
 		}
 	}
 	m.mu.Unlock()

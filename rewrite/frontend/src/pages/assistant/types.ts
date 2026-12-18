@@ -155,7 +155,9 @@ export function parseThinkingContent(text: string): ParsedAssistantText {
   const strippedInvisible = text.replace(/[\u200b-\u200d\u2060\ufeff]/g, "");
 
   const tagUnion = THINK_TAG_NAMES.join("|");
+  const toolMarkup = "<[｜|]{1,2}DSML[｜|]{1,2}\\s*(?:tool_calls|calls)\\b[\\s\\S]*?(?:</[｜|]{1,2}DSML[｜|]{1,2}\\s*(?:tool_calls|calls)>|$)";
   const tagRegex = new RegExp(
+    toolMarkup + "|" +
     "(```[\\s\\S]*?```|~~~[\\s\\S]*?~~~)|<web-search\\b[^>]*>[\\s\\S]*?<\\/web-search>|<(" +
       tagUnion +
       ")\\b[^>]*>([\\s\\S]*?)<\\/\\2>",
@@ -165,6 +167,9 @@ export function parseThinkingContent(text: string): ParsedAssistantText {
   const thoughts: string[] = [];
   let answer = strippedInvisible.replace(tagRegex, (full, fence: string | undefined, _tagName: string | undefined, inner: string | undefined) => {
     if (fence) return fence;
+    if (full.startsWith("<｜") || full.startsWith("<|")) {
+      return "\n\n本段工具指令未执行，已完成的操作可在工具记录中查看。\n\n";
+    }
     if (typeof inner === "string") {
       const cleanedThought = inner.trim();
       if (cleanedThought) thoughts.push(cleanedThought);

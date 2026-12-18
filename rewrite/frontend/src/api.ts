@@ -363,7 +363,7 @@ export type AssistantCommand =
   | { action: "switch-model"; model: string }
   | { action: "resume"; conversationId: string }
   | { action: "delete"; conversationId: string }
-  | { action: "send"; text: string; thinking?: boolean; reasoningEffort?: string; files?: AssistantFile[] }
+  | { action: "send"; text: string; thinking?: boolean; reasoningEffort?: string; files?: AssistantFile[]; analysisOnly?: boolean }
   | { action: "approve"; approvalId: string; allow: boolean }
   | { action: "check-mcp"; jobId?: string }
   | { action: "cancel-mcp-job"; jobId: string }

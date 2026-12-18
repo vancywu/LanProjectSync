@@ -181,7 +181,7 @@ func (m *Manager) sendProjectTurn(ctx context.Context, client webChat, model str
 func (m *Manager) startProjectTool(ctx context.Context, name, arguments string) ToolTrace {
 	m.setStatus(ctx, "正在执行本机工具 "+name)
 	trace := ToolTrace{ID: "call_" + rand.Text(), Name: name, Status: "running", Input: truncatePreview(arguments, 1200)}
-	m.upsertToolTrace(ctx, trace)
+	m.upsertToolTrace(ctx, trace, false)
 	return trace
 }
 
@@ -195,7 +195,7 @@ func (m *Manager) finishProjectTool(ctx context.Context, trace ToolTrace, result
 	} else {
 		trace.Status, trace.Summary, trace.Output = "done", result.Summary, truncatePreview(result.Output, 2400)
 	}
-	m.upsertToolTrace(ctx, trace)
+	m.upsertToolTrace(ctx, trace, result.Changed || (trace.Name == "run_command" && result.Target != ""))
 	return trace
 }
 
@@ -235,7 +235,7 @@ func projectStartPrompt(text string, history []agentMessage) string {
 	var prompt strings.Builder
 	prompt.WriteString("近期对话摘录（仅作背景，以本轮任务为准）：\n")
 	for _, item := range history {
-		if item.Content != "" {
+		if item.Content != "" && (item.Role != "assistant" || !deepSeekToolMarkup.MatchString(item.Content)) {
 			prompt.WriteString(item.Role + "：\n" + item.Content + "\n\n")
 		}
 	}

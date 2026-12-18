@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import type { AssistantView } from "../src/api";
 
 // End-to-end smoke suite for the device-centric Fluent/React UI. The Wails
 // bridge is replaced with a deterministic stub before the app boots, so these
@@ -76,6 +77,63 @@ test("主机总览显示已连接设备并支持进入设备工作区", async ({
   await expect(page.getByText("对端共享项目")).toBeVisible();
   await page.getByRole("tab", { name: "项目同步" }).click();
   await expect(page.getByRole("button", { name: "检查变更并同步" })).toBeVisible();
+});
+
+test("智能助手登录后可自动分析项目并拒绝下一轮命令", async ({ page }) => {
+  await page.setViewportSize({ width: 1040, height: 820 });
+  await page.evaluate(() => {
+    const assistant: AssistantView = {
+      signedIn: false, models: [], defaultModel: "",
+      model: "", project: "", projectId: "", operation: "", status: "", error: "",
+      messages: [], approval: null, runtime: { node: true, installed: true, version: "builtin" },
+    };
+    const app = window.go.main.App;
+    app.AssistantState = async () => structuredClone(assistant);
+    app.Assistant = async (command) => {
+      if (command.action === "login") {
+        assistant.signedIn = true;
+        assistant.deepSeekModel = "deepseek-flash";
+        assistant.defaultModel = "fixture-web";
+        assistant.models = [{ value: "fixture-web", label: "网页模型" }];
+      } else if (command.action === "open") {
+        assistant.projectId = command.project;
+        assistant.project = "LanProjectSync";
+        assistant.model = command.model;
+      } else if (command.action === "send") {
+        assistant.messages.push({ role: "user", text: command.text });
+        if (command.analysisOnly) {
+          assistant.messages.push({ role: "assistant", text: "已自动读取 README.md" });
+        } else {
+          assistant.operation = "send";
+          assistant.messages.push({ role: "assistant", text: "" });
+          assistant.approval = { id: "fixture-approval", tool: "run_command", target: "LanProjectSync", detail: "检查工具链" };
+        }
+      } else if (command.action === "approve" && command.approvalId === "fixture-approval") {
+        assistant.operation = "";
+        assistant.approval = null;
+        assistant.messages[assistant.messages.length - 1].text = command.allow ? "命令已批准" : "已取消命令";
+      }
+    };
+  });
+  await page.getByRole("button", { name: "智能助手", exact: true }).click();
+  await page.getByLabel("网页账号").fill("fixture-account");
+  await page.getByLabel("网页密码", { exact: true }).fill("fixture-password");
+  await page.getByRole("button", { name: "登录网页账号" }).click();
+  await page.getByRole("button", { name: "选择工作范围" }).click();
+  await page.getByRole("menuitemradio", { name: /LanProjectSync/ }).click();
+  await page.getByRole("combobox", { name: "项目执行方式" }).selectOption("analysis");
+  await page.getByRole("textbox", { name: "消息" }).fill("分析当前项目");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(page.getByText("已自动读取 README.md")).toBeVisible();
+  await expect(page.getByRole("button", { name: "重新发送" })).toHaveCount(0);
+  await page.getByRole("combobox", { name: "项目执行方式" }).selectOption("approval");
+  await page.getByRole("textbox", { name: "消息" }).fill("检查工具链");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  const approval = page.getByRole("region", { name: "确认工具操作" });
+  await expect(approval).toContainText("检查工具链");
+  await approval.getByRole("button", { name: "拒绝", exact: true }).click();
+  await expect(page.getByText("已取消命令")).toBeVisible();
+  await expect(approval).toHaveCount(0);
 });
 
 test("设备文件管理框选范围后逐项完成上传", async ({ page }) => {

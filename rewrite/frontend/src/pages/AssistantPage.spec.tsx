@@ -76,10 +76,11 @@ describe("AssistantPage", () => {
     expect(mock.command).toHaveBeenCalledWith({ action: "configure-deepseek", apiKey: "fixture-key" });
     await user.click(await screen.findByRole("button", { name: "选择工作范围" }));
     await user.click(screen.getByRole("menuitemradio", { name: /TestProject/ }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "项目执行方式" }), "analysis");
     await user.type(screen.getByRole("textbox", { name: "消息" }), "读取测试文件");
     await user.click(screen.getByRole("button", { name: "发送" }));
     expect(mock.command).toHaveBeenCalledWith({ action: "open", model: "deepseek-flash", project: "p1" });
-    await waitFor(() => expect(mock.command).toHaveBeenCalledWith({ action: "send", text: "读取测试文件" }));
+    await waitFor(() => expect(mock.command).toHaveBeenCalledWith({ action: "send", text: "读取测试文件", analysisOnly: true }));
     expect(JSON.stringify(localStorage)).not.toContain("fixture-key");
   });
 
@@ -114,7 +115,7 @@ describe("AssistantPage", () => {
       } else if (command.action === "send") {
         view.operation = "send";
         view.messages = [
-          { role: "user", text: command.text },
+          { role: "user", text: command.text, files: command.files?.map((file) => file.name) },
           { role: "assistant", text: "流式回复" },
         ];
       } else if (command.action === "stop") {
@@ -164,6 +165,7 @@ describe("AssistantPage", () => {
     await user.click(screen.getByRole("button", { name: "停止" }));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("已停止"));
     expect(mock.command).toHaveBeenCalledWith({ action: "stop" });
+    expect(screen.queryByRole("button", { name: "重新发送" })).not.toBeInTheDocument();
 
     await user.selectOptions(models, "web-model");
     expect(screen.getByText("当前模型 · 测试模型 B")).toBeInTheDocument();
@@ -349,5 +351,15 @@ describe("AssistantPage", () => {
     expect(multi.answerText).toContain("<think>代码示例保留</think>");
     expect(multi.answerText).not.toContain("草稿一");
     expect(multi.answerText).not.toContain("<web-search");
+  });
+
+  it("replaces exposed tool markup from saved sessions and preserves fenced examples", () => {
+    const markup = "<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name=\"run_command\"></｜｜DSML｜｜ calls>";
+    const restored = parseThinkingContent("上次的有效正文。\n" + markup).answerText;
+    expect(restored).toContain("上次的有效正文");
+    expect(restored).toContain("工具指令未执行");
+    expect(restored).not.toContain("DSML");
+    const fenced = ["```xml", markup, "```"].join("\n");
+    expect(parseThinkingContent(fenced).answerText).toBe(fenced);
   });
 });

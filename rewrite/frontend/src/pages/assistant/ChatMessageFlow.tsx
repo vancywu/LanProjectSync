@@ -281,16 +281,15 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
             {copied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
             <span>{copied ? "已复制" : "复制"}</span>
           </button>
-          {precedingPrompt && (
+          {precedingPrompt && canRegenerate && (
             <button
               type="button"
               className="dsh-msg-action-btn"
-              disabled={!canRegenerate}
               onClick={() => onRegenerate(precedingPrompt)}
-              title="重新生成"
+              title="重新发送原消息"
             >
               <RetryIcon size={13} />
-              <span>重试</span>
+              <span>重新发送</span>
             </button>
           )}
           <button
@@ -518,7 +517,8 @@ export default function ChatMessageFlow({
                 />
               );
             }
-            const preceding = idx > 0 && messages[idx - 1].role === "user" ? messages[idx - 1].text : "";
+            const previous = messages[idx - 1];
+            const preceding = previous?.role === "user" && !previous.files?.length ? previous.text : "";
             return (
               <AssistantMessageItem
                 key={idx}

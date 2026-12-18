@@ -8,12 +8,18 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
 )
 
 const deepSeekModel = "deepseek-flash"
+
+var (
+	deepSeekToolMarkup    = regexp.MustCompile(`</?[｜|]{1,2}DSML[｜|]{1,2}\s*(tool_calls|calls|invoke|parameter)\b`)
+	errDeepSeekToolMarkup = errors.New("DeepSeek 把工具指令作为正文返回")
+)
 
 type deepSeekClient struct {
 	key, endpoint string
@@ -89,15 +95,15 @@ func deepSeekToolDefinition(name, description, params string) deepSeekTool {
 	}}
 }
 
-func (c *deepSeekClient) complete(ctx context.Context, messages []deepSeekMessage, tools []deepSeekTool, final bool) (deepSeekMessage, error) {
-	choice := "auto"
-	if final {
-		choice = "none"
-	}
-	body, err := json.Marshal(map[string]any{
-		"model": deepSeekModel, "messages": messages, "tools": tools, "tool_choice": choice,
+func (c *deepSeekClient) complete(ctx context.Context, messages []deepSeekMessage, tools []deepSeekTool) (deepSeekMessage, error) {
+	payload := map[string]any{
+		"model": deepSeekModel, "messages": messages,
 		"thinking": map[string]string{"type": "disabled"}, "max_tokens": 8192,
-	})
+	}
+	if len(tools) > 0 {
+		payload["tools"], payload["tool_choice"] = tools, "auto"
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return deepSeekMessage{}, err
 	}
@@ -136,12 +142,21 @@ func (c *deepSeekClient) complete(ctx context.Context, messages []deepSeekMessag
 		return deepSeekMessage{}, errors.New("DeepSeek 未返回内容")
 	}
 	reply := result.Choices[0]
+	if deepSeekToolMarkup.MatchString(reply.Message.Content) {
+		if len(reply.Message.ToolCalls) == 0 {
+			return deepSeekMessage{}, errDeepSeekToolMarkup
+		}
+		reply.Message.Content = ""
+	}
 	switch reply.FinishReason {
 	case "stop":
 		if len(reply.Message.ToolCalls) == 0 && strings.TrimSpace(reply.Message.Content) != "" {
 			return reply.Message, nil
 		}
 	case "tool_calls":
+		if len(tools) == 0 {
+			return deepSeekMessage{}, errors.New("DeepSeek 在汇总时仍返回了工具调用")
+		}
 		if len(reply.Message.ToolCalls) > 0 {
 			ids := make(map[string]bool, len(reply.Message.ToolCalls))
 			for _, call := range reply.Message.ToolCalls {

@@ -33,6 +33,8 @@ interface ComposerBarProps {
   projects: readonly ProjectItem[];
   selectedModel: string;
   activeProjectId: string;
+  analysisOnly: boolean;
+  onSetAnalysisOnly: (value: boolean) => void;
   canSwitchModel: boolean;
   busy: boolean;
   pending: boolean;
@@ -163,6 +165,8 @@ export default function ComposerBar({
   projects,
   selectedModel,
   activeProjectId,
+  analysisOnly,
+  onSetAnalysisOnly,
   canSwitchModel,
   busy,
   pending,
@@ -454,6 +458,19 @@ export default function ComposerBar({
                 onSelectProject={onSelectProject}
               />
             )}
+            {activeProjectId && view.deepSeekModel && (
+              <select
+                className="dsh-select"
+                aria-label="项目执行方式"
+                title="自动分析只读取项目文件。逐项确认可审批写入和运行命令。"
+                value={analysisOnly ? "analysis" : "approval"}
+                disabled={busy}
+                onChange={(event) => onSetAnalysisOnly(event.currentTarget.value === "analysis")}
+              >
+                <option value="approval">逐项确认</option>
+                <option value="analysis">自动分析（只读）</option>
+              </select>
+            )}
           </div>
 
           <div className="dsh-composer-trailing">
@@ -529,8 +546,8 @@ export default function ComposerBar({
         ) : (
           <span className="dsh-dock-pill">
             {activeProjectId
-              ? "项目模式使用内置本地工具与 MCP 协同，支持文件上传读取"
-              : "网页对话模式直接连接网页服务 模型流"}
+              ? analysisOnly && view.deepSeekModel ? "自动分析只读取和搜索项目文件" : "项目会话使用本地文件工具和 MCP 协同"
+              : "网页对话直接连接网页模型"}
           </span>
         )}
       </div>

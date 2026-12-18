@@ -75,6 +75,7 @@ export default function AssistantPage({
   const [draft, setDraft] = useState("");
   const [effort, setEffort] = useState("");
   const [thinking, setThinking] = useState(true);
+  const [analysisOnly, setAnalysisOnly] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   const [dragging, setDragging] = useState(false);
   const [encoding, setEncoding] = useState(false);
@@ -246,6 +247,7 @@ export default function AssistantPage({
         await command({
           action: "send",
           text: body,
+          ...(project && view?.deepSeekModel && analysisOnly ? { analysisOnly: true } : {}),
           ...(activeEffort
             ? { reasoningEffort: activeEffort, thinking: activeEffort !== "none" }
             : capabilities?.thinking
@@ -646,7 +648,7 @@ export default function AssistantPage({
                     textareaRef.current?.focus();
                   }}
                   onRegenerate={(promptText) => void sendText(promptText)}
-                  canRegenerate={!busy && !canSwitch && !!selectedModel}
+                  canRegenerate={!project && !busy && !canSwitch && !!selectedModel}
                 />
               )}
 
@@ -656,6 +658,8 @@ export default function AssistantPage({
                 projects={projects}
                 selectedModel={selectedModel}
                 activeProjectId={project}
+                analysisOnly={analysisOnly}
+                onSetAnalysisOnly={setAnalysisOnly}
                 canSwitchModel={canSwitch}
                 busy={busy}
                 pending={pending}

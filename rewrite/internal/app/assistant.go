@@ -20,6 +20,7 @@ type AssistantCommand struct {
 	Model          string         `json:"model"`
 	Project        string         `json:"project"`
 	Text           string         `json:"text"`
+	AnalysisOnly   bool           `json:"analysisOnly"`
 	Thinking       *bool          `json:"thinking"`
 	Effort         string         `json:"reasoningEffort"`
 	Files          []webchat.File `json:"files"`
@@ -58,7 +59,7 @@ func (a *App) Assistant(cmd AssistantCommand) error {
 	case "delete":
 		return a.assistant.DeleteConversation(cmd.ConversationID)
 	case "send":
-		return a.assistant.SendTurn(cmd.Text, webchat.TurnOptions{Thinking: cmd.Thinking, Effort: cmd.Effort, Files: cmd.Files})
+		return a.assistant.SendTurn(cmd.Text, webchat.TurnOptions{Thinking: cmd.Thinking, Effort: cmd.Effort, Files: cmd.Files}, cmd.AnalysisOnly)
 	case "stop":
 		a.assistant.Stop()
 		return nil
