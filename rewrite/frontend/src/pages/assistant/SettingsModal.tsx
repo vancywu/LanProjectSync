@@ -72,7 +72,7 @@ export default function SettingsModal({ open, prefs, onUpdatePrefs, onClose, dee
               <button type="button" className="dsh-btn" disabled={busy} onClick={() => void onConfigureDeepSeek("")}>移除 Key</button>
             )}
           </div>
-          <small>{deepSeekModel ? `执行模型：${deepSeekModel}。 ` : ""}Key 加密保存在本机。DeepSeek 会接收项目任务和工具结果。登录网页后，所选网页模型负责规划和分析上传的附件。</small>
+          <small>{deepSeekModel ? `执行模型：${deepSeekModel}。 ` : ""}Key 加密保存在本机。登录网页后，DeepSeek 处理本机工具调用，工具结果会作为消息发给所选网页模型，由它分析附件并回答。</small>
         </div>
 
         <div className="dsh-field">

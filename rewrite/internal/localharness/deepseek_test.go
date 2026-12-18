@@ -23,11 +23,23 @@ func TestDeepSeekProjectTurn(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "fixture.txt"), []byte("LOCAL_FIXTURE_29\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	planner := &fixtureWeb{reply: func(_ context.Context, _, system, prompt string, delta func(string) error) error {
-		if strings.Contains(system, toolMarker) || prompt != "读取并处理测试文件" {
-			t.Error("网页规划请求收到了工具协议或本地内容")
+	var webCalls atomic.Int32
+	planner := &fixtureWeb{send: func(_ context.Context, id int64, prompt string, delta func(string) error) error {
+		if id != 1 {
+			t.Errorf("规划与答复应使用同一网页会话，收到 %d", id)
 		}
-		return delta("先读取测试文件并验证结果。")
+		if webCalls.Add(1) == 1 {
+			if prompt != "读取并处理测试文件" {
+				t.Error("网页规划收到了本地内容")
+			}
+			return delta("先读取测试文件并验证结果。")
+		}
+		for _, value := range []string{"LOCAL_FIXTURE_29", "已写入 output.txt", "COMMAND_FIXTURE"} {
+			if !strings.Contains(prompt, value) {
+				t.Errorf("网页答复缺少本机证据 %q", value)
+			}
+		}
+		return delta("网页汇总：项目文件已写入，命令验证成功。")
 	}}
 	var steps atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +84,7 @@ func TestDeepSeekProjectTurn(t *testing.T) {
 		case 4:
 			checkDeepSeekResult(t, request.Messages[:len(request.Messages)-1], "command-id", "COMMAND_FIXTURE")
 			checkDeepSeekResult(t, request.Messages, "duplicate-id", "该操作已处理")
-			reply.Content, finish = "项目文件已写入，命令验证成功。", "stop"
+			reply.Content, finish = "已完成操作。", "stop"
 		default:
 			t.Error("多余的执行请求")
 		}
@@ -98,8 +110,8 @@ func TestDeepSeekProjectTurn(t *testing.T) {
 		}
 	}
 	final := waitView(t, m, updates, func(v View) bool { return v.Operation == "" })
-	if final.Error != "" || steps.Load() != 4 || planner.opened.Load() != 1 ||
-		!strings.Contains(lastReply(final), "命令验证成功") {
+	if final.Error != "" || steps.Load() != 4 || webCalls.Load() != 2 || planner.opened.Load() != 1 ||
+		!strings.Contains(lastReply(final), "网页汇总") {
 		t.Fatalf("执行结果不符：%+v", final)
 	}
 	checkDeepSeekOutputFile(t, root)
@@ -146,12 +158,6 @@ func TestDeepSeekAnalysisSummarizesAfterToolMarkup(t *testing.T) {
 			checkDeepSeekResult(t, input.Messages[:len(input.Messages)-1], "read-id", "PROJECT_FACT_29")
 			checkDeepSeekResult(t, input.Messages, "blocked-id", "当前项目没有这个工具")
 			reply.Content = "现在开始实际验证。\n" + markup
-		case 3:
-			if len(input.Tools) != 0 || len(input.Messages) != 2 ||
-				!strings.Contains(input.Messages[1].Content, "PROJECT_FACT_29") {
-				t.Error("最后的汇总没有复用实际读取结果或仍开放工具调用")
-			}
-			reply.Content = "已读取 README，标记为 PROJECT_FACT_29。"
 		default:
 			t.Error("异常响应导致了额外请求")
 		}
@@ -159,9 +165,18 @@ func TestDeepSeekAnalysisSummarizesAfterToolMarkup(t *testing.T) {
 	}))
 	defer server.Close()
 
-	planner := &fixtureWeb{send: func(context.Context, int64, string, func(string) error) error {
-		t.Error("无附件的自动分析请求了网页规划")
-		return errors.New("unexpected planner request")
+	var webCalls atomic.Int32
+	planner := &fixtureWeb{send: func(_ context.Context, _ int64, prompt string, delta func(string) error) error {
+		if strings.Contains(prompt, markup) {
+			t.Error("网页收到了模型内部的工具标记")
+		}
+		if webCalls.Add(1) == 1 {
+			return delta("读取 README 后梳理项目。")
+		}
+		if !strings.Contains(prompt, "PROJECT_FACT_29") {
+			t.Error("网页总结没有收到已取得的读取结果")
+		}
+		return delta("已读取 README，标记为 PROJECT_FACT_29。")
 	}}
 	m, updates := managerFixture(t, t.TempDir(), planner)
 	if err := m.ConfigureDeepSeek("fixture-key"); err != nil {
@@ -179,7 +194,7 @@ func TestDeepSeekAnalysisSummarizesAfterToolMarkup(t *testing.T) {
 		t.Fatal(err)
 	}
 	final := waitView(t, m, updates, func(v View) bool { return v.Operation == "" || v.Approval != nil })
-	if final.Approval != nil || final.Error != "" || steps.Load() != 3 || planner.opened.Load() != 0 ||
+	if final.Approval != nil || final.Error != "" || steps.Load() != 2 || webCalls.Load() != 2 || planner.opened.Load() != 1 ||
 		!strings.Contains(lastReply(final), "已读取 README") || strings.Contains(lastReply(final), "DSML") {
 		t.Fatalf("异常工具响应没有正确收尾：%+v", final)
 	}
@@ -322,7 +337,7 @@ func TestDeepSeekContinuesWithoutWebPlan(t *testing.T) {
 			len(input.Messages) != 2 || input.Messages[1].Content != "总结本轮任务" {
 			t.Error("网页服务失败后没有完整移交原任务")
 		}
-		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"DeepSeek 已直接响应。"}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"当前任务无需本机操作。"}}]}`))
 	}))
 	defer server.Close()
 	m, updates := managerFixture(t, t.TempDir(), planner)
@@ -332,7 +347,8 @@ func TestDeepSeekContinuesWithoutWebPlan(t *testing.T) {
 	m.executor.endpoint, m.executor.http = server.URL, server.Client()
 	openDeepSeekFixture(t, m, t.TempDir(), "总结本轮任务")
 	final := waitView(t, m, updates, func(v View) bool { return v.Operation == "" })
-	if final.Error != "" || !strings.Contains(lastReply(final), "DeepSeek 已直接响应。") || planner.opened.Load() != 1 {
+	if final.Error != "" || !strings.Contains(lastReply(final), "本机执行记录") ||
+		!strings.Contains(lastReply(final), "当前任务无需本机操作。") || planner.opened.Load() != 1 {
 		t.Fatalf("网页规划失败后没有继续执行：%+v", final)
 	}
 }

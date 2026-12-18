@@ -402,7 +402,7 @@ func (m *Manager) send(ctx context.Context, client webChat, executor *deepSeekCl
 	if workspace.Root == "" {
 		err = m.sendWeb(webchat.WithTurnOptions(ctx, options), client, model, text)
 	} else if executor != nil {
-		err = m.sendDeepSeekTurn(ctx, executor, client, model, workspace, text, options, analysisOnly)
+		err = m.sendDeepSeekTurn(ctx, executor, client, model, capabilities, workspace, text, options, analysisOnly)
 	} else {
 		err = m.sendProjectTurn(ctx, client, model, capabilities, workspace, text, options)
 	}

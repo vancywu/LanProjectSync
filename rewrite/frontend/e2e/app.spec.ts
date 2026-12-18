@@ -79,7 +79,7 @@ test("主机总览显示已连接设备并支持进入设备工作区", async ({
   await expect(page.getByRole("button", { name: "检查变更并同步" })).toBeVisible();
 });
 
-test("智能助手登录后可自动分析项目并拒绝下一轮命令", async ({ page }) => {
+test("智能助手登录后可分析项目、拒绝命令并拖入图片", async ({ page }) => {
   await page.setViewportSize({ width: 1040, height: 820 });
   await page.evaluate(() => {
     const assistant: AssistantView = {
@@ -94,14 +94,17 @@ test("智能助手登录后可自动分析项目并拒绝下一轮命令", async
         assistant.signedIn = true;
         assistant.deepSeekModel = "deepseek-flash";
         assistant.defaultModel = "fixture-web";
-        assistant.models = [{ value: "fixture-web", label: "网页模型" }];
+        assistant.models = [{ value: "fixture-web", label: "网页模型", attr: { capabilities: { imageInput: true } } }];
       } else if (command.action === "open") {
         assistant.projectId = command.project;
         assistant.project = "LanProjectSync";
         assistant.model = command.model;
       } else if (command.action === "send") {
-        assistant.messages.push({ role: "user", text: command.text });
-        if (command.analysisOnly) {
+        assistant.messages.push({ role: "user", text: command.text, files: command.files?.map((file) => file.name) });
+        if (command.files?.length) {
+          (window as any).__assistantFiles = command.files;
+          assistant.messages.push({ role: "assistant", text: "已根据上传图片作答" });
+        } else if (command.analysisOnly) {
           assistant.messages.push({ role: "assistant", text: "已自动读取 README.md" });
         } else {
           assistant.operation = "send";
@@ -134,6 +137,19 @@ test("智能助手登录后可自动分析项目并拒绝下一轮命令", async
   await approval.getByRole("button", { name: "拒绝", exact: true }).click();
   await expect(page.getByText("已取消命令")).toBeVisible();
   await expect(approval).toHaveCount(0);
+  await page.getByRole("region", { name: "智能助手" }).evaluate((region) => {
+    const dataTransfer = new DataTransfer();
+    const pngHeader = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    dataTransfer.items.add(new File([pngHeader], "figure.png", { type: "image/png" }));
+    region.dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
+  });
+  await expect(page.getByText("figure.png", { exact: true })).toBeVisible();
+  await page.getByRole("textbox", { name: "消息" }).fill("说明这张图");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(page.getByText("已根据上传图片作答")).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__assistantFiles)).toEqual([
+    { name: "figure.png", data: "data:image/png;base64,iVBORw0KGgo=" },
+  ]);
 });
 
 test("设备文件管理框选范围后逐项完成上传", async ({ page }) => {
