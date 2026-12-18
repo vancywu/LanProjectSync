@@ -23,7 +23,7 @@ import (
 	"unicode/utf8"
 
 	"lanprojectsync/internal/engine"
-	"lanprojectsync/internal/taijiweb"
+	"lanprojectsync/internal/webchat"
 )
 
 const (
@@ -42,12 +42,12 @@ type toolResult struct {
 	Summary          string
 	Output           string
 	StructuredOutput json.RawMessage
-	AttachFiles      []taijiweb.File
+	AttachFiles      []webchat.File
 	Changed          bool
 	Waiting          string
 }
 
-func (m *Manager) executeTool(ctx context.Context, workspace Workspace, capabilities taijiweb.Capabilities, name string, args json.RawMessage) (toolResult, error) {
+func (m *Manager) executeTool(ctx context.Context, workspace Workspace, capabilities webchat.Capabilities, name string, args json.RawMessage) (toolResult, error) {
 	if workspace.Current != nil && !workspace.Current() {
 		return toolResult{}, errors.New("项目配置已变更，请重新选择项目")
 	}
@@ -75,7 +75,7 @@ func (m *Manager) executeTool(ctx context.Context, workspace Workspace, capabili
 	}
 }
 
-func (m *Manager) toolRead(ctx context.Context, workspace Workspace, capabilities taijiweb.Capabilities, raw json.RawMessage) (toolResult, error) {
+func (m *Manager) toolRead(ctx context.Context, workspace Workspace, capabilities webchat.Capabilities, raw json.RawMessage) (toolResult, error) {
 	var input struct {
 		FilePath string `json:"file_path"`
 		Offset   int    `json:"offset"`
@@ -133,7 +133,7 @@ func (m *Manager) toolRead(ctx context.Context, workspace Workspace, capabilitie
 				Target:      rel,
 				Summary:     summary,
 				Output:      summary + "，请查看本次请求附带的文件。",
-				AttachFiles: []taijiweb.File{{Name: fileName, Data: encoded}},
+				AttachFiles: []webchat.File{{Name: fileName, Data: encoded}},
 			}, nil
 		}
 		if input.Upload || isImage || isBinaryDocument(rel) {

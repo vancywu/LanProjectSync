@@ -6,6 +6,12 @@
 
 （暂无：发布时本小节会自动归档到下面的版本标题）
 
+## 0.17.7（序号 75，2026-12-18）
+
+- 智能助手在应用重启后恢复网页登录、历史对话及上次活动会话。网页登录令牌和 DeepSeek API Key 使用本机加密存储。
+- 项目会话支持网页模型规划、DeepSeek 执行。文件操作、命令和 MCP 工具使用原生工具调用。写文件和运行命令需要本机单次确认。
+- 简化桌面登录页，统一网页服务命名。独立调试入口为 `web-chat-proxy`，本地模型标识为 `web-chat-text`。
+
 ## 0.17.6（序号 74，2026-12-13）
 
 - 项目助手按需读取文件并回传工具结果，支持分段阅读、经确认后写入和保留 CRLF 的文本修改。网页模型请求串行执行，并按服务端限流提示等待。
@@ -16,13 +22,13 @@
 
 ## 0.17.5（序号 73，2026-12-12）
 
-- 将 `taijiweb` 的 `ResponseHeaderTimeout` 从 30 秒提升至 240 秒，解决图片上传识别、工具多轮调用与高推理强度（`max`）下出现 `http2: timeout awaiting response headers` 的问题，并支持仅返回 `object` 事件的 `aiText` 兜底提取。
+- 将 `webchat` 的 `ResponseHeaderTimeout` 从 30 秒提升至 240 秒，解决图片上传识别、工具多轮调用与高推理强度（`max`）下出现 `http2: timeout awaiting response headers` 的问题，并支持仅返回 `object` 事件的 `aiText` 兜底提取。
 - 重写前端 `parseThinkingContent` 与后端流式思考解析器（`consumeLeadingThought` / `couldBeThoughtOpening`），过滤零宽字符、半截开闭标签、多段 `<think>`/`<thought>`/`<thinking>`/`<reasoning>`/`<draft>`/`<scratchpad>` 及 `<web-search>` 标记，同时完整保留代码块内的标签示例。
 - 修复发送请求出错后底部仍残留“思考与分析中...”状态文本及新建成功发送后旧错误横幅未清除的问题。
 
 ## 0.17.4（序号 72，2026-12-12）
 
-- 修复太极AI 中转站忽略 `systemPrompt` 导致项目助手未触发工具调用的问题，`taijiweb` 将系统指令随正文通道透传，并解析服务端 `err`/`msg` 字段展示具体报错。
+- 修复网页中转服务忽略 `systemPrompt` 导致项目助手未触发工具调用的问题，`webchat` 将系统指令随正文通道透传，并解析服务端 `err`/`msg` 字段展示具体报错。
 - 为支持全格式附件（`anyFile`）的模型在首轮自动通过中转站上传项目目录树与核心入口文件（`project-tree.txt`、`README.md`、`AGENTS.md`、`go.mod`、`package.json` 等，单文件与总量限制同步对齐至 `5 MiB`），并在界面展示「上传项目上下文」轨迹。
 - 修复模型连续输出多条 `GENERALSTORE_TOOL_CALL` 时的 JSON 解析及 `</think>` 后前缀缓冲泄漏问题，优化会话检查器中关于全格式上传与本地文本读取的能力说明。
 
@@ -42,7 +48,7 @@
 
 ## 0.17.0（序号 68，2026-12-12）
 
-- 新增「AI 工作台」，可用太极AI 网页账号开展流式对话，在当前对话里切换网页模型，或通过 DeepSeek Harness 在授权项目中读取文件、确认修改和使用现有同步工具。
+- 新增「AI 工作台」，可用网页账号开展流式对话，在当前对话里切换网页模型，或通过 DeepSeek Harness 在授权项目中读取文件、确认修改和使用现有同步工具。
 
 ## 0.16.1（序号 67，2026-12-11）
 

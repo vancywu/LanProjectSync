@@ -7,25 +7,25 @@ import (
 
 	"lanprojectsync/internal/engine"
 	"lanprojectsync/internal/localharness"
-	"lanprojectsync/internal/taijiweb"
+	"lanprojectsync/internal/webchat"
 )
 
 type AssistantCommand struct {
-	ConversationID string          `json:"conversationId"`
-	Action         string          `json:"action"`
-	Account        string          `json:"account"`
-	Password       string          `json:"password"`
-	Proxy          string          `json:"proxy"`
-	Agree          bool            `json:"agree"`
-	Model          string          `json:"model"`
-	Project        string          `json:"project"`
-	Text           string          `json:"text"`
-	Thinking       *bool           `json:"thinking"`
-	Effort         string          `json:"reasoningEffort"`
-	Files          []taijiweb.File `json:"files"`
-	ApprovalID     string          `json:"approvalId"`
-	Allow          bool            `json:"allow"`
-	JobID          string          `json:"jobId"`
+	ConversationID string         `json:"conversationId"`
+	Action         string         `json:"action"`
+	Account        string         `json:"account"`
+	Password       string         `json:"password"`
+	APIKey         string         `json:"apiKey"`
+	Proxy          string         `json:"proxy"`
+	Model          string         `json:"model"`
+	Project        string         `json:"project"`
+	Text           string         `json:"text"`
+	Thinking       *bool          `json:"thinking"`
+	Effort         string         `json:"reasoningEffort"`
+	Files          []webchat.File `json:"files"`
+	ApprovalID     string         `json:"approvalId"`
+	Allow          bool           `json:"allow"`
+	JobID          string         `json:"jobId"`
 }
 
 func (a *App) AssistantState() localharness.View {
@@ -35,9 +35,11 @@ func (a *App) AssistantState() localharness.View {
 func (a *App) Assistant(cmd AssistantCommand) error {
 	switch cmd.Action {
 	case "login":
-		return a.assistant.SignIn(cmd.Account, cmd.Password, cmd.Proxy, cmd.Agree)
+		return a.assistant.SignIn(cmd.Account, cmd.Password, cmd.Proxy)
 	case "logout":
 		return a.assistant.SignOut()
+	case "configure-deepseek":
+		return a.assistant.ConfigureDeepSeek(cmd.APIKey)
 	case "install":
 		return a.assistant.Install()
 	case "open":
@@ -56,7 +58,7 @@ func (a *App) Assistant(cmd AssistantCommand) error {
 	case "delete":
 		return a.assistant.DeleteConversation(cmd.ConversationID)
 	case "send":
-		return a.assistant.SendTurn(cmd.Text, taijiweb.TurnOptions{Thinking: cmd.Thinking, Effort: cmd.Effort, Files: cmd.Files})
+		return a.assistant.SendTurn(cmd.Text, webchat.TurnOptions{Thinking: cmd.Thinking, Effort: cmd.Effort, Files: cmd.Files})
 	case "stop":
 		a.assistant.Stop()
 		return nil

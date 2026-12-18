@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"lanprojectsync/internal/taijiweb"
+	"lanprojectsync/internal/webchat"
 )
 
 type ToolTrace struct {
@@ -49,22 +49,24 @@ type runtimeView struct {
 }
 
 type View struct {
-	ConversationID string           `json:"conversationId"`
-	Conversations  []Conversation   `json:"conversations"`
-	SignedIn       bool             `json:"signedIn"`
-	Models         []taijiweb.Model `json:"models"`
-	Default        string           `json:"defaultModel"`
-	Model          string           `json:"model"`
-	Project        string           `json:"project"`
-	ProjectID      string           `json:"projectId"`
-	Operation      string           `json:"operation"`
-	Status         string           `json:"status"`
-	Error          string           `json:"error"`
-	Messages       []Message        `json:"messages"`
-	Approval       *Approval        `json:"approval"`
-	Todos          []TodoItem       `json:"todos,omitempty"`
-	MCP            MCPView          `json:"mcp"`
-	Runtime        runtimeView      `json:"runtime"`
+	ConversationID string          `json:"conversationId"`
+	Conversations  []Conversation  `json:"conversations"`
+	SignedIn       bool            `json:"signedIn"`
+	DeepSeekModel  string          `json:"deepSeekModel,omitempty"`
+	Models         []webchat.Model `json:"models"`
+	Default        string          `json:"defaultModel"`
+	Model          string          `json:"model"`
+	Project        string          `json:"project"`
+	ProjectID      string          `json:"projectId"`
+	Operation      string          `json:"operation"`
+	Status         string          `json:"status"`
+	Error          string          `json:"error"`
+	StorageError   string          `json:"storageError,omitempty"`
+	Messages       []Message       `json:"messages"`
+	Approval       *Approval       `json:"approval"`
+	Todos          []TodoItem      `json:"todos,omitempty"`
+	MCP            MCPView         `json:"mcp"`
+	Runtime        runtimeView     `json:"runtime"`
 }
 
 type Workspace struct {
@@ -87,42 +89,58 @@ type agentMessage struct {
 }
 
 type Manager struct {
-	ctx     context.Context
-	stop    context.CancelFunc
-	data    string
-	changed func()
+	ctx              context.Context
+	stop             context.CancelFunc
+	data             string
+	changed          func()
+	resolveWorkspace func(string) (Workspace, error)
 
-	mu         sync.Mutex
-	closed     bool
-	view       View
-	active     context.CancelFunc
-	done       chan struct{}
-	client     webChat
-	workspace  Workspace
-	webSession int64
-	sdkSession string
-	history    []agentMessage
-	todos      []TodoItem
-	mcp        *desktopMCP
-	answer     chan bool
-	recent     []savedConversation
+	mu                sync.Mutex
+	closed            bool
+	view              View
+	active            context.CancelFunc
+	done              chan struct{}
+	client            webChat
+	credentials       assistantCredentials
+	historyLoadFailed bool
+	executor          *deepSeekClient
+	workspace         Workspace
+	webSession        int64
+	webOwner          string
+	sdkSession        string
+	history           []agentMessage
+	todos             []TodoItem
+	mcp               *desktopMCP
+	answer            chan bool
+	recent            []savedConversation
 }
 
 func inspectRuntime() runtimeView {
 	return runtimeView{Node: true, Installed: true, Version: "builtin"}
 }
 
-func New(parent context.Context, data string, changed func()) *Manager {
+func New(parent context.Context, data string, changed func(), resolveWorkspace func(string) (Workspace, error)) *Manager {
 	ctx, stop := context.WithCancel(parent)
-	return &Manager{ctx: ctx, stop: stop, data: data, changed: changed, view: View{Runtime: inspectRuntime()}}
+	m := &Manager{ctx: ctx, stop: stop, data: data, changed: changed, resolveWorkspace: resolveWorkspace, view: View{Runtime: inspectRuntime()}}
+	if err := m.loadCredentials(); err != nil {
+		m.view.Error = err.Error()
+	}
+	if err := m.loadHistory(); err != nil {
+		m.historyLoadFailed = true
+		m.view.StorageError = "无法读取本地会话记录：" + err.Error()
+	}
+	return m
 }
 
 func (m *Manager) View() View {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	view := m.view
+	if m.executor != nil {
+		view.DeepSeekModel = deepSeekModel
+	}
 	view.ProjectID = m.workspace.ID
-	view.Models = append([]taijiweb.Model{}, view.Models...)
+	view.Models = append([]webchat.Model{}, view.Models...)
 	view.Messages = make([]Message, len(m.view.Messages))
 	for i, msg := range m.view.Messages {
 		view.Messages[i] = msg
@@ -153,9 +171,10 @@ func (m *Manager) Busy() bool {
 	return m.view.Operation != ""
 }
 
-func (m *Manager) SignIn(account, password, proxy string, agree bool) error {
-	if !agree || strings.TrimSpace(account) == "" || password == "" {
-		return errors.New("请填写网页账号和密码，并确认已阅读网页的用户协议和隐私政策")
+func (m *Manager) SignIn(account, password, proxy string) error {
+	account, proxy = strings.TrimSpace(account), strings.TrimSpace(proxy)
+	if account == "" || password == "" {
+		return errors.New("请填写网页账号和密码")
 	}
 	m.mu.Lock()
 	if m.client != nil {
@@ -171,29 +190,51 @@ func (m *Manager) SignIn(account, password, proxy string, agree bool) error {
 	go func() {
 		request, cancel := context.WithTimeout(ctx, 50*time.Second)
 		defer cancel()
-		client, err := taijiweb.SignInWithProxy(request, strings.TrimSpace(account), password, strings.TrimSpace(proxy))
-		var models taijiweb.Models
+		client, err := webchat.SignInWithProxy(request, account, password, proxy)
+		var models webchat.Models
 		if err == nil {
 			models, err = client.Models(request)
 		}
 		m.mu.Lock()
-		var oldMCP []*desktopMCP
 		if err == nil && ctx.Err() == nil {
-			oldMCP = m.takeConversationsMCPLocked()
-			m.resetLocked()
-			m.client = client
-			m.view.SignedIn = true
-			m.view.Models = models.Models
-			m.view.Default = models.Default
+			err = m.saveWebLoginLocked(client, account, proxy, models)
+			if err == nil {
+				m.activateWebLocked(client, models)
+				m.reconcileModelLocked()
+				m.saveHistoryLocked()
+			}
 		}
 		m.finishLocked(ctx, err)
 		m.mu.Unlock()
-		for _, link := range oldMCP {
-			link.close()
-		}
 		m.changed()
 	}()
 	return nil
+}
+
+func (m *Manager) activateWebLocked(client webChat, models webchat.Models) {
+	m.client = client
+	m.view.SignedIn = true
+	m.view.Models = models.Models
+	m.view.Default = models.Default
+}
+
+func (m *Manager) reconcileModelLocked() {
+	if m.client != nil && m.sdkSession != "" && !m.modelAvailableLocked(m.view.Model) {
+		m.view.Model = m.view.Default
+		m.webSession = 0
+	}
+}
+
+func (m *Manager) disconnectWebLocked() {
+	m.client = nil
+	m.view.SignedIn = false
+	m.view.Models = nil
+	m.view.Default = ""
+}
+
+func (m *Manager) expireWebLocked() error {
+	m.disconnectWebLocked()
+	return m.clearWebTokenLocked()
 }
 
 func (m *Manager) Install() error {
@@ -210,14 +251,21 @@ func (m *Manager) Install() error {
 
 func (m *Manager) Open(model string, workspace Workspace) error {
 	m.mu.Lock()
-	if m.closed || m.ctx.Err() != nil || m.view.Operation != "" || m.client == nil {
+	if m.closed || m.ctx.Err() != nil || m.view.Operation != "" {
 		m.mu.Unlock()
-		return errors.New("请在登录且工作台空闲时开始对话")
+		return errors.New("请在工作台空闲时开始对话")
 	}
-	if model == "" {
+	direct := workspace.Root != "" && m.executor != nil && m.client == nil
+	if m.client == nil && !direct {
+		m.mu.Unlock()
+		return errors.New("请登录网页账号，或配置 DeepSeek 后选择本机项目")
+	}
+	if direct {
+		model = deepSeekModel
+	} else if model == "" {
 		model = m.view.Default
 	}
-	if !m.modelAvailableLocked(model) {
+	if !direct && !m.modelAvailableLocked(model) {
 		m.mu.Unlock()
 		return errors.New("请选择网页账号可用的模型")
 	}
@@ -228,6 +276,7 @@ func (m *Manager) Open(model string, workspace Workspace) error {
 	m.view.Project = workspace.Name
 	m.workspace = workspace
 	m.sdkSession = rand.Text()
+	m.saveHistoryLocked()
 	m.mu.Unlock()
 	oldMCP.close()
 	m.changed()
@@ -235,14 +284,14 @@ func (m *Manager) Open(model string, workspace Workspace) error {
 }
 
 func (m *Manager) modelAvailableLocked(model string) bool {
-	return model != "" && (model == m.view.Default || slices.ContainsFunc(m.view.Models, func(choice taijiweb.Model) bool {
+	return model != "" && (model == m.view.Default || slices.ContainsFunc(m.view.Models, func(choice webchat.Model) bool {
 		return choice.ID == model
 	}))
 }
 
 func (m *Manager) SwitchModel(model string) error {
 	m.mu.Lock()
-	client, id, isProject := m.client, m.webSession, m.workspace.Root != ""
+	client, id, isProject := m.client, m.ownedWebSessionLocked(), m.workspace.ID != "" || m.workspace.Root != ""
 	if client == nil || m.view.Model == "" {
 		m.mu.Unlock()
 		return errors.New("请先开始对话")
@@ -271,6 +320,7 @@ func (m *Manager) SwitchModel(model string) error {
 		m.mu.Lock()
 		if err == nil && ctx.Err() == nil {
 			m.view.Model = model
+			m.saveHistoryLocked()
 		}
 		m.finishLocked(ctx, err)
 		m.mu.Unlock()
@@ -285,25 +335,21 @@ func (m *Manager) SignOut() error {
 		m.mu.Unlock()
 		return errors.New("请先结束当前操作")
 	}
-	oldMCP := m.takeConversationsMCPLocked()
-	m.resetLocked()
-	m.client = nil
-	m.view.SignedIn = false
-	m.view.Models = nil
-	m.view.Default = ""
-	m.mu.Unlock()
-	for _, link := range oldMCP {
-		link.close()
+	if err := m.clearWebTokenLocked(); err != nil {
+		m.mu.Unlock()
+		return err
 	}
+	m.disconnectWebLocked()
+	m.mu.Unlock()
 	m.changed()
 	return nil
 }
 
 func (m *Manager) Send(text string) error {
-	return m.SendTurn(text, taijiweb.TurnOptions{})
+	return m.SendTurn(text, webchat.TurnOptions{})
 }
 
-func (m *Manager) SendTurn(text string, options taijiweb.TurnOptions) error {
+func (m *Manager) SendTurn(text string, options webchat.TurnOptions) error {
 	text = strings.TrimSpace(text)
 	if text == "" && len(options.Files) > 0 {
 		text = "请查看附件。"
@@ -312,11 +358,16 @@ func (m *Manager) SendTurn(text string, options taijiweb.TurnOptions) error {
 		return errors.New("请输入消息，单条消息最多 128 KiB")
 	}
 	m.mu.Lock()
-	if m.client == nil || m.view.Model == "" {
+	if m.workspace.ID != "" && m.workspace.Root == "" {
 		m.mu.Unlock()
-		return errors.New("请先开始对话")
+		return errors.New("此会话关联的本机项目不可用，请重新选择项目")
 	}
-	var capabilities taijiweb.Capabilities
+	executor := m.executor
+	if m.sdkSession == "" || (m.client == nil && (m.workspace.Root == "" || executor == nil)) {
+		m.mu.Unlock()
+		return errors.New("请登录网页账号或为本机项目配置 DeepSeek")
+	}
+	var capabilities webchat.Capabilities
 	for _, model := range m.view.Models {
 		if model.ID == m.view.Model {
 			capabilities = model.Attr.Capabilities
@@ -334,17 +385,20 @@ func (m *Manager) SendTurn(text string, options taijiweb.TurnOptions) error {
 		return err
 	}
 	m.view.Messages = append(m.view.Messages, Message{Role: "user", Text: text, Files: names}, Message{Role: "assistant"})
+	m.saveHistoryLocked()
 	client, model, workspace := m.client, m.view.Model, m.workspace
 	m.mu.Unlock()
 	m.changed()
-	go m.send(ctx, client, model, capabilities, workspace, text, options)
+	go m.send(ctx, client, executor, model, capabilities, workspace, text, options)
 	return nil
 }
 
-func (m *Manager) send(ctx context.Context, client webChat, model string, capabilities taijiweb.Capabilities, workspace Workspace, text string, options taijiweb.TurnOptions) {
+func (m *Manager) send(ctx context.Context, client webChat, executor *deepSeekClient, model string, capabilities webchat.Capabilities, workspace Workspace, text string, options webchat.TurnOptions) {
 	var err error
 	if workspace.Root == "" {
-		err = m.sendWeb(taijiweb.WithTurnOptions(ctx, options), client, model, text)
+		err = m.sendWeb(webchat.WithTurnOptions(ctx, options), client, model, text)
+	} else if executor != nil {
+		err = m.sendDeepSeekTurn(ctx, executor, client, model, workspace, text, options)
 	} else {
 		err = m.sendProjectTurn(ctx, client, model, capabilities, workspace, text, options)
 	}
@@ -356,6 +410,7 @@ func (m *Manager) send(ctx context.Context, client webChat, model string, capabi
 			m.view.Messages = messages[:len(messages)-1]
 		}
 	}
+	m.saveHistoryLocked()
 	m.finishLocked(ctx, err)
 	m.mu.Unlock()
 	m.changed()
@@ -363,7 +418,7 @@ func (m *Manager) send(ctx context.Context, client webChat, model string, capabi
 
 func (m *Manager) sendWeb(ctx context.Context, client webChat, model, text string) error {
 	m.mu.Lock()
-	id := m.webSession
+	id := m.ownedWebSessionLocked()
 	m.mu.Unlock()
 	if id == 0 {
 		var err error
@@ -372,13 +427,21 @@ func (m *Manager) sendWeb(ctx context.Context, client webChat, model, text strin
 			return err
 		}
 		m.mu.Lock()
-		m.webSession = id
+		m.webSession, m.webOwner = id, m.credentials.Web.Identity
+		m.saveHistoryLocked()
 		m.mu.Unlock()
 	}
 	return client.Send(ctx, id, "", text, func(fragment string) error {
 		m.addText(ctx, fragment)
 		return ctx.Err()
 	})
+}
+
+func (m *Manager) ownedWebSessionLocked() int64 {
+	if m.webOwner != m.credentials.Web.Identity {
+		return 0
+	}
+	return m.webSession
 }
 
 func (m *Manager) setStatus(ctx context.Context, status string) {
@@ -465,9 +528,8 @@ func (m *Manager) beginLocked(operation string) (context.Context, error) {
 }
 
 func (m *Manager) finishLocked(ctx context.Context, err error) {
-	if errors.Is(err, taijiweb.ErrSignIn) {
-		m.client = nil
-		m.view.SignedIn = false
+	if errors.Is(err, webchat.ErrSignIn) {
+		err = errors.Join(err, m.expireWebLocked())
 	}
 	if ctx.Err() != nil {
 		m.view.Status = "已停止"
@@ -490,6 +552,7 @@ func (m *Manager) resetLocked() *desktopMCP {
 	m.view.MCP = MCPView{}
 	m.workspace = Workspace{}
 	m.webSession = 0
+	m.webOwner = ""
 	m.sdkSession = ""
 	m.history = nil
 	m.todos = nil

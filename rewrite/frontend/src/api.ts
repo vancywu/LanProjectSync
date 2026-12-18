@@ -332,8 +332,9 @@ export type AssistantMCPJob = {
 
 export type AssistantView = {
 	conversationId?: string;
-	conversations?: { id: string; title: string }[];
+	conversations?: { id: string; title: string; projectId?: string }[];
   signedIn: boolean;
+  deepSeekModel?: string;
   models: { value: string; label: string; attr?: { capabilities?: AssistantCapabilities } }[];
   defaultModel: string;
   model: string;
@@ -342,6 +343,7 @@ export type AssistantView = {
   operation: "" | "login" | "install" | "send" | "model" | "mcp";
   status: string;
   error: string;
+  storageError?: string;
   messages: { role: "user" | "assistant"; text: string; files?: string[]; tools?: AssistantToolTrace[] }[];
   approval: { id: string; tool: string; target: string; detail: string } | null;
   todos?: AssistantTodoItem[];
@@ -355,7 +357,8 @@ export type AssistantView = {
 };
 
 export type AssistantCommand =
-  | { action: "login"; account: string; password: string; proxy: string; agree: boolean }
+  | { action: "login"; account: string; password: string; proxy: string }
+  | { action: "configure-deepseek"; apiKey: string }
   | { action: "open"; model: string; project: string }
   | { action: "switch-model"; model: string }
   | { action: "resume"; conversationId: string }

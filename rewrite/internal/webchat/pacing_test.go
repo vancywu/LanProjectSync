@@ -1,4 +1,4 @@
-package taijiweb
+package webchat
 
 import (
 	"context"
@@ -32,7 +32,7 @@ func TestRelayCooldownStopsNewSessionsAndDoesNotReplayCompletion(t *testing.T) {
 	gateway := Gateway(client, "model", "key")
 	for range 2 {
 		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(
-			`{"model":"taiji-web-text","messages":[{"role":"user","content":"test"}]}`))
+			`{"model":"web-chat-text","messages":[{"role":"user","content":"test"}]}`))
 		r.Header.Set("Authorization", "Bearer key")
 		w := httptest.NewRecorder()
 		gateway.ServeHTTP(w, r)

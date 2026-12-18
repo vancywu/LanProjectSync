@@ -135,6 +135,7 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
   write: "写入文件",
   edit: "修改文件",
   todo_write: "更新任务",
+  run_command: "运行命令",
   gs_list_peers: "查询设备",
   gs_list_projects: "查询项目",
   gs_list_remote_files: "浏览远端",

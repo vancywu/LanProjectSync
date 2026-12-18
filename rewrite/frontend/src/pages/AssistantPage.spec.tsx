@@ -32,6 +32,57 @@ beforeEach(() => {
 });
 
 describe("AssistantPage", () => {
+  it("opens saved messages while the web account is signed out", async () => {
+    mock.state.mockResolvedValue({
+      conversationId: "saved",
+      conversations: [{ id: "saved", title: "保存的对话" }],
+      signedIn: false, models: [], defaultModel: "", model: "web-model", project: "", projectId: "",
+      operation: "", status: "", error: "", approval: null,
+      messages: [{ role: "assistant", text: "重启后仍可查看这条消息" }],
+      runtime: { node: false, installed: false, version: "builtin" },
+    });
+    mock.subscribe.mockReturnValue(() => {});
+    const user = userEvent.setup();
+    render(<AssistantPage />);
+    expect(await screen.findByText("重启后仍可查看这条消息")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "登录网页账号" }));
+    await user.click(screen.getByRole("button", { name: "返回工作台" }));
+    expect(screen.getByText("重启后仍可查看这条消息")).toBeInTheDocument();
+  });
+
+  it("configures DeepSeek and sends a project turn without a web login", async () => {
+    mock.projects = [{ id: "p1", name: "TestProject" }];
+    const view: AssistantView = {
+      signedIn: false, models: [], defaultModel: "", model: "", project: "", projectId: "",
+      operation: "", status: "", error: "", messages: [], approval: null,
+      runtime: { node: false, installed: false, version: "builtin" },
+    };
+    mock.state.mockImplementation(async () => ({ ...view }));
+    mock.subscribe.mockReturnValue(() => {});
+    mock.command.mockImplementation(async (command) => {
+      if (command.action === "configure-deepseek") {
+        view.deepSeekModel = "deepseek-flash";
+      } else if (command.action === "open") {
+        view.model = command.model;
+        view.projectId = command.project;
+        view.project = "TestProject";
+      }
+    });
+    const user = userEvent.setup();
+    render(<AssistantPage />);
+    await user.click(await screen.findByRole("button", { name: "配置 DeepSeek API" }));
+    await user.type(screen.getByLabelText("DeepSeek API Key"), "fixture-key");
+    await user.click(screen.getByRole("button", { name: "启用 DeepSeek" }));
+    expect(mock.command).toHaveBeenCalledWith({ action: "configure-deepseek", apiKey: "fixture-key" });
+    await user.click(await screen.findByRole("button", { name: "选择工作范围" }));
+    await user.click(screen.getByRole("menuitemradio", { name: /TestProject/ }));
+    await user.type(screen.getByRole("textbox", { name: "消息" }), "读取测试文件");
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    expect(mock.command).toHaveBeenCalledWith({ action: "open", model: "deepseek-flash", project: "p1" });
+    await waitFor(() => expect(mock.command).toHaveBeenCalledWith({ action: "send", text: "读取测试文件" }));
+    expect(JSON.stringify(localStorage)).not.toContain("fixture-key");
+  });
+
   it("opens on the selected model and switches models within a conversation", async () => {
     const view: AssistantView = {
       signedIn: false,
@@ -79,15 +130,13 @@ describe("AssistantPage", () => {
     render(<AssistantPage />);
     await user.type(await screen.findByLabelText(/网页账号/), "fixture-account");
     await user.type(screen.getByLabelText(/网页密码/), "fixture-password");
-    expect(screen.getByRole("button", { name: "登录网页账号" })).toBeDisabled();
-    await user.click(screen.getByRole("checkbox"));
+    expect(screen.queryByRole("checkbox")).toBeNull();
     await user.click(screen.getByRole("button", { name: "登录网页账号" }));
     expect(mock.command).toHaveBeenCalledWith({
       action: "login",
       account: "fixture-account",
       password: "fixture-password",
       proxy: "",
-      agree: true,
     });
 
     const models = await screen.findByRole("combobox", { name: "网页模型" });

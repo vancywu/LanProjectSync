@@ -1,4 +1,4 @@
-package taijiweb
+package webchat
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const LocalModel = "taiji-web-text"
+const LocalModel = "web-chat-text"
 
 type Completer interface {
 	Complete(ctx context.Context, model, system, prompt string, delta func(string) error) error
@@ -40,7 +40,7 @@ func gateway(client Completer, model func() string, key string, bridge *ToolBrid
 	routes.HandleFunc("GET /v1/models", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"object": "list",
-			"data":   []map[string]string{{"id": LocalModel, "object": "model", "owned_by": "taiji-web"}},
+			"data":   []map[string]string{{"id": LocalModel, "object": "model", "owned_by": "web-chat"}},
 		})
 	})
 	routes.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +101,7 @@ func completions(w http.ResponseWriter, r *http.Request, client Completer, upstr
 		return
 	}
 	if bridge == nil && len(input.Tools) != 0 {
-		writeError(w, http.StatusBadRequest, "太极AI 网页桥接仅支持文本对话")
+		writeError(w, http.StatusBadRequest, "网页桥接仅支持文本对话")
 		return
 	}
 	system, prompt, err := buildPrompt(input.Messages, bridge != nil)
@@ -236,11 +236,11 @@ func buildPrompt(messages []message, toolHistory bool) (string, string, error) {
 			}
 		case "tool":
 			if !toolHistory {
-				return "", "", errors.New("太极AI 网页桥接仅支持文本对话")
+				return "", "", errors.New("网页桥接仅支持文本对话")
 			}
 			conversation = append(conversation, "工具结果 "+item.ToolCallID+"：\n"+text)
 		default:
-			return "", "", errors.New("太极AI 网页桥接无法转发角色 " + item.Role)
+			return "", "", errors.New("网页桥接无法转发角色 " + item.Role)
 		}
 	}
 	if !hasUser {
@@ -267,7 +267,7 @@ func messageText(content json.RawMessage) (string, error) {
 	var result strings.Builder
 	for _, part := range parts {
 		if part.Type != "text" {
-			return "", errors.New("太极AI 网页桥接只接收文本消息")
+			return "", errors.New("网页桥接只接收文本消息")
 		}
 		result.WriteString(part.Text)
 	}

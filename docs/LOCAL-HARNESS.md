@@ -1,10 +1,10 @@
 # 智能助手（本地协同工作台）
 
-杂货铺内置原生 Go 协同助手与项目工具引擎，无需安装 Node.js 或外部 CLI 运行时即可运行本地项目读写、任务拆解与设备同步工具。模型接入通过太极AI 网页桥接完成，使用网页登录态、网页会话与流式响应通道。
+杂货铺内置原生 Go 协同助手与项目工具引擎，无需安装 Node.js 或外部 CLI 运行时即可运行本地项目读写、任务拆解与设备同步工具。模型接入通过网页桥接完成，使用网页登录态、网页会话与流式响应通道。
 
 ## 使用
 
-1. 从侧栏打开「智能助手」，使用太极AI 网页账号登录。网页《用户协议》和《隐私政策》可在网页登录页查看。依赖本机 HTTP 代理的网络可在登录面板的「网络设置」填写代理地址。 [太极AI 网页登录](https://ai.zhuangxiuyunying.xyz/auth)
+1. 从侧栏打开「智能助手」，使用网页账号登录。需要 HTTP 代理时，在登录面板的「网络设置」填写代理地址。
 2. 在输入框底部选择模型与思考设置。切换工作范围会开启所选项目或网页对话，原对话可从侧栏恢复。对话空闲时切换模型并点击「切换当前模型」，即可保留上下文继续对话。
 3. 在支持附件的模型下，可以通过回形针按钮、拖拽或粘贴上传最多 5 个、合计不超过 8 MiB 的文件（包含文档、PDF 与图片），直接随消息发给网页模型阅读。
 4. 在项目模式下，内置工具引擎支持以下本地工具（严格受项目根路径与排除规则沙箱限制）以及桌面 MCP 工具：
@@ -12,33 +12,34 @@
    - 设备与同步 MCP 工具包括 `gs_list_peers`、`gs_list_projects`、`gs_list_remote_files`、`gs_host_metrics`、`gs_sync_preview`、`gs_sync_execute`、`gs_send`、`gs_job_status` 和 `gs_job_cancel`。
 5. 协同前在「设置 → AI 接入」启用接入，授权本机项目、设备及所需的推送、拉取或发送权限。在项目会话的「会话详情 → 设备协同 MCP」点「检查 MCP」，可以在本机验证桌面服务并查看此会话可用的工具。
 6. 在项目会话中可先发「列出可协同的设备和项目」，再要求预览向指定设备和项目推送的变更。就绪的预览显示新增、覆盖和删除的统计及示例。准备实际同步时，可在同一会话发「执行刚才的预览」，然后核对本机审批卡并由对端批准。在会话详情可刷新作业、丢弃预览或取消正在运行的协同作业。这些操作在本机执行。
-7. 新建和修改本地文件使用单次确认卡。设备同步与发送沿用桌面配对、项目授权及双端审批。
+7. 从「偏好与快捷键」配置 DeepSeek API Key。网页登录后，网页模型负责规划和附件分析，DeepSeek 执行本地工具。项目助手也可以直接使用 DeepSeek。
+8. 新建或修改文件、运行本机命令时使用单次确认卡。设备同步与发送沿用桌面配对、项目授权及双端审批。
 
-网页密码、登录令牌及工作台的活动会话保留在本次应用运行期间。切换会话后可从侧栏返回原会话，继续查询该会话的作业。
+登录令牌和 DeepSeek API Key 加密保存在本机。网页密码仅用于发起登录请求。工作台重启后恢复上次的会话、消息、任务清单和工具记录。令牌失效后重新登录同一账号，可继续服务端仍保留的网页会话。
 
 桌面端保留最近一份同步预览，有效期为 10 分钟。发起新预览或改动 AI 接入权限后，需要使用新预览发起同步。
 
 ## 运行方式
 
 - 网页对话直接使用网页会话并实时输出流式文本与思考过程。
-- 每条项目任务使用一个网页会话。首个请求带上有限的近期对话，之后在该会话追加本机工具结果和按需附件。模型通过 `GENERALSTORE_TOOL_CALL` 请求工具，独立的读取或搜索可每批合并最多 3 项。每条任务最多执行 12 项工具、发送 8 次模型请求，其中包括最多一次工具格式纠正。
+- 配置 DeepSeek 后，每条项目任务最多请求一次网页规划，其余执行使用 DeepSeek 原生工具调用。仅使用网页服务的项目会话通过 `GENERALSTORE_TOOL_CALL` 请求工具。每条任务最多执行 12 项工具，独立操作每批最多 3 项。
 - 本机文件修改在批准后提交。确认期间已变化的文件会提示重新读取。工具轨迹会保留已经完成的写入，即使模型的后续请求失败。
 - 工作台通过官方 MCP Go SDK 的进程内传输连接 GeneralStore MCP 服务，与外部客户端的 `--mcp` 共用工具注册、输入校验和桌面接入权限。每条项目会话持有自己的连接，切回会话时仍能使用其预览和作业编号。设备协同权限以桌面设置为准。 [MCP 工具协议](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) · [Go SDK 传输实现](https://github.com/modelcontextprotocol/go-sdk/blob/v1.9.1/mcp/transport.go)
 - 项目任务开始时发现并筛选本轮可用的 MCP 工具，再把参数定义交给模型。同步和发送使用当前项目，由本机生成请求编号。短时间内完成的同步预览直接返回结果，正在准备或等待审批的作业交给桌面继续处理。 [DeepSeek Harness MCP 设计](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/mcp.md) · [OpenCode 的 MCP 上下文管理](https://opencode.ai/docs/mcp-servers/#context)
-- 独立终端调试可使用 [taiji-web-proxy](../rewrite/cmd/taiji-web-proxy) 将网页流转换为本机 Chat Completions 接口：
+- 独立终端调试可使用 [web-chat-proxy](../rewrite/cmd/web-chat-proxy) 将网页流转换为本机 Chat Completions 接口：
 
 ~~~powershell
 . .\rewrite\toolchain.ps1
-$taijiCredential = Get-Credential -Message '太极AI 网页账号'
+$webCredential = Get-Credential -Message '网页账号'
 Push-Location .\rewrite
 try {
     @{
-        account = $taijiCredential.UserName
-        password = $taijiCredential.GetNetworkCredential().Password
-    } | ConvertTo-Json -Compress | go run ./cmd/taiji-web-proxy -agree
+        account = $webCredential.UserName
+        password = $webCredential.GetNetworkCredential().Password
+    } | ConvertTo-Json -Compress | go run ./cmd/web-chat-proxy -agree
 } finally {
     Pop-Location
-    Remove-Variable taijiCredential
+    Remove-Variable webCredential
 }
 ~~~
 
@@ -51,6 +52,6 @@ try {
 ## 开发验证
 
 - 前端构建与单元测试：`npm --prefix rewrite/frontend run build`、`npm --prefix rewrite/frontend run test:unit`
-- Go 测试运行 `go test ./internal/taijiweb ./internal/localharness ./internal/app ./internal/mcpserver ./cmd/taiji-web-proxy`。
+- Go 测试运行 `go test ./internal/webchat ./internal/localharness ./internal/app ./internal/mcpserver ./cmd/web-chat-proxy`。
 - `TestProjectTurnOverWebReadsEditsAndWrites` 通过实际网页客户端和模拟上游，覆盖项目会话内的格式纠正、读取结果回传与经审批的编辑、创建文件。
 - `TestBuiltinProjectCallsGeneralStoreMCP` 验证参数校验、预览跨会话保留和本机刷新。`TestHarnessMCPDesktopLifecycle` 通过进程内和 stdio 两种 MCP 传输，验证回环桌面设备之间的同步预览、双端审批、实际文件传输和桌面接入重启。

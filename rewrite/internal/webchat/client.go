@@ -1,5 +1,5 @@
-// Package taijiweb adapts the authenticated Tai Chi AI web chat to a local model endpoint.
-package taijiweb
+// Package webchat adapts authenticated web chat to a local model endpoint.
+package webchat
 
 import (
 	"bufio"
@@ -23,9 +23,9 @@ const (
 	maxWebMessageSize = 1 << 20
 )
 
-var ErrSignIn = errors.New("太极AI 网页登录失败或已失效")
+var ErrSignIn = errors.New("网页登录失败或已失效")
 
-// Client holds the web session for one local process.
+// Client sends requests with an authenticated web session.
 type Client struct {
 	http   *http.Client
 	base   string
@@ -38,6 +38,23 @@ func SignIn(ctx context.Context, account, password string) (*Client, error) {
 }
 
 func SignInWithProxy(ctx context.Context, account, password, proxyURL string) (*Client, error) {
+	client, err := openSession(proxyURL, "")
+	if err != nil {
+		return nil, err
+	}
+	return signIn(ctx, client, account, password)
+}
+
+func RestoreSession(proxyURL, token string) (*Client, error) {
+	if token == "" {
+		return nil, ErrSignIn
+	}
+	return openSession(proxyURL, token)
+}
+
+func (c *Client) SessionToken() string { return c.token }
+
+func openSession(proxyURL, token string) (*Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	// Image/file uploads, multi-step tool turns, and high-effort reasoning on the relay can wait well over 30s before headers flush.
 	transport.ResponseHeaderTimeout = 240 * time.Second
@@ -55,12 +72,15 @@ func SignInWithProxy(ctx context.Context, account, password, proxyURL string) (*
 			return http.ErrUseLastResponse
 		},
 	}
-	return SignInHTTP(ctx, httpClient, webAPI, account, password)
+	return &Client{http: httpClient, base: webAPI, token: token}, nil
 }
 
 // SignInHTTP logs in through the given web endpoint and transport.
 func SignInHTTP(ctx context.Context, httpClient *http.Client, base, account, password string) (*Client, error) {
-	c := &Client{http: httpClient, base: base}
+	return signIn(ctx, &Client{http: httpClient, base: base}, account, password)
+}
+
+func signIn(ctx context.Context, c *Client, account, password string) (*Client, error) {
 	var session struct {
 		Token string `json:"token"`
 	}
@@ -129,7 +149,7 @@ func (c *Client) Models(ctx context.Context) (Models, error) {
 	}
 	if template.Default == "" {
 		if len(template.Models) == 0 {
-			return template, errors.New("太极AI 网页没有返回可用模型")
+			return template, errors.New("网页没有返回可用模型")
 		}
 		template.Default = template.Models[0].ID
 	}
@@ -162,7 +182,7 @@ func (c *Client) NewConversation(ctx context.Context, model string) (int64, erro
 		return 0, err
 	}
 	if conversation.ID <= 0 {
-		return 0, errors.New("太极AI 网页没有返回会话编号")
+		return 0, errors.New("网页没有返回会话编号")
 	}
 	return conversation.ID, nil
 }
@@ -193,12 +213,12 @@ func (c *Client) SetConversationModel(ctx context.Context, id int64, model strin
 				return err
 			}
 			if updated.ID != id || updated.Model != model {
-				return errors.New("太极AI 网页没有确认切换模型")
+				return errors.New("网页没有确认切换模型")
 			}
 			return nil
 		}
 		if page >= sessions.Pages {
-			return errors.New("太极AI 网页会话已不存在，请开始新对话")
+			return errors.New("网页会话已不存在，请开始新对话")
 		}
 	}
 }
@@ -241,10 +261,10 @@ func (c *Client) send(ctx context.Context, id int64, system, prompt string, delt
 	case "text/plain":
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 512))
 		if err == nil && strings.TrimSpace(string(body)) != "" {
-			return fmt.Errorf("太极AI 网页返回：%s", strings.TrimSpace(string(body)))
+			return fmt.Errorf("网页返回：%s", strings.TrimSpace(string(body)))
 		}
 	}
-	return errors.New("太极AI 网页未返回对话流")
+	return errors.New("网页未返回对话流")
 }
 
 type envelope struct {
@@ -257,7 +277,7 @@ type envelope struct {
 func (e envelope) check() error {
 	switch {
 	case e.Code == nil:
-		return errors.New("太极AI 网页响应缺少状态码")
+		return errors.New("网页响应缺少状态码")
 	case *e.Code == 2:
 		return ErrSignIn
 	case *e.Code != 0:
@@ -267,7 +287,7 @@ func (e envelope) check() error {
 		if msg := strings.TrimSpace(e.Msg); msg != "" {
 			return errors.New(msg)
 		}
-		return fmt.Errorf("太极AI 网页请求失败（状态码 %d）", *e.Code)
+		return fmt.Errorf("网页请求失败（状态码 %d）", *e.Code)
 	default:
 		return nil
 	}
@@ -276,14 +296,14 @@ func (e envelope) check() error {
 func decodeEnvelope(r io.Reader, output any) error {
 	var response envelope
 	if err := json.NewDecoder(io.LimitReader(r, maxWebMessageSize)).Decode(&response); err != nil {
-		return errors.New("无法解析太极AI 网页响应")
+		return errors.New("无法解析网页响应")
 	}
 	if err := response.check(); err != nil {
 		return err
 	}
 	if output != nil {
 		if err := json.Unmarshal(response.Data, output); err != nil {
-			return errors.New("太极AI 网页响应数据格式有误")
+			return errors.New("网页响应数据格式有误")
 		}
 	}
 	return nil
@@ -339,7 +359,7 @@ func (c *Client) request(ctx context.Context, method, path string, input any) (*
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		resp.Body.Close()
-		return nil, fmt.Errorf("太极AI 网页请求返回 HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("网页请求返回 HTTP %d", resp.StatusCode)
 	}
 	return resp, nil
 }
@@ -358,12 +378,12 @@ func readStream(r io.Reader, delta func(string) error) error {
 		if streamed.Len() > 0 {
 			return nil
 		}
-		return errors.New("太极AI 网页对话流没有返回内容")
+		return errors.New("网页对话流没有返回内容")
 	}
 	consume := func(data string) error {
 		var event envelope
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
-			return errors.New("无法解析太极AI 网页对话流")
+			return errors.New("无法解析网页对话流")
 		}
 		if err := event.check(); err != nil {
 			return err
@@ -407,7 +427,7 @@ func readStream(r io.Reader, delta func(string) error) error {
 		}
 	}
 	if err := scan.Err(); err != nil {
-		return fmt.Errorf("太极AI 网页对话流中断: %w", err)
+		return fmt.Errorf("网页对话流中断: %w", err)
 	}
 	// The web client also ends a reply when the server closes a complete HTTP body.
 	if len(lines) > 0 {

@@ -223,23 +223,31 @@ func (link *desktopMCP) prompt(names []string) string {
 		if !slices.Contains(names, tool.Name) {
 			continue
 		}
-		schema, _ := tool.InputSchema.(map[string]any)
-		source, _ := schema["properties"].(map[string]any)
-		properties := make(map[string]any, len(source))
-		for key, value := range source {
-			if key != "request_id" && key != "local_project_id" {
-				properties[key] = value
-			}
-		}
-		required, _ := schema["required"].([]any)
-		required = slices.DeleteFunc(slices.Clone(required), func(field any) bool {
-			return field == "request_id" || field == "local_project_id"
-		})
-		params, _ := json.Marshal(map[string]any{"properties": properties, "required": required})
-		fmt.Fprintf(&text, "- %s %s %s\n", tool.Name, tool.Description, params)
+		fmt.Fprintf(&text, "- %s %s %s\n", tool.Name, tool.Description, mcpModelSchema(tool))
 	}
 	text.WriteString("先用 gs_list_peers 获取设备 ID，再用 gs_list_projects 的 peer_id 查找对端项目 ID。分页使用返回的 next_cursor。同步预览和发送会自动使用当前项目。同步执行和发送由客户端生成请求编号，并由两端桌面审批。仅在用户明确要求执行时提交。若工具返回作业仍在进行或等待批准，报告当前状态，可在会话详情刷新。\n")
 	return text.String()
+}
+
+func mcpModelSchema(tool *mcp.Tool) json.RawMessage {
+	schema, _ := tool.InputSchema.(map[string]any)
+	source, _ := schema["properties"].(map[string]any)
+	properties := make(map[string]any, len(source))
+	for key, value := range source {
+		if key != "request_id" && key != "local_project_id" {
+			properties[key] = value
+		}
+	}
+	required, _ := schema["required"].([]any)
+	required = slices.DeleteFunc(slices.Clone(required), func(field any) bool {
+		return field == "request_id" || field == "local_project_id"
+	})
+	params := map[string]any{"type": "object", "properties": properties}
+	if len(required) > 0 {
+		params["required"] = required
+	}
+	data, _ := json.Marshal(params)
+	return data
 }
 
 func (link *desktopMCP) mutates(name string) bool {

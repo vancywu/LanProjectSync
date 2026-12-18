@@ -61,6 +61,7 @@ interface AssistantSidebarProps {
   onUpdateSessionMeta: (id: string, patch: Partial<SessionMetadataMap[string]>) => void;
   onOpenSettings: () => void;
   onLogout: () => void;
+  onWebLogin: () => void;
 }
 
 export default function AssistantSidebar({
@@ -80,6 +81,7 @@ export default function AssistantSidebar({
   onUpdateSessionMeta,
   onOpenSettings,
   onLogout,
+  onWebLogin,
 }: AssistantSidebarProps) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -141,9 +143,7 @@ export default function AssistantSidebar({
     const list: SessionEntry[] = rawList.map((conv) => {
       const meta = sessionMeta[conv.id] || {};
       const isCurrent = view.conversationId === conv.id;
-      const projId = isCurrent
-        ? (projects.find((p) => p.name === view.project)?.id || meta.projectId || "")
-        : (meta.projectId || "");
+      const projId = isCurrent ? view.projectId || "" : conv.projectId || meta.projectId || "";
       const projName = projId ? (projects.find((p) => p.id === projId)?.name || (isCurrent ? view.project : "")) : (isCurrent ? view.project : "");
       return {
         id: conv.id,
@@ -152,7 +152,7 @@ export default function AssistantSidebar({
         pinned: meta.pinned === true,
         archived: meta.archived === true,
         workspaceKey: projId || "__web__",
-        workspaceLabel: projName ? `项目 · ${projName}` : "网页对话",
+        workspaceLabel: projName ? `项目 · ${projName}` : projId ? "已移除的项目" : "网页对话",
         isCurrent,
         isRunning: isCurrent && view.operation === "send",
         hasApproval: isCurrent && !!view.approval,
@@ -176,7 +176,7 @@ export default function AssistantSidebar({
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
       return 0;
     });
-  }, [view.conversations, view.conversationId, view.project, view.operation, view.approval, sessionMeta, projects, searchQuery, prefs.filterMode]);
+  }, [view.conversations, view.conversationId, view.projectId, view.project, view.operation, view.approval, sessionMeta, projects, searchQuery, prefs.filterMode]);
 
   const workspaceGroups = useMemo(() => {
     const map = new Map<string, { key: string; label: string; projectId: string; items: SessionEntry[] }>();
@@ -638,9 +638,9 @@ export default function AssistantSidebar({
                 <SettingsGearIcon size={15} />
                 <span>偏好与快捷键</span>
               </button>
-              <button type="button" className="dsh-foot-btn danger" disabled={busy} onClick={onLogout}>
+              <button type="button" className={`dsh-foot-btn${view.signedIn ? " danger" : ""}`} disabled={busy} onClick={view.signedIn ? onLogout : onWebLogin}>
                 <CloseIcon size={14} />
-                <span>退出网页登录</span>
+                <span>{view.signedIn ? "退出网页登录" : "登录网页账号"}</span>
               </button>
             </>
           )}

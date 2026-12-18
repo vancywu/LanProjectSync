@@ -66,12 +66,14 @@ export function WorkspaceChipRow({
   projects,
   activeProjectId,
   opensUp = false,
+  webAvailable = true,
   busy,
   onSelectProject,
 }: {
   projects: readonly ProjectItem[];
   activeProjectId: string;
   opensUp?: boolean;
+  webAvailable?: boolean;
   busy: boolean;
   onSelectProject: (id: string) => void;
 }) {
@@ -90,7 +92,7 @@ export function WorkspaceChipRow({
   }, [open]);
 
   const currentProject = projects.find((p) => p.id === activeProjectId);
-  const label = currentProject ? `项目助手 · ${currentProject.name}` : activeProjectId ? "当前项目已移除" : "网页对话";
+  const label = currentProject ? `项目助手 · ${currentProject.name}` : activeProjectId ? "当前项目已移除" : webAvailable ? "网页对话" : "选择本机项目";
 
   return (
     <div className="dsh-hero-workspace-row" ref={wrapRef}>
@@ -115,7 +117,7 @@ export function WorkspaceChipRow({
           left: "14px", minWidth: "240px",
         }} role="menu">
           <div className="dsh-menu-group-label">工作范围</div>
-          <button
+          {webAvailable && <button
             type="button"
             className="dsh-menu-option"
             role="menuitemradio"
@@ -127,9 +129,9 @@ export function WorkspaceChipRow({
           >
             <div>
               <span>网页对话</span>
-              <span className="dsh-menu-option-desc">直接使用太极AI 网页会话</span>
+              <span className="dsh-menu-option-desc">直接使用网页会话</span>
             </div>
-          </button>
+          </button>}
           {projects.length > 0 && <div className="dsh-menu-group-label">本机项目助手</div>}
           {projects.map((p) => (
             <button
@@ -447,6 +449,7 @@ export default function ComposerBar({
                 projects={projects}
                 activeProjectId={activeProjectId}
                 opensUp
+                webAvailable={view.signedIn}
                 busy={busy}
                 onSelectProject={onSelectProject}
               />
@@ -527,7 +530,7 @@ export default function ComposerBar({
           <span className="dsh-dock-pill">
             {activeProjectId
               ? "项目模式使用内置本地工具与 MCP 协同，支持文件上传读取"
-              : "网页对话模式直接连接太极AI 模型流"}
+              : "网页对话模式直接连接网页服务 模型流"}
           </span>
         )}
       </div>

@@ -1,4 +1,4 @@
-package taijiweb
+package webchat
 
 import (
 	"context"
@@ -43,7 +43,7 @@ func (e *relayWait) Error() string {
 	if e.status == 0 {
 		return "已有网页模型请求正在执行，请等待该请求结束"
 	}
-	return fmt.Sprintf("太极AI 暂缓接收请求（HTTP %d），请至少等待 %d 秒后继续", e.status, e.seconds())
+	return fmt.Sprintf("网页服务 暂缓接收请求（HTTP %d），请至少等待 %d 秒后继续", e.status, e.seconds())
 }
 
 func (p *completionPacing) begin(ctx context.Context) error {

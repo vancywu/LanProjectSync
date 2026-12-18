@@ -1,37 +1,39 @@
 import { useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { HarnessLogo } from "./icons";
 
 interface AuthScreenProps {
   account: string;
   password: string;
   proxy: string;
-  agree: boolean;
   busy: boolean;
   loggingIn: boolean;
   error: string;
   onAccountChange: (value: string) => void;
   onPasswordChange: (value: string) => void;
   onProxyChange: (value: string) => void;
-  onAgreeChange: (value: boolean) => void;
   onSubmit: (event: FormEvent) => void;
   onCancelLogin: () => void;
+  onOpenSettings: () => void;
+  onReturnToWorkbench?: () => void;
+  children?: ReactNode;
 }
 
 export default function AuthScreen({
   account,
   password,
   proxy,
-  agree,
   busy,
   loggingIn,
   error,
   onAccountChange,
   onPasswordChange,
   onProxyChange,
-  onAgreeChange,
   onSubmit,
   onCancelLogin,
+  onOpenSettings,
+  onReturnToWorkbench,
+  children,
 }: AuthScreenProps) {
   const [showPassword, setShowPassword] = useState(false);
 
@@ -42,7 +44,7 @@ export default function AuthScreen({
           <div className="dsh-auth-brand">
             <HarnessLogo size={36} />
             <h1>智能助手</h1>
-            <p>登录太极AI 网页账号以开启对话与本地项目协同</p>
+            <p>登录网页服务以使用对话和规划，或配置 DeepSeek 直接处理本机项目</p>
           </div>
 
           {error && (
@@ -58,7 +60,7 @@ export default function AuthScreen({
                 id="dsh-auth-account"
                 value={account}
                 disabled={busy}
-                placeholder="输入太极AI 网页账号"
+                placeholder="输入网页账号"
                 onChange={(e) => onAccountChange(e.target.value)}
                 required
               />
@@ -73,7 +75,7 @@ export default function AuthScreen({
                 type={showPassword ? "text" : "password"}
                 value={password}
                 disabled={busy}
-                placeholder="输入密码（仅用于本次桌面会话）"
+                placeholder="输入网页密码"
                 onChange={(e) => onPasswordChange(e.target.value)}
                 required
               />
@@ -87,17 +89,6 @@ export default function AuthScreen({
               </button>
             </div>
           </div>
-
-          <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12.5px", color: "var(--dsw-alias-label-secondary)", cursor: "pointer" }}>
-            <input
-              type="checkbox"
-              checked={agree}
-              disabled={busy}
-              style={{ marginTop: "2px" }}
-              onChange={(e) => onAgreeChange(e.target.checked)}
-            />
-            <span>我已阅读并同意太极AI 网页的用户协议和隐私政策</span>
-          </label>
 
           <details style={{ fontSize: "12.5px", color: "var(--dsw-alias-label-secondary)" }}>
             <summary style={{ cursor: "pointer", userSelect: "none" }}>网络设置</summary>
@@ -120,7 +111,7 @@ export default function AuthScreen({
               type="submit"
               className="dsh-btn primary"
               style={{ flex: 1, height: "38px" }}
-              disabled={busy || !account.trim() || !password || !agree}
+              disabled={busy || !account.trim() || !password}
             >
               {loggingIn ? "正在登录…" : "登录网页账号"}
             </button>
@@ -130,8 +121,13 @@ export default function AuthScreen({
               </button>
             )}
           </div>
+          <button type="button" className="dsh-btn" onClick={onOpenSettings} disabled={busy}>配置 DeepSeek API</button>
+          {onReturnToWorkbench && (
+            <button type="button" className="dsh-btn" onClick={onReturnToWorkbench} disabled={busy}>返回工作台</button>
+          )}
         </form>
       </div>
+      {children}
     </div>
   );
 }

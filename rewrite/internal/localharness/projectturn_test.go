@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"lanprojectsync/internal/taijiweb"
+	"lanprojectsync/internal/webchat"
 )
 
 func TestProjectTurnOverWebReadsEditsAndWrites(t *testing.T) {
@@ -37,7 +37,7 @@ func TestProjectTurnOverWebReadsEditsAndWrites(t *testing.T) {
 			var input struct {
 				SessionID int64 `json:"sessionId"`
 				Text      string
-				Files     []taijiweb.File
+				Files     []webchat.File
 			}
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.SessionID != 42 ||
 				len(input.Files) > 0 || r.Header.Get("Authorization") != "test-session" || !strings.Contains(input.Text, toolMarker) ||
@@ -88,7 +88,7 @@ func TestProjectTurnOverWebReadsEditsAndWrites(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	client, err := taijiweb.SignInHTTP(t.Context(), upstream.Client(), upstream.URL+"/api", "fixture-account", "fixture-password")
+	client, err := webchat.SignInHTTP(t.Context(), upstream.Client(), upstream.URL+"/api", "fixture-account", "fixture-password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestReadLargeTextByLineWithoutUploading(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, _ := managerFixture(t, t.TempDir(), &fixtureWeb{})
-	result, err := m.toolRead(t.Context(), Workspace{Root: root}, taijiweb.Capabilities{AnyFile: true},
+	result, err := m.toolRead(t.Context(), Workspace{Root: root}, webchat.Capabilities{AnyFile: true},
 		json.RawMessage(`{"file_path":"./large.txt","offset":200000,"limit":1}`))
 	if err != nil || len(result.AttachFiles) != 0 || !strings.Contains(result.Output, "200000 | line") ||
 		!strings.Contains(result.Output, "offset=200001") {

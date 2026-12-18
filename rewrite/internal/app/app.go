@@ -308,7 +308,7 @@ func NewApp(args Args, build Build, base fs.FS) (*App, error) {
 	a.assistant = localharness.New(ctx, data, func() {
 		a.assistantRevision.Add(1)
 		a.changed()
-	})
+	}, a.assistantWorkspace)
 	peers := func() []updater.PeerSource {
 		a.mu.Lock()
 		svc := a.service

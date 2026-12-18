@@ -1,4 +1,4 @@
-package taijiweb
+package webchat
 
 import (
 	"context"

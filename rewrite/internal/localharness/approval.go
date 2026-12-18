@@ -74,7 +74,7 @@ func (m *Manager) ask(ctx context.Context, tool, target, detail string) bool {
 	req := &Approval{ID: rand.Text(), Tool: tool, Target: target, Detail: detail}
 	answer := make(chan bool, 1)
 	m.view.Approval, m.answer = req, answer
-	m.view.Status = "等待确认文件修改"
+	m.view.Status = "等待操作确认"
 	m.mu.Unlock()
 	m.changed()
 	var allowed bool

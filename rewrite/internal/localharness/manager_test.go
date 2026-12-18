@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"lanprojectsync/internal/agentapi"
-	"lanprojectsync/internal/taijiweb"
+	"lanprojectsync/internal/webchat"
 )
 
 type fixtureWeb struct {
@@ -48,7 +48,7 @@ func managerFixture(t *testing.T, data string, client webChat) (*Manager, <-chan
 		case changed <- struct{}{}:
 		default:
 		}
-	})
+	}, nil)
 	m.client = client
 	m.view.SignedIn, m.view.Default = true, "fixture"
 	t.Cleanup(func() {
@@ -98,7 +98,7 @@ func TestWebConversationReusesSessionAndStops(t *testing.T) {
 			<-ctx.Done()
 			return ctx.Err()
 		case "expire":
-			return taijiweb.ErrSignIn
+			return webchat.ErrSignIn
 		default:
 			return delta(model.Load().(string) + " " + prompt)
 		}
@@ -110,7 +110,7 @@ func TestWebConversationReusesSessionAndStops(t *testing.T) {
 		return nil
 	}}
 	m, changes := managerFixture(t, t.TempDir(), mock)
-	m.view.Models = []taijiweb.Model{{ID: "other"}, {ID: "unavailable"}}
+	m.view.Models = []webchat.Model{{ID: "other"}, {ID: "unavailable"}}
 	if err := m.Open("fixture", Workspace{}); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestWebConversationReusesSessionAndStops(t *testing.T) {
 				t.Fatalf("lost interrupted turn: %+v", view)
 			}
 		case "expire":
-			if view.SignedIn || view.Error != taijiweb.ErrSignIn.Error() {
+			if view.SignedIn || view.Error != webchat.ErrSignIn.Error() {
 				t.Fatalf("session expiration was not reflected in the workbench: %+v", view)
 			}
 		default:
@@ -287,7 +287,7 @@ func TestBuiltinProjectToolsWithoutExternalRuntime(t *testing.T) {
 	}}
 
 	m, changes := managerFixture(t, t.TempDir(), mock)
-	m.view.Models = []taijiweb.Model{{ID: "other"}}
+	m.view.Models = []webchat.Model{{ID: "other"}}
 	if !m.View().Runtime.Installed {
 		t.Fatal("expected built-in runtime to be ready without external install")
 	}
@@ -381,9 +381,9 @@ func TestBuiltinProjectReadUploadsBinaryFileToWebModel(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var uploadedFiles []taijiweb.File
+	var uploadedFiles []webchat.File
 	mock := &fixtureWeb{reply: func(ctx context.Context, _, _, prompt string, delta func(string) error) error {
-		opts := taijiweb.TurnOptionsFrom(ctx)
+		opts := webchat.TurnOptionsFrom(ctx)
 		if len(opts.Files) > 0 {
 			uploadedFiles = opts.Files
 			return delta("IMAGE_UPLOADED_AND_READ")
@@ -392,9 +392,9 @@ func TestBuiltinProjectReadUploadsBinaryFileToWebModel(t *testing.T) {
 	}}
 
 	m, changes := managerFixture(t, t.TempDir(), mock)
-	m.view.Models = []taijiweb.Model{{ID: "vision", Attr: struct {
-		Capabilities taijiweb.Capabilities `json:"capabilities"`
-	}{Capabilities: taijiweb.Capabilities{ImageInput: true}}}}
+	m.view.Models = []webchat.Model{{ID: "vision", Attr: struct {
+		Capabilities webchat.Capabilities `json:"capabilities"`
+	}{Capabilities: webchat.Capabilities{ImageInput: true}}}}
 
 	if err := m.Open("vision", Workspace{ID: "p1", Name: "VisionProj", Root: root}); err != nil {
 		t.Fatal(err)

@@ -75,29 +75,42 @@ func (v *Vault) get(key, legacy string) (string, error) {
 
 func (v *Vault) saveLocked() error {
 	raw, err := json.Marshal(v.values)
-	if err == nil {
-		raw, err = protect(raw)
+	if err != nil {
+		return err
 	}
-	if err == nil {
-		var f *os.File
-		f, err = os.CreateTemp(filepath.Dir(v.path), ".terminal-credentials-*")
-		if err == nil {
-			temp := f.Name()
-			defer os.Remove(temp)
-			if err = f.Chmod(0600); err == nil {
-				_, err = f.Write(raw)
-			}
-			if err == nil {
-				err = f.Sync()
-			}
-			e := f.Close()
-			if err == nil {
-				err = e
-			}
-			if err == nil {
-				err = os.Rename(temp, v.path)
-			}
-		}
+	return WriteProtectedFile(v.path, raw)
+}
+
+// ReadProtectedFile reads credentials encrypted by the platform vault.
+func ReadProtectedFile(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
 	}
-	return err
+	return unprotect(raw)
+}
+
+// WriteProtectedFile atomically replaces a credential file after encrypting it.
+func WriteProtectedFile(path string, raw []byte) error {
+	sealed, err := protect(raw)
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".credentials-*")
+	if err != nil {
+		return err
+	}
+	temp := f.Name()
+	defer os.Remove(temp)
+	if _, err = f.Write(sealed); err == nil {
+		err = f.Sync()
+	}
+	closed := f.Close()
+	if err != nil {
+		return err
+	}
+	if closed != nil {
+		return closed
+	}
+	return os.Rename(temp, path)
 }

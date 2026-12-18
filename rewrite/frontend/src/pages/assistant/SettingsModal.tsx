@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { CloseIcon } from "./icons";
 import type {
   AssistantPreferences,
@@ -12,11 +12,19 @@ interface SettingsModalProps {
   prefs: AssistantPreferences;
   onUpdatePrefs: (patch: Partial<AssistantPreferences>) => void;
   onClose: () => void;
+  deepSeekModel?: string;
+  busy: boolean;
+  error: string;
+  onConfigureDeepSeek: (key: string) => Promise<boolean>;
 }
 
-export default function SettingsModal({ open, prefs, onUpdatePrefs, onClose }: SettingsModalProps) {
+export default function SettingsModal({ open, prefs, onUpdatePrefs, onClose, deepSeekModel, busy, error, onConfigureDeepSeek }: SettingsModalProps) {
+  const [apiKey, setAPIKey] = useState("");
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setAPIKey("");
+      return;
+    }
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") onClose();
     }
@@ -40,6 +48,31 @@ export default function SettingsModal({ open, prefs, onUpdatePrefs, onClose }: S
           <button type="button" className="dsh-icon-btn" aria-label="关闭设置" onClick={onClose}>
             <CloseIcon size={14} />
           </button>
+        </div>
+
+        <div className="dsh-field">
+          <label htmlFor="dsh-deepseek-key">DeepSeek API Key</label>
+          {error && <div className="dsh-error-banner" role="alert">{error}</div>}
+          <div className="dsh-input-wrap">
+            <input
+              id="dsh-deepseek-key"
+              type="password"
+              autoComplete="off"
+              placeholder={deepSeekModel ? "已配置，可输入新 Key 替换" : "输入 DeepSeek 官方 API Key"}
+              value={apiKey}
+              disabled={busy}
+              onChange={(event) => setAPIKey(event.target.value)}
+            />
+          </div>
+          <div style={{ display: "flex", gap: "8px" }}>
+            <button type="button" className="dsh-btn primary" disabled={busy || !apiKey.trim()} onClick={async () => {
+              if (await onConfigureDeepSeek(apiKey)) setAPIKey("");
+            }}>启用 DeepSeek</button>
+            {deepSeekModel && (
+              <button type="button" className="dsh-btn" disabled={busy} onClick={() => void onConfigureDeepSeek("")}>移除 Key</button>
+            )}
+          </div>
+          <small>{deepSeekModel ? `执行模型：${deepSeekModel}。 ` : ""}Key 加密保存在本机。DeepSeek 会接收项目任务和工具结果。登录网页后，所选网页模型负责规划和分析上传的附件。</small>
         </div>
 
         <div className="dsh-field">

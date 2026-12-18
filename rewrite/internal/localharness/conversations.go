@@ -7,20 +7,27 @@ import (
 )
 
 type Conversation struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	ProjectID string `json:"projectId,omitempty"`
+}
+
+type storedConversation struct {
+	Conversation
+	Model       string         `json:"model"`
+	ProjectName string         `json:"projectName,omitempty"`
+	WebSession  int64          `json:"webSession,omitempty"`
+	WebOwner    string         `json:"webOwner,omitempty"`
+	Messages    []Message      `json:"messages,omitempty"`
+	History     []agentMessage `json:"context,omitempty"`
+	Todos       []TodoItem     `json:"todos,omitempty"`
 }
 
 type savedConversation struct {
-	Conversation
-	model      string
-	workspace  Workspace
-	webSession int64
-	messages   []Message
-	history    []agentMessage
-	todos      []TodoItem
-	mcp        *desktopMCP
-	mcpView    MCPView
+	storedConversation
+	workspace Workspace
+	mcp       *desktopMCP
+	mcpView   MCPView
 }
 
 func (m *Manager) currentConversationLocked() Conversation {
@@ -35,40 +42,58 @@ func (m *Manager) currentConversationLocked() Conversation {
 			title = line
 		}
 	}
-	return Conversation{ID: m.sdkSession, Title: title}
+	return Conversation{ID: m.sdkSession, Title: title, ProjectID: m.workspace.ID}
+}
+
+func (m *Manager) activeConversationLocked() storedConversation {
+	messages := m.view.Messages
+	if len(messages) != 0 {
+		last := messages[len(messages)-1]
+		if last.Role == "assistant" && last.Text == "" && len(last.Tools) == 0 {
+			messages = messages[:len(messages)-1]
+		}
+	}
+	return storedConversation{
+		Conversation: m.currentConversationLocked(),
+		Model:        m.view.Model, ProjectName: m.workspace.Name, WebSession: m.webSession, WebOwner: m.webOwner,
+		Messages: messages, History: m.history, Todos: m.todos,
+	}
 }
 
 func (m *Manager) saveConversationLocked() {
 	if m.sdkSession == "" || len(m.view.Messages) == 0 {
 		return
 	}
-	msgs := make([]Message, len(m.view.Messages))
-	for i, msg := range m.view.Messages {
-		msgs[i] = msg
-		if len(msg.Files) > 0 {
-			msgs[i].Files = append([]string{}, msg.Files...)
-		}
-		if len(msg.Tools) > 0 {
-			msgs[i].Tools = append([]ToolTrace{}, msg.Tools...)
-		}
-	}
 	m.recent = slices.Insert(m.recent, 0, savedConversation{
-		Conversation: m.currentConversationLocked(),
-		model:        m.view.Model,
-		workspace:    m.workspace,
-		webSession:   m.webSession,
-		messages:     msgs,
-		history:      slices.Clone(m.history),
-		todos:        slices.Clone(m.todos),
-		mcp:          m.mcp,
-		mcpView:      m.view.MCP,
+		storedConversation: m.activeConversationLocked(),
+		workspace:          m.workspace, mcp: m.mcp, mcpView: m.view.MCP,
 	})
 	m.mcp = nil
 }
 
+func (m *Manager) restoreConversationLocked(conversation savedConversation) {
+	workspace := conversation.workspace
+	if id := conversation.ProjectID; id != "" && m.resolveWorkspace != nil {
+		fresh, err := m.resolveWorkspace(id)
+		if err == nil {
+			workspace = fresh
+		} else {
+			workspace = Workspace{ID: id, Name: conversation.ProjectName}
+		}
+	} else if workspace.ID == "" {
+		workspace.ID, workspace.Name = conversation.ProjectID, conversation.ProjectName
+	}
+	m.sdkSession, m.webSession, m.webOwner = conversation.ID, conversation.WebSession, conversation.WebOwner
+	m.workspace = workspace
+	m.view.Model, m.view.Project = conversation.Model, workspace.Name
+	m.view.Messages, m.history, m.todos = conversation.Messages, conversation.History, conversation.Todos
+	m.mcp, m.view.MCP = conversation.mcp, conversation.mcpView
+	m.reconcileModelLocked()
+}
+
 func (m *Manager) ResumeConversation(id string) error {
 	m.mu.Lock()
-	if m.closed || m.ctx.Err() != nil || m.client == nil || m.view.Operation != "" {
+	if m.closed || m.ctx.Err() != nil || m.view.Operation != "" {
 		m.mu.Unlock()
 		return errors.New("请在工作台空闲时切换会话")
 	}
@@ -85,13 +110,8 @@ func (m *Manager) ResumeConversation(id string) error {
 	m.recent = slices.Delete(m.recent, index, index+1)
 	m.saveConversationLocked()
 	oldMCP := m.resetLocked()
-	m.sdkSession, m.webSession = conversation.ID, conversation.webSession
-	m.workspace = conversation.workspace
-	m.view.Model, m.view.Project = conversation.model, conversation.workspace.Name
-	m.view.Messages = conversation.messages
-	m.history = slices.Clone(conversation.history)
-	m.todos = slices.Clone(conversation.todos)
-	m.mcp, m.view.MCP = conversation.mcp, conversation.mcpView
+	m.restoreConversationLocked(conversation)
+	m.saveHistoryLocked()
 	m.mu.Unlock()
 	oldMCP.close()
 	m.changed()
@@ -100,7 +120,7 @@ func (m *Manager) ResumeConversation(id string) error {
 
 func (m *Manager) DeleteConversation(id string) error {
 	m.mu.Lock()
-	if m.closed || m.ctx.Err() != nil || m.client == nil || m.view.Operation != "" {
+	if m.closed || m.ctx.Err() != nil || m.view.Operation != "" {
 		m.mu.Unlock()
 		return errors.New("请在工作台空闲时删除会话")
 	}
@@ -110,6 +130,7 @@ func (m *Manager) DeleteConversation(id string) error {
 	}
 	if id == m.sdkSession {
 		oldMCP := m.resetLocked()
+		m.saveHistoryLocked()
 		m.mu.Unlock()
 		oldMCP.close()
 		m.changed()
@@ -122,6 +143,7 @@ func (m *Manager) DeleteConversation(id string) error {
 	}
 	oldMCP := m.recent[index].mcp
 	m.recent = slices.Delete(m.recent, index, index+1)
+	m.saveHistoryLocked()
 	m.mu.Unlock()
 	oldMCP.close()
 	m.changed()
@@ -130,9 +152,10 @@ func (m *Manager) DeleteConversation(id string) error {
 
 func (m *Manager) takeConversationsMCPLocked() []*desktopMCP {
 	links := []*desktopMCP{m.mcp}
-	for _, conversation := range m.recent {
-		links = append(links, conversation.mcp)
+	for i := range m.recent {
+		links = append(links, m.recent[i].mcp)
+		m.recent[i].mcp = nil
 	}
-	m.mcp, m.recent = nil, nil
+	m.mcp = nil
 	return links
 }

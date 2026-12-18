@@ -1,4 +1,4 @@
-package taijiweb
+package webchat
 
 import (
 	"context"
@@ -123,7 +123,7 @@ func TestGatewayDoesNotFinishInterruptedStream(t *testing.T) {
 	client := &Client{http: upstream.Client(), base: upstream.URL + "/api"}
 	gateway := Gateway(client, "fixture-model", "key")
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(
-		"{\"model\":\"taiji-web-text\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"test\"}]}"))
+		"{\"model\":\"web-chat-text\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"test\"}]}"))
 	r.Header.Set("Authorization", "Bearer key")
 	w := httptest.NewRecorder()
 	gateway.ServeHTTP(w, r)

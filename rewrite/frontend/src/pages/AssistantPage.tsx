@@ -68,7 +68,6 @@ export default function AssistantPage({
   const [account, setAccount] = useState("");
   const [password, setPassword] = useState("");
   const [proxy, setProxy] = useState("");
-  const [agree, setAgree] = useState(false);
 
   // Conversation & composer state
   const [model, setModel] = useState("");
@@ -84,6 +83,7 @@ export default function AssistantPage({
   const [prefs, setPrefs] = useState<AssistantPreferences>(loadPreferences);
   const [sessionMeta, setSessionMeta] = useState<SessionMetadataMap>(loadSessionMetadata);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [webLoginOpen, setWebLoginOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [animatingSidebar, setAnimatingSidebar] = useState(false);
@@ -132,6 +132,10 @@ export default function AssistantPage({
     };
   }, [reload]);
 
+  useEffect(() => {
+    if (view?.signedIn) setWebLoginOpen(false);
+  }, [view?.signedIn]);
+
   // Keep local project selection synced when resuming or opening a session.
   useEffect(() => {
     if (!view?.conversationId) return;
@@ -172,7 +176,7 @@ export default function AssistantPage({
 
   function signIn(event: FormEvent) {
     event.preventDefault();
-    void command({ action: "login", account, password, proxy, agree });
+    void command({ action: "login", account, password, proxy });
     setPassword("");
   }
 
@@ -195,11 +199,13 @@ export default function AssistantPage({
 
   const busy = pending || encoding || !!view?.operation;
   const project = view?.model ? view.projectId : draftProject;
-  const modelList = view?.models || [];
-  const selectedModel = modelList.some((item) => item.value === model)
-    ? model
-    : view?.model || view?.defaultModel || "";
-  const canSwitch = !!view?.model && !!selectedModel && view.model !== selectedModel;
+  const workbenchReady = view?.signedIn || !!view?.deepSeekModel || !!view?.conversations?.length;
+  const directModel = view?.signedIn ? undefined : view?.deepSeekModel;
+  const modelList = directModel && project ? [{ value: directModel, label: directModel, attr: undefined }] : view?.models || [];
+  const selectedModel = view?.signedIn
+    ? (modelList.some((item) => item.value === model) ? model : view.model || view.defaultModel)
+    : (project ? directModel || "" : "");
+  const canSwitch = !!view?.signedIn && !!view.model && !!selectedModel && view.model !== selectedModel;
   const capabilities = modelList.find((item) => item.value === selectedModel)?.attr?.capabilities;
   const efforts = capabilities?.reasoningEfforts || [];
   const activeEffort =
@@ -295,7 +301,10 @@ export default function AssistantPage({
   const activeConv = view?.conversations?.find((c) => c.id === view.conversationId);
   const currentTitle = (view?.conversationId && sessionMeta[view.conversationId]?.customTitle) || activeConv?.title || "新对话";
   const currentProjectName = view?.model ? view.project : projects.find((p) => p.id === project)?.name || "";
-  const activeModelLabel = modelList.find((m) => m.value === (view?.model || selectedModel))?.label || view?.model || selectedModel;
+  const selectedModelLabel = modelList.find((m) => m.value === (view?.model || selectedModel))?.label || view?.model || selectedModel;
+  const activeModelLabel = project && view?.signedIn && view.deepSeekModel
+    ? `${selectedModelLabel} 规划 · ${view.deepSeekModel} 执行`
+    : selectedModelLabel;
 
   function exportMarkdown() {
     if (!view || view.messages.length === 0) return;
@@ -317,7 +326,7 @@ export default function AssistantPage({
 
   // Global workbench shortcuts
   useEffect(() => {
-    if (!view?.signedIn) return;
+    if (!workbenchReady || (!view?.signedIn && webLoginOpen)) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "n") {
         e.preventDefault();
@@ -346,6 +355,8 @@ export default function AssistantPage({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     view?.signedIn,
+    workbenchReady,
+    webLoginOpen,
     view?.messages.length,
     view?.operation,
     busy,
@@ -375,23 +386,45 @@ export default function AssistantPage({
     );
   }
 
-  if (!view.signedIn) {
+  const settings = (
+    <SettingsModal
+      open={settingsOpen}
+      prefs={prefs}
+      onUpdatePrefs={updatePrefs}
+      onClose={() => setSettingsOpen(false)}
+      deepSeekModel={view.deepSeekModel}
+      busy={busy}
+      error={error}
+      onConfigureDeepSeek={async (apiKey) => {
+        const saved = await command({ action: "configure-deepseek", apiKey });
+        if (saved && apiKey && !view.signedIn) {
+          setSettingsOpen(false);
+          setWebLoginOpen(false);
+        }
+        return saved;
+      }}
+    />
+  );
+
+  if (!workbenchReady || (!view.signedIn && webLoginOpen)) {
     return (
       <AuthScreen
         account={account}
         password={password}
         proxy={proxy}
-        agree={agree}
         busy={busy}
         loggingIn={view.operation === "login"}
-        error={error || view.error}
+        error={error || view.error || view.storageError || ""}
         onAccountChange={setAccount}
         onPasswordChange={setPassword}
         onProxyChange={setProxy}
-        onAgreeChange={setAgree}
         onSubmit={signIn}
         onCancelLogin={() => void command({ action: "stop" })}
-      />
+        onOpenSettings={() => setSettingsOpen(true)}
+        onReturnToWorkbench={workbenchReady ? () => setWebLoginOpen(false) : undefined}
+      >
+        {settings}
+      </AuthScreen>
     );
   }
 
@@ -440,7 +473,8 @@ export default function AssistantPage({
           onNewConversation={(targetProjectId) => {
             const nextProj = targetProjectId !== undefined ? targetProjectId : project;
             if (targetProjectId !== undefined) setProject(targetProjectId);
-            void changeConversation({ action: "open", model: selectedModel, project: nextProj });
+            const nextModel = selectedModel || (nextProj ? directModel : "");
+            if (nextModel) void changeConversation({ action: "open", model: nextModel, project: nextProj });
           }}
           onResumeConversation={(id) => void changeConversation({ action: "resume", conversationId: id })}
           onDeleteConversation={(id) => void handleDeleteConversation(id)}
@@ -448,6 +482,7 @@ export default function AssistantPage({
           onUpdateSessionMeta={updateSessionMeta}
           onOpenSettings={() => setSettingsOpen(true)}
           onLogout={() => void command({ action: "logout" })}
+          onWebLogin={() => setWebLoginOpen(true)}
         />
 
         <div className="dsh-center-col">
@@ -567,6 +602,7 @@ export default function AssistantPage({
                 {error || view.error}
               </div>
             )}
+            {view.storageError && <div className="dsh-error-banner" role="alert">{view.storageError}</div>}
 
             <div className="dsh-stage" data-hero={isHero ? "true" : undefined}>
               {isHero ? (
@@ -583,6 +619,7 @@ export default function AssistantPage({
                     projects={projects}
                     activeProjectId={project}
                     busy={busy}
+                    webAvailable={view.signedIn}
                     onSelectProject={handleSelectProject}
                   />
                 </div>
@@ -615,7 +652,7 @@ export default function AssistantPage({
 
               <ComposerBar
                 variant={isHero ? "hero" : "docked"}
-                view={view}
+                view={directModel ? { ...view, models: modelList } : view}
                 projects={projects}
                 selectedModel={selectedModel}
                 activeProjectId={project}
@@ -701,12 +738,7 @@ export default function AssistantPage({
         </div>
       )}
 
-      <SettingsModal
-        open={settingsOpen}
-        prefs={prefs}
-        onUpdatePrefs={updatePrefs}
-        onClose={() => setSettingsOpen(false)}
-      />
+      {settings}
     </section>
   );
 }

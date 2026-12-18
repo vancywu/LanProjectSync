@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"lanprojectsync/internal/taijiweb"
+	"lanprojectsync/internal/webchat"
 )
 
 const (
@@ -15,7 +15,7 @@ const (
 	maxTurnAttachmentBytes = 8 << 20
 )
 
-func turnAttachmentSize(files []taijiweb.File) (int, int) {
+func turnAttachmentSize(files []webchat.File) (int, int) {
 	total := 0
 	for _, file := range files {
 		_, data, _ := strings.Cut(file.Data, ",")
@@ -24,7 +24,7 @@ func turnAttachmentSize(files []taijiweb.File) (int, int) {
 	return len(files), total
 }
 
-func validateTurn(options taijiweb.TurnOptions, model taijiweb.Capabilities) ([]string, error) {
+func validateTurn(options webchat.TurnOptions, model webchat.Capabilities) ([]string, error) {
 	if options.Effort != "" && !slices.Contains(model.ReasoningEfforts, options.Effort) || options.Thinking != nil && !model.Thinking && len(model.ReasoningEfforts) == 0 {
 		return nil, errors.New("当前模型不支持所选思考设置")
 	}
