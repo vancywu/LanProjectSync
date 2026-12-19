@@ -175,7 +175,7 @@ describe("AssistantPage", () => {
     expect(screen.getByText("流式回复")).toBeInTheDocument();
   });
 
-  it("renders thinking disclosure, code blocks, tool traces, approval card, sidebar collapse, and inspector", async () => {
+  it("renders Markdown tables, code blocks, thinking, tool traces, and project controls", async () => {
     mock.projects = [{ id: "p1", name: "MyRepo" }];
     const view: AssistantView = {
       signedIn: true,
@@ -193,7 +193,7 @@ describe("AssistantPage", () => {
         { role: "user", text: "请修改 README" },
         {
           role: "assistant",
-          text: "<think>先分析仓库结构</think>\n\n```ts\nconst ok = true;\n```",
+          text: "<think>先分析仓库结构</think>\n\n| 文件 | 行数 |\n| --- | ---: |\n| README \\| 概览 | 10 |\n\n```ts\nconst ok = true;\n```",
           tools: [
             {
               id: "t1",
@@ -255,6 +255,10 @@ describe("AssistantPage", () => {
     // Code block banner renders language and copy button
     expect(screen.getByText("ts")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "复制代码" })).toBeInTheDocument();
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "文件" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "README | 概览" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: /^10$/ })).toHaveStyle({ textAlign: "right" });
 
     // Approval card allows once
     expect(screen.getByRole("region", { name: "确认工具操作" })).toBeInTheDocument();

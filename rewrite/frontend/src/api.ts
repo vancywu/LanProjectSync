@@ -347,6 +347,7 @@ export type AssistantView = {
   messages: { role: "user" | "assistant"; text: string; files?: string[]; tools?: AssistantToolTrace[] }[];
   approval: { id: string; tool: string; target: string; detail: string } | null;
   todos?: AssistantTodoItem[];
+  projectProgress?: { running?: boolean; analysisOnly?: boolean; detail?: string };
   mcp?: {
     status?: "ready" | "disabled" | "unavailable";
     detail?: string;
@@ -364,6 +365,7 @@ export type AssistantCommand =
   | { action: "resume"; conversationId: string }
   | { action: "delete"; conversationId: string }
   | { action: "send"; text: string; thinking?: boolean; reasoningEffort?: string; files?: AssistantFile[]; analysisOnly?: boolean }
+  | { action: "continue-project"; thinking?: boolean; reasoningEffort?: string; analysisOnly?: boolean }
   | { action: "approve"; approvalId: string; allow: boolean }
   | { action: "check-mcp"; jobId?: string }
   | { action: "cancel-mcp-job"; jobId: string }

@@ -58,6 +58,7 @@ interface ComposerBarProps {
   onToggleThinking: (next: boolean) => void;
   onSelectProject: (projectId: string) => void;
   onSend: (event?: FormEvent) => void;
+  onContinueProject: () => void;
   onStop: () => void;
   onApprove: (approvalId: string, allow: boolean) => void;
   onNewConversation: () => void;
@@ -190,6 +191,7 @@ export default function ComposerBar({
   onToggleThinking,
   onSelectProject,
   onSend,
+  onContinueProject,
   onStop,
   onApprove,
   onNewConversation,
@@ -249,6 +251,8 @@ export default function ComposerBar({
   }
 
   const canSend = !busy && !canSwitchModel && !!selectedModel && (!!draft.trim() || files.length > 0);
+  const progress = view.projectProgress;
+  const canContinueProject = activeProjectId && (progress || view.todos?.some((item) => item.status !== "completed"));
   const approxTokens = useMemo(() => estimateTokens(view.messages), [view.messages]);
 
   return (
@@ -262,6 +266,19 @@ export default function ComposerBar({
               <span>{item.content}</span>
             </span>
           ))}
+        </div>
+      )}
+      {canContinueProject && !busy && (
+        <div className="dsh-todo-bar dsh-project-progress" role="region" aria-label="项目进度">
+          {progress?.detail && progress.detail !== view.error && <span>{progress.detail}</span>}
+          <button
+            type="button"
+            className="dsh-btn"
+            disabled={canSwitchModel || !selectedModel}
+            onClick={onContinueProject}
+          >
+            {progress?.analysisOnly ? "继续只读任务" : "继续任务"}
+          </button>
         </div>
       )}
 
@@ -546,7 +563,7 @@ export default function ComposerBar({
         ) : (
           <span className="dsh-dock-pill">
             {activeProjectId
-              ? analysisOnly && view.deepSeekModel ? "自动分析只读取和搜索项目文件" : "项目会话使用本地文件工具和 MCP 协同"
+              ? analysisOnly && view.deepSeekModel ? "只读分析可浏览项目并更新任务清单" : "项目会话使用本地文件工具和 MCP 协同"
               : "网页对话直接连接网页模型"}
           </span>
         )}

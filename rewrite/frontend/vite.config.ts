@@ -16,6 +16,7 @@ export default defineConfig({
   },
   build: {
     target: "es2022",
+    license: { fileName: "FRONTEND-LICENSES.md" },
     chunkSizeWarningLimit: 900,
     rollupOptions: {
       output: {

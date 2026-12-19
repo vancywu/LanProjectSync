@@ -60,6 +60,8 @@ func (a *App) Assistant(cmd AssistantCommand) error {
 		return a.assistant.DeleteConversation(cmd.ConversationID)
 	case "send":
 		return a.assistant.SendTurn(cmd.Text, webchat.TurnOptions{Thinking: cmd.Thinking, Effort: cmd.Effort, Files: cmd.Files}, cmd.AnalysisOnly)
+	case "continue-project":
+		return a.assistant.ContinueProject(webchat.TurnOptions{Thinking: cmd.Thinking, Effort: cmd.Effort}, cmd.AnalysisOnly)
 	case "stop":
 		a.assistant.Stop()
 		return nil

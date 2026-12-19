@@ -523,14 +523,27 @@ func (m *Manager) toolTodoWrite(ctx context.Context, raw json.RawMessage) (toolR
 	var input struct {
 		Todos []TodoItem `json:"todos"`
 	}
-	if err := json.Unmarshal(raw, &input); err != nil {
+	if err := json.Unmarshal(raw, &input); err != nil || input.Todos == nil {
 		return toolResult{}, errors.New("todo_write 参数无效")
 	}
-	m.mu.Lock()
-	if ctx.Err() == nil {
-		m.todos = slices.Clone(input.Todos)
-		m.view.Todos = slices.Clone(input.Todos)
+	ids := make(map[string]bool)
+	for _, item := range input.Todos {
+		if strings.TrimSpace(item.ID) == "" || strings.TrimSpace(item.Content) == "" || ids[item.ID] {
+			return toolResult{}, errors.New("任务需使用唯一 ID 和非空说明")
+		}
+		switch item.Status {
+		case "pending", "in_progress", "completed":
+		default:
+			return toolResult{}, errors.New("任务状态须为 pending、in_progress 或 completed")
+		}
+		ids[item.ID] = true
 	}
+	m.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		m.mu.Unlock()
+		return toolResult{}, err
+	}
+	m.todos = slices.Clone(input.Todos)
 	m.mu.Unlock()
 	m.changed()
 	summary := fmt.Sprintf("已更新 %d 项任务状态", len(input.Todos))

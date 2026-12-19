@@ -75,6 +75,7 @@ func (m *Manager) ask(ctx context.Context, tool, target, detail string) bool {
 	answer := make(chan bool, 1)
 	m.view.Approval, m.answer = req, answer
 	m.view.Status = "等待操作确认"
+	m.saveHistoryLocked()
 	m.mu.Unlock()
 	m.changed()
 	var allowed bool

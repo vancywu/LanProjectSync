@@ -105,12 +105,21 @@ test("智能助手登录后可分析项目、拒绝命令并拖入图片", async
           (window as any).__assistantFiles = command.files;
           assistant.messages.push({ role: "assistant", text: "已根据上传图片作答" });
         } else if (command.analysisOnly) {
-          assistant.messages.push({ role: "assistant", text: "已自动读取 README.md" });
+          assistant.projectProgress = { analysisOnly: true, detail: "已到本轮工具额度，可从未完成的步骤继续。" };
+          const headings = Array.from({ length: 8 }, (_, i) => `项目分析检查项 ${i + 1}`);
+          const table = [headings, headings.map(() => "---"), headings.map(() => "已检查")];
+          assistant.messages.push({
+            role: "assistant",
+            text: "已自动读取 README.md\n\n" + table.map((row) => `| ${row.join(" | ")} |`).join("\n"),
+          });
         } else {
           assistant.operation = "send";
           assistant.messages.push({ role: "assistant", text: "" });
           assistant.approval = { id: "fixture-approval", tool: "run_command", target: "LanProjectSync", detail: "检查工具链" };
         }
+      } else if (command.action === "continue-project") {
+        assistant.projectProgress = undefined;
+        assistant.messages.push({ role: "assistant", text: "已从保存的阶段继续检查" });
       } else if (command.action === "approve" && command.approvalId === "fixture-approval") {
         assistant.operation = "";
         assistant.approval = null;
@@ -128,6 +137,17 @@ test("智能助手登录后可分析项目、拒绝命令并拖入图片", async
   await page.getByRole("textbox", { name: "消息" }).fill("分析当前项目");
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect(page.getByText("已自动读取 README.md")).toBeVisible();
+  const table = page.getByRole("region", { name: "表格", exact: true });
+  await expect(table.getByRole("table")).toBeVisible();
+  await expect(table.getByRole("columnheader")).toHaveCount(8);
+  expect(await table.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+  expect(await page.getByRole("region", { name: "智能助手", exact: true })
+    .evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await table.focus();
+  await table.press("ArrowRight");
+  await expect.poll(() => table.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "继续只读任务" }).click();
+  await expect(page.getByText("已从保存的阶段继续检查")).toBeVisible();
   await expect(page.getByRole("button", { name: "重新发送" })).toHaveCount(0);
   await page.getByRole("combobox", { name: "项目执行方式" }).selectOption("approval");
   await page.getByRole("textbox", { name: "消息" }).fill("检查工具链");

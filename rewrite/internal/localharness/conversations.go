@@ -14,13 +14,14 @@ type Conversation struct {
 
 type storedConversation struct {
 	Conversation
-	Model       string         `json:"model"`
-	ProjectName string         `json:"projectName,omitempty"`
-	WebSession  int64          `json:"webSession,omitempty"`
-	WebOwner    string         `json:"webOwner,omitempty"`
-	Messages    []Message      `json:"messages,omitempty"`
-	History     []agentMessage `json:"context,omitempty"`
-	Todos       []TodoItem     `json:"todos,omitempty"`
+	Model           string           `json:"model"`
+	ProjectName     string           `json:"projectName,omitempty"`
+	WebSession      int64            `json:"webSession,omitempty"`
+	WebOwner        string           `json:"webOwner,omitempty"`
+	Messages        []Message        `json:"messages,omitempty"`
+	History         []agentMessage   `json:"context,omitempty"`
+	Todos           []TodoItem       `json:"todos,omitempty"`
+	ProjectProgress *ProjectProgress `json:"projectProgress,omitempty"`
 }
 
 type savedConversation struct {
@@ -56,7 +57,7 @@ func (m *Manager) activeConversationLocked() storedConversation {
 	return storedConversation{
 		Conversation: m.currentConversationLocked(),
 		Model:        m.view.Model, ProjectName: m.workspace.Name, WebSession: m.webSession, WebOwner: m.webOwner,
-		Messages: messages, History: m.history, Todos: m.todos,
+		Messages: messages, History: m.history, Todos: m.todos, ProjectProgress: m.view.ProjectProgress,
 	}
 }
 
@@ -87,6 +88,18 @@ func (m *Manager) restoreConversationLocked(conversation savedConversation) {
 	m.workspace = workspace
 	m.view.Model, m.view.Project = conversation.Model, workspace.Name
 	m.view.Messages, m.history, m.todos = conversation.Messages, conversation.History, conversation.Todos
+	m.view.ProjectProgress = conversation.ProjectProgress
+	if progress := m.view.ProjectProgress; progress != nil && progress.Running {
+		m.view.ProjectProgress = &ProjectProgress{AnalysisOnly: progress.AnalysisOnly, Detail: "上次会话在运行中关闭。请核对最后的工具记录再继续。"}
+		if n := len(m.view.Messages); n > 0 && m.view.Messages[n-1].Role == "assistant" {
+			for i := range m.view.Messages[n-1].Tools {
+				trace := &m.view.Messages[n-1].Tools[i]
+				if trace.Status == "running" || trace.Status == "pending_approval" {
+					trace.Status, trace.Summary = "interrupted", "上次操作未取得结果"
+				}
+			}
+		}
+	}
 	m.mcp, m.view.MCP = conversation.mcp, conversation.mcpView
 	m.reconcileModelLocked()
 }

@@ -106,7 +106,7 @@ func TestHybridHandsOffEvidenceWhenDeepSeekFailsMidTurn(t *testing.T) {
 	var webCalls, toolCalls atomic.Int32
 	planner := &fixtureWeb{send: func(_ context.Context, _ int64, prompt string, delta func(string) error) error {
 		if webCalls.Add(1) == 1 {
-			return delta("读取 README 并核对项目配置。")
+			return delta(webReadMarker + "\n读取 README 并核对项目配置。")
 		}
 		if !strings.Contains(prompt, "EVIDENCE_BEFORE_RATE_LIMIT") || !strings.Contains(prompt, "频率限制") {
 			t.Errorf("网页答复缺少已核实的文件和未完成的原因：%s", prompt)
@@ -133,6 +133,38 @@ func TestHybridHandsOffEvidenceWhenDeepSeekFailsMidTurn(t *testing.T) {
 	if webCalls.Load() != 2 || toolCalls.Load() != 2 ||
 		!strings.Contains(lastReply(final), "已核实 README") || !strings.Contains(final.Error, "频率限制") {
 		t.Fatalf("限流后没有交付已取得的证据与失败原因：%+v", final)
+	}
+}
+
+func TestHybridOrdinaryWebAnswerDoesNotStartExecutor(t *testing.T) {
+	const answer = "普通网页答复。"
+	var replies atomic.Int32
+	planner := &fixtureWeb{send: func(_ context.Context, _ int64, _ string, delta func(string) error) error {
+		replies.Add(1)
+		return delta(answer)
+	}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("已取得网页答复，仍调用了 DeepSeek")
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+	m, changes := managerFixture(t, t.TempDir(), planner)
+	if err := m.ConfigureDeepSeek("fixture-key"); err != nil {
+		t.Fatal(err)
+	}
+	m.executor.endpoint, m.executor.http = server.URL, server.Client()
+	if err := m.Open("", Workspace{ID: "fixture", Root: t.TempDir(), MCPEnabled: func() bool {
+		t.Error("直接答复不应发现 MCP 工具")
+		return false
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Send("请解释一个概念"); err != nil {
+		t.Fatal(err)
+	}
+	final := waitView(t, m, changes, func(v View) bool { return v.Operation == "" })
+	if final.Error != "" || final.Approval != nil || lastReply(final) != answer || replies.Load() != 1 {
+		t.Fatalf("网页直接答复没有结束当前任务：%+v", final)
 	}
 }
 
@@ -201,7 +233,11 @@ func TestHybridProjectImageRouting(t *testing.T) {
 					if len(files) != want {
 						t.Errorf("规划请求只应携带用户上传的 %d 张图片：%d", want, len(files))
 					}
-					return delta("用 read 的 upload=true 读取 figure.png。")
+					marker := webReadMarker
+					if tc.expired {
+						marker = webExecuteMarker
+					}
+					return delta(marker + "\n用 read 的 upload=true 读取 figure.png。")
 				}
 				if tc.full {
 					if len(files) != 0 || !strings.Contains(prompt, "附件额度已用完") {
@@ -238,6 +274,11 @@ func TestHybridProjectImageRouting(t *testing.T) {
 						return tool.Function.Name == "read" && strings.Contains(string(tool.Function.Parameters), "upload")
 					}) {
 					t.Error("DeepSeek 未得到定位图片的工具")
+				}
+				if len(input.Tools) != 5 || slices.ContainsFunc(input.Tools, func(tool deepSeekTool) bool {
+					return !isLocalRead(tool.Function.Name) && tool.Function.Name != "todo_write"
+				}) {
+					t.Errorf("用户选择了只读，获得的工具却是 %+v", input.Tools)
 				}
 				call := nativeFixtureCall("image-id", "read", `{"file_path":"figure.png","upload":true}`)
 				reply := deepSeekMessage{Role: "assistant", ToolCalls: []deepSeekCall{call}}

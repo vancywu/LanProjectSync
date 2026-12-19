@@ -234,29 +234,27 @@ export default function AssistantPage({
     setFiles(next);
   }
 
-  async function sendText(overrideText?: string, event?: FormEvent) {
+  async function sendText(overrideText?: string, event?: FormEvent, continuing = false) {
     event?.preventDefault();
     const body = overrideText !== undefined ? overrideText : draft;
-    const filesToSend = overrideText !== undefined ? [] : files;
-    if (busy || canSwitch || !selectedModel || (!body.trim() && !filesToSend.length)) return;
+    const filesToSend = continuing || overrideText !== undefined ? [] : files;
+    if (busy || canSwitch || !selectedModel || (!continuing && !body.trim() && !filesToSend.length)) return;
     setEncoding(true);
     try {
       const attachments = await Promise.all(filesToSend.map(encodeFile));
       if (!view?.model && !(await command({ action: "open", model: selectedModel, project }))) return;
-      if (
-        await command({
-          action: "send",
-          text: body,
-          ...(project && view?.deepSeekModel && analysisOnly ? { analysisOnly: true } : {}),
-          ...(activeEffort
-            ? { reasoningEffort: activeEffort, thinking: activeEffort !== "none" }
-            : capabilities?.thinking
-              ? { thinking }
-              : {}),
-          ...(attachments.length ? { files: attachments } : {}),
-        })
-      ) {
-        if (overrideText === undefined) {
+      const options = {
+        ...(project && view?.deepSeekModel && analysisOnly ? { analysisOnly: true } : {}),
+        ...(activeEffort
+          ? { reasoningEffort: activeEffort, thinking: activeEffort !== "none" }
+          : capabilities?.thinking
+            ? { thinking }
+            : {}),
+      };
+      if (await command(continuing
+        ? { action: "continue-project", ...options }
+        : { action: "send", text: body, ...options, ...(attachments.length ? { files: attachments } : {}) })) {
+        if (!continuing && overrideText === undefined) {
           setDraft("");
           setFiles([]);
         }
@@ -687,6 +685,7 @@ export default function AssistantPage({
                 onToggleThinking={setThinking}
                 onSelectProject={handleSelectProject}
                 onSend={(e) => void sendText(undefined, e)}
+                onContinueProject={() => void sendText(undefined, undefined, true)}
                 onStop={() => void command({ action: "stop" })}
                 onApprove={(id, allow) => void command({ action: "approve", approvalId: id, allow })}
                 onNewConversation={() => void changeConversation({ action: "open", model: selectedModel, project })}

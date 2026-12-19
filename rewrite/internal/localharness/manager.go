@@ -29,10 +29,11 @@ type TodoItem struct {
 }
 
 type Message struct {
-	Role  string      `json:"role"`
-	Text  string      `json:"text"`
-	Files []string    `json:"files,omitempty"`
-	Tools []ToolTrace `json:"tools,omitempty"`
+	Role         string      `json:"role"`
+	Text         string      `json:"text"`
+	Files        []string    `json:"files,omitempty"`
+	Tools        []ToolTrace `json:"tools,omitempty"`
+	Continuation bool        `json:"continuation,omitempty"`
 }
 
 type Approval struct {
@@ -49,24 +50,25 @@ type runtimeView struct {
 }
 
 type View struct {
-	ConversationID string          `json:"conversationId"`
-	Conversations  []Conversation  `json:"conversations"`
-	SignedIn       bool            `json:"signedIn"`
-	DeepSeekModel  string          `json:"deepSeekModel,omitempty"`
-	Models         []webchat.Model `json:"models"`
-	Default        string          `json:"defaultModel"`
-	Model          string          `json:"model"`
-	Project        string          `json:"project"`
-	ProjectID      string          `json:"projectId"`
-	Operation      string          `json:"operation"`
-	Status         string          `json:"status"`
-	Error          string          `json:"error"`
-	StorageError   string          `json:"storageError,omitempty"`
-	Messages       []Message       `json:"messages"`
-	Approval       *Approval       `json:"approval"`
-	Todos          []TodoItem      `json:"todos,omitempty"`
-	MCP            MCPView         `json:"mcp"`
-	Runtime        runtimeView     `json:"runtime"`
+	ConversationID  string           `json:"conversationId"`
+	Conversations   []Conversation   `json:"conversations"`
+	SignedIn        bool             `json:"signedIn"`
+	DeepSeekModel   string           `json:"deepSeekModel,omitempty"`
+	Models          []webchat.Model  `json:"models"`
+	Default         string           `json:"defaultModel"`
+	Model           string           `json:"model"`
+	Project         string           `json:"project"`
+	ProjectID       string           `json:"projectId"`
+	Operation       string           `json:"operation"`
+	Status          string           `json:"status"`
+	Error           string           `json:"error"`
+	StorageError    string           `json:"storageError,omitempty"`
+	Messages        []Message        `json:"messages"`
+	Approval        *Approval        `json:"approval"`
+	Todos           []TodoItem       `json:"todos,omitempty"`
+	ProjectProgress *ProjectProgress `json:"projectProgress,omitempty"`
+	MCP             MCPView          `json:"mcp"`
+	Runtime         runtimeView      `json:"runtime"`
 }
 
 type Workspace struct {
@@ -350,6 +352,14 @@ func (m *Manager) Send(text string) error {
 }
 
 func (m *Manager) SendTurn(text string, options webchat.TurnOptions, analysisOnly bool) error {
+	return m.sendTurn(text, options, analysisOnly, false)
+}
+
+func (m *Manager) ContinueProject(options webchat.TurnOptions, analysisOnly bool) error {
+	return m.sendTurn("继续当前项目任务，从未完成的步骤接着处理。", options, analysisOnly, true)
+}
+
+func (m *Manager) sendTurn(text string, options webchat.TurnOptions, analysisOnly, continuing bool) error {
 	text = strings.TrimSpace(text)
 	if text == "" && len(options.Files) > 0 {
 		text = "请查看附件。"
@@ -361,6 +371,14 @@ func (m *Manager) SendTurn(text string, options webchat.TurnOptions, analysisOnl
 	if m.workspace.ID != "" && m.workspace.Root == "" {
 		m.mu.Unlock()
 		return errors.New("此会话关联的本机项目不可用，请重新选择项目")
+	}
+	previous := m.view.ProjectProgress
+	if continuing {
+		if m.workspace.Root == "" || (previous == nil && !hasPendingTodos(m.todos)) {
+			m.mu.Unlock()
+			return errors.New("当前会话没有可继续的项目任务")
+		}
+		analysisOnly = analysisOnly || (previous != nil && previous.AnalysisOnly)
 	}
 	executor := m.executor
 	if analysisOnly && (executor == nil || m.workspace.Root == "") {
@@ -388,7 +406,14 @@ func (m *Manager) SendTurn(text string, options webchat.TurnOptions, analysisOnl
 		m.mu.Unlock()
 		return err
 	}
-	m.view.Messages = append(m.view.Messages, Message{Role: "user", Text: text, Files: names}, Message{Role: "assistant"})
+	m.view.Messages = append(m.view.Messages, Message{Role: "user", Text: text, Files: names, Continuation: continuing}, Message{Role: "assistant"})
+	if m.workspace.Root != "" {
+		progress := &ProjectProgress{Running: true, AnalysisOnly: analysisOnly}
+		if previous != nil {
+			progress.Detail = previous.Detail
+		}
+		m.view.ProjectProgress = progress
+	}
 	m.saveHistoryLocked()
 	client, model, workspace := m.client, m.view.Model, m.workspace
 	m.mu.Unlock()
@@ -413,6 +438,9 @@ func (m *Manager) send(ctx context.Context, client webChat, executor *deepSeekCl
 		if last.Role == "assistant" && last.Text == "" && len(last.Tools) == 0 {
 			m.view.Messages = messages[:len(messages)-1]
 		}
+	}
+	if workspace.Root != "" {
+		m.finishProjectStageLocked(ctx, err)
 	}
 	m.saveHistoryLocked()
 	m.finishLocked(ctx, err)
@@ -566,6 +594,7 @@ func (m *Manager) resetLocked() *desktopMCP {
 	m.view.Model, m.view.Project = "", ""
 	m.view.Messages = nil
 	m.view.Todos = nil
+	m.view.ProjectProgress = nil
 	m.view.Status, m.view.Error = "", ""
 	return oldMCP
 }

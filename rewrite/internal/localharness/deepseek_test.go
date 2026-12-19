@@ -32,7 +32,7 @@ func TestDeepSeekProjectTurn(t *testing.T) {
 			if prompt != "读取并处理测试文件" {
 				t.Error("网页规划收到了本地内容")
 			}
-			return delta("先读取测试文件并验证结果。")
+			return delta(webExecuteMarker + "\n先读取测试文件并验证结果。")
 		}
 		for _, value := range []string{"LOCAL_FIXTURE_29", "已写入 output.txt", "COMMAND_FIXTURE"} {
 			if !strings.Contains(prompt, value) {
@@ -73,9 +73,9 @@ func TestDeepSeekProjectTurn(t *testing.T) {
 				!strings.Contains(string(raw), "已写入 output.txt") {
 				t.Error("写入已生效，后续模型请求发出前本地会话应保存工具结果")
 			}
-			command := `{"program":"/bin/echo","args":["COMMAND_FIXTURE"]}`
+			command := `{"program":"/bin/echo","args":["COMMAND_FIXTURE"],"timeout_seconds":120}`
 			if runtime.GOOS == "windows" {
-				command = `{"program":"cmd.exe","args":["/d","/c","echo COMMAND_FIXTURE"]}`
+				command = `{"program":"cmd.exe","args":["/d","/c","echo COMMAND_FIXTURE"],"timeout_seconds":120}`
 			}
 			reply.ToolCalls = []deepSeekCall{
 				nativeFixtureCall("command-id", "run_command", command),
@@ -104,6 +104,8 @@ func TestDeepSeekProjectTurn(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(root, "output.txt")); !os.IsNotExist(err) {
 				t.Fatalf("文件在批准前已写入：%v", err)
 			}
+		} else if !strings.Contains(pending.Approval.Detail, `"timeout_seconds": 120`) {
+			t.Fatalf("命令审批没有显示实际时限：%s", pending.Approval.Detail)
 		}
 		if err := m.Decide(pending.Approval.ID, true); err != nil {
 			t.Fatal(err)
@@ -141,7 +143,7 @@ func TestDeepSeekAnalysisSummarizesAfterToolMarkup(t *testing.T) {
 		}
 		for _, tool := range input.Tools {
 			switch tool.Function.Name {
-			case "list_dir", "read", "glob", "grep":
+			case "list_dir", "read", "glob", "grep", "todo_write":
 			default:
 				t.Errorf("只读分析注册了 %s", tool.Function.Name)
 			}
@@ -171,7 +173,7 @@ func TestDeepSeekAnalysisSummarizesAfterToolMarkup(t *testing.T) {
 			t.Error("网页收到了模型内部的工具标记")
 		}
 		if webCalls.Add(1) == 1 {
-			return delta("读取 README 后梳理项目。")
+			return delta(webReadMarker + "\n读取 README 后梳理项目。")
 		}
 		if !strings.Contains(prompt, "PROJECT_FACT_29") {
 			t.Error("网页总结没有收到已取得的读取结果")
@@ -184,13 +186,13 @@ func TestDeepSeekAnalysisSummarizesAfterToolMarkup(t *testing.T) {
 	}
 	m.executor.endpoint, m.executor.http = server.URL, server.Client()
 	if err := m.Open("", Workspace{ID: "project", Root: root, MCPEnabled: func() bool {
-		t.Error("只读分析连接了设备协同")
+		t.Error("网页已选择只读路线，仍连接了设备协同")
 		return false
 	}}); err != nil {
 		t.Fatal(err)
 	}
 	m.history = []agentMessage{{Role: "assistant", Content: markup}}
-	if err := m.SendTurn("分析当前项目", webchat.TurnOptions{}, true); err != nil {
+	if err := m.SendTurn("分析当前项目", webchat.TurnOptions{}, false); err != nil {
 		t.Fatal(err)
 	}
 	final := waitView(t, m, updates, func(v View) bool { return v.Operation == "" || v.Approval != nil })
@@ -250,7 +252,8 @@ func TestDeepSeekSummarizesAtToolBudget(t *testing.T) {
 	openDeepSeekFixture(t, m, root, "检查项目目录")
 	final := waitView(t, m, updates, func(v View) bool { return v.Operation == "" })
 	if final.Error != "" || lastReply(final) != "已完成目录检查。" ||
-		len(final.Messages[len(final.Messages)-1].Tools) != maxProjectTools {
+		len(final.Messages[len(final.Messages)-1].Tools) != maxProjectTools ||
+		final.ProjectProgress == nil || final.ProjectProgress.Detail != projectStageLimit {
 		t.Fatalf("工具额度汇总失败：%+v", final)
 	}
 }

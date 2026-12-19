@@ -1453,6 +1453,7 @@
 
 .dsh-table-wrap {
   overflow-x: auto;
+  max-width: 100%;
   margin: 10px 0;
 }
 
@@ -1460,10 +1461,12 @@
   border-collapse: collapse;
   font-size: 13px;
   min-width: 100%;
+  width: max-content;
 }
 
 .dsh-markdown th,
 .dsh-markdown td {
+  max-width: min(28rem, 70vw);
   padding: 7px 12px;
   border-bottom: 0.5px solid var(--dsw-alias-border-l2);
   text-align: left;
@@ -2132,6 +2135,19 @@
   flex-wrap: wrap;
   gap: 6px 12px;
   font-size: 12px;
+  max-height: 110px;
+  overflow-y: auto;
+}
+
+.dsh-project-progress {
+  align-items: center;
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+
+.dsh-project-progress > span {
+  flex: 1 1 200px;
+  min-width: 0;
 }
 
 .dsh-todo-item {

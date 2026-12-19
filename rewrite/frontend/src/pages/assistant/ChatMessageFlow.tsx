@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import type { AssistantToolTrace, AssistantView } from "@/api";
 import { copyText } from "@/lib/clipboard";
 import {
@@ -239,6 +240,7 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
         <div className="dsh-markdown">
           <Markdown
             skipHtml
+            remarkPlugins={[remarkGfm]}
             components={{
               img: ({ alt }) => <span>{String(alt || "")}</span>,
               code: ({ className, children }) => (
@@ -248,7 +250,7 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
               ),
               pre: ({ children }) => <>{children}</>,
               table: ({ children }) => (
-                <div className="dsh-table-wrap dsh-scrollable">
+                <div className="dsh-table-wrap dsh-scrollable" role="region" aria-label="表格" tabIndex={0}>
                   <table>{children}</table>
                 </div>
               ),
